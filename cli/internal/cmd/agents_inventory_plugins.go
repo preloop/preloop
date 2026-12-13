@@ -159,7 +159,11 @@ func (r *extensionRoot) codexPlugins() {
 			if source := config.Marketplaces[market.Name()].Source; source != "" {
 				record["source"], _ = json.Marshal(source)
 			}
-			r.scan.add(r.plugin(plugin.Name(), market.Name(), record, enabled, true))
+			ext := r.plugin(plugin.Name(), market.Name(), record, enabled, true)
+			if r.scan.codexPolicy.excludesPlugin(config.Marketplaces[market.Name()].Source) {
+				ext.LoadState = excludedByOrg
+			}
+			r.scan.add(ext)
 		}
 	}
 }

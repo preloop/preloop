@@ -259,8 +259,10 @@ class ExtensionMetadata(BaseModel):
     @model_validator(mode="after")
     def consistent_scope(self) -> "ExtensionMetadata":
         """Do not alias projects or accept ambiguous hook aggregates."""
-        if self.load_state and self.kind not in {"hook", "mcp_server"}:
-            raise ValueError("Policy load state applies only to hooks and MCP servers")
+        if self.load_state and self.kind not in {"hook", "mcp_server", "plugin"}:
+            raise ValueError(
+                "Policy load state applies only to hooks, MCP servers and plugins"
+            )
         if (self.scope == "project") != (self.project_ref_hash is not None):
             raise ValueError(
                 "Project scope requires a project hash; user scope forbids it"

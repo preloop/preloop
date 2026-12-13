@@ -100,12 +100,64 @@ class ClaudeOrgPolicy(SafeEvidenceModel):
     org_plugin: Literal["present", "missing", "not_expected"] | None = None
 
 
+class CodexManagedPolicy(SafeEvidenceModel):
+    """Codex managed layers found on a device, as fixed vocabulary only.
+
+    The workspace (cloud) layer is not readable on the device, so ``cloud`` is
+    always ``not_inspected`` and a block asserts only what a readable layer
+    proves. No value, URL, header or rule text crosses the device.
+    """
+
+    sources: list[
+        Literal[
+            "system_requirements",
+            "system_config",
+            "system_hooks",
+            "legacy_managed_config",
+            "mdm_requirements",
+            "mdm_config",
+        ]
+    ] = Field(max_length=16)
+    keys: list[
+        Literal[
+            "model_provider",
+            "model_providers",
+            "mcp_servers",
+            "plugins",
+            "marketplaces",
+            "allow_managed_hooks_only",
+            "features.hooks",
+            "features.plugins",
+            "hooks",
+            "otel",
+            "rules",
+            "allowed_approval_policies",
+            "allowed_sandbox_modes",
+            "config_server",
+        ]
+    ] = Field(max_length=16)
+    blocks: list[
+        Literal[
+            "mcp_servers.allowlist",
+            "allow_managed_hooks_only",
+            "features.hooks_off",
+            "features.plugins_off",
+            "marketplaces.restricted",
+            "model_provider.enforced",
+        ]
+    ] = Field(max_length=16)
+    provider: Literal["preloop", "other", "none"]
+    cloud: Literal["not_inspected"]
+    incomplete: bool = False
+
+
 class ObservedApplication(SafeEvidenceModel):
     """Safe application facts bound to a candidate's hashed context."""
 
     agent_kind: str = Field(pattern=AGENT_KIND_PATTERN)
     config_path_hash: str = Field(pattern=HEX_SHA256_PATTERN)
     claude_org_policy: ClaudeOrgPolicy | None = None
+    codex_managed_policy: CodexManagedPolicy | None = None
     config_scope: Literal["user_config", "managed_config"] = "user_config"
     profile_ref: str | None = Field(default=None, pattern=HEX_SHA256_PATTERN)
     completeness: Literal["complete", "partial", "failed"] | None = None
@@ -157,7 +209,7 @@ class ObservedProfile(SafeEvidenceModel):
 class DiscoveryEvidence(SafeEvidenceModel):
     """Versioned bounded observation, including empty and failed scans."""
 
-    schema_version: Literal[1, 2, 3, 4, 5, 6, 7] = 1
+    schema_version: Literal[1, 2, 3, 4, 5, 6, 7, 8] = 1
     extension_completeness: Literal["complete", "partial", "failed"] | None = None
     extension_errors: list[
         Literal[
@@ -218,6 +270,8 @@ class DiscoveryEvidence(SafeEvidenceModel):
         for application in data.get("applications", []):
             if application.get("claude_org_policy") is None:
                 application.pop("claude_org_policy", None)
+            if application.get("codex_managed_policy") is None:
+                application.pop("codex_managed_policy", None)
             if application.get("kind_completeness") is None:
                 application.pop("kind_completeness", None)
             if application.get("config_scope") == "user_config":
@@ -289,7 +343,19 @@ class DiscoveryEvidence(SafeEvidenceModel):
                 "Complete extensions cannot include failed or partial extension scope"
             )
         for app in self.applications:
-            if app.claude_org_policy is not None or any(
+            if app.codex_managed_policy is not None:
+                # Schema 8: the Codex policy explains this app's load states.
+                if (
+                    self.schema_version < 8
+                    or app.agent_kind not in {"codex", "codex_cli"}
+                    or app.config_scope != "user_config"
+                    or app.claude_org_policy is not None
+                ):
+                    raise ValueError(
+                        "Codex managed policy requires schema 8 on a Codex "
+                        "user application"
+                    )
+            elif app.claude_org_policy is not None or any(
                 ext.load_state is not None for ext in (app.extensions or [])
             ):
                 if (

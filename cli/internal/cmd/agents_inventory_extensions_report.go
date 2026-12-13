@@ -67,8 +67,8 @@ func addDiscoveryExtensions(report *discoveryReportRequest, salt, home string, d
 		}
 		candidate.Extensions = &app.Extensions
 		policy := app.ClaudeOrgPolicy
-		evidence.SchemaVersion = max(evidence.SchemaVersion, claudeOrgPolicySchema(policy))
-		evidence.Applications = append(evidence.Applications, inventoryReportApplication{ClaudeOrgPolicy: policy, AgentKind: candidate.AgentKind, ConfigPathHash: candidate.ConfigPathHash, ProfileRef: ref, Installed: "unknown", Configured: "unknown", Completeness: app.Completeness, KindCompleteness: app.KindCompleteness, Extensions: &app.Extensions})
+		evidence.SchemaVersion = max(evidence.SchemaVersion, claudeOrgPolicySchema(policy), codexManagedPolicySchema(app.CodexManagedPolicy))
+		evidence.Applications = append(evidence.Applications, inventoryReportApplication{CodexManagedPolicy: app.CodexManagedPolicy, ClaudeOrgPolicy: policy, AgentKind: candidate.AgentKind, ConfigPathHash: candidate.ConfigPathHash, ProfileRef: ref, Installed: "unknown", Configured: "unknown", Completeness: app.Completeness, KindCompleteness: app.KindCompleteness, Extensions: &app.Extensions})
 		if app.Completeness != "complete" {
 			evidence.Completeness = "partial"
 			evidence.Errors = []string{"unavailable"}
@@ -202,6 +202,45 @@ func postInventoryReport(client inventoryReportClient, report discoveryReportReq
 	}
 	if !rejectedSchema {
 		return err
+	}
+	if report.Evidence.SchemaVersion == 8 {
+		// A server from before the Codex managed policy: drop the policy and
+		// the load states it produced, then report at the Claude policy's
+		// schema so the rest of the inventory is still stored.
+		evidence := *report.Evidence
+		evidence.Applications = slices.Clone(evidence.Applications)
+		version := 5
+		stripped := map[string]bool{}
+		report.Candidates = slices.Clone(report.Candidates)
+		for i := range evidence.Applications {
+			app := &evidence.Applications[i]
+			version = max(version, claudeOrgPolicySchema(app.ClaudeOrgPolicy))
+			if app.CodexManagedPolicy == nil {
+				continue
+			}
+			app.CodexManagedPolicy = nil
+			stripped[app.ConfigPathHash] = true
+			if app.Extensions != nil {
+				cleared := slices.Clone(*app.Extensions)
+				for j := range cleared {
+					cleared[j].LoadState = ""
+				}
+				app.Extensions = &cleared
+			}
+		}
+		for i := range report.Candidates {
+			if !stripped[report.Candidates[i].ConfigPathHash] || report.Candidates[i].Extensions == nil {
+				continue
+			}
+			cleared := slices.Clone(*report.Candidates[i].Extensions)
+			for j := range cleared {
+				cleared[j].LoadState = ""
+			}
+			report.Candidates[i].Extensions = &cleared
+		}
+		evidence.SchemaVersion = version
+		report.Evidence = &evidence
+		return postInventoryReport(client, report, response)
 	}
 	if report.Evidence.SchemaVersion == 7 {
 		// A server from before org plugin status: keep the v6 policy summary.

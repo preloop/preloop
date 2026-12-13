@@ -25,16 +25,18 @@ type inventoryReportControl struct {
 }
 
 type inventoryReportApplication struct {
-	ClaudeOrgPolicy *claudeOrgPolicy         `json:"claude_org_policy,omitempty"`
-	AgentKind       string                   `json:"agent_kind"`
-	ConfigPathHash  string                   `json:"config_path_hash"`
-	ProfileRef      string                   `json:"profile_ref,omitempty"`
-	Installed       string                   `json:"installed"`
-	Configured      string                   `json:"configured"`
-	ConfigScope     string                   `json:"config_scope,omitempty"`
-	Controls        []inventoryReportControl `json:"controls,omitempty"`
-	Extensions      *[]inventoryExtension    `json:"extensions,omitempty"`
-	Completeness    string                   `json:"completeness,omitempty"`
+	ClaudeOrgPolicy *claudeOrgPolicy `json:"claude_org_policy,omitempty"`
+	// CodexManagedPolicy needs evidence schema 8; older servers get it stripped.
+	CodexManagedPolicy *codexManagedPolicy      `json:"codex_managed_policy,omitempty"`
+	AgentKind          string                   `json:"agent_kind"`
+	ConfigPathHash     string                   `json:"config_path_hash"`
+	ProfileRef         string                   `json:"profile_ref,omitempty"`
+	Installed          string                   `json:"installed"`
+	Configured         string                   `json:"configured"`
+	ConfigScope        string                   `json:"config_scope,omitempty"`
+	Controls           []inventoryReportControl `json:"controls,omitempty"`
+	Extensions         *[]inventoryExtension    `json:"extensions,omitempty"`
+	Completeness       string                   `json:"completeness,omitempty"`
 	// KindCompleteness lets the server reconcile removals of one extension
 	// kind when another kind's collection was partial.
 	KindCompleteness map[string]string `json:"kind_completeness,omitempty"`
@@ -111,8 +113,8 @@ func buildAllUsersReport(salt, machineID, observationID string, scan inventoryEn
 		hash := hmacHex(salt, "preloop-profile-app:v2:"+app.ProfileRef+":"+app.AppID)
 
 		policy := app.ClaudeOrgPolicy
-		evidence.SchemaVersion = max(evidence.SchemaVersion, claudeOrgPolicySchema(policy))
-		evidence.Applications = append(evidence.Applications, inventoryReportApplication{ClaudeOrgPolicy: policy, Extensions: &app.Extensions, Completeness: app.Completeness, KindCompleteness: app.KindCompleteness, AgentKind: kind, ConfigPathHash: hash, ProfileRef: app.ProfileRef, Installed: "unknown", Configured: inventoryConfiguredState(app), Controls: inventoryReportControls(app.Controls)})
+		evidence.SchemaVersion = max(evidence.SchemaVersion, claudeOrgPolicySchema(policy), codexManagedPolicySchema(app.CodexManagedPolicy))
+		evidence.Applications = append(evidence.Applications, inventoryReportApplication{CodexManagedPolicy: app.CodexManagedPolicy, ClaudeOrgPolicy: policy, Extensions: &app.Extensions, Completeness: app.Completeness, KindCompleteness: app.KindCompleteness, AgentKind: kind, ConfigPathHash: hash, ProfileRef: app.ProfileRef, Installed: "unknown", Configured: inventoryConfiguredState(app), Controls: inventoryReportControls(app.Controls)})
 		report.Candidates = append(report.Candidates, discoveryReportCandidate{Extensions: &app.Extensions, AgentKind: kind, ConfigPathHash: hash, MCPServerCount: app.MCPCounts.Servers, Enrolled: app.enrolled})
 
 	}

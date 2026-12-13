@@ -35,6 +35,8 @@ type inventoryMCPCounts struct {
 
 type inventoryApp struct {
 	ClaudeOrgPolicy *claudeOrgPolicy `json:"claude_org_policy,omitempty"`
+	// CodexManagedPolicy is set on the Codex application only.
+	CodexManagedPolicy *codexManagedPolicy `json:"codex_managed_policy,omitempty"`
 	// configPath is local correlation data and never appears in inventory JSON.
 	configPath   string
 	enrolled     bool
@@ -88,6 +90,11 @@ type inventoryProbeDependencies struct {
 	ProfileOnly        bool
 	NoExtensionDetails bool
 	GOOS               string
+	// CodexPolicy overrides the managed-layer inspection for a profile home.
+	// Nil reads the allowlisted system paths through the confined reader.
+	CodexPolicy func(home string) *codexManagedPolicy
+	// PreloopHost is the enrolled Preloop host, or "" when not known offline.
+	PreloopHost string
 }
 
 var inventoryProbes = inventoryProbeDependencies{
@@ -256,6 +263,18 @@ func collectAgentInventory(deps inventoryProbeDependencies) inventoryEnvelope {
 			app.ClaudeOrgPolicy = inspectClaudeOrgPolicy(home, deps, claudeManagedSettingsPath())
 			scan.orgPolicy = app.ClaudeOrgPolicy
 		}
+		if id == "codex-cli" {
+			if deps.CodexPolicy != nil {
+				app.CodexManagedPolicy = deps.CodexPolicy(home)
+			} else {
+				goos := deps.GOOS
+				if goos == "" {
+					goos = runtime.GOOS
+				}
+				app.CodexManagedPolicy = inspectCodexManagedPolicy(readManagedInventoryConfig, codexManagedPolicyPaths(goos, home, filepath.Base(home)), deps.PreloopHost)
+			}
+			scan.codexPolicy = app.CodexManagedPolicy
+		}
 		var extensionErrors []string
 		app.Extensions, extensionErrors = scan.collect(deps.ProfileOnly, deps.ExtensionProjects...)
 		if id == "claude-code" || id == "codex-cli" {
@@ -263,6 +282,11 @@ func collectAgentInventory(deps inventoryProbeDependencies) inventoryEnvelope {
 		}
 		if app.ClaudeOrgPolicy != nil {
 			app.ClaudeOrgPolicy.summarize()
+		}
+		if app.CodexManagedPolicy != nil && app.CodexManagedPolicy.Incomplete {
+			// An unreadable or unevaluated layer never proves absence.
+			app.Completeness = "partial"
+			addProbe("managed_settings", "error", "policy_unreadable")
 		}
 		if app.ClaudeOrgPolicy != nil && app.ClaudeOrgPolicy.Incomplete {
 			app.Completeness = "partial"

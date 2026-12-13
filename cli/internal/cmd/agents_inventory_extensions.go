@@ -50,6 +50,7 @@ type inventoryExtension struct {
 
 type extensionScan struct {
 	orgPolicy    *claudeOrgPolicy
+	codexPolicy  *codexManagedPolicy
 	home, salt   string
 	agent        string
 	hookDetails  map[string][]extensionHookMatcher
@@ -336,6 +337,12 @@ func (s *extensionScan) add(ext inventoryExtension) {
 	if len(s.extensions) == inventoryExtensionLimit {
 		s.failAll("extension_limit")
 		return
+	}
+	if s.codexPolicy != nil && ext.Kind == "hook" && s.codexPolicy.excludesHook(ext.Scope) {
+		ext.LoadState = excludedByOrg
+	}
+	if s.codexPolicy != nil && ext.Kind == "plugin" && s.codexPolicy.pluginsOff() {
+		ext.LoadState = excludedByOrg
 	}
 	if s.orgPolicy != nil {
 		rules := &s.orgPolicy.effective
