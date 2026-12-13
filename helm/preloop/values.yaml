@@ -103,11 +103,11 @@ flowExecution:
   # ...) up to this cap, so an execution nothing can claim is republished a
   # handful of times an hour instead of on every pass.
   redispatchBackoffMaxSeconds: 900
-  # Cover the maximum per-flow deadline plus runtime teardown. Idle pods
-  # exit immediately. Effective drain is at least maxWaitSeconds + 60.
-  drainSeconds: 86700
+  # Active monitors transfer at poll boundaries. Give launch and finalization
+  # time to finish independently of the flow timeout.
+  drainSeconds: 180
   # Grace is raised to at least the effective drain + 90s for handoff.
-  terminationGracePeriodSeconds: 86790
+  terminationGracePeriodSeconds: 270
   # How many hosted-agent monitors one flow-execution worker process may
   # babysit at once. The loop is wait-bound (poll/heartbeat/logs); this is a
   # semaphore, not "one NATS fetch equals one replica".

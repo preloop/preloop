@@ -24,6 +24,7 @@ from nats.js.errors import APIError
 
 import preloop.sync.tasks as tasks
 from preloop.models.db.session import async_db_pool_scope
+from preloop.services.flow_handoff import worker_retiring
 from preloop.sync.config import logger
 
 FLOW_ORCHESTRATION_TASKS = frozenset({"execute_flow", "resume_flow_execution"})
@@ -103,6 +104,7 @@ class PreloopSyncNatsWorker:
         self.connection_name = f"worker-{socket.gethostname()}-{uuid.uuid4().hex[:6]}"
         # When False, stop fetching new JetStream messages (deploy drain).
         self._accepting = True
+        self._retiring = asyncio.Event()
         self._ready_file = os.environ.get("FLOW_WORKER_READY_FILE")
         drain = os.getenv("FLOW_EXECUTION_DRAIN_SECONDS", "").strip() or "0"
         if not drain.isascii() or not drain.isdecimal():
@@ -601,7 +603,11 @@ class PreloopSyncNatsWorker:
                             exc_info=True,
                         )
                     return
-                task = asyncio.create_task(handler(msg))
+                token = worker_retiring.set(self._retiring)
+                try:
+                    task = asyncio.create_task(handler(msg))
+                finally:
+                    worker_retiring.reset(token)
                 self._inflight.add(task)
 
                 def _done(
@@ -716,11 +722,12 @@ class PreloopSyncNatsWorker:
                 logger.error("Stale-claim reaper failed: %s", type(exc).__name__)
 
     async def begin_drain(self) -> None:
-        """Stop admission, let flow monitors finish, then hand off stragglers."""
+        """Transfer polling monitors and allow bounded time for critical sections."""
         if not self._accepting:
             return
         logger.info("Worker drain started: stopping new JetStream fetches")
         self._accepting = False
+        self._retiring.set()
         if self._ready_file:
             try:
                 Path(self._ready_file).unlink(missing_ok=True)

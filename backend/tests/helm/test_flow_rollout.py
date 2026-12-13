@@ -30,7 +30,7 @@ def test_flow_rollout_window(wait: int) -> None:
         in container["readinessProbe"]["exec"]["command"][-1]
     )
     drain = int(env["FLOW_EXECUTION_DRAIN_SECONDS"])
-    assert drain >= max(86400 + 300, wait + 60)
+    assert drain == 180
     assert pod["terminationGracePeriodSeconds"] >= drain + 90
     assert (
         int(env["FLOW_EXECUTION_CLAIM_STALE_SECONDS"])
