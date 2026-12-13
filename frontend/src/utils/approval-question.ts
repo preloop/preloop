@@ -88,7 +88,10 @@ function hookRuleTargetIssue(request: ApprovalRequest): string | null {
 }
 
 /** Link only calls whose stored payload contains the original arguments. */
-export function approvalRuleHref(request: ApprovalRequest): string | null {
+export function approvalRuleHref(
+  request: ApprovalRequest,
+  back?: string
+): string | null {
   if (
     request.is_question ||
     hookRuleTargetIssue(request) ||
@@ -111,7 +114,9 @@ export function approvalRuleHref(request: ApprovalRequest): string | null {
   const stored = JSON.stringify(request.tool_args);
   if (stored.includes('[REDACTED:') || stored.includes('***REDACTED***'))
     return null;
-  return `/console/policies?from_approval=${encodeURIComponent(request.id)}`;
+  const query = new URLSearchParams({ from_approval: request.id });
+  if (back) query.set('back', back);
+  return '/console/policies?' + query;
 }
 
 /** Explain why a hook call without a safe rule draft has no editor link. */

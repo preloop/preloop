@@ -1,3 +1,5 @@
+import { ruleReturnHref, rulePageHref } from '../../utils/rule-page-draft';
+import type { RouterLocation } from '../../router';
 import '../../components/approval-readiness';
 import { REST_API_PREFIX } from '../../api-path';
 import { ConsoleStatus } from '../../controllers/console-status';
@@ -268,12 +270,8 @@ export class ToolsView extends LitElement {
   @state() private accessServer: MCPServer | null = null;
   @state() private accessSaving = false;
   @state() private accessError = '';
-  /** The server whose suggested rules are open, and how long to wait. */
-  @state() private suggestRulesFor: {
-    server: MCPServer;
-    waitSeconds: number;
-    authoring: boolean;
-  } | null = null;
+  @state() private authoringServerId = '';
+  @state() private authoringBack = '/console/tools';
   @state() private bulkServer: MCPServer | null = null;
   @state() private bulkFilter = '';
   @state() private bulkSelected = new Set<string>();
@@ -1092,7 +1090,12 @@ export class ToolsView extends LitElement {
   private _openRuleSuggestions(serverId: string) {
     const server = this.mcpServers.find((s) => s.id === serverId);
     if (!server) return;
-    this.suggestRulesFor = { server, waitSeconds: 45, authoring: true };
+    const query = new URLSearchParams({
+      back: location.pathname + location.search,
+    });
+    Router.go(
+      '/console/tools/' + encodeURIComponent(server.id) + '/rules?' + query
+    );
   }
 
   private _renderCodeGuidance(serverId: string) {
@@ -1106,7 +1109,6 @@ export class ToolsView extends LitElement {
 
   private _openBulkRule(server: MCPServer) {
     this.bulkServer = server;
-    this.suggestRulesFor = null;
     this.bulkSelected = new Set();
     this.bulkFilter = '';
     this.bulkAction = 'require_approval';
@@ -1350,8 +1352,9 @@ export class ToolsView extends LitElement {
         })),
         expected
       );
+      if (this.bulkServer !== server) return;
       this.bulkServer = null;
-      if (this._reportSavedRules(results, server)) await this.loadData();
+      this._finishAuthoring(results, server);
     } catch (error) {
       this.bulkError =
         error instanceof Error ? error.message : 'Could not save rules.';
@@ -1383,14 +1386,7 @@ export class ToolsView extends LitElement {
       }
       this.bulkSelected = selected;
     };
-    return html`<sl-dialog
-      open
-      label=${`Set rules on ${this.bulkServer.name}`}
-      @sl-request-close=${(event: Event) => {
-        if (this.bulkSaving) event.preventDefault();
-        else this.bulkServer = null;
-      }}
-    >
+    return html`<section aria-label=${'Set rules on ' + this.bulkServer.name}>
       ${this._renderCodeGuidance(this.bulkServer.id)}
       <sl-input
         label="Filter tools"
@@ -1436,26 +1432,67 @@ export class ToolsView extends LitElement {
       ${selected.length ? html`<p role="status">${added} to add · ${changed} to change · ${selected.length - added - changed} already set</p>` : nothing}
       ${this.bulkError ? html`<p role="alert">${this.bulkError}</p>` : nothing}
       <sl-button
-        slot="footer"
         ?disabled=${this.bulkSaving}
         @click=${() => (this.bulkServer = null)}
         >Cancel</sl-button
       >
       <sl-button
-        slot="footer"
         variant="primary"
         ?loading=${this.bulkSaving}
         ?disabled=${!this.bulkSelected.size}
         @click=${this._applyBulkRule}
         >Save for ${this.bulkSelected.size} tools</sl-button
       >
-    </sl-dialog>`;
+    </section>`;
   }
 
-  private _closeRuleSuggestions(results: SavedSuggestedRule[] = []) {
-    const server = this.suggestRulesFor?.server;
-    this.suggestRulesFor = null;
-    if (this._reportSavedRules(results, server)) void this.loadData();
+  private _finishAuthoring(
+    results: SavedSuggestedRule[],
+    server: MCPServer
+  ): void {
+    if (!this.isConnected || this.authoringServerId !== server.id) return;
+    if (results.length) {
+      this._reportSavedRules(results, server);
+      if (this.starterNotice) showToast(this.starterNotice.counts, 'success');
+    }
+    Router.go(this.authoringBack);
+  }
+
+  private _renderServerRulePage() {
+    const server = this.mcpServers.find((s) => s.id === this.authoringServerId);
+    return html`<a href=${this.authoringBack}>← Back to tools</a>
+      <h1>Write rules${server ? ' for ' + server.name : ''}</h1>
+      ${
+        this.loading || this.toolsContextLoading
+          ? html`<p role="status">Loading tools…</p>`
+          : !server || server.is_shared || server.read_only
+            ? html`<p role="alert">This server is unavailable for editing.</p>`
+            : this.bulkServer
+              ? this._renderBulkRule()
+              : html` ${this._renderCodeGuidance(server.id)}
+                  <server-rule-suggestions
+                    authoring
+                    server-id=${server.id}
+                    server-name=${server.name}
+                    wait-seconds="45"
+                    @suggestions-done=${(e: CustomEvent) => {
+                      this._finishAuthoring(e.detail.results, server);
+                    }}
+                  >
+                    <sl-button
+                      slot="pick-tools"
+                      size="small"
+                      @click=${() => this._openBulkRule(server)}
+                      >Choose tools manually</sl-button
+                    >
+                  </server-rule-suggestions>
+                  <details style="margin-top:24px">
+                    <summary>Write a rule for one tool</summary>
+                    <ul>
+                      ${this._getServerTools(server.id).map((t) => html`<li><a href=${rulePageHref(server.id, t.name)}>${t.name}</a></li>`)}
+                    </ul>
+                  </details>`
+      } `;
   }
 
   // ─── Event handlers ──────────────────────────────────
@@ -2720,7 +2757,12 @@ export class ToolsView extends LitElement {
   }
 
   /** Consume workflow links when the router reuses this mounted view. */
-  onAfterEnter(): void {
+  onAfterEnter(route?: RouterLocation): void {
+    this.authoringServerId = route?.params.source || '';
+    this.authoringBack = ruleReturnHref(
+      route?.searchParams || new URLSearchParams()
+    );
+    this.bulkServer = null;
     this._onFilterPopState();
   }
 
@@ -3285,6 +3327,7 @@ export class ToolsView extends LitElement {
   }
 
   render() {
+    if (this.authoringServerId) return this._renderServerRulePage();
     const detail = this.detailId
       ? this.mcpServers.find((s) => s.id === this.detailId)
       : undefined;
@@ -3507,46 +3550,7 @@ export class ToolsView extends LitElement {
         @saved=${this._handlePolicySaved}
       ></approval-workflow-dialog>
 
-      ${this._renderAccessChoice()} ${this._renderBulkRule()}
-      <sl-dialog
-        label=${`Write rules for ${this.suggestRulesFor?.server.name || 'multiple tools'}`}
-        data-testid="suggest-rules-dialog"
-        ?open=${this.suggestRulesFor !== null}
-        @sl-request-close=${(e: CustomEvent) => {
-          if (e.target === e.currentTarget) this._closeRuleSuggestions();
-        }}
-      >
-        ${
-          this.suggestRulesFor
-            ? html`${this._renderCodeGuidance(this.suggestRulesFor.server.id)}<server-rule-suggestions
-                  .authoring=${this.suggestRulesFor.authoring}
-                  server-id=${this.suggestRulesFor.server.id}
-                  server-name=${this.suggestRulesFor.server.name}
-                  wait-seconds=${this.suggestRulesFor.waitSeconds}
-                  @suggestions-done=${(e: CustomEvent) =>
-                    this._closeRuleSuggestions(e.detail.results)}
-                  @suggestions-loaded=${(e: CustomEvent) => {
-                    if (!e.detail.offered) {
-                      this._closeRuleSuggestions();
-                      showToast(
-                        e.detail.hasTools
-                          ? e.detail.message ||
-                              'No suggested rules for this server.'
-                          : 'This server has not listed any tools yet. Scan it first.',
-                        'primary'
-                      );
-                    }
-                  }}
-                  ><sl-button
-                    slot="pick-tools"
-                    size="small"
-                    @click=${() => this.suggestRulesFor && this._openBulkRule(this.suggestRulesFor.server)}
-                    >Choose tools manually</sl-button
-                  ></server-rule-suggestions
-                >`
-            : nothing
-        }
-      </sl-dialog>
+      ${this._renderAccessChoice()}
     `;
   }
 }

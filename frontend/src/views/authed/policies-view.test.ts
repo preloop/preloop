@@ -8,6 +8,9 @@ import { answerConfirmDialog } from '../../utils/test-confirm-dialog';
 import { invalidateApiCaches } from '../../api';
 import '../../components/view-header.ts';
 import './policies-view';
+import { Router, type RouterLocation } from '../../router';
+import './tool-rule-page';
+import type { ToolRulePage } from './tool-rule-page';
 import { conditionTypeFor } from './policies-view';
 import type { PoliciesView } from './policies-view';
 
@@ -60,6 +63,12 @@ describe('PoliciesView', () => {
         const method = (init?.method || 'GET').toUpperCase();
 
         if (url.endsWith('/auth/users/me')) return json({ permissions: null });
+        if (url.endsWith('/api/v1/tools')) return json(opts.tools ?? []);
+        if (url.includes('/tools/recent-calls')) return json([]);
+        if (url.endsWith('/tool-configurations') && method === 'POST')
+          return json({ id: 'created-config' });
+        if (url.endsWith('/access-rules') && method === 'POST')
+          return json({ id: 'created-rule' });
         if (url.endsWith('/approval-requests/call-1'))
           return json(opts.approval);
         if (url.includes('/api/v1/tools/registry')) {
@@ -200,6 +209,20 @@ describe('PoliciesView', () => {
     timeout_seconds: 300,
   };
 
+  async function openRulePage(href: string): Promise<ToolRulePage> {
+    const url = new URL(href, location.origin);
+    const [, , , source, tool, , rule] = url.pathname.split('/');
+    const editor = await fixture<ToolRulePage>(
+      html`<tool-rule-page></tool-rule-page>`
+    );
+    editor.onAfterEnter({
+      params: { source, tool, rule },
+      searchParams: url.searchParams,
+    } as RouterLocation);
+    await waitUntil(() => editor.shadowRoot?.querySelector('h1'));
+    return editor;
+  }
+
   beforeEach(() => {
     localStorage.setItem('accessToken', 'test-access-token');
     localStorage.setItem('refreshToken', 'test-refresh-token');
@@ -212,6 +235,203 @@ describe('PoliciesView', () => {
     fetchStub?.restore();
     localStorage.clear();
     invalidateApiCaches();
+  });
+
+  async function saveRule(
+    editor: ToolRulePage,
+    configId: string
+  ): Promise<Record<string, unknown>> {
+    const go = sinon.stub(Router, 'go');
+    try {
+      editor
+        .shadowRoot!.querySelector<HTMLButtonElement>('.savebar .primary')!
+        .click();
+      await waitUntil(() => go.calledOnce);
+      const request = fetchStub
+        .getCalls()
+        .find((call) =>
+          String(call.args[0]).endsWith(
+            '/tool-configurations/' + configId + '/access-rules'
+          )
+        );
+      return JSON.parse(request!.args[1].body);
+    } finally {
+      go.restore();
+    }
+  }
+
+  it('opens a stored rule for a retired tool with no schema', async () => {
+    fetchStub = createFetchStub({
+      tools: [
+        {
+          ...sampleTool,
+          config_id: 'configured',
+          source: 'mcp',
+          source_id: 'server-1',
+          missing_tool: true,
+          is_supported: false,
+          schema: {},
+          access_rules: [
+            {
+              id: 'stored',
+              action: 'deny',
+              is_enabled: true,
+              condition_type: 'cel',
+              condition_expression: 'args.limit > 10',
+            },
+          ],
+        },
+      ],
+    });
+    fetchStub
+      .withArgs(
+        sinon.match((url: unknown) =>
+          String(url).endsWith('/mcp-servers/server-1')
+        )
+      )
+      .callsFake(async () => json({ id: 'server-1' }));
+    const editor = await openRulePage(
+      '/console/tools/server-1/search_issues/rules/stored'
+    );
+    expect(editor.shadowRoot!.querySelector('h1')!.textContent).to.equal(
+      'Edit rule'
+    );
+    expect(
+      editor.shadowRoot!.querySelector<HTMLTextAreaElement>(
+        '.advanced textarea'
+      )!.value
+    ).to.equal('args.limit > 10');
+  });
+
+  it('ignores a preset or rule save that finishes after leaving the page', async () => {
+    fetchStub = createFetchStub({
+      tools: [{ ...sampleTool, config_id: 'configured', free_form_code: true }],
+      workflows: [sampleWorkflow],
+    });
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    const create = fetchStub
+      .withArgs(
+        sinon.match((url: unknown) => String(url).endsWith('/access-rules'))
+      )
+      .returns(pending);
+    const editor = await openRulePage(
+      '/console/tools/builtin/search_issues/rules/new'
+    );
+    const root = editor.shadowRoot!;
+    const preset = root.querySelector('code-rule-presets')!;
+    const go = sinon.stub(Router, 'go');
+    try {
+      root.querySelector<HTMLButtonElement>('.savebar .primary')!.click();
+      await waitUntil(() => create.calledOnce);
+      editor.remove();
+      preset.dispatchEvent(new CustomEvent('code-rules-added'));
+      finish(json({ id: 'saved' }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(go.called).to.be.false;
+    } finally {
+      go.restore();
+    }
+  });
+
+  it('creates a configuration before saving the first rule on a tool', async () => {
+    fetchStub = createFetchStub({
+      tools: [sampleTool],
+      workflows: [sampleWorkflow],
+    });
+    const editor = await openRulePage(
+      '/console/tools/builtin/search_issues/rules/new'
+    );
+    const payload = await saveRule(editor, 'created-config');
+    const config = fetchStub
+      .getCalls()
+      .find((call) => String(call.args[0]).endsWith('/tool-configurations'));
+    expect(JSON.parse(config!.args[1].body)).to.include({
+      account_id: '',
+      tool_name: sampleTool.name,
+      tool_source: 'builtin',
+    });
+    expect(payload.expected_rule_ids).to.deep.equal([]);
+    expect(payload.priority).to.equal(0);
+  });
+
+  it('drops before the target in either direction and saves the ordered snapshot', async () => {
+    const rules = ['first', 'second', 'last'].map((id, priority) => ({
+      id,
+      priority,
+      action: 'allow',
+      is_enabled: true,
+    }));
+    fetchStub = createFetchStub({
+      tools: [{ ...sampleTool, config_id: 'configured', access_rules: rules }],
+      workflows: [sampleWorkflow],
+    });
+    const editor = await openRulePage(
+      '/console/tools/builtin/search_issues/rules/new'
+    );
+    const root = editor.shadowRoot!;
+    const dropBefore = async (index: number): Promise<void> => {
+      const dataTransfer = new DataTransfer();
+      root
+        .querySelector('.order .current')!
+        .dispatchEvent(new DragEvent('dragstart', { dataTransfer }));
+      root
+        .querySelectorAll('.order li')
+        [index].dispatchEvent(new DragEvent('drop', { dataTransfer }));
+      await editor.updateComplete;
+    };
+    await dropBefore(0);
+    expect(
+      root.querySelector('.order .current .position')!.textContent
+    ).to.equal('1.');
+    await dropBefore(3);
+    expect(
+      root.querySelector('.order .current .position')!.textContent
+    ).to.equal('3.');
+    const payload = await saveRule(editor, 'configured');
+    expect(payload.priority).to.equal(2);
+    expect(payload.expected_rule_ids).to.deep.equal([
+      'first',
+      'second',
+      'last',
+    ]);
+  });
+
+  it('reports the winning rule, then clears the replay when evaluation fails', async () => {
+    fetchStub = createFetchStub({ tools: [sampleTool] });
+    fetchStub
+      .withArgs(
+        sinon.match((url: unknown) =>
+          String(url).includes('/tools/recent-calls')
+        )
+      )
+      .callsFake(async () => json([{ arguments: { label: 'open' } }]));
+    const evaluate = fetchStub.withArgs(
+      sinon.match((url: unknown) => String(url).endsWith('/policies/evaluate'))
+    );
+    evaluate.onFirstCall().callsFake(async () =>
+      json({
+        decision: 'require_approval',
+        matched_rule: 'draft-1',
+        checked_rules: [],
+      })
+    );
+    evaluate
+      .onSecondCall()
+      .callsFake(async () => json({ detail: 'Evaluation unavailable' }, 422));
+    const editor = await openRulePage(
+      '/console/tools/builtin/search_issues/rules/new'
+    );
+    const preview =
+      editor.shadowRoot!.querySelector('rule-call-preview')!.shadowRoot!;
+    await waitUntil(() => preview.querySelector('.winner'));
+    expect(preview.textContent).to.contain('This rule decided the call.');
+    editor.shadowRoot!.querySelector<HTMLButtonElement>('.choice')!.click();
+    await waitUntil(() => preview.querySelector('[role=alert]'));
+    expect(preview.textContent).to.contain('Evaluation unavailable');
+    expect(preview.querySelector('.winner')).to.equal(null);
   });
 
   it('opens the originating tool and drops only unchecked arguments', async () => {
@@ -227,6 +447,7 @@ describe('PoliciesView', () => {
             access_rules: [{ id: 'rule-2', is_enabled: true, action: 'deny' }],
           },
         ],
+        workflows: [sampleWorkflow],
         approval: {
           id: 'call-1',
           tool_name: sampleTool.name,
@@ -243,29 +464,38 @@ describe('PoliciesView', () => {
           },
         },
       });
-      const element = await fixture<PoliciesView>(
-        html`<policies-view></policies-view>`
-      );
+      await fixture<PoliciesView>(html`<policies-view></policies-view>`);
       await waitUntil(() =>
-        element.shadowRoot!.querySelector('sl-checkbox code')
+        location.pathname.endsWith('/builtin/search_issues/rules/new')
       );
-      const editor = element as any;
-      expect(editor._approvalTool.config_id).to.equal('cfg-2');
-      expect(editor._approvalRulePosition).to.deep.equal({
+      expect(new URL(location.href).searchParams.get('back')).to.equal(
+        '/console/approval/call-1'
+      );
+      const editor = await openRulePage(location.href);
+      const root = editor.shadowRoot!;
+      const chips = Array.from(
+        root.querySelectorAll('.pinned .chip b'),
+        (el) => el.textContent
+      );
+      expect(chips).to.deep.equal(['amount', 'label']);
+      expect(
+        root.querySelector('.order .current .position')!.textContent
+      ).to.equal('1.');
+      root
+        .querySelector<HTMLElement>('[aria-label="Remove condition 1"]')!
+        .click();
+      await editor.updateComplete;
+      expect(
+        root.querySelector<HTMLInputElement>('[aria-label="Value 1"]')!.value
+      ).to.equal('a"b');
+      expect(root.querySelectorAll('.row')).to.have.length(1);
+      const payload = await saveRule(editor, 'cfg-2');
+      expect(payload).to.include({
         before_approval_rule_id: 'rule-2',
         before_rule_action: 'deny',
+        priority: 0,
       });
-      expect(editor._modelIOForm.action).to.equal('require_approval');
-      expect(editor._modelIOForm.toolExpression).to.equal(
-        'args["amount"] == 0 && args["label"] == ' + JSON.stringify('a"b')
-      );
-      const checkbox = element.shadowRoot!.querySelector('sl-checkbox code')!
-        .parentElement as HTMLInputElement;
-      checkbox.checked = false;
-      checkbox.dispatchEvent(new CustomEvent('sl-change'));
-      expect(editor._modelIOForm.toolExpression).to.equal(
-        'args["label"] == ' + JSON.stringify('a"b')
-      );
+      expect(payload.expected_rule_ids).to.deep.equal(['rule-2']);
     } finally {
       history.replaceState(null, '', original);
     }
@@ -1166,6 +1396,41 @@ describe('PoliciesView', () => {
     }
   });
 
+  it('keeps policy viewers without manage_tools on the rules list', async () => {
+    fetchStub = createFetchStub({
+      tools: [
+        {
+          ...sampleTool,
+          config_id: 'cfg',
+          access_rules: [{ id: 'one', action: 'deny', is_enabled: true }],
+        },
+      ],
+    });
+    fetchStub
+      .withArgs(
+        sinon.match((url: unknown) => String(url).endsWith('/auth/users/me'))
+      )
+      .callsFake(async () => json({ permissions: ['view_policies'] }));
+    const go = sinon.stub(Router, 'go');
+    try {
+      const element = await fixture<PoliciesView>(
+        html`<policies-view></policies-view>`
+      );
+      const root = element.shadowRoot!;
+      await waitUntil(() =>
+        root.querySelector('[data-rule-id="search_issues"]')
+      );
+      root
+        .querySelector<HTMLElement>('[data-rule-id="search_issues"]')!
+        .click();
+      await element.updateComplete;
+      expect(go.called).to.be.false;
+      expect(root.querySelector('[data-rule-id="search_issues"]')).to.exist;
+    } finally {
+      go.restore();
+    }
+  });
+
   it('opens the editor for an existing rule by id across same-name tools', async () => {
     const old = location.href;
     history.replaceState(null, '', '?rule=second');
@@ -1188,24 +1453,24 @@ describe('PoliciesView', () => {
           ],
         })),
       });
-      const element = await fixture<PoliciesView>(
-        html`<policies-view></policies-view>`
-      );
-      await waitUntil(() => !(element as any)._loading);
-      expect((element as any)._editingAccessRule?.id).to.equal('second');
-      await element.updateComplete;
-      const picker = element.shadowRoot!.querySelector<any>(
-        'sl-select[aria-label="Approval workflow"]'
-      );
-      await waitUntil(
-        () =>
-          picker.selectedOptions[0]?.textContent.trim() === sampleWorkflow.name
-      );
-      (element as any).onAfterEnter({
-        searchParams: new URLSearchParams('rule=first'),
-      });
-      expect((element as any)._editingAccessRule?.id).to.equal('first');
-      expect((element as any)._showModelIODialog).to.be.true;
+      const go = sinon.stub(Router, 'go');
+      try {
+        const element = await fixture<PoliciesView>(
+          html`<policies-view></policies-view>`
+        );
+        await waitUntil(() => go.calledOnce);
+        expect(String(go.firstCall.args[0])).to.include(
+          '/second/search_issues/rules/second?'
+        );
+        (element as any).onAfterEnter({
+          searchParams: new URLSearchParams('rule=first'),
+        });
+        expect(String(go.lastCall.args[0])).to.include(
+          '/first/search_issues/rules/first?'
+        );
+      } finally {
+        go.restore();
+      }
     } finally {
       history.replaceState(null, '', old);
     }
@@ -1242,19 +1507,23 @@ describe('PoliciesView', () => {
       await waitUntil(() =>
         root.querySelector('[data-rule-id="search_issues"]')
       );
-      root
-        .querySelector<HTMLElement>('[data-rule-id="search_issues"]')!
+      const go = sinon.stub(Router, 'go');
+      let href: string;
+      try {
+        root
+          .querySelector<HTMLElement>('[data-rule-id="search_issues"]')!
+          .click();
+        href = String(go.firstCall.args[0]);
+      } finally {
+        go.restore();
+      }
+      const editor = await openRulePage(href);
+      editor
+        .shadowRoot!.querySelectorAll<HTMLButtonElement>('.choice')[0]
         .click();
-      await element.updateComplete;
-      const dialog = root.querySelector<HTMLElement>(
-        '[data-testid="rule-dialog"][open]'
-      )!;
-      const action = dialog.querySelector<any>('[aria-label="Policy action"]')!;
-      action.value = 'allow';
-      action.dispatchEvent(new CustomEvent('sl-change'));
-      await element.updateComplete;
-      dialog
-        .querySelector<HTMLElement>('sl-button[slot=footer][variant=primary]')!
+      await editor.updateComplete;
+      editor
+        .shadowRoot!.querySelector<HTMLButtonElement>('.savebar .primary')!
         .click();
       const request = () =>
         fetchStub
@@ -2154,6 +2423,25 @@ describe('PoliciesView', () => {
       }
     });
 
+    it('opens the full page after choosing a tool for a new policy', async () => {
+      const element = await mountWithDialog();
+      (element as any)._chooseTarget('tool');
+      await element.updateComplete;
+      const picker = element.shadowRoot!.querySelector<HTMLInputElement>(
+        '[aria-label="Policy tool"]'
+      )!;
+      const go = sinon.stub(Router, 'go');
+      try {
+        picker.value = 'search_issues';
+        picker.dispatchEvent(new CustomEvent('sl-change'));
+        expect(String(go.firstCall.args[0])).to.include(
+          '/console/tools/builtin/search_issues/rules/new?'
+        );
+      } finally {
+        go.restore();
+      }
+    });
+
     it('encodes tool option values so names with spaces stay intact', async () => {
       const element = await mountWithDialog();
       (element as any)._patchModelIOForm({ ruleType: 'tool' });
@@ -2244,7 +2532,8 @@ describe('PoliciesView', () => {
       expect(root.querySelector('.rule-review')?.textContent).to.include(
         'Choose a tool'
       );
-      await choose('[aria-label="Policy tool"]', 'search_issues');
+      view._patchModelIOForm({ toolName: 'search_issues' });
+      await element.updateComplete;
       expect(save().disabled).to.be.true;
       await choose('[data-testid=rule-scope]', 'matching');
       view._updateComparison({ field: 'title', value: 'a"b' });

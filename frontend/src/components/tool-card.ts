@@ -90,6 +90,7 @@ export interface ApprovalWorkflow {
   escalation_team_ids?: string[];
   notification_channels?: string[];
   // AI-driven approval fields
+  approval_mode?: 'standard' | 'ai_driven';
   ai_model?: string;
   ai_guidelines?: string;
   ai_confidence_threshold?: number;

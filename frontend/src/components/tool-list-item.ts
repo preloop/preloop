@@ -661,6 +661,7 @@ export class ToolListItem extends LitElement {
 
         <governance-rule-set-editor
           .builtin=${this.tool.source === 'builtin'}
+          .pageSource=${this.mode === 'global' ? this.tool.source_id || this.tool.source : ''}
           .globalPresets=${this.mode === 'global' && !this.readOnly}
           .readOnly=${this.readOnly}
           .toolName=${this.tool.name}

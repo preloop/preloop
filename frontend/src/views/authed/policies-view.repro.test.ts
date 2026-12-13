@@ -8,6 +8,9 @@ import sinon from 'sinon';
 
 import '../../components/view-header.ts';
 import './policies-view';
+import { Router, type RouterLocation } from '../../router';
+import './tool-rule-page';
+import type { ToolRulePage } from './tool-rule-page';
 import type { PoliciesView } from './policies-view';
 import '../../components/policy-generate-dialog';
 import type { PolicyGenerateDialog } from '../../components/policy-generate-dialog';
@@ -44,6 +47,8 @@ function stubFetch(opts: StubOpts) {
       opts.calls.push({ url, method, body });
       if (url.endsWith('/auth/users/me')) return json({ permissions: null });
 
+      if (url.endsWith('/api/v1/tools')) return json(opts.tools ?? []);
+      if (url.includes('/tools/recent-calls')) return json([]);
       if (url.endsWith('/api/v1/tools/rules') && method === 'GET') {
         return json(opts.tools ?? []);
       }
@@ -265,34 +270,44 @@ describe('Policies page repro', () => {
     const card = m.element.shadowRoot!.querySelector(
       '[data-rule-id="shell"] .access-rule-header'
     ) as HTMLElement;
-    card.click();
-    await m.element.updateComplete;
-    expect(ruleDialog(m.element).open).to.be.true;
-    expect(ruleDialog(m.element).getAttribute('label')).to.equal('Edit rule');
-    const form = (m.element as any)._modelIOForm;
-    expect(form.ruleType).to.equal('tool');
-    expect(form.toolName).to.equal('shell');
-    expect((m.element as any)._editingAccessRule?.id).to.equal('ar-1');
-    const cardEl = m.element.shadowRoot!.querySelector(
-      '[data-rule-id="shell"]'
-    ) as HTMLElement;
-    // B-P2: the card's Enable/Disable and Delete now live in one row menu.
-    expect(cardEl.querySelectorAll('sl-dropdown')).to.have.length(1);
-    expect(cardEl.querySelectorAll('sl-menu-item')).to.have.length(3);
-
-    const expression = toolWithDenyRule.access_rules[0].condition_expression;
-    const conditionInput = ruleDialog(m.element).querySelector(
-      'sl-textarea[aria-label="Policy expression"]'
-    );
-    expect(conditionInput.value).to.equal(expression);
-    dialogSave(m.element).click();
-    const update = () =>
-      m.calls.find(
-        (call) =>
-          call.method === 'PUT' && call.url.endsWith('/access-rules/ar-1')
+    const go = sinon.stub(Router, 'go');
+    try {
+      card.click();
+      const url = new URL(String(go.firstCall.args[0]), location.origin);
+      expect(url.pathname).to.equal('/console/tools/builtin/shell/rules/ar-1');
+      const editor = await fixture<ToolRulePage>(
+        html`<tool-rule-page></tool-rule-page>`
       );
-    await waitUntil(() => Boolean(update()), 'no access rule update');
-    expect(update()!.body.condition_expression).to.equal(expression);
+      editor.onAfterEnter({
+        params: { source: 'builtin', tool: 'shell', rule: 'ar-1' },
+        searchParams: url.searchParams,
+      } as RouterLocation);
+      const root = editor.shadowRoot!;
+      await waitUntil(() => root.querySelector('h1'));
+      expect(root.querySelector('h1')!.textContent).to.equal('Edit rule');
+      const cardEl = m.element.shadowRoot!.querySelector(
+        '[data-rule-id="shell"]'
+      ) as HTMLElement;
+      // B-P2: the card's Enable/Disable and Delete now live in one row menu.
+      expect(cardEl.querySelectorAll('sl-dropdown')).to.have.length(1);
+      expect(cardEl.querySelectorAll('sl-menu-item')).to.have.length(3);
+
+      const expression = toolWithDenyRule.access_rules[0].condition_expression;
+      const conditionInput =
+        root.querySelector<HTMLTextAreaElement>('.advanced textarea')!;
+      expect(conditionInput.value).to.equal(expression);
+      root.querySelector<HTMLButtonElement>('.savebar .primary')!.click();
+      const update = () =>
+        m.calls.find(
+          (call) =>
+            call.method === 'PUT' && call.url.endsWith('/access-rules/ar-1')
+        );
+      await waitUntil(() => Boolean(update()), 'no access rule update');
+      expect(update()!.body.condition_expression).to.equal(expression);
+      expect(update()!.body.expected_rule_ids).to.deep.equal(['ar-1']);
+    } finally {
+      go.restore();
+    }
   });
 
   it('R7 tool rule Save posts condition_type cel for a CEL expression', async () => {

@@ -70,7 +70,7 @@ class CRUDToolAccessRule(CRUDBase[ToolAccessRule]):
         )
         if enabled_only:
             query = query.filter(self.model.is_enabled.is_(True))
-        return query.order_by(self.model.priority.asc()).all()
+        return query.order_by(self.model.priority, self.model.id).all()
 
     def find_active_duplicate(
         self,
@@ -152,7 +152,7 @@ class CRUDToolAccessRule(CRUDBase[ToolAccessRule]):
         )
         if action:
             query = query.filter(self.model.action == action)
-        return query.order_by(self.model.priority.asc()).first()
+        return query.order_by(self.model.priority, self.model.id).first()
 
     def get_multi_by_account(
         self,
@@ -172,7 +172,7 @@ class CRUDToolAccessRule(CRUDBase[ToolAccessRule]):
         return (
             db.query(self.model)
             .filter(self.model.account_id == account_id)
-            .order_by(self.model.priority.asc())
+            .order_by(self.model.priority, self.model.id)
             .all()
         )
 
@@ -225,6 +225,53 @@ class CRUDToolAccessRule(CRUDBase[ToolAccessRule]):
             )
         db.flush()
         return len(missing), updated
+
+    def reserve_position(
+        self,
+        db: Session,
+        *,
+        config_id: str,
+        account_id: str,
+        expected_ids: Sequence[UUID],
+        index: int,
+        editing_id: UUID | None = None,
+        before_id: UUID | None = None,
+        before_action: str | None = None,
+    ) -> int:
+        """Stage a draft's position while the caller holds its configuration lock.
+
+        Args:
+            db: Session that will save the rule.
+            config_id: Locked tool configuration.
+            account_id: Owning account.
+            expected_ids: Original order, including disabled rules.
+            index: Insertion index among the remaining rules.
+            editing_id: Rule being moved, if this is an edit.
+            before_id: Prompting rule if inserting at the original approval.
+            before_action: Expected action of that prompting rule.
+
+        Returns:
+            Priority for the caller to assign before committing.
+
+        Raises:
+            ValueError: The order, position or prompting rule has changed.
+        """
+        rules = self.get_multi_by_config(db, config_id=config_id, account_id=account_id)
+        if [rule.id for rule in rules] != list(expected_ids):
+            raise ValueError("The rule order changed. Reload before saving.")
+        siblings = [rule for rule in rules if rule.id != editing_id]
+        if not 0 <= index <= len(siblings):
+            raise ValueError("The selected rule position is unavailable.")
+        if before_id is not None and (
+            index == len(siblings)
+            or siblings[index].id != before_id
+            or not siblings[index].is_enabled
+            or siblings[index].action != before_action
+        ):
+            raise ValueError("The original approval rule has changed.")
+        for position, rule in enumerate(siblings):
+            rule.priority = position if position < index else position + 1
+        return index
 
     def reserve_before_approval_rule(
         self,
@@ -458,5 +505,7 @@ async def get_multi_by_config_async(
     if enabled_only:
         query = query.where(ToolAccessRule.is_enabled.is_(True))
 
-    result = await db.execute(query.order_by(ToolAccessRule.priority.asc()))
+    result = await db.execute(
+        query.order_by(ToolAccessRule.priority, ToolAccessRule.id)
+    )
     return result.scalars().all()
