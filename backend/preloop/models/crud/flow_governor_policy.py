@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Any, List, Optional, Union
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -71,7 +72,8 @@ class CRUDFlowGovernorPolicy(CRUDBase[models.FlowGovernorPolicy]):
             The stored row with its new revision.
 
         Raises:
-            GovernorRevisionConflictError: ``expected_revision`` is stale.
+            GovernorRevisionConflictError: ``expected_revision`` is stale, or
+                another first save inserted the row concurrently.
         """
         row = (
             db.query(models.FlowGovernorPolicy)
@@ -90,7 +92,16 @@ class CRUDFlowGovernorPolicy(CRUDBase[models.FlowGovernorPolicy]):
         row.escalate_after_hours = escalate_after_hours
         row.revision = current + 1
         row.updated_by_user_id = updated_by_user_id
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            # Two first saves raced: the other one inserted the row. The
+            # caller read revision 0, which is now stale.
+            db.rollback()
+            winner = self.get_for_account(db, account_id=account_id)
+            raise GovernorRevisionConflictError(
+                int(winner.revision) if winner is not None else 0
+            ) from None
         db.refresh(row)
         return row
 

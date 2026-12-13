@@ -85,7 +85,7 @@ describe('flow-governor', () => {
         measured: 8,
         threshold: 6,
       })
-    ).to.equal('8 open, cap 6');
+    ).to.equal('8 open pull requests, cap 6');
     expect(
       governorMeasureText({
         rule_type: 'ci_queue',
@@ -116,7 +116,9 @@ describe('flow-governor', () => {
         },
         since: since.toISOString(),
       })
-    ).to.equal(`Held by bot_pr_cap since ${time} (8 open, cap 6)`);
+    ).to.equal(
+      `Held by bot_pr_cap since ${time} (8 open pull requests, cap 6)`
+    );
     // A list row has only the summary; the rule and measure come from it.
     expect(
       governorHeldLine({ summary: HELD_SUMMARY, since: since.toISOString() })
@@ -173,7 +175,7 @@ describe('flow-precheck with the governor', () => {
         },
       })
     ).to.equal(
-      'the account governor: rule bot_pr_cap held the run (8 open, cap 6).'
+      'the account governor: rule bot_pr_cap held the run (8 open pull requests, cap 6).'
     );
     // On other decisions precheck.governor is the "obey"/"exempt" string.
     expect(

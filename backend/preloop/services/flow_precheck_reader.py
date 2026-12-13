@@ -51,6 +51,9 @@ MAX_PULL_REQUEST_PAGES = 4
 MAX_ISSUE_PAGES = 5
 #: Failed workflow runs scanned per branch, before the check's own filters.
 FAILED_RUNS_SCAN = 100
+#: Pages of queued runs ``ci_queue`` reads in full; past that only the newest
+#: and the oldest page are read.
+QUEUED_RUNS_MAX_PAGES = 3
 
 #: Causes a pre-check error can name. Stable strings: they appear in the
 #: execution's error message and in the decision document.
@@ -295,6 +298,8 @@ class ReadPage:
 
     items: Tuple[Any, ...]
     truncated: bool = False
+    #: How many items the tracker reported in total, when it says.
+    total: Optional[int] = None
 
 
 class PrecheckTrackerReader(Protocol):
@@ -344,7 +349,12 @@ class PrecheckTrackerReader(Protocol):
         ...
 
     async def list_queued_ci_runs(self, repository: str) -> ReadPage:
-        """Queued workflow runs, oldest first; one page of at most 100."""
+        """Queued workflow runs, oldest first, with the tracker's total.
+
+        Reads at most ``QUEUED_RUNS_MAX_PAGES`` pages; past that the newest
+        and the oldest page are read, so the oldest run is always present
+        and ``truncated`` is set.
+        """
         ...
 
 
@@ -864,21 +874,25 @@ class GitHubPrecheckReader:
     async def list_queued_ci_runs(self, repository: str) -> ReadPage:
         """Queued workflow runs of ``repository``, oldest first (#2542).
 
-        One page of ``FAILED_RUNS_SCAN`` runs; ``truncated`` is set when the
-        tracker reports more. The workflow filter is applied by the check,
-        so every governed flow on the repository shares this one read.
+        GitHub lists runs newest first and has no ascending order, so when
+        the queue is longer than one page the last page (the oldest runs) is
+        read as well: the oldest queued run is always present. Up to
+        ``QUEUED_RUNS_MAX_PAGES`` pages are read in full; past that the
+        middle pages are skipped and ``truncated`` is set. ``total`` carries
+        GitHub's ``total_count``. The workflow filter is applied by the
+        check, so every governed flow on the repository shares this read.
         """
         self._split(repository)
+        path = f"/repos/{repository}/actions/runs"
+        what = f"queued workflow runs of {repository}"
 
-        async def load() -> ReadPage:
-            body = await self._get(
-                f"/repos/{repository}/actions/runs",
-                {"status": "queued", "per_page": FAILED_RUNS_SCAN},
-                what=f"queued workflow runs of {repository}",
-            )
+        async def read_page(number: int) -> Tuple[List[QueuedRun], Optional[int]]:
+            params: Dict[str, Any] = {"status": "queued", "per_page": FAILED_RUNS_SCAN}
+            if number > 1:
+                params["page"] = number
+            body = await self._get(path, params, what=what)
             runs = (body or {}).get("workflow_runs") or []
             total = (body or {}).get("total_count")
-            truncated = isinstance(total, int) and total > len(runs)
             items = [
                 QueuedRun(
                     repository=repository,
@@ -891,12 +905,29 @@ class GitHubPrecheckReader:
                 for run in runs
                 if isinstance(run, dict) and run.get("id") is not None
             ]
-            items.sort(
+            return items, total if isinstance(total, int) else None
+
+        async def load() -> ReadPage:
+            first, total = await read_page(1)
+            found: Dict[int, QueuedRun] = {run.id: run for run in first}
+            pages = -(-(total or 0) // FAILED_RUNS_SCAN)
+            truncated = False
+            if pages > 1:
+                if pages <= QUEUED_RUNS_MAX_PAGES:
+                    numbers = list(range(2, pages + 1))
+                else:
+                    numbers = [pages]
+                    truncated = True
+                for number in numbers:
+                    items, _ = await read_page(number)
+                    found.update((run.id, run) for run in items)
+            ordered = sorted(
+                found.values(),
                 key=lambda run: (
                     run.created_at or datetime.max.replace(tzinfo=timezone.utc)
-                )
+                ),
             )
-            return ReadPage(items=tuple(items), truncated=truncated)
+            return ReadPage(items=tuple(ordered), truncated=truncated, total=total)
 
         page: ReadPage = await self._cached(
             self._cache_key("queued_runs", repository), load

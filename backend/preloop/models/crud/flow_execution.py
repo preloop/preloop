@@ -2443,7 +2443,9 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             .first()
         )
 
-    def active_holds(self, db: Session, *, flow_ids: Any) -> Dict[str, Dict[str, Any]]:
+    def active_holds(
+        self, db: Session, *, flow_ids: Any, account_id: Any = None
+    ) -> Dict[str, Dict[str, Any]]:
         """Flows the account governor is holding right now (#2542).
 
         A flow is held when its newest execution is a ``SKIPPED`` row whose
@@ -2454,6 +2456,9 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         Args:
             db: Database session.
             flow_ids: Flows to read.
+            account_id: When given, nothing is held unless this account's
+                governor policy is enabled: switching the policy off ends
+                every hold at once, not at each flow's next tick.
 
         Returns:
             ``{flow_id: {"held_by", "held_since", "governor"}}`` for the held
@@ -2462,6 +2467,16 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         ids = list(flow_ids)
         if not ids:
             return {}
+        if account_id is not None:
+            from preloop.models.crud.flow_governor_policy import (
+                crud_flow_governor_policy,
+            )
+
+            policy = crud_flow_governor_policy.get_for_account(
+                db, account_id=account_id
+            )
+            if policy is None or not policy.enabled:
+                return {}
         rows = (
             db.query(
                 FlowExecution.flow_id,

@@ -84,6 +84,7 @@ class FakeReader:
     ) -> None:
         self.prs, self.branch, self.runs, self.issues = prs, branch, runs, issues
         self.queued, self.queued_truncated = queued, queued_truncated
+        self.queued_total: Optional[int] = None
         self.fixes = fixes
         self.error, self.delay = error, delay
         self.calls: List[Dict[str, Any]] = []
@@ -135,7 +136,11 @@ class FakeReader:
         return await self._answer(ReadPage(items=tuple(self.issues)), kind="issues")
 
     async def list_queued_ci_runs(self, repository: str) -> ReadPage:
-        page = ReadPage(items=tuple(self.queued), truncated=self.queued_truncated)
+        page = ReadPage(
+            items=tuple(self.queued),
+            truncated=self.queued_truncated,
+            total=self.queued_total,
+        )
         return await self._answer(page, kind="queued")
 
 

@@ -101,6 +101,8 @@ export interface FlowExecutionStats {
   held_since?: string | null;
   /** The governor rule holding this flow; null if not held. */
   held_by?: string | null;
+  /** What the hold measured (rule, count, limit); null if not held. */
+  hold?: import('./utils/flow-governor').GovernorHoldDetail | null;
   running_execs?: number;
   last_seen_at?: string | null;
   /** All-time spend. Null on a windowed `/flows/summary` read, which skips it. */

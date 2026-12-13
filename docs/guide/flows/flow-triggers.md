@@ -251,7 +251,7 @@ Set `precheck` on the flow (API: `POST /api/v1/flows` or `PUT
 | `default_branch_ci` | The head of `branch` (the default branch when empty) is in `state` (`failing` or `passing`). With `required_only` (default) only the checks branch protection requires count. |
 | `failed_ci_runs` | Workflow runs or pipelines failed since `since`: `last_run` (the newest run of this flow that was not skipped), `previous_tick`, or `{"hours": N}`. Filter by `branches` or use `scope: default_branch_and_pull_requests`. `workflows` filters by workflow or pipeline name. |
 | `issues` | Open issues match `labels` (`any`, `all`, `none`), `milestone` and `unassigned`, ordered by `order_by_labels`. |
-| `ci_queue` | At least `max_queued` workflow runs are queued, or the oldest queued run has waited `max_oldest_minutes` (set one or both). `workflows` filters by workflow name. Reads one page of 100 queued runs per repository; GitHub only. |
+| `ci_queue` | At least `max_queued` workflow runs are queued, or the oldest queued run has waited `max_oldest_minutes` (set one or both). `workflows` filters by workflow name. Reads up to 300 queued runs per repository, and always the oldest one; on a longer queue a `workflows` filter counts only the runs read. GitHub only. |
 
 Every check takes `repositories` (default: the repositories of the flow's
 projects, from `trigger_project_ids` and `git_clone_config.repositories`;
@@ -453,8 +453,10 @@ API:
   to refuse a concurrent change (412). It needs the `edit_flows` permission
   and is recorded in the audit log.
 - `POST /api/v1/flow-governor/evaluate` is a dry run of the rules for one
-  flow (`{"flow_id": "..."}`) or for every governed flow you may run, against
-  the saved policy or a draft (`{"policy": {...}}`). Nothing is recorded.
+  flow (`{"flow_id": "..."}`) or for every governed flow you may run (up to
+  100; `truncated` is set when there are more), against the saved policy or
+  a draft (`{"policy": {...}}`). Nothing is recorded. `active_holds` is empty
+  while the policy is off.
 
 `GET /api/v1/flows/summary?include_stats=true` adds `held_since` and
 `held_by` to a held flow's `execution_stats`. `preloop flow precheck` prints

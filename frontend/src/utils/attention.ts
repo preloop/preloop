@@ -368,12 +368,13 @@ export interface AttentionInputs {
   focusedItemId?: string;
   extensionItems?: PreparedExtensionAttentionItem[];
   /**
-   * The account flow governor (#2542): its active holds and after how many
-   * hours one is raised here. Null when it could not be read.
+   * The account flow governor (#2542): whether it is on, its active holds
+   * and after how many hours one is raised here. Null when it could not be
+   * read. A switched-off governor raises nothing, whatever it reports.
    */
   flowGovernor?: Pick<
     GovernorPolicy,
-    'escalate_after_hours' | 'active_holds'
+    'enabled' | 'escalate_after_hours' | 'active_holds'
   > | null;
   /**
    * Active dismissals. `undefined` (an older backend without the endpoint)
@@ -956,7 +957,8 @@ function governorHoldItems(
   governor: AttentionInputs['flowGovernor'],
   now: Date
 ): AttentionItem[] {
-  const hours = governor?.escalate_after_hours;
+  if (!governor?.enabled) return [];
+  const hours = governor.escalate_after_hours;
   if (hours === null || hours === undefined || !(hours > 0)) return [];
   const cutoff = now.getTime() - hours * 60 * 60 * 1000;
   return (governor?.active_holds || [])

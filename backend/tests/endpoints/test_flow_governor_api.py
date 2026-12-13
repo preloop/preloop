@@ -125,6 +125,7 @@ def test_a_change_needs_edit_flows_and_is_audited(client, monkeypatch) -> None:
 
 
 def test_active_holds_name_the_held_flow(client, db_session, project) -> None:
+    client.put(URL, json=POLICY)
     created = _governed_flow(client, project)
     _governed_flow(client, project)  # obeys, not held
     crud_flow_execution.record_precheck_skip(
@@ -215,3 +216,82 @@ def test_get_governed_lists_only_obeying_flows(client, db_session, project) -> N
     flow = crud_flow.get(db_session, id=obeying["id"])
     governed = crud_flow.get_governed(db_session, account_id=flow.account_id)
     assert [str(f.id) for f in governed] == [obeying["id"]]
+
+
+def test_switching_the_policy_off_ends_every_hold(client, db_session, project) -> None:
+    """No "Held now", no summary hold and no escalation once it is off."""
+    created = _governed_flow(client, project)
+    client.put(URL, json=POLICY)
+    crud_flow_execution.record_precheck_skip(
+        db_session,
+        flow_id=created["id"],
+        trigger_event_details={
+            "source": "schedule",
+            "payload": {
+                "precheck": {
+                    "decision": "skip",
+                    "reason": "held",
+                    "governor": {
+                        "held_by": "bot_pr_cap",
+                        "rule_type": "open_pull_requests",
+                        "measured": 3,
+                        "threshold": 2,
+                    },
+                }
+            },
+        },
+        reason="held",
+        summary="Held by bot_pr_cap: 3 open pull requests, cap 2",
+    )
+
+    def summary_stats() -> dict:
+        rows = client.get(
+            f"{FLOWS_URL}/summary", params={"include_stats": "true"}
+        ).json()
+        [row] = [r for r in rows if r["id"] == created["id"]]
+        return row["execution_stats"]
+
+    assert len(client.get(URL).json()["active_holds"]) == 1
+    stats = summary_stats()
+    assert stats["held_by"] == "bot_pr_cap"
+    assert stats["hold"]["measured"] == 3
+    assert stats["hold"]["threshold"] == 2
+
+    client.put(URL, json={**POLICY, "enabled": False})
+    assert client.get(URL).json()["active_holds"] == []
+    stats = summary_stats()
+    assert stats["held_since"] is None and stats["hold"] is None
+
+
+def test_a_racing_first_save_is_a_412_not_a_500(client, db_session) -> None:
+    from sqlalchemy.exc import IntegrityError
+
+    real_commit = db_session.commit
+    calls = {"n": 0}
+
+    def commit() -> None:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise IntegrityError("insert", {}, Exception("duplicate account_id"))
+        real_commit()
+
+    with patch.object(db_session, "commit", side_effect=commit):
+        response = client.put(URL, json=POLICY, headers={"If-Match": '"0"'})
+    assert response.status_code == 412, response.text
+
+
+def test_the_account_wide_dry_run_is_capped(client, project, reader, monkeypatch):
+    monkeypatch.setattr(module, "MAX_EVALUATED_FLOWS", 1)
+    _governed_flow(client, project)
+    _governed_flow(client, project)
+    body = client.post(f"{URL}/evaluate", json={}).json()
+    assert len(body["flows"]) == 1
+    assert body["truncated"] is True
+
+
+def test_presets_are_never_governed(client, db_session, project) -> None:
+    created = _governed_flow(client, project)
+    flow = crud_flow.get(db_session, id=created["id"])
+    flow.is_preset = True
+    db_session.commit()
+    assert crud_flow.get_governed(db_session, account_id=flow.account_id) == []

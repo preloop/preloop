@@ -60615,6 +60615,12 @@ components:
             $ref: '#/components/schemas/GovernorFlowResult'
           type: array
           title: Flows
+        truncated:
+          type: boolean
+          title: Truncated
+          description: More governed flows exist than one dry run evaluates (100);
+            evaluate the rest by flow_id.
+          default: false
       type: object
       required:
       - policy_revision

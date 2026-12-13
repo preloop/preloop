@@ -366,6 +366,15 @@ class TestCiQueue:
         assert len(entry["items"]) == 1
         assert entry["items"][0]["url"].startswith("https://github.example.com/")
 
+    async def test_runs_not_read_count_without_a_workflow_filter(self, facts) -> None:
+        """A long queue: the tracker's total counts, the oldest run is exact."""
+        reader = FakeReader(queued=queued(3, oldest_minutes=10), queued_truncated=True)
+        reader.queued_total = 900
+        facts["policy"] = policy(CI_BACKLOG)
+        outcome = await run(OBEY, reader)
+        hold = outcome.document["governor"]
+        assert (hold["measured"], hold["threshold"]) == (900, 20)
+
     async def test_empty_queue_does_not_match(self, facts) -> None:
         check = {"id": "q", "type": "ci_queue", "max_oldest_minutes": 1}
         outcome = await run({"checks": [check]}, FakeReader())

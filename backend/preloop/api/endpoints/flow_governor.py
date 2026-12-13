@@ -48,6 +48,8 @@ from preloop.utils.permissions import ensure_permission_in_oss, require_permissi
 router = APIRouter(tags=["flows"])
 
 PRECONDITION_FAILED_CODE = "flow_governor_revision_mismatch"
+#: Most flows one account-wide dry run reads the tracker for.
+MAX_EVALUATED_FLOWS = 100
 
 
 class ActiveHold(BaseModel):
@@ -119,6 +121,13 @@ class GovernorEvaluateResponse(BaseModel):
 
     policy_revision: int
     flows: List[GovernorFlowResult]
+    truncated: bool = Field(
+        default=False,
+        description=(
+            "More governed flows exist than one dry run evaluates "
+            f"({MAX_EVALUATED_FLOWS}); evaluate the rest by flow_id."
+        ),
+    )
 
 
 def _precondition_failed(current: int) -> HTTPException:
@@ -147,7 +156,10 @@ def _read_policy(db: Session, user: User) -> FlowGovernorResponse:
         crud_flow.get_governed(db, account_id=user.account_id),
     )
     names = {str(flow.id): flow.name for flow in governed}
-    holds = crud_flow_execution.active_holds(db, flow_ids=list(names))
+    # A policy switched off (or never saved) holds nothing.
+    holds = crud_flow_execution.active_holds(
+        db, flow_ids=list(names), account_id=user.account_id
+    )
     active = [
         ActiveHold(flow_id=flow_id, flow_name=names[flow_id], **hold)
         for flow_id, hold in holds.items()
@@ -328,6 +340,8 @@ def evaluate_flow_governor(
             VISIBLE_FLOW,
             crud_flow.get_governed(db, account_id=current_user.account_id),
         )
+    truncated = len(flows) > MAX_EVALUATED_FLOWS
+    flows = flows[:MAX_EVALUATED_FLOWS]
 
     service = FlowTriggerService(db)
     context = AuthorizationContext(
@@ -394,4 +408,6 @@ def evaluate_flow_governor(
                 governor=hold if isinstance(hold, dict) else None,
             )
         )
-    return GovernorEvaluateResponse(policy_revision=revision, flows=results)
+    return GovernorEvaluateResponse(
+        policy_revision=revision, flows=results, truncated=truncated
+    )

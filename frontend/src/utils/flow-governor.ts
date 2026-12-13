@@ -238,9 +238,9 @@ export function governorMeasureText(
   switch (detail.rule_type) {
     case 'open_pull_requests':
       return measured && threshold
-        ? `${measured} open, cap ${threshold}`
+        ? `${measured} open pull requests, cap ${threshold}`
         : measured
-          ? `${measured} open`
+          ? `${measured} open pull requests`
           : '';
     case 'ci_queue':
       return measured && threshold

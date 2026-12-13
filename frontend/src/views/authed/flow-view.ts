@@ -1852,7 +1852,9 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
                   data-testid="flow-summary-held"
                   title=${formatLocalDateTime(stats.held_since)}
                   >${governorHeldLine({
-                    governor: { held_by: stats.held_by || null },
+                    governor: stats.hold || {
+                      held_by: stats.held_by || null,
+                    },
                     since: stats.held_since,
                   })}</span
                 >`

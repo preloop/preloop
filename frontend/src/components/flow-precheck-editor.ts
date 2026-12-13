@@ -19,6 +19,8 @@ import consoleStyles from '../styles/console-styles.css?inline';
 import {
   MAX_PRECHECK_CHECKS,
   MAX_PRECHECK_ITEMS,
+  MAX_PRECHECK_OLDEST_MINUTES,
+  MAX_PRECHECK_QUEUED,
   PRECHECK_CHECK_TYPE_LABELS,
   PRECHECK_CHECK_TYPES,
   PRECHECK_TRIGGER_KIND_LABELS,
@@ -401,6 +403,29 @@ export class FlowPrecheckEditor extends LitElement {
           </div>
         `;
       }
+      case 'ci_queue':
+        return html`<div class="grid">
+          ${this.numberInput(
+            index,
+            ['max_queued'],
+            'Matches at queued runs',
+            `1 to ${MAX_PRECHECK_QUEUED}. Blank: no limit on the count.`,
+            { min: 1, max: MAX_PRECHECK_QUEUED, integer: true }
+          )}
+          ${this.numberInput(
+            index,
+            ['max_oldest_minutes'],
+            'Matches when the oldest waits (minutes)',
+            `1 to ${MAX_PRECHECK_OLDEST_MINUTES}. Blank: no limit on the wait.`,
+            { min: 1, max: MAX_PRECHECK_OLDEST_MINUTES, integer: true }
+          )}
+          ${this.nameListInput(
+            index,
+            ['workflows'],
+            'Workflows',
+            'Comma-separated names. Blank: every workflow.'
+          )}
+        </div>`;
       case 'default_branch_ci':
         return html`<div class="grid">
           <sl-input
@@ -594,13 +619,17 @@ export class FlowPrecheckEditor extends LitElement {
             'Repositories',
             "owner/name, comma-separated. Blank: the flow's repositories."
           )}
-          ${this.numberInput(
-            index,
-            ['min_count'],
-            'Matches at',
-            'Items found. Blank: 1.',
-            { min: 1, max: MAX_PRECHECK_ITEMS, integer: true }
-          )}
+          ${
+            check.type === 'ci_queue'
+              ? nothing
+              : this.numberInput(
+                  index,
+                  ['min_count'],
+                  'Matches at',
+                  'Items found. Blank: 1.',
+                  { min: 1, max: MAX_PRECHECK_ITEMS, integer: true }
+                )
+          }
           ${this.numberInput(
             index,
             ['max_items'],

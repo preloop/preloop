@@ -618,29 +618,35 @@ class CRUDFlow(CRUDBase[models.Flow]):
         return query.offset(skip).limit(limit).all()
 
     def get_governed(
-        self, db: Session, *, account_id: Union[str, UUID], limit: int = 500
+        self,
+        db: Session,
+        *,
+        account_id: Union[str, UUID],
+        limit: Optional[int] = None,
     ) -> List[models.Flow]:
         """Flows of an account whose pre-check obeys the governor (#2542).
 
         Args:
             db: Database session.
             account_id: Account to read.
-            limit: Most flows returned, ordered by name.
+            limit: Most flows returned, ordered by name; None for all.
 
         Returns:
             The account's non-preset flows with ``precheck.governor`` ``obey``.
         """
-        return (
+        query = (
             self._query_with_ai_model(db)
             .filter(
                 self.model.account_id == account_id,
+                self.model.is_preset.is_(False),
                 self.model.precheck.isnot(None),
                 self.model.precheck["governor"].astext == "obey",
             )
-            .order_by(self.model.name)
-            .limit(limit)
-            .all()
+            .order_by(self.model.name, self.model.id)
         )
+        if limit is not None:
+            query = query.limit(limit)
+        return query.all()
 
     def get_global_presets(
         self,

@@ -21,6 +21,7 @@ export const PRECHECK_CHECK_TYPES = [
   'default_branch_ci',
   'failed_ci_runs',
   'issues',
+  'ci_queue',
 ] as const;
 
 export type PrecheckCheckType = (typeof PRECHECK_CHECK_TYPES)[number];
@@ -30,6 +31,7 @@ export const PRECHECK_CHECK_TYPE_LABELS: Record<PrecheckCheckType, string> = {
   default_branch_ci: 'Default branch CI',
   failed_ci_runs: 'Failed CI runs',
   issues: 'Issues',
+  ci_queue: 'CI queue',
 };
 
 export const PRECHECK_TRIGGER_KINDS = ['schedule', 'event', 'manual'] as const;
@@ -65,6 +67,24 @@ export const MAX_PRECHECK_CHECKS = 8;
 export const MAX_PRECHECK_ITEMS = 50;
 /** Largest hours value (server: MAX_PRECHECK_HOURS, one year). */
 export const MAX_PRECHECK_HOURS = 24 * 365;
+/** Largest `max_queued` of a ci_queue check (server). */
+export const MAX_PRECHECK_QUEUED = 100;
+/** Largest `max_oldest_minutes` of a ci_queue check (server: one week). */
+export const MAX_PRECHECK_OLDEST_MINUTES = 10080;
+
+/** Optional whole number from 1 to `max`. */
+function boundedError(
+  label: string,
+  value: unknown,
+  max: number
+): string | null {
+  if (value === undefined || value === null) return null;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 1 || n > max) {
+    return `${label} must be a whole number from 1 to ${max}.`;
+  }
+  return null;
+}
 
 /** The server's `Hours` type: above 0, at most a year. */
 function hoursError(label: string, value: unknown): string | null {
@@ -213,8 +233,17 @@ export function changePrecheckCheckType(
   type: PrecheckCheckType
 ): PrecheckCheck {
   const next: PrecheckCheck = { id: check.id, type };
-  for (const key of ['repositories', 'min_count', 'max_items']) {
+  // The server refuses `min_count` on a ci_queue check.
+  const shared =
+    type === 'ci_queue'
+      ? ['repositories', 'max_items']
+      : ['repositories', 'min_count', 'max_items'];
+  for (const key of shared) {
     if (check[key] !== undefined) next[key] = check[key];
+  }
+  if (type === 'ci_queue') {
+    next.max_queued = 20;
+    next.max_oldest_minutes = 30;
   }
   return next;
 }
@@ -261,6 +290,27 @@ export function precheckDraftError(precheck: FlowPrecheck): string | null {
       countError(`${check.id}: minimum count`, check.min_count) ||
       countError(`${check.id}: most items`, check.max_items);
     if (rangeError) return rangeError;
+    if (check.type === 'ci_queue') {
+      if (check.min_count !== undefined && check.min_count !== null) {
+        return `${check.id}: a CI queue check takes no minimum count.`;
+      }
+      const queued = check.max_queued;
+      const oldest = check.max_oldest_minutes;
+      if (
+        (queued === undefined || queued === null) &&
+        (oldest === undefined || oldest === null)
+      ) {
+        return `${check.id}: set a queued run limit, an oldest run limit, or both.`;
+      }
+      const limitError =
+        boundedError(`${check.id}: queued runs`, queued, MAX_PRECHECK_QUEUED) ||
+        boundedError(
+          `${check.id}: oldest run minutes`,
+          oldest,
+          MAX_PRECHECK_OLDEST_MINUTES
+        );
+      if (limitError) return limitError;
+    }
   }
   const skipHoursError = hoursError(
     'Run anyway after',

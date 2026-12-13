@@ -86,9 +86,17 @@ def test_summary_states_held_since_and_held_by(db_session: Any, test_user: Any) 
     held = _create_flow(db_session, test_user, "Summary Held")
     free = _create_flow(db_session, test_user, "Summary Free")
     _hold(db_session, held, now=START)
+    crud_flow_governor_policy.replace(
+        db_session,
+        account_id=test_user.account_id,
+        enabled=True,
+        rules=[{"id": "main_red", "type": "default_branch_ci"}],
+        escalate_after_hours=6,
+    )
     rows = [held, free]
     flows._attach_flow_stats(db_session, rows, current_user=test_user, stats_since=None)
     assert held.execution_stats["held_by"] == "bot_pr_cap"
+    assert held.execution_stats["hold"]["threshold"] == 6
     assert held.execution_stats["held_since"] == START.isoformat()
     assert free.execution_stats["held_by"] is None
     assert free.execution_stats["held_since"] is None

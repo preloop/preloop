@@ -2,8 +2,8 @@
 
 Matches when at least ``max_queued`` workflow runs are queued, or when the
 oldest queued run has waited at least ``max_oldest_minutes``. Usable as a
-flow check and as an account governor rule. Reads one page of queued runs
-per repository; nothing is ever written.
+flow check and as an account governor rule. Reads up to three pages of
+queued runs per repository, and always the oldest; nothing is ever written.
 """
 
 from __future__ import annotations
@@ -14,6 +14,11 @@ from typing import Any, Dict, List, Optional
 from preloop.models.schemas.flow_precheck import CiQueueCheck
 from preloop.services.flow_precheck import CheckContext, CheckResult, as_utc, iso
 from preloop.services.flow_precheck_checks.common import bounded, folded, plural
+
+# The reader always includes the oldest queued run (it reads the last page
+# of a long queue), so the age threshold is exact. With a ``workflows``
+# filter and a queue longer than the pages read, ``max_queued`` counts only
+# the runs read: a lower bound, marked ``truncated``.
 
 
 async def evaluate_ci_queue(check: CiQueueCheck, ctx: CheckContext) -> CheckResult:
@@ -30,10 +35,15 @@ async def evaluate_ci_queue(check: CiQueueCheck, ctx: CheckContext) -> CheckResu
     found: List[Dict[str, Any]] = []
     oldest: Optional[datetime] = None
     more_upstream = False
+    # Runs the tracker reports beyond those read; without a workflow filter
+    # they count towards max_queued, with one they cannot be attributed.
+    unread = 0
     for repo in ctx.repositories:
         reader = await ctx.readers(repo)
         page = await reader.list_queued_ci_runs(repo.slug)
         more_upstream = more_upstream or page.truncated
+        if not workflows and page.total is not None:
+            unread += max(0, page.total - len(page.items))
         for run in page.items:
             if workflows and run.workflow.casefold() not in workflows:
                 continue
@@ -51,7 +61,7 @@ async def evaluate_ci_queue(check: CiQueueCheck, ctx: CheckContext) -> CheckResu
                 }
             )
     found.sort(key=lambda item: item["created_at"] or "")
-    count = len(found)
+    count = len(found) + unread
     oldest_minutes = (
         int((ctx.now - oldest).total_seconds() // 60) if oldest is not None else None
     )

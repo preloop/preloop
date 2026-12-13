@@ -590,7 +590,7 @@ export function executionEffortSent(
  * coloured. Nothing for a row that ran.
  *
  * A run the account governor held (#2542) reads "Held by bot_pr_cap since
- * 09:10 (8 open, cap 6)"; that line already says what the summary says, so
+ * 09:10 (8 open pull requests, cap 6)"; that line already says what the summary says, so
  * the summary is not repeated.
  */
 export function renderPrecheckSkipLine(

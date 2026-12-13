@@ -134,7 +134,7 @@ describe('flow-governor-card', () => {
     const holdRow = q(el, '[data-governor-holds] li');
     expect(holdRow.textContent).to.contain('Nightly triage');
     expect(holdRow.textContent).to.contain('Held by bot_pr_cap since');
-    expect(holdRow.textContent).to.contain('(8 open, cap 6)');
+    expect(holdRow.textContent).to.contain('(8 open pull requests, cap 6)');
   });
 
   it('adds a rule with the defaults and saves with If-Match', async () => {

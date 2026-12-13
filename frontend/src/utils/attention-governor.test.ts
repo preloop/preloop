@@ -31,6 +31,7 @@ describe('governor hold attention items (#2542)', () => {
   it('raises one flow item per hold older than escalate_after_hours', () => {
     const { items } = derive({
       flowGovernor: {
+        enabled: true,
         escalate_after_hours: 6,
         active_holds: [
           hold(hoursAgo(7)),
@@ -50,12 +51,13 @@ describe('governor hold attention items (#2542)', () => {
     expect(first.dismissable).to.equal(true);
     expect(first.href).to.equal('/console/flows/flow-1');
     expect(first.detail).to.contain('Held by bot_pr_cap');
-    expect(first.detail).to.contain('(8 open, cap 6)');
+    expect(first.detail).to.contain('(8 open pull requests, cap 6)');
   });
 
   it('raises nothing before escalate_after_hours has passed', () => {
     const { items } = derive({
       flowGovernor: {
+        enabled: true,
         escalate_after_hours: 6,
         active_holds: [hold(hoursAgo(5))],
       },
@@ -67,6 +69,7 @@ describe('governor hold attention items (#2542)', () => {
   it('raises nothing when escalation is off (null)', () => {
     const { items } = derive({
       flowGovernor: {
+        enabled: true,
         escalate_after_hours: null,
         active_holds: [hold(hoursAgo(72))],
       },
@@ -79,7 +82,11 @@ describe('governor hold attention items (#2542)', () => {
     expect(derive({ flowGovernor: null }).items).to.be.empty;
     expect(
       derive({
-        flowGovernor: { escalate_after_hours: 6, active_holds: [] },
+        flowGovernor: {
+          enabled: true,
+          escalate_after_hours: 6,
+          active_holds: [],
+        },
       }).items
     ).to.be.empty;
   });
@@ -94,7 +101,11 @@ describe('governor hold attention items (#2542)', () => {
       created_at: hoursAgo(1),
     };
     const same = derive({
-      flowGovernor: { escalate_after_hours: 6, active_holds: [hold(since)] },
+      flowGovernor: {
+        enabled: true,
+        escalate_after_hours: 6,
+        active_holds: [hold(since)],
+      },
       dismissals: [dismissal],
     });
     expect(same.items).to.be.empty;
@@ -105,11 +116,24 @@ describe('governor hold attention items (#2542)', () => {
     // The flow was released and held again: a new held_since, a new item.
     const next = derive({
       flowGovernor: {
+        enabled: true,
         escalate_after_hours: 6,
         active_holds: [hold(hoursAgo(6.5))],
       },
       dismissals: [dismissal],
     });
     expect(next.items.map((item) => item.id)).to.eql(['governor-hold:flow-1']);
+  });
+
+  it('raises nothing while the governor is switched off', () => {
+    const { items } = derive({
+      flowGovernor: {
+        enabled: false,
+        escalate_after_hours: 6,
+        active_holds: [hold(hoursAgo(72))],
+      },
+    });
+    expect(items.filter((item) => item.id.startsWith('governor-hold:'))).to.be
+      .empty;
   });
 });
