@@ -514,6 +514,13 @@ map "$http_x_forwarded_proto:$scheme" $preloop_hsts {
 {{- max .Values.gateway.proxy.sendTimeout (add .Values.runnerModels.totalSeconds 15) -}}
 {{- end -}}
 
+{{/* Keep the longest rendered proxy window after the 10s preStop sleep,
+     with 5s left for the final body frame and shutdown. This also covers
+     runnerModels.totalSeconds + 30 via the proxy floor above. */}}
+{{- define "preloop.minimumStreamGrace" -}}
+{{- add 15 (max (include "preloop.gatewayReadTimeout" .) (include "preloop.gatewaySendTimeout" .)) -}}
+{{- end -}}
+
 {{/* Push provider settings for workloads that send mobile notifications. */}}
 {{- define "preloop.pushEnv" -}}
 {{- if .Values.apns.enabled }}

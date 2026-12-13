@@ -177,6 +177,32 @@ async def test_cancellation_during_capture_still_stops_runtime() -> None:
 
 
 @pytest.mark.asyncio
+async def test_interrupted_timeout_stop_preserves_runtime_for_handoff() -> None:
+    orchestrator = expired_monitor()
+    executor = MagicMock(
+        stop=AsyncMock(side_effect=asyncio.CancelledError),
+        cleanup=AsyncMock(),
+        get_result_artifact=AsyncMock(return_value=None),
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await orchestrator._monitor_agent_execution("example-job", executor)
+    executor.stop.assert_awaited_once()
+    executor.cleanup.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_live_handoff_keeps_executor_dependencies() -> None:
+    orchestrator = expired_monitor()
+    orchestrator._log_streaming_task = None
+    orchestrator._listen_for_commands = AsyncMock(side_effect=asyncio.CancelledError)
+    executor = MagicMock(stop=AsyncMock(), cleanup=AsyncMock())
+    with pytest.raises(asyncio.CancelledError):
+        await orchestrator._monitor_agent_execution("example-job", executor)
+    executor.stop.assert_not_awaited()
+    executor.cleanup.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_evidence_fallback_survives_slow_workspace_capture(
     monkeypatch: Any,
 ) -> None:

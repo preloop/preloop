@@ -1615,6 +1615,8 @@ func onboardSelectionFromFlags(cmd *cobra.Command, args []string) (onboardSelect
 		return selection, nil, errors.New("--approvals and --no-approvals cannot be combined")
 	}
 	explicit := flags.Changed("level")
+	selection.levelChosen = explicit || noRouting || governanceOnly
+	selection.approvalsChosen = flags.Changed("approvals") || noApprovals
 	if !explicit {
 		level = "full"
 		switch {
@@ -3037,6 +3039,7 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 		}
 	}
 	if local.Clean {
+		rememberOffboardChoices(agent, os.Stdout)
 		fmt.Printf("✓ Offboarded %s\n", resolveAgentDisplayName(agent))
 	} else {
 		fmt.Printf("✗ %s is NOT offboarded on this machine; the Preloop side was removed.\n", resolveAgentDisplayName(agent))
