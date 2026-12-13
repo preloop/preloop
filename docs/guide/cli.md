@@ -823,6 +823,14 @@ preloop update --version 1.2.3 | --pre | -y
 
 The CLI checks for updates at most once per day. With `PRELOOP_DISABLE_TELEMETRY=true` the check-in is disabled entirely: update notices are suppressed too, since they ride on the check-in response.
 
+After installation, an interactive update checks local agents for missing
+full onboarding, tool approvals and remote control. Older installations with
+no recorded decision may receive an offer. Choose **y** to review setup
+(or enable remote control when it is the only offer), **n** to decline the
+listed features for that agent, or **Enter** to defer. Updates respect
+explicit declines. With `--yes` or without a terminal, the CLI prints setup
+commands and leaves new capabilities disabled.
+
 ## Named workers
 
 `preloop sessions list --alias <name>` filters spawn-time aliases. The table
