@@ -9697,6 +9697,7 @@ class FlowExecutionOrchestrator:
         )
 
         interrupted = False
+        timeout_stopped = False
         try:
             # Start listening for user commands
             await self._listen_for_commands()
@@ -10421,6 +10422,7 @@ class FlowExecutionOrchestrator:
                 )
             finally:
                 await agent_executor.stop(session_reference)
+                timeout_stopped = True
 
             # The limit can fire after the agent already answered (a container
             # that outlives its agent, or a final answer that lands just
@@ -10494,12 +10496,21 @@ class FlowExecutionOrchestrator:
             # A handoff leaves the runtime and its work with the next
             # monitor. Do not remove isolated jobs or publish partial evidence.
             owner = asyncio.current_task()
-            if interrupted and self._log_streaming_task:
-                self._log_streaming_task.cancel()
-                await asyncio.gather(self._log_streaming_task, return_exceptions=True)
-            await self._cleanup_monitoring()
-            if interrupted or (owner is not None and owner.cancelling()):
-                raise asyncio.CancelledError
+            try:
+                if interrupted and self._log_streaming_task:
+                    self._log_streaming_task.cancel()
+                    await asyncio.gather(
+                        self._log_streaming_task, return_exceptions=True
+                    )
+                await self._cleanup_monitoring()
+                if interrupted or (owner is not None and owner.cancelling()):
+                    raise asyncio.CancelledError
+            except asyncio.CancelledError:
+                # A completed timeout stop leaves no live runtime to hand off.
+                # Otherwise cleanup could delete a running job's dependencies.
+                if timeout_stopped:
+                    await self._cleanup_agent_executor(agent_executor)
+                raise
             # Closing clients is not proof that sandbox writers are gone.
             # Evidence/checkpoints have already been captured above.
             self._publication_runtime_stopped = False
@@ -10522,13 +10533,17 @@ class FlowExecutionOrchestrator:
                     f"Error during agent removal: {type(cleanup_error).__name__}"
                 )
             finally:
-                try:
-                    await agent_executor.cleanup()
-                except Exception as cleanup_error:
-                    self._publication_runtime_stopped = False
-                    logger.warning(
-                        f"Error during agent cleanup: {type(cleanup_error).__name__}"
-                    )
+                await self._cleanup_agent_executor(agent_executor)
+
+    async def _cleanup_agent_executor(self, agent_executor: Any) -> None:
+        """Release executor resources without masking the monitor outcome."""
+        try:
+            await agent_executor.cleanup()
+        except Exception as cleanup_error:
+            self._publication_runtime_stopped = False
+            logger.warning(
+                "Error during agent cleanup: %s", type(cleanup_error).__name__
+            )
 
     def _create_execution_log(self) -> None:
         """Create an initial record in FlowExecutions.
