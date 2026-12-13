@@ -12,20 +12,42 @@ import pytest
 from preloop.sync.services import nats_worker
 
 
+def _broker_binary() -> str:
+    binary = os.getenv("NATS_SERVER_BINARY") or shutil.which("nats-server")
+    if (
+        not binary
+        and os.getenv("GITHUB_ACTIONS") == "true"
+        and os.getenv("GITHUB_JOB") in {"backend-fast", "test-backend"}
+    ):
+        pytest.fail("The backend shard must provision nats-server")
+    if not binary:
+        pytest.skip("local nats-server required")
+    return binary
+
+
+@pytest.mark.parametrize(
+    "job", ["backend-fast", "test-backend", "capacity-backend", "backend"]
+)
+def test_missing_broker_policy(monkeypatch: pytest.MonkeyPatch, job: str) -> None:
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_JOB", job)
+    monkeypatch.setenv("PRELOOP_CI_SHARD", "1")
+    monkeypatch.delenv("NATS_SERVER_BINARY", raising=False)
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+    with pytest.raises(
+        pytest.fail.Exception
+        if job in {"backend-fast", "test-backend"}
+        else pytest.skip.Exception
+    ):
+        _broker_binary()
+
+
 @pytest.mark.asyncio
 async def test_live_pool_rollover(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unused_tcp_port: int
 ) -> None:
     """An old worker holds its agent, the new one can claim fresh work."""
-    binary = os.getenv("NATS_SERVER_BINARY") or shutil.which("nats-server")
-    if (
-        not binary
-        and os.getenv("GITHUB_ACTIONS") == "true"
-        and os.getenv("PRELOOP_CI_SHARD")
-    ):
-        pytest.fail("The backend shard must provision nats-server")
-    if not binary:
-        pytest.skip("local nats-server required")
+    binary = _broker_binary()
     broker = await asyncio.create_subprocess_exec(
         binary,
         "-a",
