@@ -413,3 +413,95 @@ async def test_depth_disabled_and_foreign_subscribers_never_start(
         ("refused", "depth_exceeded")
     ]
     assert _children(db_session, execution) == []
+
+
+def test_a_restricted_ci_upstream_is_refused(db_session, test_user):
+    """protects=the rule check answers restricted_ci for an upstream carrying
+    a CI principal, binding or key, before any other rule; fails_when=a
+    restricted CI run may fan out into a second execution; no_claim=the
+    upstream is a stand-in object (a database trigger makes CI attribution
+    immutable on a stored row), so the hook is not driven end to end and no
+    log row is asserted."""
+    from types import SimpleNamespace
+
+    from preloop.services.flow_chain_trigger import _refusal
+
+    account_id = test_user.account_id
+    upstream = _flow(db_session, name="Classifier", account_id=account_id)
+    down = _flow(db_session, name="Worker", account_id=account_id, upstream=upstream)
+    for name in ("ci_principal_id", "ci_review_binding", "initiating_ci_key_id"):
+        fields = {
+            "ci_principal_id": None,
+            "ci_review_binding": None,
+            "initiating_ci_key_id": None,
+            name: "synthetic",
+        }
+        execution = SimpleNamespace(id=uuid.uuid4(), delegation_depth=0, **fields)
+        assert _refusal(db_session, execution, upstream, down) == "restricted_ci"
+
+
+@pytestmark_async
+async def test_the_kill_switch_refuses_and_leaves_the_upstream_untouched(
+    db_session, test_user
+):
+    """protects=with flows halted nothing starts, flows_halted is recorded and
+    the upstream keeps its status and result; fails_when=a chained run starts
+    under a halt or the hook rewrites the upstream; no_claim=dispatch is
+    mocked."""
+    from preloop.models.crud import crud_account_halt
+    from preloop.models.models.account_halt import HALT_SCOPE_FLOWS
+    from preloop.services.kill_switch import invalidate_kill_switch_cache
+
+    account_id = test_user.account_id
+    upstream = _flow(db_session, name="Classifier", account_id=account_id)
+    _flow(db_session, name="Worker", account_id=account_id, upstream=upstream)
+    execution = _execution(db_session, upstream, result={"verdict": "x"})
+    crud_account_halt.set_scopes(
+        db_session,
+        account_id=account_id,
+        scopes=[HALT_SCOPE_FLOWS],
+        active=True,
+        user_id=test_user.id,
+        reason="chain drill",
+    )
+    invalidate_kill_switch_cache(account_id)
+    try:
+        outcomes = await _fire(db_session, execution, upstream)
+    finally:
+        invalidate_kill_switch_cache(account_id)
+
+    assert [(o["outcome"], o["reason"]) for o in outcomes] == [
+        ("refused", "flows_halted")
+    ]
+    assert _children(db_session, execution) == []
+    assert execution.status == "SUCCEEDED"
+    assert execution.result == {"verdict": "x"}
+
+
+@pytestmark_async
+async def test_one_refused_subscriber_does_not_stop_the_next(db_session, test_user):
+    """protects=a refusal for one subscriber leaves the others to start;
+    fails_when=the loop stops at the first refusal; no_claim=the refusal is
+    produced by a patched rule check, not by a real cap; dispatch is mocked."""
+    account_id = test_user.account_id
+    upstream = _flow(db_session, name="Classifier", account_id=account_id)
+    first = _flow(db_session, name="W1", account_id=account_id, upstream=upstream)
+    second = _flow(db_session, name="W2", account_id=account_id, upstream=upstream)
+    ordered = sorted([first, second], key=lambda flow: str(flow.id))
+    execution = _execution(db_session, upstream)
+
+    from preloop.services import flow_chain_trigger
+
+    real = flow_chain_trigger._refusal
+
+    def refuse_first(db, upstream_execution, upstream_flow, subscriber):
+        if str(subscriber.id) == str(ordered[0].id):
+            return "budget_exceeded"
+        return real(db, upstream_execution, upstream_flow, subscriber)
+
+    with patch.object(flow_chain_trigger, "_refusal", refuse_first):
+        outcomes = await _fire(db_session, execution, upstream)
+
+    assert sorted(o["outcome"] for o in outcomes) == ["refused", "started"]
+    children = _children(db_session, execution)
+    assert [str(child.flow_id) for child in children] == [str(ordered[1].id)]
