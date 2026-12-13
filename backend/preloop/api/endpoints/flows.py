@@ -1132,6 +1132,17 @@ def _attach_flow_stats(
                 },
             )
 
+        # The governor's hold (#2542): the newest row is a held skip. Its
+        # start is the start of the hold, however many ticks it folded.
+        holds = crud_flow_execution.active_holds(db, flow_ids=flow_ids)
+        for flow in flows:
+            hold = holds.get(str(flow.id))
+            flow.execution_stats = {
+                **flow.execution_stats,
+                "held_since": hold["held_since"] if hold else None,
+                "held_by": hold["held_by"] if hold else None,
+            }
+
 
 @router.post("/flows/schedule/preview", response_model=schemas.SchedulePreviewResponse)
 @require_permission("view_flows")

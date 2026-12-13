@@ -12,7 +12,7 @@ from preloop.models import models
 from .base import CRUDBase
 
 
-class GovernorRevisionConflict(Exception):
+class GovernorRevisionConflictError(Exception):
     """The caller's revision is not the stored one."""
 
     def __init__(self, current: int) -> None:
@@ -71,7 +71,7 @@ class CRUDFlowGovernorPolicy(CRUDBase[models.FlowGovernorPolicy]):
             The stored row with its new revision.
 
         Raises:
-            GovernorRevisionConflict: ``expected_revision`` is stale.
+            GovernorRevisionConflictError: ``expected_revision`` is stale.
         """
         row = (
             db.query(models.FlowGovernorPolicy)
@@ -81,7 +81,7 @@ class CRUDFlowGovernorPolicy(CRUDBase[models.FlowGovernorPolicy]):
         )
         current = int(row.revision) if row is not None else 0
         if expected_revision is not None and expected_revision != current:
-            raise GovernorRevisionConflict(current)
+            raise GovernorRevisionConflictError(current)
         if row is None:
             row = models.FlowGovernorPolicy(account_id=account_id, revision=0)
             db.add(row)

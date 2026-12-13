@@ -69,7 +69,7 @@ from .account import CRUDAccount
 from .account_halt import CRUDAccountHalt, crud_account_halt
 from .flow_governor_policy import (
     CRUDFlowGovernorPolicy,
-    GovernorRevisionConflict,
+    GovernorRevisionConflictError,
     crud_flow_governor_policy,
 )
 from .expected_device import crud_expected_device
@@ -433,7 +433,7 @@ __all__ = [
     "CRUDAccountHalt",
     "crud_account_halt",
     "CRUDFlowGovernorPolicy",
-    "GovernorRevisionConflict",
+    "GovernorRevisionConflictError",
     "crud_flow_governor_policy",
     "crud_expected_device",
     "CRUDAgentControlCommand",
