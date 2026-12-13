@@ -43,6 +43,14 @@ fi
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
+python3 "$root/fixtures/pdf/document.py" > "$work/fixture.pdf"
+pdfinfo "$work/fixture.pdf" > "$work/info"
+grep -Eq '^Pages:[[:space:]]+1$' "$work/info" || fail "PDF page count"
+pdftotext -layout "$work/fixture.pdf" "$work/text"
+grep -q "Review fixture" "$work/text" || fail "PDF text extraction"
+pdftoppm -scale-to 160 -singlefile -png "$work/fixture.pdf" "$work/page"
+test -s "$work/page.png" || fail "PDF rendering"
+
 python_dir="$work/python"
 mkdir -p "$python_dir"
 cp "$root/fixtures/python/test_fixture.py" "$python_dir/"
