@@ -20,7 +20,80 @@ UNKNOWN = "{…}"
 # A field or element of a JSON response has unknown content, but no client.
 DATA = object()
 UNINITIALIZED = object()
-CALLBACK_METHODS = {"map", "filter", "reduce", "find", "some", "every", "sort"}
+CALLBACK_METHODS = {
+    "map",
+    "flatMap",
+    "filter",
+    "reduce",
+    "reduceRight",
+    "forEach",
+    "find",
+    "findIndex",
+    "findLast",
+    "findLastIndex",
+    "some",
+    "every",
+    "sort",
+}
+PURE_GLOBALS = {
+    "Boolean",
+    "Number",
+    "String",
+    "parseInt",
+    "parseFloat",
+    "isNaN",
+    "isFinite",
+}
+PURE_STATICS = {
+    "Array": {"isArray"},
+    "JSON": {"parse", "stringify"},
+    "Object": {"keys", "values", "entries"},
+    "Number": {
+        "isFinite",
+        "isInteger",
+        "isNaN",
+        "isSafeInteger",
+        "parseInt",
+        "parseFloat",
+    },
+    "Math": {
+        "abs",
+        "acos",
+        "acosh",
+        "asin",
+        "asinh",
+        "atan",
+        "atan2",
+        "atanh",
+        "cbrt",
+        "ceil",
+        "clz32",
+        "cos",
+        "cosh",
+        "exp",
+        "expm1",
+        "floor",
+        "fround",
+        "hypot",
+        "imul",
+        "log",
+        "log10",
+        "log1p",
+        "log2",
+        "max",
+        "min",
+        "pow",
+        "round",
+        "sign",
+        "sin",
+        "sinh",
+        "sqrt",
+        "tan",
+        "tanh",
+        "trunc",
+    },
+}
+RESERVED_BUILTINS = PURE_GLOBALS | PURE_STATICS.keys() | {"Promise"}
 DATA_METHODS = {"slice", "join", "includes", "trim", "toLowerCase", "toUpperCase"}
 READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 VERB_MEMBERS = frozenset(
@@ -114,7 +187,11 @@ class Inspection:
                     if element is not None:
                         self.bind(element, scope, value)
             return
-        if name.type != "Identifier" or name.name in {self.profile.client, "fetch"}:
+        if (
+            name.type != "Identifier"
+            or name.name in {self.profile.client, "fetch"}
+            or name.name in RESERVED_BUILTINS
+        ):
             raise UnreadableError("Unsupported binding")
         scope[name.name] = value
 
@@ -336,7 +413,13 @@ class Inspection:
     ) -> Any:
         """Check each argument, including the body of callbacks on response data."""
         for index, arg in enumerate(arguments):
-            if index == 0 and prop in CALLBACK_METHODS:
+            if (index == 0 and prop in CALLBACK_METHODS) or (
+                index == 1
+                and prop in {"replace", "replaceAll"}
+                and arg.type != "Literal"
+            ):
+                if self.pure_global(arg, scope):
+                    continue
                 callback = (
                     scope.get(arg.name)
                     if arg.type == "Identifier"
@@ -354,38 +437,56 @@ class Inspection:
                     raise UnreadableError("Unknown method argument")
         return DATA
 
+    def pure_global(self, node: Any, scope: ChainMap[str, Any]) -> bool:
+        """Recognize only direct references to unbound global functions."""
+        return (
+            node.type == "Identifier"
+            and node.name in PURE_GLOBALS
+            and node.name != self.profile.client
+            and node.name not in scope
+        )
+
+    def pure_call(self, arguments: list[Any], scope: ChainMap[str, Any]) -> Any:
+        """Inspect every argument without invoking conversions or trusting aliases."""
+        for arg in arguments:
+            value = self.visit(arg, scope)
+            if (
+                value is not DATA
+                and not isinstance(value, (str, int))
+                and arg.type != "Literal"
+            ):
+                raise UnreadableError("Unknown built-in argument")
+        return DATA
+
     def call(self, n: Any, scope: ChainMap[str, Any]) -> Any:
         callee = n.callee
         member = callee.type == "MemberExpression" and not callee.computed
         prop = callee.property.name if member else ""
         receiver = callee.object if member else None
         name = receiver.name if receiver and receiver.type == "Identifier" else None
+        if self.pure_global(callee, scope):
+            return self.pure_call(n.arguments, scope)
         if member and name != self.profile.client:
-            if name in {"JSON", "Promise", "Object"} and name not in scope:
-                args = [self.visit(arg, scope) for arg in n.arguments]
+            if name in PURE_STATICS and name not in scope:
+                # Reject revivers and replacers, even if they look like data.
+                if prop in PURE_STATICS[name] and (
+                    name != "JSON" or len(n.arguments) == 1
+                ):
+                    return self.pure_call(n.arguments, scope)
+            elif name == "Promise" and name not in scope:
                 if (
-                    len(args) == 1
-                    and args[0] is DATA
-                    and (
-                        (name, prop)
-                        in {
-                            ("JSON", "stringify"),
-                            ("Object", "keys"),
-                            ("Object", "values"),
-                            ("Object", "entries"),
-                        }
-                        or (
-                            name == "Promise"
-                            and prop == "all"
-                            and n.arguments[0].type == "ArrayExpression"
-                        )
-                    )
+                    prop == "all"
+                    and len(n.arguments) == 1
+                    and n.arguments[0].type == "ArrayExpression"
+                    and self.visit(n.arguments[0], scope) is DATA
                 ):
                     return DATA
-            elif (
-                self.visit(receiver, scope) is DATA
-                and prop in CALLBACK_METHODS | DATA_METHODS
-            ):
+            elif self.visit(
+                receiver, scope
+            ) is DATA and prop in CALLBACK_METHODS | DATA_METHODS | {
+                "replace",
+                "replaceAll",
+            }:
                 return self.data_method(prop, n.arguments, scope)
             self.uncertain("Unknown member call")
             return None

@@ -1,0 +1,73 @@
+{
+  "https://api.inngest.com/mcp": {
+    "status": 401,
+    "headers": {
+      "content-type": "application/json",
+      "www-authenticate": "Bearer realm=\"inngest-mcp\", error=\"invalid_token\", error_description=\"Missing or invalid access token\", resource_metadata=\"https://api.inngest.com/.well-known/oauth-protected-resource/mcp\", scope=\"accounts:read:* apps:read:* apps:write:* environments:read:* environments:write:* events:read:* events:write:* experiments:read:* feedback:write:* functions:read:* functions:write:* images:read:* images:write:* insights:read:* runs:read:* runs:write:* sandboxes:read:* sandboxes:write:* sessions:read:* webhooks:read:* webhooks:write:*\""
+    },
+    "body": "{\"error\":\"invalid_token\",\"error_description\":\"Missing or invalid access token\"}\n"
+  },
+  "https://api.inngest.com/.well-known/oauth-protected-resource/mcp": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "{\"authorization_servers\":[\"https://api.inngest.com\"],\"bearer_methods_supported\":[\"header\"],\"resource\":\"https://api.inngest.com/mcp\",\"resource_name\":\"Inngest Cloud MCP\",\"scopes_supported\":[\"accounts:read:*\",\"apps:read:*\",\"apps:write:*\",\"environments:read:*\",\"environments:write:*\",\"events:read:*\",\"events:write:*\",\"experiments:read:*\",\"feedback:write:*\",\"functions:read:*\",\"functions:write:*\",\"images:read:*\",\"images:write:*\",\"insights:read:*\",\"runs:read:*\",\"runs:write:*\",\"sandboxes:read:*\",\"sandboxes:write:*\",\"sessions:read:*\",\"webhooks:read:*\",\"webhooks:write:*\"]}\n"
+  },
+  "https://api.inngest.com/.well-known/oauth-protected-resource": {
+    "status": 404,
+    "headers": {
+      "content-type": "text/plain; charset=utf-8"
+    },
+    "body": "404 page not found\n"
+  },
+  "https://api.inngest.com/mcp/.well-known/oauth-protected-resource": {
+    "status": 404,
+    "headers": {
+      "content-type": "text/plain; charset=utf-8"
+    },
+    "body": "404 page not found\n"
+  },
+  "https://api.inngest.com/.well-known/oauth-authorization-server/mcp": {
+    "status": 404,
+    "headers": {
+      "content-type": "text/plain; charset=utf-8"
+    },
+    "body": "404 page not found\n"
+  },
+  "https://api.inngest.com/.well-known/oauth-authorization-server": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "{\"authorization_endpoint\":\"https://api.inngest.com/oauth/authorize\",\"authorization_response_iss_parameter_supported\":true,\"client_id_metadata_document_supported\":true,\"code_challenge_methods_supported\":[\"S256\"],\"device_authorization_endpoint\":\"https://api.inngest.com/oauth/device/code\",\"grant_types_supported\":[\"authorization_code\",\"urn:ietf:params:oauth:grant-type:device_code\",\"refresh_token\"],\"issuer\":\"https://api.inngest.com\",\"registration_endpoint\":\"https://api.inngest.com/oauth/register\",\"resource_indicators_supported\":true,\"response_types_supported\":[\"code\"],\"revocation_endpoint\":\"https://api.inngest.com/oauth/revoke\",\"revocation_endpoint_auth_methods_supported\":[\"none\"],\"scopes_supported\":[\"accounts:read:*\",\"apps:read:*\",\"apps:write:*\",\"environments:read:*\",\"environments:write:*\",\"events:read:*\",\"events:write:*\",\"experiments:read:*\",\"feedback:write:*\",\"functions:read:*\",\"functions:write:*\",\"images:read:*\",\"images:write:*\",\"insights:read:*\",\"runs:read:*\",\"runs:write:*\",\"sandboxes:read:*\",\"sandboxes:write:*\",\"sessions:read:*\",\"webhooks:read:*\",\"webhooks:write:*\"],\"token_endpoint\":\"https://api.inngest.com/oauth/token\",\"token_endpoint_auth_methods_supported\":[\"none\"]}\n"
+  },
+  "https://api.inngest.com/mcp/.well-known/oauth-authorization-server": {
+    "status": 404,
+    "headers": {
+      "content-type": "text/plain; charset=utf-8"
+    },
+    "body": "404 page not found\n"
+  },
+  "https://api.inngest.com/.well-known/openid-configuration/mcp": {
+    "status": 404,
+    "headers": {
+      "content-type": "text/plain; charset=utf-8"
+    },
+    "body": "404 page not found\n"
+  },
+  "https://api.inngest.com/.well-known/openid-configuration": {
+    "status": 404,
+    "headers": {
+      "content-type": "text/plain; charset=utf-8"
+    },
+    "body": "404 page not found\n"
+  },
+  "https://api.inngest.com/mcp/.well-known/openid-configuration": {
+    "status": 404,
+    "headers": {
+      "content-type": "text/plain; charset=utf-8"
+    },
+    "body": "404 page not found\n"
+  }
+}

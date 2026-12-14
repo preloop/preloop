@@ -58,6 +58,18 @@ class OAuthError(ValueError):
     """A fixed, credential-free error safe for API responses and logs."""
 
 
+class OAuthHostError(OAuthError):
+    """The hostname could not be resolved before making a request."""
+
+
+class OAuthDiscoveryError(OAuthError):
+    """Report a fixed discovery reason without forwarding provider text or URLs."""
+
+    def __init__(self, reason: str, message: str) -> None:
+        super().__init__(f"OAuth discovery failed. {message}")
+        self.reason = reason
+
+
 class OAuthRedirectRejectedError(OAuthError):
     """The provider rejected the callback URL during client registration."""
 
@@ -131,6 +143,8 @@ class OAuthHTTP:
                 ):
                     raise ValueError
             return httpx.URL(url), answers[0]
+        except socket.gaierror:
+            raise OAuthHostError("Could not resolve the server hostname.") from None
         except (ValueError, TypeError, OSError):
             raise OAuthError(
                 "OAuth URL is invalid or targets a blocked network."
@@ -363,6 +377,21 @@ def well_known(url: str, name: str) -> list[str]:
     )
 
 
+def authorization_locations(issuer: str) -> list[str]:
+    """Try RFC 8414 insertion, OpenID insertion, then OpenID appending."""
+    parsed = urlsplit(issuer)
+    base = urlunsplit((*parsed[:2], parsed.path.rstrip("/"), "", ""))
+    return list(
+        dict.fromkeys(
+            [
+                well_known(base, "oauth-authorization-server")[0],
+                well_known(base, "openid-configuration")[0],
+                base + "/.well-known/openid-configuration",
+            ]
+        )
+    )
+
+
 async def _first_metadata(urls: list[str], http: OAuthHTTP) -> dict[str, Any] | None:
     for url in urls:
         response = await http.get(url)
@@ -380,6 +409,10 @@ async def discover(
     try:
         async with asyncio.timeout(max(0, http.deadline - time.monotonic())):
             return await _discover(resource, config, http)
+    except OAuthDiscoveryError:
+        raise
+    except OAuthHostError as exc:
+        raise OAuthDiscoveryError("metadata_dns", str(exc)) from None
     except OAuthError as exc:
         raise OAuthError(f"OAuth discovery failed. {exc}") from None
     except (TimeoutError, OSError):
@@ -393,7 +426,10 @@ async def _discover(
 ) -> dict[str, Any]:
     """Discover the protected resource, then its explicitly selected issuer."""
     # No bearer credentials, even on the initial challenge probe.
-    challenge = await http.get(resource, probe=True)
+    try:
+        challenge = await http.get(resource, probe=True)
+    except OAuthHostError as exc:
+        raise OAuthDiscoveryError("dns", str(exc)) from None
     header = challenge.headers.get("www-authenticate", "")
     match = re.search(
         r'\bresource_metadata\s*=\s*(?:"([^"\\]+)"|([^\s,]+))', header, re.I
@@ -405,7 +441,9 @@ async def _discover(
     if match:
         response = await http.get(match.group(1) or match.group(2))
         if response.status_code != 200:
-            raise OAuthError("Advertised OAuth resource metadata is unavailable.")
+            raise OAuthDiscoveryError(
+                "advertised", "Advertised OAuth resource metadata is unavailable."
+            )
         protected = metadata_object(response)
     else:
         protected = await _first_metadata(
@@ -415,20 +453,26 @@ async def _discover(
         # A queried transport can challenge with metadata for its query-free
         # resource. Honor that audience only when the endpoint advertised it.
         advertised = protected.get("resource")
+        if not advertised or not isinstance(advertised, str):
+            raise OAuthDiscoveryError(
+                "resource", "Resource metadata is missing resource."
+            )
         if match and advertised == resource.partition("?")[0]:
             resource = advertised
         if advertised != resource:
-            raise OAuthError(
-                "OAuth resource metadata does not match the configured resource."
+            raise OAuthDiscoveryError(
+                "resource_mismatch",
+                "OAuth resource metadata does not match the configured resource.",
             )
         issuers = protected.get("authorization_servers")
         if (
             not isinstance(issuers, list)
             or not issuers
-            or not all(isinstance(item, str) for item in issuers)
+            or not all(isinstance(item, str) and item for item in issuers)
         ):
-            raise OAuthError(
-                "OAuth resource metadata has no valid authorization servers."
+            raise OAuthDiscoveryError(
+                "authorization_servers",
+                "Resource metadata is missing authorization_servers or has invalid entries.",
             )
         issuers = [ISSUER_ALIASES.get(item, item) for item in issuers]
         issuer = config.get("issuer")
@@ -445,30 +489,64 @@ async def _discover(
         if parsed.query or parsed.fragment:
             raise OAuthError("OAuth issuer must not contain a query or fragment.")
         await http.validate(issuer)
-        # RFC 8414 followed by OIDC discovery, including issuer-path placement.
-        urls = well_known(issuer, "oauth-authorization-server")[:1]
-        urls += [issuer.rstrip("/") + "/.well-known/openid-configuration"]
-        urls += well_known(issuer, "openid-configuration")[:1]
-        metadata = await _first_metadata(list(dict.fromkeys(urls)), http)
-        if not metadata or metadata.get("issuer") != issuer:
-            raise OAuthError("OAuth authorization metadata issuer mismatch.")
+        urls = authorization_locations(issuer)
+        metadata = await _first_metadata(urls, http)
+        if metadata is None:
+            # Paths can contain credentials. Describe the probes without exposing
+            # any provider-controlled portion of the issuer in errors or redirects.
+            if len(urls) == 2:
+                raise OAuthDiscoveryError(
+                    "issuer_root",
+                    "No authorization server metadata at /.well-known/oauth-authorization-server "
+                    "or /.well-known/openid-configuration.",
+                )
+            raise OAuthDiscoveryError(
+                "issuer_path",
+                "No authorization server metadata at /.well-known/oauth-authorization-server/{path}, "
+                "/.well-known/openid-configuration/{path} or /{path}/.well-known/openid-configuration.",
+            )
     else:
-        # Legacy MCP servers publish AS metadata directly; never use this branch
-        # after explicit resource metadata has contradicted the configuration.
-        metadata = await _first_metadata(
-            well_known(resource, "oauth-authorization-server"), http
-        )
-        if not metadata or not isinstance(metadata.get("issuer"), str):
-            raise OAuthError("No compatible OAuth metadata was discovered.")
-        issuer = metadata["issuer"]
+        # Legacy MCP servers may publish AS metadata directly. Never try this
+        # after an explicit challenge or contradictory resource metadata.
         origin = urlunsplit((*urlsplit(resource)[:2], "", "", ""))
-        if issuer not in {resource, origin} or (
-            config.get("issuer") and config["issuer"] != issuer
+        # Preserve the existing path and root OAuth probes before trying
+        # additional OpenID locations on a legacy transport.
+        urls = list(
+            dict.fromkeys(
+                well_known(resource, "oauth-authorization-server")
+                + authorization_locations(resource)[1:]
+                + authorization_locations(origin)[1:]
+            )
+        )
+        metadata = await _first_metadata(urls, http)
+        if metadata is None:
+            raise OAuthDiscoveryError(
+                "no_metadata",
+                "No metadata found at the server path or root for "
+                "/.well-known/oauth-protected-resource, /.well-known/oauth-authorization-server "
+                "or /.well-known/openid-configuration.",
+            )
+    reported = metadata.get("issuer")
+    if not isinstance(reported, str) or not reported:
+        raise OAuthDiscoveryError("issuer", "Authorization metadata is missing issuer.")
+    if protected is not None:
+        if reported != issuer:
+            raise OAuthDiscoveryError(
+                "issuer_mismatch", "OAuth authorization metadata issuer mismatch."
+            )
+    else:
+        if reported not in {resource, origin} or (
+            config.get("issuer") and config["issuer"] != reported
         ):
-            raise OAuthError("Legacy OAuth metadata issuer mismatch.")
+            raise OAuthDiscoveryError(
+                "issuer_mismatch", "Legacy OAuth metadata issuer mismatch."
+            )
+        issuer = reported
     for field in ("authorization_endpoint", "token_endpoint"):
-        if not isinstance(metadata.get(field), str):
-            raise OAuthError("OAuth metadata is missing required endpoints.")
+        if not isinstance(metadata.get(field), str) or not metadata[field]:
+            raise OAuthDiscoveryError(
+                field, f"Authorization metadata is missing {field}."
+            )
         await http.validate(metadata[field])
     for field in ("registration_endpoint", "revocation_endpoint"):
         if metadata.get(field):

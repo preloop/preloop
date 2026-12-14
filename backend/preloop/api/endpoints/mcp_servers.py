@@ -35,6 +35,7 @@ from preloop.models.crud.upstream_mcp_oauth import (
     digest,
 )
 from preloop.services.upstream_mcp_oauth import (
+    OAuthDiscoveryError,
     OAuthError,
     OAuthHTTP,
     OAuthRedirectRejectedError,
@@ -1349,7 +1350,9 @@ def mcp_oauth_client_metadata() -> dict[str, str | list[str]]:
     }
 
 
-def _oauth_failure_location(server_id: str, url: str, stage: str) -> str:
+def _oauth_failure_location(
+    server_id: str, url: str, stage: str, reason: str | None = None
+) -> str:
     """Return a console recovery link containing only fixed diagnostic codes."""
     params = {"server": server_id}
     if any(
@@ -1357,6 +1360,8 @@ def _oauth_failure_location(server_id: str, url: str, stage: str) -> str:
     ):
         params["api_key"] = "1"
     params.update(setup_mcp="error", stage=stage)
+    if stage == "discovery" and reason:
+        params["reason"] = reason
     return "/console/tools#" + urlencode(params)
 
 
@@ -1517,7 +1522,12 @@ async def mcp_server_oauth_authorize(
             if isinstance(error, OAuthRedirectRejectedError):
                 stage = "callback_rejected"
             return RedirectResponse(
-                _oauth_failure_location(server_id, server.url, stage),
+                _oauth_failure_location(
+                    server_id,
+                    server.url,
+                    stage,
+                    error.reason if isinstance(error, OAuthDiscoveryError) else None,
+                ),
                 status_code=302,
                 headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
             )
