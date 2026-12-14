@@ -628,6 +628,11 @@ func reportedContentPairs(report discoveryReportRequest) []contentPair {
 			continue
 		}
 		for _, ext := range *candidate.Extensions {
+			// Managed definitions are metadata-only. Bundled hooks are
+			// already covered by the parent plugin's content.
+			if ext.Scope == "managed" || (candidate.AgentKind == "codex" && ext.Kind == "hook" && ext.SourceKind != "local") {
+				continue
+			}
 			// MCP servers have inventory hashes but no uploadable content.
 			switch ext.Kind {
 			case "plugin", "skill", "hook", "command", "subagent":

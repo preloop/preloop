@@ -46,7 +46,7 @@ def envelope(**changes: object) -> dict:
         {"source_ref": str(uuid4())},
         {"last_used_at": NOW.isoformat()},
         {"errors": ["https://example.com"]},
-        {"schema_version": 8},
+        {"schema_version": 9},
     ],
 )
 def test_private_or_unknown_fields_rejected(extra: dict) -> None:
@@ -758,3 +758,92 @@ def test_schema_seven_claude_org_plugin_status() -> None:
     for invalid in [payload(6, org_plugin="present"), payload(7, org_plugin="other")]:
         with pytest.raises(ValidationError):
             DiscoveryEvidence.model_validate(invalid)
+
+
+def _codex_policy_app() -> dict[str, object]:
+    """A Codex application carrying the managed policy and a blocked plugin."""
+    return {
+        "agent_kind": "codex",
+        "config_path_hash": "b" * 64,
+        "completeness": "complete",
+        "extensions": [
+            {
+                "kind": "plugin",
+                "id": "fixture-plugin",
+                "scope": "user",
+                "source_kind": "git",
+                "load_state": "installed_but_not_loaded",
+            }
+        ],
+        "codex_managed_policy": {
+            "sources": ["system_requirements", "mdm_requirements"],
+            "keys": ["mcp_servers", "features.plugins"],
+            "blocks": ["mcp_servers.allowlist", "features.plugins_off"],
+            "provider": "preloop",
+            "cloud": "not_inspected",
+        },
+    }
+
+
+def test_codex_managed_policy_is_fixed_vocabulary() -> None:
+    """Schema 8 stores the Codex policy and a plugin load state.
+
+    protects=a report with codex_managed_policy validates and round-trips,
+    with load_state accepted on a plugin; fails_when=an unknown block id, an
+    inspected cloud claim, an older schema version or a non-Codex application
+    is accepted; no_claim=schema only, not ingest storage or the device
+    endpoint.
+    """
+    app = _codex_policy_app()
+    payload = envelope(schema_version=8, applications=[app])
+    observed = DiscoveryEvidence.model_validate(payload).model_dump(mode="json")
+    stored = observed["applications"][0]
+    assert stored["codex_managed_policy"]["blocks"] == [
+        "mcp_servers.allowlist",
+        "features.plugins_off",
+    ]
+    assert stored["codex_managed_policy"]["cloud"] == "not_inspected"
+    assert stored["extensions"][0]["load_state"] == "installed_but_not_loaded"
+    policy = app["codex_managed_policy"]
+    assert isinstance(policy, dict)
+    for invalid in [
+        {**payload, "schema_version": 7},
+        {**payload, "applications": [{**app, "agent_kind": "claude_code"}]},
+        {
+            **payload,
+            "applications": [
+                {**app, "codex_managed_policy": {**policy, "blocks": ["rules"]}}
+            ],
+        },
+        {
+            **payload,
+            "applications": [
+                {**app, "codex_managed_policy": {**policy, "cloud": "inspected"}}
+            ],
+        },
+        {
+            **payload,
+            "applications": [
+                {**app, "codex_managed_policy": {**policy, "base_url": "x"}}
+            ],
+        },
+    ]:
+        with pytest.raises(ValidationError):
+            DiscoveryEvidence.model_validate(invalid)
+
+
+def test_codex_managed_policy_absent_is_dropped() -> None:
+    """A report without the field serializes without the key.
+
+    protects=older reports keep their stored bytes; fails_when=a null
+    codex_managed_policy key is written; no_claim=none beyond protects.
+    """
+    app = {
+        "agent_kind": "codex",
+        "config_path_hash": "b" * 64,
+        "completeness": "complete",
+        "extensions": [],
+    }
+    payload = envelope(schema_version=5, applications=[app])
+    observed = DiscoveryEvidence.model_validate(payload).model_dump(mode="json")
+    assert "codex_managed_policy" not in observed["applications"][0]

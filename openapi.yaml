@@ -48910,6 +48910,87 @@ components:
       - code
       title: CodeRequest
       description: A bounded authenticator proof.
+    CodexManagedPolicy:
+      properties:
+        sources:
+          items:
+            type: string
+            enum:
+            - system_requirements
+            - system_config
+            - system_hooks
+            - legacy_managed_config
+            - mdm_requirements
+            - mdm_config
+          type: array
+          maxItems: 16
+          title: Sources
+        keys:
+          items:
+            type: string
+            enum:
+            - model_provider
+            - model_providers
+            - mcp_servers
+            - plugins
+            - marketplaces
+            - allow_managed_hooks_only
+            - features.hooks
+            - features.plugins
+            - hooks
+            - otel
+            - rules
+            - allowed_approval_policies
+            - allowed_sandbox_modes
+            - config_server
+          type: array
+          maxItems: 16
+          title: Keys
+        blocks:
+          items:
+            type: string
+            enum:
+            - mcp_servers.allowlist
+            - allow_managed_hooks_only
+            - features.hooks_off
+            - features.plugins_off
+            - marketplaces.restricted
+            - model_provider.enforced
+          type: array
+          maxItems: 16
+          title: Blocks
+        provider:
+          type: string
+          enum:
+          - preloop
+          - other
+          - none
+          title: Provider
+        cloud:
+          type: string
+          const: not_inspected
+          title: Cloud
+        incomplete:
+          type: boolean
+          title: Incomplete
+          default: false
+      additionalProperties: false
+      type: object
+      required:
+      - sources
+      - keys
+      - blocks
+      - provider
+      - cloud
+      title: CodexManagedPolicy
+      description: 'Codex managed layers found on a device, as fixed vocabulary only.
+
+
+        The workspace (cloud) layer is not readable on the device, so ``cloud`` is
+
+        always ``not_inspected`` and a block asserts only what a readable layer
+
+        proves. No value, URL, header or rule text crosses the device.'
     CommentCreate:
       properties:
         body:
@@ -49338,6 +49419,7 @@ components:
             enum:
             - user
             - project
+            - managed
           type: array
           title: Scopes
       type: object
@@ -52451,12 +52533,19 @@ components:
           enum:
           - user
           - project
+          - managed
           title: Scope
         project_ref_hash:
           anyOf:
           - type: string
           - type: 'null'
           title: Project Ref Hash
+        load_state:
+          anyOf:
+          - type: string
+            const: installed_but_not_loaded
+          - type: 'null'
+          title: Load State
         enabled:
           type: string
           enum:
@@ -52635,6 +52724,11 @@ components:
             $ref: '#/components/schemas/DeviceAgent'
           type: array
           title: Agents
+        codex_managed_policies:
+          items:
+            $ref: '#/components/schemas/CodexManagedPolicy'
+          type: array
+          title: Codex Managed Policies
         extension_count:
           type: integer
           title: Extension Count
@@ -52697,6 +52791,7 @@ components:
           - 5
           - 6
           - 7
+          - 8
           title: Schema Version
           default: 1
         extension_completeness:
@@ -55502,6 +55597,7 @@ components:
           enum:
           - user
           - project
+          - managed
           title: Scope
         project_ref_hash:
           anyOf:
@@ -66959,6 +67055,10 @@ components:
         claude_org_policy:
           anyOf:
           - $ref: '#/components/schemas/ClaudeOrgPolicy'
+          - type: 'null'
+        codex_managed_policy:
+          anyOf:
+          - $ref: '#/components/schemas/CodexManagedPolicy'
           - type: 'null'
         config_scope:
           type: string

@@ -180,6 +180,10 @@ func collectAllUsersInventory(deps inventoryProbeDependencies, profileDeps inven
 			}
 			scoped := profileInventoryDependencies(deps, root, profile.Home)
 			scoped.ExtensionSalt = salt
+			scoped.CodexLogin = nil
+			if deps.CodexOwnerLogin != nil {
+				scoped.CodexLogin = func() string { return deps.CodexOwnerLogin(opened) }
+			}
 			scan := collectAgentInventory(scoped)
 			root.Close()
 			state = probedProfileResult(ref, scan.Completeness)

@@ -53,6 +53,7 @@ import {
   type DiscoveryDeviceList,
 } from '../../../discovery-devices-api';
 import {
+  extensionScopeLabel,
   extensionAccess,
   allPages,
   getExtensionDevices,
@@ -672,7 +673,7 @@ export class ExtensionDetailView extends LitElement {
                             </td>
                             <td>${device.version ?? '—'}</td>
                             <td>
-                              ${device.scope === 'project' ? 'Project' : 'User'}
+                              ${extensionScopeLabel(device.scope)}
                               ${device.enabled === 'false' ? html`<span class="meta">· disabled</span>` : nothing}
                             </td>
                             <td>

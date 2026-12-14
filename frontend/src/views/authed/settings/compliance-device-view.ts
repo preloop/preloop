@@ -2,6 +2,7 @@ import { claimedBadge } from '../../../utils/claimed-identity';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import type { TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/card/card.js';
 import '@shoelace-style/shoelace/dist/components/input/input.js';
@@ -30,10 +31,12 @@ import {
   getDiscoveryDevice,
   personHref,
   setDeviceLabel,
+  type CodexManagedPolicy,
   type DiscoveryDevice,
 } from '../../../discovery-devices-api';
 import {
   extensionAccess,
+  extensionScopeLabel,
   allPages,
   getExtensions,
   type ExtensionFilters,
@@ -62,6 +65,58 @@ export const DEFAULT_DEVICE_DETAIL_DEPS: DeviceDetailDeps = {
   setLabel: setDeviceLabel,
   deleteDevice: deleteDiscoveryDevice,
 };
+
+const CODEX_POLICY_SOURCES: Record<
+  CodexManagedPolicy['sources'][number],
+  string
+> = {
+  system_requirements: 'System requirements',
+  system_config: 'System config',
+  system_hooks: 'System hooks',
+  legacy_managed_config: 'Legacy managed config',
+  mdm_requirements: 'MDM requirements',
+  mdm_config: 'MDM config',
+};
+
+const CODEX_POLICY_BLOCKS: Record<
+  CodexManagedPolicy['blocks'][number],
+  string
+> = {
+  'mcp_servers.allowlist': 'MCP allowlist',
+  allow_managed_hooks_only: 'Managed hooks only',
+  'features.hooks_off': 'Hooks off',
+  'features.plugins_off': 'Plugins off',
+  'marketplaces.restricted': 'Marketplaces restricted',
+  'model_provider.enforced': 'Model provider enforced',
+};
+
+const CODEX_POLICY_PROVIDER = {
+  preloop: 'yes',
+  other: 'other provider',
+  none: 'no',
+};
+
+function renderCodexPolicy(policies: CodexManagedPolicy[]): TemplateResult {
+  return html`<div class="meta" data-testid="codex-managed-policy">
+    ${
+      policies.length
+        ? policies.map(
+            (policy) =>
+              html`<div>
+                Managed policy · Sources:
+                ${policy.sources.map((source) => CODEX_POLICY_SOURCES[source]).join(', ') || 'none found'}
+                · Blocks:
+                ${policy.blocks.map((block) => CODEX_POLICY_BLOCKS[block]).join(', ') || 'none in the layers read'}
+                · Routed through Preloop by policy:
+                ${CODEX_POLICY_PROVIDER[policy.provider]}
+                ${policy.incomplete ? ' · Inspection incomplete' : nothing}
+              </div>`
+          )
+        : html`<div>Managed policy · Awaiting a policy report</div>`
+    }
+    <div>Workspace (cloud) policy is not inspected on the device</div>
+  </div>`;
+}
 
 /** Extensions on one device, needs-decision first, then by name. */
 export function sortDeviceExtensions(
@@ -387,6 +442,12 @@ export class ComplianceDeviceView extends LitElement {
                     <span class="meta"
                       >${agent.onboarded ? 'Onboarded' : 'Not onboarded'}</span
                     >
+                    ${
+                      agent.agent_kind === 'codex' ||
+                      agent.agent_kind === 'codex_cli'
+                        ? renderCodexPolicy(device.codex_managed_policies ?? [])
+                        : nothing
+                    }
                   </li>`
               )}
             </ul>`
@@ -426,11 +487,21 @@ export class ComplianceDeviceView extends LitElement {
                             >
                             ${row.effective_state === 'content_changed' ? html`<div class="meta">Changed since approval${row.content_hash ? html` · Current <code title=${row.content_hash}>${shortHash(row.content_hash)}</code>` : nothing}</div>` : nothing}
                           </td>
-                          <td>${extensionKindLabel(row.extension_kind)}</td>
+                          <td>
+                            ${extensionKindLabel(row.extension_kind)}
+                            ${row.scope === 'managed' ? html`<div class="meta">${extensionScopeLabel(row.scope)}</div>` : nothing}
+                          </td>
                           <td>${agentLabel(row.agent_kind)}</td>
                           <td>${row.version ?? '—'}</td>
                           <td>
                             ${stateChip(row.effective_state ?? row.approval_state)}
+                            ${
+                              row.load_state === 'installed_but_not_loaded'
+                                ? html`<sl-badge variant="neutral" pill
+                                    >Installed, not loaded</sl-badge
+                                  >`
+                                : nothing
+                            }
                           </td>
                         </tr>`
                     )}

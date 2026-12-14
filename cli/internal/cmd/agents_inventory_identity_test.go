@@ -31,7 +31,7 @@ func TestCurrentUserReportCreatesWorkstationIdentityWhenWritable(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	withoutPlatformMachineID(t)
 
-	first, _, err := collectDiscoveryInventoryReport("salt", "", false)
+	first, _, err := collectDiscoveryInventoryReport("salt", "", "", false)
 	if err != nil {
 		t.Fatalf("report failed although the config dir is writable: %v", err)
 	}
@@ -42,7 +42,7 @@ func TestCurrentUserReportCreatesWorkstationIdentityWhenWritable(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, workstationIDFileName)); err != nil {
 		t.Fatalf("workstation id not persisted: %v", err)
 	}
-	second, _, err := collectDiscoveryInventoryReport("salt", "", false)
+	second, _, err := collectDiscoveryInventoryReport("salt", "", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestCurrentUserReportAsksForDeviceRefWhenStateIsReadOnly(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Chmod(home, 0o700) }) //nolint:errcheck
 
-	_, _, err := collectDiscoveryInventoryReport("salt", "", false)
+	_, _, err := collectDiscoveryInventoryReport("salt", "", "", false)
 	if err == nil || !strings.Contains(err.Error(), "--device-ref") {
 		t.Fatalf("expected a --device-ref hint, got %v", err)
 	}
@@ -87,7 +87,7 @@ func TestDeviceRefIsSharedByOnboardingRunnerAndReports(t *testing.T) {
 		t.Fatal(err)
 	}
 	rememberDeviceRef("rig-device") // agents discover --report --device-ref
-	withRef, _, err := collectDiscoveryInventoryReport("salt", "rig-device", false)
+	withRef, _, err := collectDiscoveryInventoryReport("salt", "rig-device", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestDeviceRefIsSharedByOnboardingRunnerAndReports(t *testing.T) {
 	if err != nil || id != "rig-device" {
 		t.Fatalf("remembered device ref = %q, %v", id, err)
 	}
-	later, _, err := collectDiscoveryInventoryReport("salt", "", false)
+	later, _, err := collectDiscoveryInventoryReport("salt", "", "", false)
 	if err != nil || later.WorkstationFingerprint != want {
 		t.Fatalf("later report fingerprint = %q, %v", later.WorkstationFingerprint, err)
 	}
@@ -114,7 +114,7 @@ func TestReportWithoutDeviceRefReplacesNothing(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	withoutPlatformMachineID(t)
-	report, _, err := collectDiscoveryInventoryReport("salt", "", false)
+	report, _, err := collectDiscoveryInventoryReport("salt", "", "", false)
 	if err != nil || report.ReplacesWorkstationID != "" {
 		t.Fatalf("replaces = %q, %v", report.ReplacesWorkstationID, err)
 	}

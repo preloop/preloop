@@ -29,6 +29,7 @@ import {
 } from '../../../components/extension-approve-dialog';
 import { updateDiscoveryCandidate } from '../../../api';
 import {
+  extensionScopeLabel,
   extensionAccess,
   getCurrentHashes,
   getExtensionDevices,
@@ -1706,9 +1707,7 @@ export class ComplianceView extends LitElement {
               <td class="cell">
                 ${itemReasonLabel(d.effective_state ?? d.approval_state)}
               </td>
-              <td class="cell hide-narrow">
-                ${d.scope === 'project' ? 'Project' : 'User'}
-              </td>
+              <td class="cell hide-narrow">${extensionScopeLabel(d.scope)}</td>
               <td class="cell hide-narrow">${relativeTime(d.last_seen_at)}</td>
             </tr>`
         )}

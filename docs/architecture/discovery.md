@@ -13,6 +13,22 @@ lives in the optional plugin. Candidate deduplication and discovered events
 remain unchanged. Collector assertions preserve provenance and scan gaps, and
 do not establish runtime verification or device attestation.
 
+## Codex managed policy
+
+The CLI reads bounded allowlisted configuration and macOS preferences on the
+device. Evidence schema 8 attaches fixed policy facts to each reported Codex
+profile and records one machine configuration context. The cloud policy layer
+is unavailable to this collector. An older endpoint that rejects schema 8
+receives a report with Codex policy, managed scope and its load states omitted.
+
+The immutable discovery observation retains the policy. Core device detail
+reads the latest retained Codex report in the account. The extension CRUD layer
+persists the reported load state beside the usual installation metadata and
+preserves managed rows when an older collector or incomplete managed scan
+cannot establish their absence. Managed hook content stays on the device.
+See the [Codex discovery guide](../guide/agent-discovery-reporting.md#codex-managed-policy)
+for source, provider and block vocabularies.
+
 ## Expected-device inventory
 
 Expected-device inventory uses the shared `ExpectedDevice` model and

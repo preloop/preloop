@@ -36,6 +36,7 @@ import (
 type AgentConfig struct {
 	deferredProbe       *enrollmentProbeTransaction
 	orgPolicy           *claudeOrgPolicy
+	codexPolicy         *codexManagedPolicy
 	explicitDisplayName bool
 	Name                string            `json:"name"`
 	DisplayName         string            `json:"display_name,omitempty"`
@@ -1200,9 +1201,20 @@ func runAgentsDiscover(cmd *cobra.Command, args []string) error {
 	}
 
 	annotateClaudeDesktopModelRoutes(discovered, discoveryPreloopURL())
+	policyProbes := inventoryProbes
+	if client != nil {
+		policyProbes.PreloopHost = codexPreloopHost(client.BaseURL())
+	}
 	for i := range discovered {
 		if isClaudeCodeAgent(discovered[i]) {
 			discovered[i].orgPolicy = currentClaudeOrgPolicy(discovered[i], "")
+		}
+		if isCodexCLIAgent(discovered[i]) {
+			if policyProbes.GOOS == "darwin" {
+				policyProbes.CodexLogin = codexCurrentLogin
+			}
+			home, _ := policyProbes.Home()
+			discovered[i].codexPolicy = policyProbes.inspectCodexPolicy(home)
 		}
 	}
 
@@ -1245,6 +1257,7 @@ func runAgentsDiscover(cmd *cobra.Command, args []string) error {
 		fmt.Printf("     Runtime principal: %s\n", runtimePrincipalIDForAgent(agent))
 		fmt.Printf("     Config: %s\n", agent.ConfigPath)
 		agent.orgPolicy.writeReview(os.Stdout, "")
+		writeCodexManagedPolicy(os.Stdout, agent.codexPolicy)
 		fmt.Printf("     Auth: %s\n", agentAuthListingLabel(agent))
 		if runtimeLabel := agentRuntimeListingLabel(agent); runtimeLabel != "" {
 			fmt.Printf("     Runtime: %s\n", runtimeLabel)
@@ -1347,6 +1360,7 @@ func printBriefDiscovery(w io.Writer, discovered []AgentConfig) {
 		}
 		agent.orgPolicy.writeReview(w, "")
 		fmt.Fprintf(w, "  %-*s  %s  (%s)\n", nameWidth, resolveAgentDisplayName(agent), agent.ConfigPath, state) //nolint:errcheck
+		writeCodexManagedPolicy(w, agent.codexPolicy)
 	}
 }
 

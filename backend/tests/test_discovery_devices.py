@@ -15,7 +15,7 @@ from preloop.models.crud import (
     crud_discovery_observation,
 )
 from preloop.schemas.agent_discovery import DiscoveryReportRequest
-from tests.test_extension_inventory import NOW, extension, report
+from tests.test_extension_inventory import NOW, REPORTS, extension, report
 
 DEVICES = "/api/v1/agents/discovery-devices"
 EXTENSIONS = "/api/v1/agents/discovery-extensions"
@@ -449,3 +449,138 @@ def test_delete_discovery_device(
     assert crud_discovery_device.known(
         db_session, account_id=other.id, fingerprint=target
     )
+
+
+def _codex_report(fingerprint: str, *, policy: dict[str, Any] | None) -> dict[str, Any]:
+    """Build matching candidate and evidence contexts for one Codex device."""
+    extensions = [extension()]
+    if policy is not None:
+        extensions[0]["load_state"] = "installed_but_not_loaded"
+        extensions.append(
+            extension(
+                kind="mcp_server",
+                id="preloop",
+                scope="managed",
+                source_kind="local",
+            )
+        )
+    payload = report(extensions)
+    payload["workstation_fingerprint"] = fingerprint
+    payload["candidates"][0]["agent_kind"] = "codex"
+    app = payload["evidence"]["applications"][0]
+    app["agent_kind"] = "codex"
+    if policy is not None:
+        payload["evidence"]["schema_version"] = 8
+        app["codex_managed_policy"] = policy
+    return payload
+
+
+def test_codex_managed_policy_ingest_and_device_detail(client: TestClient) -> None:
+    """protects=stored policy and plugin load state are visible on the device;
+    fails_when=valid ingest is rejected, the detail loses its policy, or managed
+    scope and plugin load state fail to round-trip through the extension API;
+    no_claim=fixture POSTs to the local app backed by test PostgreSQL.
+    """
+    fingerprint = "2" * 64
+    policy = {
+        "sources": ["system_requirements", "mdm_config"],
+        "keys": ["features.plugins"],
+        "blocks": ["features.plugins_off"],
+        "provider": "preloop",
+        "cloud": "not_inspected",
+        "incomplete": False,
+    }
+    received = client.post(REPORTS, json=_codex_report(fingerprint, policy=policy))
+    assert received.status_code == 202, received.text
+    device = client.get(f"{DEVICES}/{fingerprint}")
+    assert device.status_code == 200, device.text
+    assert device.json()["codex_managed_policies"] == [policy]
+    extensions = client.get(EXTENSIONS, params={"fingerprint": fingerprint})
+    assert extensions.status_code == 200, extensions.text
+    by_kind = {item["extension_kind"]: item for item in extensions.json()["items"]}
+    assert by_kind["plugin"]["load_state"] == "installed_but_not_loaded"
+    assert by_kind["mcp_server"]["scope"] == "managed"
+
+
+def test_codex_legacy_report_keeps_device_response_shape(client: TestClient) -> None:
+    """protects=a pre-policy report still registers the Codex device;
+    fails_when=the new field becomes required or an empty policy is emitted;
+    no_claim=the schema 3 fixture represents an older collector.
+    """
+    fingerprint = "3" * 64
+    received = client.post(REPORTS, json=_codex_report(fingerprint, policy=None))
+    assert received.status_code == 202, received.text
+    device = client.get(f"{DEVICES}/{fingerprint}")
+    assert device.status_code == 200
+    assert "codex_managed_policies" not in device.json()
+    assert device.json()["agents"][0]["agent_kind"] == "codex"
+
+
+def test_codex_unknown_policy_block_is_rejected(client: TestClient) -> None:
+    """protects=ingest rejects block ids outside the shared vocabulary;
+    fails_when=an unknown block is stored or the rejected device is registered;
+    no_claim=one representative invalid policy sent to the local endpoint.
+    """
+    fingerprint = "4" * 64
+    payload = _codex_report(
+        fingerprint,
+        policy={
+            "sources": [],
+            "keys": [],
+            "blocks": ["unknown"],
+            "provider": "none",
+            "cloud": "not_inspected",
+        },
+    )
+    response = client.post(REPORTS, json=payload)
+    assert response.status_code == 422
+    assert any(
+        error["loc"][-2:] == ["blocks", 0] for error in response.json()["detail"]
+    )
+    assert client.get(f"{DEVICES}/{fingerprint}").status_code == 404
+
+
+def test_codex_legacy_report_clears_previous_load_states(client: TestClient) -> None:
+    """protects=a newer legacy report clears stale Codex blocked badges;
+    fails_when=the old load state remains on a plugin or managed hook, or an
+    unobserved managed extension is removed;
+    no_claim=local HTTP fixture, with no live Codex device.
+    """
+    fingerprint = "5" * 64
+    payload = _codex_report(
+        fingerprint,
+        policy={
+            "sources": ["system_requirements"],
+            "keys": ["features.plugins", "features.hooks"],
+            "blocks": ["features.plugins_off", "features.hooks_off"],
+            "provider": "none",
+            "cloud": "not_inspected",
+        },
+    )
+    hook = extension(
+        kind="hook",
+        id="Stop",
+        event="Stop",
+        count=1,
+        scope="managed",
+        source_kind="local",
+        load_state="installed_but_not_loaded",
+    )
+    payload["candidates"][0]["extensions"].append(hook)
+    assert client.post(REPORTS, json=payload).status_code == 202
+    extensions = client.get(EXTENSIONS, params={"fingerprint": fingerprint}).json()
+    assert sum("load_state" in item for item in extensions["items"]) == 2
+
+    legacy = _codex_report(fingerprint, policy=None)
+    newer = (NOW + timedelta(seconds=1)).isoformat()
+    legacy["evidence"].update(schema_version=7, started_at=newer, ended_at=newer)
+    assert client.post(REPORTS, json=legacy).status_code == 202
+    device = client.get(f"{DEVICES}/{fingerprint}").json()
+    assert "codex_managed_policies" not in device
+    extensions = client.get(EXTENSIONS, params={"fingerprint": fingerprint}).json()
+    assert {item["extension_kind"] for item in extensions["items"]} == {
+        "plugin",
+        "mcp_server",
+        "hook",
+    }
+    assert all("load_state" not in item for item in extensions["items"])
