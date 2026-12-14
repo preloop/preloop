@@ -2,6 +2,8 @@ import { LitElement, css, html, nothing, svg, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 
 import '@shoelace-style/shoelace/dist/components/card/card.js';
+import '@shoelace-style/shoelace/dist/components/button/button.js';
+import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 
@@ -103,15 +105,16 @@ export function isCiHealthView(value: unknown): value is FlowCiHealth {
 
 /**
  * The CI health card on a flow page: per-repository health with its trend,
- * the failures worth a look, and what the flow delivered this week. Renders
- * nothing for a flow that never ran the ci_health_report collector.
+ * the failures worth a look, and what the flow delivered this week. Distinguishes
+ * a missing collector ledger from an unavailable report.
  */
 @customElement('flow-ci-health-card')
 export class FlowCiHealthCard extends LitElement {
   @property({ type: String }) flowId = '';
   @property({ type: Number }) days = 7;
   @state() private view: FlowCiHealth | null = null;
-  @state() private failed = false;
+  @state() private status: 'loading' | 'missing' | 'failed' | 'ready' =
+    'loading';
 
   static styles = [
     unsafeCSS(consoleStyles),
@@ -208,32 +211,31 @@ export class FlowCiHealthCard extends LitElement {
     `,
   ];
 
-  updated(changed: Map<string, unknown>): void {
-    if ((changed.has('flowId') || changed.has('days')) && this.flowId) {
-      void this.load();
-    }
-    this.hidden = this.view === null;
+  willUpdate(changed: Map<string, unknown>): void {
+    if (changed.has('flowId') || changed.has('days')) void this.load();
+    this.hidden = this.status === 'loading';
   }
 
-  private requestKey = '';
+  private generation = 0;
 
   private async load(): Promise<void> {
-    // Another flow's card must never show, even for a moment, and a slow
-    // answer for a previous flow must not replace the current one.
-    const key = `${this.flowId}:${this.days}`;
-    this.requestKey = key;
+    const generation = ++this.generation;
     this.view = null;
+    this.status = 'loading';
+    if (!this.flowId) return;
     try {
       const view = await getFlowCiHealth(this.flowId, this.days);
-      if (this.requestKey !== key) return;
-      this.view = isCiHealthView(view) ? view : null;
-      this.failed = false;
+      if (generation !== this.generation) return;
+      if (view === null) {
+        this.status = 'missing';
+      } else if (isCiHealthView(view)) {
+        this.view = view;
+        this.status = 'ready';
+      } else {
+        this.status = 'failed';
+      }
     } catch {
-      if (this.requestKey !== key) return;
-      // A card that cannot load says nothing rather than a false zero; the
-      // flow page above it is still the authority on the runs.
-      this.view = null;
-      this.failed = true;
+      if (generation === this.generation) this.status = 'failed';
     }
   }
 
@@ -452,6 +454,17 @@ export class FlowCiHealthCard extends LitElement {
 
   render() {
     const view = this.view;
+    if (this.status === 'missing')
+      return html`<p class="empty">
+        CI health doesn’t apply until this flow runs the CI health collector.
+      </p>`;
+    if (this.status === 'failed')
+      return html`<sl-alert open variant="warning">
+        CI health is unavailable.
+        <sl-button size="small" variant="text" @click=${this.load}
+          >Try again</sl-button
+        >
+      </sl-alert>`;
     if (!view) return nothing;
     return html`<sl-card data-testid="ci-health-card">
       <div slot="header" class="header">

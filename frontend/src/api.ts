@@ -2775,7 +2775,10 @@ export async function getFlowCiHealth(
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/flows/${encodeURIComponent(flowId)}/ci-health?days=${days}`
   );
-  if (response.status === 404) return null;
+  if (response.status === 404) {
+    const body = await response.json();
+    if (body?.detail === 'No CI health data for this flow') return null;
+  }
   if (!response.ok) {
     throw new Error('Failed to fetch CI health');
   }
@@ -5771,6 +5774,38 @@ export function uniqueFlowsById<T extends { id?: unknown }>(flows: T[]): T[] {
   return unique;
 }
 
+/** Statuses of an upstream execution that can start a chained flow. */
+export type FlowExecutionTriggerStatus = 'succeeded' | 'failed';
+
+/** Comparison a chained trigger applies to one field of the upstream result. */
+export type FlowExecutionMatchOp =
+  'eq' | 'ne' | 'in' | 'gt' | 'gte' | 'lt' | 'lte';
+
+export type FlowExecutionMatchScalar = string | number | boolean;
+
+/**
+ * Optional gate on the upstream flow's result: `path` names a field of its
+ * result.json. `in` takes a list of scalars, the ordering ops take a number.
+ * The server accepts it only when the upstream flow enforces a result schema.
+ */
+export interface FlowExecutionMatch {
+  path: string;
+  op: FlowExecutionMatchOp;
+  value: FlowExecutionMatchScalar | FlowExecutionMatchScalar[];
+}
+
+/**
+ * `trigger_config.flow_execution` on a flow whose `trigger_event_source` is
+ * `flow_execution` (#1417). Write either `upstream_flow` (a flow id or name,
+ * write-only) or `upstream_flow_id`; a read returns `upstream_flow_id`.
+ */
+export interface FlowExecutionTriggerConfig {
+  upstream_flow?: string;
+  upstream_flow_id?: string;
+  on_status: FlowExecutionTriggerStatus[];
+  match?: FlowExecutionMatch;
+}
+
 export interface FlowSummary {
   id: string;
   account_id: string | null;
@@ -6166,6 +6201,36 @@ function extractValidationMessage(errorData: any): string {
       .join('; ');
   }
   return 'Invalid schedule configuration';
+}
+
+/** Older servers expose only the full catalog. */
+export async function getFlowPresetSummaries(): Promise<any[]> {
+  const response = await fetchWithAuth(
+    REST_API_PREFIX + '/flows/presets/summary'
+  );
+  if (response.status === 404) return getFlowPresets();
+  if (!response.ok) throw new Error('Failed to fetch preset summaries');
+  const rows = await response.json();
+  if (!Array.isArray(rows)) throw new Error('Invalid preset catalog');
+  return rows.map(withSafeIcon);
+}
+
+export async function getFlowPreset(id: string): Promise<any> {
+  const response = await fetchWithAuth(
+    REST_API_PREFIX + '/flows/presets/' + encodeURIComponent(id)
+  );
+  if (!response.ok) throw new Error('Failed to fetch preset');
+  const preset = await response.json();
+  if (preset?.id !== id) throw new Error('Invalid preset');
+  return withSafeIcon(preset);
+}
+
+export async function getFlowRepositoryProject(id: string): Promise<Project> {
+  const response = await fetchWithAuth(
+    REST_API_PREFIX + '/projects/' + encodeURIComponent(id)
+  );
+  if (!response.ok) throw new Error('Failed to fetch repository project');
+  return response.json();
 }
 
 export async function getFlowPresets(): Promise<any[]> {

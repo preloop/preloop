@@ -112,9 +112,8 @@ the delivery.
 
 - Isolated publication binds GitHub repositories only, so a binding to any
   other code host runs in the default publication mode.
-- The issue lifecycle merge audit is GitHub-only and expects the issue and
-  the pull request in the same project, so it does not follow a bound Jira
-  pull request yet.
+- [Jira completion audits](jira-bitbucket-completion.md) require Jira Cloud,
+  a Bitbucket Cloud binding and an unambiguous PR remote link.
 - Jira events are never treated as bot events: the loop guard reads the
   sender on GitHub, GitLab and Bitbucket only. A label or status change that
   a flow makes on a Jira issue therefore starts every flow subscribed to it.

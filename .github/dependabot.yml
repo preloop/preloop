@@ -173,9 +173,12 @@ updates:
       - /.github/runner-image
       - /.github/tools/clawhub
       - /runtime-plugins/claude-preloop
+      - /runtime-plugins/codex-preloop
       - /runtime-plugins/harness-preloop
       - /runtime-plugins/harness-preloop/agents/pi
       - /runtime-plugins/harness-preloop/agents/deepseek
+      - /runtime-plugins/openclaw-preloop
+      - /runtime-plugins/opencode-preloop
     patterns: ["*"]
     multi-ecosystem-group: routine-dependencies
     labels: [dependencies, frontend, ci]

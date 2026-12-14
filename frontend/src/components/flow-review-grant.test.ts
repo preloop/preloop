@@ -42,6 +42,25 @@ describe('Flow review grant', () => {
     localStorage.clear();
   });
 
+  it('uses the editor inventory without a second catalog request', async () => {
+    const loadFlows = sinon.stub().resolves({ flows, truncated: false });
+    const el = await fixture<FlowReviewGrant>(
+      html`<flow-review-grant
+        flowId="reviewer"
+        .loadFlows=${loadFlows}
+      ></flow-review-grant>`
+    );
+    await waitUntil(() =>
+      el.shadowRoot!.querySelector('select[multiple] option')
+    );
+    expect(loadFlows.callCount).to.equal(1);
+    expect(
+      (window.fetch as sinon.SinonStub)
+        .getCalls()
+        .some((call) => String(call.args[0]).includes('/flows/summary'))
+    ).to.be.false;
+  });
+
   it('loads, edits and saves exclusions for account scope', async () => {
     const el = await fixture<FlowReviewGrant>(
       html`<flow-review-grant flowId="reviewer"></flow-review-grant>`

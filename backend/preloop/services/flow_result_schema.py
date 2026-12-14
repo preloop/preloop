@@ -339,6 +339,30 @@ def _error_path(error: Any) -> str:
     return _json_path(parts)
 
 
+def authored_result_document(
+    document: Mapping[str, Any], schema: Optional[Mapping[str, Any]]
+) -> dict[str, Any]:
+    """The result document as its author wrote it and as the schema sees it.
+
+    Platform-owned runtime metadata is not part of the authored document. A
+    schema that declares one of these keys still sees it.
+
+    Args:
+        document: The captured result document.
+        schema: The flow's result schema, or None when it has none.
+
+    Returns:
+        A shallow copy without the undeclared :data:`PLATFORM_RESULT_KEYS`.
+    """
+    instance = dict(document)
+    declared = schema.get("properties") if isinstance(schema, Mapping) else None
+    declared = declared if isinstance(declared, Mapping) else {}
+    for key in PLATFORM_RESULT_KEYS:
+        if key not in declared:
+            instance.pop(key, None)
+    return instance
+
+
 def validate_result_document(
     document: Any,
     schema: Mapping[str, Any],
@@ -371,14 +395,7 @@ def validate_result_document(
             "errors": [{"path": "$", "message": "Result document must be an object"}],
             "error_count": 1,
         }
-    instance = dict(document)
-    # Platform-owned runtime metadata is not part of the authored document.
-    # A schema that declares one of these keys still sees it.
-    declared = schema.get("properties") if isinstance(schema, Mapping) else None
-    declared = declared if isinstance(declared, Mapping) else {}
-    for key in PLATFORM_RESULT_KEYS:
-        if key not in declared:
-            instance.pop(key, None)
+    instance = authored_result_document(document, schema)
     try:
         validator = Draft202012Validator(dict(schema))
         error_count = 0

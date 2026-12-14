@@ -7,6 +7,7 @@ type Scope = 'project' | 'flows' | 'account';
 
 @customElement('flow-review-grant')
 export class FlowReviewGrant extends LitElement {
+  @property({ attribute: false }) loadFlows = getAllFlowSummaries;
   @property() flowId = '';
   @state() private mode: Scope = 'project';
   @state() private selected: string[] = [];
@@ -33,7 +34,7 @@ export class FlowReviewGrant extends LitElement {
     try {
       const [response, flows] = await Promise.all([
         fetchWithAuth(this.path(id)),
-        getAllFlowSummaries(),
+        this.loadFlows(),
       ]);
       if (!response.ok || flows.truncated)
         throw new Error('Could not load review scope.');

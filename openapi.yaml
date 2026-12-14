@@ -25809,6 +25809,70 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/flows/presets/summary:
+    get:
+      tags:
+      - Flows
+      summary: Read Preset Summaries
+      description: List visible presets for the console picker.
+      operationId: read_preset_summaries_api_v1_flows_presets_summary_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/FlowPresetSummary'
+                type: array
+                title: Response Read Preset Summaries Api V1 Flows Presets Summary
+                  Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/flows/presets/{preset_id}:
+    get:
+      tags:
+      - Flows
+      summary: Read Preset
+      description: Read one global or account preset for editing a new flow.
+      operationId: read_preset_api_v1_flows_presets__preset_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: preset_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Preset Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FlowResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/flows/presets/{flow_id}/clone:
     post:
       tags:
@@ -58517,6 +58581,84 @@ components:
       - checks
       title: FlowPrecheck
       description: 'A flow''s pre-check: run only when the tracker says there is work.'
+    FlowPresetSummary:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
+        icon:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Icon
+        account_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Account Id
+        source_preset_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Source Preset Id
+        slug:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Slug
+        supports_persistent:
+          type: boolean
+          title: Supports Persistent
+        trigger_event_source:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Trigger Event Source
+        trigger_event_types:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Trigger Event Types
+        allowed_mcp_tools:
+          items:
+            type: string
+          type: array
+          title: Allowed Mcp Tools
+        git_clone_config:
+          anyOf:
+          - $ref: '#/components/schemas/PresetGitSummary'
+          - type: 'null'
+      type: object
+      required:
+      - id
+      - name
+      - description
+      - icon
+      - account_id
+      - source_preset_id
+      - slug
+      - supports_persistent
+      - trigger_event_source
+      - trigger_event_types
+      - allowed_mcp_tools
+      - git_clone_config
+      title: FlowPresetSummary
+      description: Picker metadata without prompts, tool settings or repository details.
     FlowResponse:
       properties:
         chat_alias:
@@ -70110,6 +70252,19 @@ components:
       - hours
       title: PrecheckSinceHours
       description: A fixed look-back window.
+    PresetGitSummary:
+      properties:
+        enabled:
+          type: boolean
+          title: Enabled
+          default: false
+        create_pull_request:
+          type: boolean
+          title: Create Pull Request
+          default: false
+      type: object
+      title: PresetGitSummary
+      description: Only badges shown by the picker.
     PriceCatalogInfo:
       properties:
         source_url:

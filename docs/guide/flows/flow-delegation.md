@@ -80,6 +80,24 @@ call while the `tools` scope is halted and every new execution while the
 that the allowlist would otherwise have permitted. A delegated start is
 refused by the halt exactly as a manual start is.
 
+### Chained triggers
+
+A flow can also start another flow without any tool call: a
+[flow result trigger](flow-triggers.md#flow-result-triggers) on the
+downstream flow starts it when the upstream run finishes. The chained run is
+a child of the upstream run in the execution tree, with the same
+`parent_execution_id`, `root_execution_id` and depth a `run_flow` child gets.
+
+Shared with `run_flow`: `depth_exceeded`, `cycle_detected` and
+`budget_exceeded` (admitted at the default child ceiling,
+`FLOW_DELEGATION_DEFAULT_CHILD_USD`), and a restricted CI run never starts a
+second execution (`restricted_ci`). Not applied: `tool_not_allowed`,
+`flow_not_callable` and the fan-out cap, because no agent makes a call; the
+subscription saved on the downstream flow is the authorisation. A refusal is
+written to the upstream run's log as a `chain_trigger` entry, not as a
+`delegation_refusal`. `FLOW_DELEGATION_MAX_DEPTH=0` turns chained triggers off
+together with delegation.
+
 ## What a tree may cost
 
 Delegation makes one tool call able to start up to 25 runs (the default `FLOW_DELEGATION_MAX_CHILDREN`), so money is
