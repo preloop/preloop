@@ -8,6 +8,7 @@ import asyncio
 import hashlib
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any, AsyncIterator, Dict, List, Optional
 from uuid import UUID
@@ -97,7 +98,15 @@ def describe_mcp_connection_error(exc: BaseException) -> str:
     from preloop.services.upstream_mcp_oauth import OAuthError
     from preloop.models.crud.upstream_mcp_oauth import OAuthContextError
 
-    if isinstance(cause, (OAuthError, OAuthContextError, MCPAuthenticationError)):
+    if isinstance(
+        cause,
+        (
+            OAuthError,
+            OAuthContextError,
+            MCPAuthenticationError,
+            MCPToolNotAdvertisedError,
+        ),
+    ):
         return str(cause)
     if isinstance(cause, (httpx.HTTPStatusError, legacy_httpx.HTTPStatusError)):
         from preloop.services.external_approval import scope_refusal_detail
@@ -147,6 +156,14 @@ def describe_mcp_connection_error(exc: BaseException) -> str:
         f"MCP connection failed ({type(cause).__name__}). "
         "Verify the endpoint, authentication and MCP protocol, then rescan."
     )
+
+
+class MCPConnectionChangedError(PermissionError):
+    """A dispatch lost its authorization during MCP session setup."""
+
+
+class MCPToolNotAdvertisedError(ValueError):
+    """The provider omitted a requested tool for this credential."""
 
 
 class MCPToolOutcomeUnknownError(ConnectionError):
@@ -272,6 +289,9 @@ class MCPClient:
         self._session: Optional[ClientSession] = None
         self._exit_stack: Optional[AsyncExitStack] = None
         self._connected = False
+        self.connection_server_id: UUID | None = None
+        self.connection_version: int | None = None
+        self.connection_id: UUID | None = None
         self.oauth_server_id: UUID | None = None
         self.oauth_version: int | None = None
         self._oauth_recovery_version: int | None = None
@@ -385,7 +405,13 @@ class MCPClient:
         from preloop.services.upstream_mcp_oauth import UpstreamMCPOAuthService
 
         snapshot = await UpstreamMCPOAuthService().credentials(
-            self.oauth_server_id, force_version=force_version
+            self.oauth_server_id,
+            force_version=force_version,
+            **(
+                {"connection_id": self.connection_id}
+                if self.connection_id is not None
+                else {}
+            ),
         )
         self.url = snapshot.url
         self.transport = snapshot.transport
@@ -405,6 +431,20 @@ class MCPClient:
                     "OAuth grant is inactive or lacks the required scope. Reconnect the account."
                 )
 
+    async def _mark_rejected(self, version: int | None) -> None:
+        """Invalidate only this exact member credential after a provider 401."""
+        if not self.connection_id or not self.connection_server_id:
+            return
+        from preloop.models.crud.upstream_connections import mark_rejected
+        from preloop.services.db_executor import run_db_async
+
+        if version is not None:
+            await run_db_async(
+                lambda db: mark_rejected(
+                    db, self.connection_server_id, self.connection_id, version
+                )
+            )
+
     @asynccontextmanager
     async def _session_context(
         self,
@@ -417,6 +457,9 @@ class MCPClient:
         await self._load_oauth(force_version=self._oauth_recovery_version)
         self._oauth_recovery_version = None
         for attempt in range(2):
+            version = (
+                self.oauth_version if self.oauth_server_id else self.connection_version
+            )
             yielded = False
             try:
                 async with self._raw_session_context(
@@ -436,8 +479,16 @@ class MCPClient:
                     )
                     and cause.response.status_code == 401
                 ):
-                    await self._load_oauth(force_version=self.oauth_version)
+                    await self._load_oauth(force_version=version)
                     continue
+                if (
+                    isinstance(
+                        cause, (httpx.HTTPStatusError, legacy_httpx.HTTPStatusError)
+                    )
+                    and cause.response.status_code == 401
+                    and (not self.oauth_server_id or attempt > 0)
+                ):
+                    await self._mark_rejected(version)
                 raise
 
     async def connect(self):
@@ -577,6 +628,7 @@ class MCPClient:
         arguments: Dict[str, Any],
         *,
         correlation_id: Optional[str] = None,
+        before_dispatch: Callable[[], Awaitable[bool]] | None = None,
     ) -> UpstreamToolContent:
         """Call a tool on the MCP server.
 
@@ -617,7 +669,9 @@ class MCPClient:
                             break
                         cursor = page.next_cursor
                         if cursor is None:
-                            raise ValueError("MCP tool is not advertised by the server")
+                            raise MCPToolNotAdvertisedError(
+                                "This upstream credential cannot access the requested tool. The provider did not advertise it for this identity."
+                            )
                         if cursor in seen:
                             raise ValueError(
                                 "MCP server returned a repeated tools cursor"
@@ -625,6 +679,10 @@ class MCPClient:
                         seen.add(cursor)
                     else:
                         raise ValueError("MCP tool listing exceeded the page limit")
+                if before_dispatch is not None and not await before_dispatch():
+                    raise MCPConnectionChangedError(
+                        "Access denied: upstream connection changed before dispatch"
+                    )
                 dispatched = True
                 # Execute tool call
                 result = await session.call_tool(name=tool_name, arguments=arguments)
@@ -680,6 +738,8 @@ class MCPClient:
                 and target_exc.response.status_code == 401
             ):
                 self._oauth_recovery_version = self.oauth_version
+            if isinstance(target_exc, MCPConnectionChangedError):
+                raise target_exc from None
             if isinstance(target_exc, asyncio.CancelledError):
                 raise
             message = describe_mcp_connection_error(target_exc)
@@ -755,6 +815,8 @@ class MCPClientPool:
         auth_type: str = "none",
         auth_config: Optional[Dict[str, Any]] = None,
         transport: str = "http-streaming",
+        connection_id: str | None = None,
+        connection_version: int | None = None,
     ) -> MCPClient:
         """Get or create an MCP client for a server.
 
@@ -775,15 +837,20 @@ class MCPClientPool:
             url, auth_type, auth_config, transport
         )
 
+        key = f"{server_id}/{connection_id}" if connection_id else server_id
+
+        if connection_id:
+            fingerprint = f"{fingerprint}:{connection_version}"
+
         # Check if client already exists
-        if server_id in self._clients:
-            client = self._clients[server_id]
+        if key in self._clients:
+            client = self._clients[key]
             if client.config_fingerprint != fingerprint:
                 # The server row changed (new token, URL, auth type or
                 # transport). Every caller reads the current row, so this
                 # also picks up updates made on another pod.
                 logger.info("MCP server config changed, rebuilding client")
-                await self.close_client(server_id)
+                await self._close_entry(key)
             elif client.is_connected():
                 return client
             else:
@@ -791,13 +858,13 @@ class MCPClientPool:
                 # Avoid logging server_id: callers may pass ids from OAuth
                 # state dicts that also hold client_secret (CodeQL taint).
                 logger.warning("Existing MCP client not connected, recreating")
-                await self.close_client(server_id)
+                await self._close_entry(key)
 
         # Create new client with lock
-        lock = self._get_lock(server_id)
+        lock = self._get_lock(key)
         async with lock:
             # Double-check after acquiring lock
-            existing = self._clients.get(server_id)
+            existing = self._clients.get(key)
             if (
                 existing is not None
                 and existing.is_connected()
@@ -807,7 +874,7 @@ class MCPClientPool:
             if existing is not None:
                 # Raced with another caller that cached a different config.
                 await existing.close()
-                del self._clients[server_id]
+                del self._clients[key]
 
             # Create and connect new client
             client = MCPClient(
@@ -816,15 +883,25 @@ class MCPClientPool:
                 auth_config=auth_config,
                 transport=transport,
             )
+            client.config_fingerprint = fingerprint
+            client.connection_id = UUID(connection_id) if connection_id else None
+            client.connection_server_id = UUID(server_id) if connection_id else None
+            client.connection_version = connection_version
             if auth_type == "oauth":
                 client.oauth_server_id = UUID(server_id)
             await client.connect()
-            self._clients[server_id] = client
+            self._clients[key] = client
             logger.info("Created new MCP client")
 
         return client
 
-    async def close_client(self, server_id: str):
+    async def close_client(self, server_id: str) -> None:
+        """Evict the discovery handle and all member handles for this server."""
+        for key in list(self._clients):
+            if key == server_id or key.startswith(server_id + "/"):
+                await self._close_entry(key)
+
+    async def _close_entry(self, server_id: str) -> None:
         """Close and remove a client from the pool.
 
         Args:

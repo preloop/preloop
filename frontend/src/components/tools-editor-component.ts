@@ -11,6 +11,7 @@ import {
 } from '@lit-labs/virtualizer/virtualize.js';
 import { styleMap } from 'lit/directives/style-map.js';
 import { repeat } from 'lit/directives/repeat.js';
+import './upstream-connections';
 import type { MCPServer } from './mcp-server-card';
 import type { Tool, ApprovalWorkflow } from './tool-card';
 import type { AccessRuleSummary } from './governance-rule-set-editor';
@@ -1163,7 +1164,20 @@ export class ToolsEditorComponent extends LitElement {
       } as Record<string, string>
     )[server.auth_type];
     return html`<section class="connection" aria-label="Connection">
-      <h2>Connection</h2>
+      <h2>
+        ${server.connection_mode === 'per_member' ? 'Discovery connection' : 'Connection'}
+      </h2>
+      ${
+        server.connection_mode === 'per_member'
+          ? html`<p>
+                Each member signs in. This administrator connection discovers
+                the tools available to the account.
+              </p>
+              <upstream-connections
+                .serverId=${server.id}
+              ></upstream-connections>`
+          : nothing
+      }
       <p>
         <strong>${state}</strong> ${method ? `· ${method}` : ''}
         ${host ? `· ${host}` : ''}

@@ -394,7 +394,16 @@ async def test_prefixed_call_reaches_upstream_with_the_upstream_name(
         return_value=UpstreamToolContent([types.TextContent(type="text", text="ok")])
     )
     pool = MagicMock(get_client=AsyncMock(return_value=client))
-    monkeypatch.setattr(f"{MOD}.get_db", lambda: iter([MagicMock()]))
+    # Give dispatch revalidation its own session on the fixture connection
+    # so it reads the same uncommitted account and tool rows as the resolver.
+    from sqlalchemy.orm import Session
+
+    monkeypatch.setattr(
+        f"{MOD}.get_db",
+        lambda: iter(
+            [Session(db_session.connection(), join_transaction_mode="create_savepoint")]
+        ),
+    )
     monkeypatch.setattr(
         f"{MOD}.kill_switch_service.tools_halted", lambda db, account_id: False
     )

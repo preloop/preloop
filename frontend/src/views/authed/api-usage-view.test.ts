@@ -368,6 +368,113 @@ describe('ApiUsageView', () => {
     localStorage.clear();
   });
 
+  it('shows scoped matches before the summary and keeps them on a summary error', async () => {
+    const bounds =
+      'start_date=2026-03-01T00:00:00.123456Z&end_date=2026-03-10T00:00:00Z';
+    history.replaceState(
+      {},
+      '',
+      '/console/cost/gateway?model=model%2Fa&provider=example&agent=worker&' +
+        bounds
+    );
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => (release = resolve));
+    fetchStub.callsFake(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/agents/worker?'))
+        return jsonResponse({
+          agent: { id: 'worker', session_source_id: 'source' },
+        });
+      if (url.includes('/gateway-usage/summary')) {
+        await pending;
+        return jsonResponse({}, 503);
+      }
+      if (url.includes('/gateway-usage/search'))
+        return jsonResponse(searchResponseWithExcerpt('indexed sample'));
+      if (url.includes('/gateway-usage/export')) return jsonResponse({}, 413);
+      return defaultUsageFetch(input);
+    });
+    const el = await fixture<ApiUsageView>(
+      html`<api-usage-view></api-usage-view>`
+    );
+    const root = el.shadowRoot!;
+    try {
+      await waitUntil(
+        () => root.querySelector('.search-row')?.getBoundingClientRect().height
+      );
+      expect(el['loading']).to.equal(true);
+      expect(root.textContent).to.contain('indexed sample');
+      await el['exportUsage']();
+      const calls = fetchStub
+        .getCalls()
+        .map((c) => new URL(String(c.args[0]), location.origin))
+        .filter((u) => u.pathname.includes('/gateway-usage/'));
+      expect(
+        calls.filter((u) => u.pathname.endsWith('/export'))
+      ).to.have.length(1);
+      expect(
+        calls.filter((u) => u.pathname.endsWith('/search'))
+      ).to.have.length(1);
+      for (const url of calls) {
+        const q = url.searchParams;
+        expect(q.get('start_date')).to.equal('2026-03-01T00:00:00.123456Z');
+        expect(q.get('end_date')).to.equal('2026-03-10T00:00:00Z');
+        const search = url.pathname.endsWith('/search');
+        expect(q.get('model_alias')).to.equal(search ? 'model/a' : null);
+        expect(q.get('provider_name')).to.equal(search ? 'example' : null);
+        expect(q.get('runtime_principal_id')).to.equal(
+          search ? 'source' : null
+        );
+        if (search) {
+          expect(q.get('limit')).to.equal('10');
+          expect(q.get('include_total')).to.equal('false');
+        }
+      }
+    } finally {
+      release();
+    }
+    await waitUntil(() => !el['loading']);
+    expect(root.textContent).to.contain('indexed sample');
+    expect(root.querySelector('.stats-grid')).to.equal(null);
+  });
+
+  it('never widens an unavailable agent to an account search', async () => {
+    history.replaceState({}, '', '/console/cost/gateway?agent=missing');
+    const el = await fixture<ApiUsageView>(
+      html`<api-usage-view></api-usage-view>`
+    );
+    await waitUntil(() => !!el['searchError'] && !!el['summary']);
+    expect(
+      fetchStub
+        .getCalls()
+        .some((c) => String(c.args[0]).includes('/gateway-usage/search'))
+    ).to.equal(false);
+  });
+
+  it('blocks reads and export on a mismatched account link', async () => {
+    history.replaceState(
+      {},
+      '',
+      '/console/cost/gateway?account_id=00000000-0000-0000-0000-000000000001&start_date=2026-03-01T00:00:00Z&end_date=2026-03-02T00:00:00Z'
+    );
+    fetchStub.callsFake(async (input: RequestInfo | URL) =>
+      String(input).endsWith('/account/details')
+        ? jsonResponse({ id: 'other' })
+        : defaultUsageFetch(input)
+    );
+    const el = await fixture<ApiUsageView>(
+      html`<api-usage-view></api-usage-view>`
+    );
+    await waitUntil(() => !el['loading']);
+    await el['exportUsage']();
+    expect(el['error']).to.contain('active account');
+    expect(
+      fetchStub
+        .getCalls()
+        .some((c) => String(c.args[0]).includes('/gateway-usage/'))
+    ).to.equal(false);
+  });
+
   it('restores a shared gateway range, replaces it in the URL and reads Back state', async () => {
     history.replaceState(
       {},
@@ -516,6 +623,12 @@ describe('ApiUsageView', () => {
 
     const content = element.shadowRoot?.textContent || '';
 
+    const names = Array.from(
+      element.shadowRoot!.querySelectorAll('sl-button sl-visually-hidden'),
+      (node) => node.textContent?.trim()
+    );
+    expect(names).to.include('for openai/gpt-5 · OpenAI');
+    expect(new Set(names).size).to.equal(2);
     expect(content).to.contain('Requests · 30d');
     expect(content).to.contain('42');
     expect(content).to.contain('$3.46');

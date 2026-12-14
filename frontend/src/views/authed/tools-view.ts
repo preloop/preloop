@@ -33,6 +33,7 @@ import {
 } from '../../api';
 import type { AccountGovernanceDefaults, McpDefault } from '../../types';
 import '../../components/mcp-server-form';
+import '../../components/upstream-connections';
 import {
   clearRuleSuggestions,
   pendingRuleSuggestions,
@@ -2828,6 +2829,7 @@ export class ToolsView extends LitElement {
         Served through Preloop's MCP firewall: the Preloop server and any MCP
         server you add.
       </p>
+      ${this.mcpServers.some((s) => s.connection_mode === 'per_member') ? html`<upstream-connections></upstream-connections>` : nothing}
       ${this._renderSummaryStrip()} ${this._renderMcpToolbar()}
       ${this._renderMcpEditor()}
     `;
