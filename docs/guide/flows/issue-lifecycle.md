@@ -4,8 +4,9 @@ Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, e
 
 The lifecycle controller connects triage output, authorized implementation pickup,
 and an independent audit after a merged PR closes an issue. GitHub is the first
-provider adapter. Other providers fail explicitly until an authoritative merge
-linkage adapter is installed.
+provider adapter. For read-only [Jira Cloud and Bitbucket Cloud completion
+audits](jira-bitbucket-completion.md), use the separate binding and evidence
+instructions. The GitHub configuration below does not apply to Jira.
 
 ## Configure a project
 
