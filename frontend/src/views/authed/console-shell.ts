@@ -1,3 +1,16 @@
+import { keyed } from 'lit/directives/keyed.js';
+import '@shoelace-style/shoelace/dist/components/select/select.js';
+import '@shoelace-style/shoelace/dist/components/option/option.js';
+import {
+  areaKey,
+  AREAS,
+  AREA_PAGES,
+  PAGES,
+  readArea,
+  routeArea,
+  type Area,
+  type AreaPage,
+} from '../../utils/console-areas';
 import {
   beginOverviewShell,
   closeOverviewShell,
@@ -197,6 +210,10 @@ export class ConsoleShell extends LitElement {
 
   @state()
   private _fullBleed = false;
+
+  @state() private _area: Area = 'everything';
+  private _areaKey = '';
+  private _preferredArea: Area = 'everything';
 
   @state()
   private _currentPath = window.location.pathname;
@@ -465,6 +482,72 @@ export class ConsoleShell extends LitElement {
         --nav-row-inset: calc(1.25rem + 4px);
       }
 
+      .area-help {
+        margin: 0 16px 12px;
+        font-size: 13px;
+        line-height: 1.4;
+        color: var(--console-body-color);
+      }
+      .area-switcher {
+        margin: 0 16px 16px;
+        flex: none;
+      }
+      .area-switcher::part(form-control-label) {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+      }
+      .area-switcher::part(combobox) {
+        background: var(--console-surface);
+        border-color: var(--console-hairline);
+        border-radius: var(--sl-border-radius-medium);
+        padding-inline: 10px;
+      }
+      .area-switcher::part(prefix) {
+        color: var(--console-body-color);
+      }
+      .area-switcher::part(display-input) {
+        font-size: var(--console-text-body);
+        font-weight: 600;
+        color: inherit;
+      }
+      .area-switcher::part(listbox) {
+        background: var(--console-surface-raised);
+        font-size: var(--console-text-body);
+      }
+      .area-switcher sl-option::part(base) {
+        font-size: var(--console-text-body);
+      }
+      .area-switcher sl-icon {
+        color: currentColor;
+        font-size: 18px;
+      }
+      #console-nav > .nav-list {
+        display: flex;
+        flex-direction: column;
+      }
+      #console-nav > .nav-list > li {
+        flex: none;
+      }
+      .nav-settings {
+        margin-top: auto;
+        padding-top: 8px;
+        border-top: 1px solid var(--console-hairline);
+      }
+      @keyframes area-enter {
+        from {
+          opacity: 0;
+          transform: translateY(4px);
+        }
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        #console-nav > .nav-list > li {
+          animation: area-enter 160ms ease-out;
+        }
+      }
       .nav-list {
         list-style: none;
         margin: 0;
@@ -701,6 +784,12 @@ export class ConsoleShell extends LitElement {
         !!profile && hasFleetPermission(profile, 'view_device_fleet');
       this._permissions = profile?.permissions ?? null;
       this._isSuperuser = profile?.is_superuser === true;
+      if (profile?.id && profile.account_id) {
+        this._areaKey = areaKey(profile.account_id, profile.id);
+        const saved = readArea(this._areaKey);
+        this._preferredArea = saved ?? 'everything';
+        this._followRoute();
+      }
       this._startPlanChoiceCheck(profile);
     } catch (error) {
       console.error('Failed to fetch features:', error);
@@ -764,7 +853,11 @@ export class ConsoleShell extends LitElement {
 
   private _canAccess(href: string): boolean {
     if (href === '/console/settings/device-fleet') return this._fleetAllowed;
-    const required = NAV_PERMISSIONS[href];
+    const path = href.split('?')[0];
+    const required =
+      NAV_PERMISSIONS[
+        path.startsWith('/console/flows/') ? '/console/flows' : path
+      ];
     if (!required) {
       return true;
     }
@@ -839,7 +932,7 @@ export class ConsoleShell extends LitElement {
     // otherwise the next Tab lands behind the backdrop.
     if (this._sidebarOpen && this._isMobile) {
       await this.updateComplete;
-      this.renderRoot.querySelector<HTMLElement>('.sidebar a[href]')?.focus();
+      this.renderRoot.querySelector<HTMLElement>('.area-switcher')?.focus();
     }
   };
 
@@ -944,6 +1037,8 @@ export class ConsoleShell extends LitElement {
   private _handleLocationChanged = (event?: Event) => {
     this._fullBleed = false;
     this._currentPath = window.location.pathname;
+    this._followRoute();
+    this.requestUpdate(); // A query-only change can select Connected clients.
     this._windowMode = isWindowChromeRequested(window.location.search);
     this._publishMainOffset();
     if (event?.type === 'popstate') {
@@ -970,6 +1065,83 @@ export class ConsoleShell extends LitElement {
     }
   };
 
+  private _followRoute(): void {
+    // Following an external link must not change the user's preferred area.
+    this._area =
+      this._preferredArea === 'everything'
+        ? 'everything'
+        : (routeArea(this._currentPath) ?? this._preferredArea);
+  }
+
+  private _saveArea(area: Area): void {
+    this._area = area;
+    this._preferredArea = area;
+    if (this._areaKey) {
+      try {
+        localStorage.setItem(this._areaKey, area);
+      } catch {
+        /* Session only. */
+      }
+    }
+  }
+
+  private _chooseArea(area: Area): void {
+    if (
+      !Object.keys(AREAS).includes(area) ||
+      !this._permissionsLoaded ||
+      this._profileUnavailable
+    )
+      return;
+    this._saveArea(area);
+    const owner = routeArea(this._currentPath);
+    if (area !== 'everything' && owner && owner !== area) {
+      const first = AREA_PAGES[area].find((page) => this._pageAvailable(page));
+      Router.go(first ? this._pageHref(first) : '/console');
+    }
+  }
+
+  private _renderAreaSwitcher(): TemplateResult {
+    return html`<sl-select
+      class="area-switcher"
+      label="Console area"
+      hoist
+      .value=${this._area}
+      ?disabled=${!this._permissionsLoaded || this._profileUnavailable}
+      @sl-change=${(event: Event) => this._chooseArea((event.currentTarget as HTMLElementTagNameMap['sl-select']).value as Area)}
+    >
+      <sl-icon slot="prefix" name=${AREAS[this._area].icon}></sl-icon>
+      ${Object.entries(AREAS).map(
+        ([id, area]) =>
+          html` <sl-option value=${id}>
+            <sl-icon slot="prefix" name=${area.icon}></sl-icon>${area.label}
+          </sl-option>`
+      )}
+    </sl-select>`;
+  }
+
+  private _pageHref(page: AreaPage): string {
+    if (page === 'tools' && this._area === 'tools')
+      return '/console/tools?tab=mcp';
+    return '/console/' + PAGES[page][2];
+  }
+
+  private _pageAvailable(page: AreaPage): boolean {
+    if (page === 'policies') return this._canShowPolicies();
+    return this._canAccess(this._pageHref(page));
+  }
+
+  private _renderPage(page: AreaPage): TemplateResult | typeof nothing {
+    if (!this._pageAvailable(page)) return nothing;
+    const [label, icon] = PAGES[page];
+    return this._renderNavLink(
+      this._pageHref(page),
+      html`<span class="nav-row">
+        ${icon.startsWith('/') ? html`<sl-icon src=${icon}></sl-icon>` : html`<sl-icon name=${icon}></sl-icon>`}
+        <span class="sidebar-label">${label}</span>
+      </span>`
+    );
+  }
+
   private _handleNavClick = (e: Event) => {
     const anchor = e.currentTarget as HTMLAnchorElement;
     if (anchor.href) {
@@ -991,7 +1163,23 @@ export class ConsoleShell extends LitElement {
 
   private _isNavActive(href: string, exact = false): boolean {
     const current = this._normalizePath(this._currentPath);
-    const target = this._normalizePath(href);
+    const target = this._normalizePath(href.split('?')[0]);
+    if (
+      this._area === 'tools' &&
+      target === '/console/tools' &&
+      current === target
+    ) {
+      return (
+        (new URLSearchParams(location.search).get('tab') === 'clients') ===
+        href.endsWith('tab=clients')
+      );
+    }
+    if (
+      this._area === 'factory' &&
+      target === '/console/flows' &&
+      /^\/console\/flows\/(executions|proposals)(\/|$)/.test(current)
+    )
+      return false;
     // A Talk page continues a conversation: it belongs to Sessions, the
     // conversations home, not to the agent it happens to address.
     if (/^\/console\/agents\/[^/]+\/talk$/.test(current)) {
@@ -1007,9 +1195,95 @@ export class ConsoleShell extends LitElement {
     );
   }
 
+  private _renderApprovals(): TemplateResult | typeof nothing {
+    const focused = this._area !== 'everything';
+    return this._renderNavLink(
+      '/console/approvals',
+      html`<span class="nav-row">
+        ${focused ? html`<sl-icon name="check2-circle"></sl-icon>` : nothing}<span
+          class=${focused ? 'sidebar-label' : nothing}
+          >Approvals</span
+        >${this._pendingApprovalsCount > 0 ? html`<sl-badge slot="suffix" variant="primary" pill>${this._pendingApprovalsCount}</sl-badge>` : nothing}
+      </span>`
+    );
+  }
+
+  private _peopleLinks(): Array<TemplateResult | typeof nothing> {
+    return [
+      hasCapability(this.features, 'fleet_coverage')
+        ? this._renderNavLink(
+            '/console/settings/device-fleet',
+            html`<span class="nav-row">Device fleet</span>`
+          )
+        : nothing,
+      this.features.user_management
+        ? this._renderNavLink(
+            '/console/settings/users',
+            html`<span class="nav-row">Users</span>`
+          )
+        : nothing,
+      this.features.team_management
+        ? this._renderNavLink(
+            '/console/settings/teams',
+            html`<span class="nav-row">Teams</span>`
+          )
+        : nothing,
+      this.features.user_management || this.features.team_management
+        ? this._renderNavLink(
+            '/console/settings/invitations',
+            html`<span class="nav-row">Invitations</span>`
+          )
+        : nothing,
+      // Served by an extension plugin; the capability in
+      // /features is the only switch. Subaccounts have no
+      // entry: they are created from the Account page,
+      // and people and teams get access to them from the
+      // Users and Teams pages. This page is the overview
+      // of every grant.
+      hasCapability(this.features, 'account_hierarchy')
+        ? this._renderNavLink(
+            '/console/settings/access-grants',
+            html`<span class="nav-row">Access grants</span>`
+          )
+        : nothing,
+      this._renderNavLink(
+        '/console/settings/compliance',
+        html`<span class="nav-row">Compliance</span>`
+      ),
+    ];
+  }
+  private _peopleActive(): boolean {
+    return (
+      this._area !== 'everything' &&
+      /^\/console\/settings\/(users|teams|invitations|device-fleet|compliance|access-grants)(\/|$)/.test(
+        this._currentPath
+      )
+    );
+  }
+  private _renderPeople(): TemplateResult | typeof nothing {
+    if (this._area === 'everything') return nothing;
+    const links = this._peopleLinks();
+    if (links.every((link) => link === nothing)) return nothing;
+    return html`<li class="nav-section-item">
+      <details class="nav-section" ?open=${this._peopleActive()}>
+        <summary>
+          <sl-icon name="people"></sl-icon
+          ><span class="sidebar-label">People & access</span>
+        </summary>
+        <ul class="nav-list">
+          ${links}
+        </ul>
+      </details>
+    </li>`;
+  }
   private _isSettingsActive(): boolean {
     return (
       this._isNavActive('/console/settings') &&
+      !(
+        this._area === 'factory' &&
+        this._isNavActive('/console/settings/runners')
+      ) &&
+      !this._peopleActive() &&
       !this._isNavActive('/console/settings/emergency') &&
       !this._isNavActive('/console/settings/records')
     );
@@ -1033,12 +1307,14 @@ export class ConsoleShell extends LitElement {
   /** True when any Audit child is visible for this user/edition. */
   private _hasAuditSection(): boolean {
     return (
-      this._canAccess('/console/approvals') ||
-      this._canAccess('/console/runtime-sessions') ||
-      this._canShowAuditEvents() ||
+      (this._area === 'everything' && this._canAccess('/console/approvals')) ||
+      (this._area !== 'factory' &&
+        this._canAccess('/console/runtime-sessions')) ||
+      (this._area !== 'tools' && this._canShowAuditEvents()) ||
       this._canShowWeeklyReview() ||
-      this._canAccess('/console/delivery-reports') ||
-      this._canAccess('/console/artifacts') ||
+      (this._area === 'everything' &&
+        (this._canAccess('/console/delivery-reports') ||
+          this._canAccess('/console/artifacts'))) ||
       this._canAccess('/console/settings/records')
     );
   }
@@ -1061,10 +1337,14 @@ export class ConsoleShell extends LitElement {
   private _isAuditActive(): boolean {
     return (
       this._isNavActive('/console/governance') ||
-      this._isNavActive('/console/delivery-reports') ||
-      this._isNavActive('/console/approvals') ||
-      this._isNavActive('/console/audit') ||
-      this._isNavActive('/console/artifacts') ||
+      (this._area === 'everything' &&
+        (this._isNavActive('/console/delivery-reports') ||
+          this._isNavActive('/console/approvals') ||
+          this._isNavActive('/console/artifacts'))) ||
+      (this._area !== 'everything' &&
+        this._area !== 'factory' &&
+        this._isNavActive('/console/runtime-sessions')) ||
+      (this._area !== 'tools' && this._isNavActive('/console/audit')) ||
       this._isNavActive('/console/settings/records')
     );
   }
@@ -1072,12 +1352,13 @@ export class ConsoleShell extends LitElement {
   private _renderNavLink(
     href: string,
     content: TemplateResult,
-    exact = false
+    exact = false,
+    shortcut = false
   ): TemplateResult | typeof nothing {
     if (!this._canAccess(href)) {
       return nothing;
     }
-    const active = this._isNavActive(href, exact);
+    const active = !shortcut && this._isNavActive(href, exact);
     return html`
       <li>
         <a
@@ -1234,6 +1515,7 @@ export class ConsoleShell extends LitElement {
                       ><logo-component></logo-component
                     ></a>
                   </div>
+                  ${this._renderAreaSwitcher()}
                   <ul class="nav-list">
                     ${this._renderNavLink(
                       '/console',
@@ -1245,92 +1527,18 @@ export class ConsoleShell extends LitElement {
                       `,
                       true
                     )}
-                    ${this._renderNavLink(
-                      '/console/agents',
-                      html`
-                        <span class="nav-row">
-                          <sl-icon name="robot" slot="prefix"></sl-icon>
-                          <span class="sidebar-label">Agents</span>
-                        </span>
-                      `
+                    ${keyed(
+                      this._area,
+                      AREA_PAGES[this._area].map((page) =>
+                        this._renderPage(page)
+                      )
                     )}
+                    ${this._area === 'tools' && this._canAccess('/console/tools') ? html`<li class="area-help">Clients are MCP connections. Agents are identities that can use those connections. <a href="/console/tools?tab=mcp" @click=${this._handleNavClick}>Manage access with tool sets</a></li>` : nothing}
+                    ${this._area !== 'everything' ? this._renderApprovals() : nothing}
                     ${
-                      this._canAccess('/console/runtime-sessions')
-                        ? this._renderNavLink(
-                            '/console/runtime-sessions',
-                            html`
-                              <span class="nav-row">
-                                <sl-icon
-                                  name="chat-left-text"
-                                  slot="prefix"
-                                ></sl-icon>
-                                <span class="sidebar-label">Sessions</span>
-                              </span>
-                            `
-                          )
-                        : nothing
-                    }
-                    ${this._renderNavLink(
-                      '/console/flows',
-                      html`
-                        <span class="nav-row">
-                          <sl-icon
-                            src="/images/flow.svg"
-                            slot="prefix"
-                          ></sl-icon>
-                          <span class="sidebar-label">Flows</span>
-                        </span>
-                      `
-                    )}
-                    ${this._renderNavLink(
-                      '/console/ai-models',
-                      html`
-                        <span class="nav-row">
-                          <sl-icon name="cpu" slot="prefix"></sl-icon>
-                          <span class="sidebar-label">Models</span>
-                        </span>
-                      `
-                    )}
-                    ${this._renderNavLink(
-                      '/console/tools',
-                      html`
-                        <span class="nav-row">
-                          <sl-icon name="tools" slot="prefix"></sl-icon>
-                          <span class="sidebar-label">Tools</span>
-                        </span>
-                      `
-                    )}
-                    ${
-                      this._canShowPolicies()
-                        ? this._renderNavLink(
-                            '/console/policies',
-                            html`
-                              <span class="nav-row">
-                                <sl-icon
-                                  name="shield-lock"
-                                  slot="prefix"
-                                ></sl-icon>
-                                <span class="sidebar-label">Policies</span>
-                              </span>
-                            `
-                          )
-                        : nothing
-                    }
-                    ${this._renderNavLink(
-                      '/console/trackers',
-                      html`
-                        <span class="nav-row">
-                          <sl-icon
-                            src="/images/git.svg"
-                            slot="prefix"
-                          ></sl-icon>
-                          <span class="sidebar-label">Trackers</span>
-                        </span>
-                      `
-                    )}
-                    ${
-                      this._canAccess('/console/cost/spend') ||
-                      this._canAccess('/console/cost/gateway')
+                      this._area === 'everything' &&
+                      (this._canAccess('/console/cost/spend') ||
+                        this._canAccess('/console/cost/gateway'))
                         ? html`
                             <li class="nav-section-item">
                               <details
@@ -1379,6 +1587,7 @@ export class ConsoleShell extends LitElement {
                                     // The Approvals badge sits inside the
                                     // group, so a closed group repeats the
                                     // count on its header.
+                                    this._area === 'everything' &&
                                     this._pendingApprovalsCount > 0 &&
                                     this._canAccess('/console/approvals')
                                       ? html`<sl-badge
@@ -1391,34 +1600,18 @@ export class ConsoleShell extends LitElement {
                                   }
                                 </summary>
                                 <ul class="nav-list">
-                                  ${this._renderNavLink(
-                                    '/console/approvals',
-                                    html`<span class="nav-row"
-                                      >Approvals${
-                                        this._pendingApprovalsCount > 0
-                                          ? html`<sl-badge
-                                              slot="suffix"
-                                              variant="primary"
-                                              pill
-                                              >${this._pendingApprovalsCount}</sl-badge
-                                            >`
-                                          : nothing
-                                      }</span
-                                    >`
-                                  )}
+                                  ${this._area === 'everything' ? this._renderApprovals() : nothing}
                                   ${
-                                    this._canAccess('/console/runtime-sessions')
-                                      ? html`<li>
-                                          <a
-                                            class="sidebar-link"
-                                            href="/console/runtime-sessions"
-                                            @click=${this._handleNavClick}
-                                            ><span class="nav-row"
-                                              >Session explorer</span
-                                            ></a
-                                          >
-                                        </li>`
-                                      : nothing
+                                    this._area === 'factory'
+                                      ? nothing
+                                      : this._renderNavLink(
+                                          '/console/runtime-sessions',
+                                          html`<span class="nav-row"
+                                            >Session explorer</span
+                                          >`,
+                                          false,
+                                          this._area === 'everything'
+                                        )
                                   }
                                   ${
                                     this._canShowWeeklyReview()
@@ -1432,15 +1625,20 @@ export class ConsoleShell extends LitElement {
                                         )
                                       : nothing
                                   }
-                                  ${this._renderNavLink(
-                                    '/console/delivery-reports',
-                                    html`<span
-                                      class="nav-row"
-                                      title="What landed each period and what the evidence supports against stated criteria"
-                                      >Delivery reports</span
-                                    >`
-                                  )}
                                   ${
+                                    this._area === 'everything'
+                                      ? this._renderNavLink(
+                                          '/console/delivery-reports',
+                                          html`<span
+                                            class="nav-row"
+                                            title="What landed each period and what the evidence supports against stated criteria"
+                                            >Delivery reports</span
+                                          >`
+                                        )
+                                      : nothing
+                                  }
+                                  ${
+                                    this._area !== 'tools' &&
                                     this._canShowAuditEvents()
                                       ? this._renderNavLink(
                                           '/console/audit',
@@ -1450,10 +1648,16 @@ export class ConsoleShell extends LitElement {
                                         )
                                       : nothing
                                   }
-                                  ${this._renderNavLink(
-                                    '/console/artifacts',
-                                    html`<span class="nav-row">Artifacts</span>`
-                                  )}
+                                  ${
+                                    this._area === 'everything'
+                                      ? this._renderNavLink(
+                                          '/console/artifacts',
+                                          html`<span class="nav-row"
+                                            >Artifacts</span
+                                          >`
+                                        )
+                                      : nothing
+                                  }
                                   ${
                                     this._permissionsLoaded
                                       ? this._renderNavLink(
@@ -1470,9 +1674,18 @@ export class ConsoleShell extends LitElement {
                           `
                         : nothing
                     }
-                    <li class="nav-section-item">
+                    ${this._renderPeople()}
+                    <li class="nav-section-item nav-settings">
                       <details
                         class="nav-section"
+                        @toggle=${(event: Event) => {
+                          const details =
+                            event.currentTarget as HTMLDetailsElement;
+                          if (details.open)
+                            (
+                              details.querySelector('[aria-current]') ?? details
+                            ).scrollIntoView({ block: 'nearest' });
+                        }}
                         ?open=${this._isSettingsActive()}
                       >
                         <summary>
@@ -1516,53 +1729,7 @@ export class ConsoleShell extends LitElement {
                               >`
                             ),
                           ])}
-                          ${this._renderNavGroup('People & access', [
-                            hasCapability(this.features, 'fleet_coverage')
-                              ? this._renderNavLink(
-                                  '/console/settings/device-fleet',
-                                  html`<span class="nav-row"
-                                    >Device fleet</span
-                                  >`
-                                )
-                              : nothing,
-                            this.features.user_management
-                              ? this._renderNavLink(
-                                  '/console/settings/users',
-                                  html`<span class="nav-row">Users</span>`
-                                )
-                              : nothing,
-                            this.features.team_management
-                              ? this._renderNavLink(
-                                  '/console/settings/teams',
-                                  html`<span class="nav-row">Teams</span>`
-                                )
-                              : nothing,
-                            this.features.user_management ||
-                            this.features.team_management
-                              ? this._renderNavLink(
-                                  '/console/settings/invitations',
-                                  html`<span class="nav-row">Invitations</span>`
-                                )
-                              : nothing,
-                            // Served by an extension plugin; the capability in
-                            // /features is the only switch. Subaccounts have no
-                            // entry: they are created from the Account page,
-                            // and people and teams get access to them from the
-                            // Users and Teams pages. This page is the overview
-                            // of every grant.
-                            hasCapability(this.features, 'account_hierarchy')
-                              ? this._renderNavLink(
-                                  '/console/settings/access-grants',
-                                  html`<span class="nav-row"
-                                    >Access grants</span
-                                  >`
-                                )
-                              : nothing,
-                            this._renderNavLink(
-                              '/console/settings/compliance',
-                              html`<span class="nav-row">Compliance</span>`
-                            ),
-                          ])}
+                          ${this._area === 'everything' ? this._renderNavGroup('People & access', this._peopleLinks()) : nothing}
                           ${this._renderNavGroup('Developers', [
                             this._ciSetupAvailable
                               ? this._renderNavLink(
@@ -1576,10 +1743,12 @@ export class ConsoleShell extends LitElement {
                               '/console/settings/api-keys',
                               html`<span class="nav-row">API keys</span>`
                             ),
-                            this._renderNavLink(
-                              '/console/settings/runners',
-                              html`<span class="nav-row">Runners</span>`
-                            ),
+                            this._area === 'factory'
+                              ? nothing
+                              : this._renderNavLink(
+                                  '/console/settings/runners',
+                                  html`<span class="nav-row">Runners</span>`
+                                ),
                             this._renderNavLink(
                               '/console/settings/flows',
                               html`<span class="nav-row">Flows</span>`
@@ -1703,6 +1872,8 @@ export class ConsoleShell extends LitElement {
             class="main-content ${
               this._fullBleed || this._windowMode ? 'full-bleed' : ''
             }"
+            @console-area-choice=${(event: CustomEvent<Area>) => this._chooseArea(event.detail)}
+            @sl-tab-show=${() => this.requestUpdate()}
             @request-full-bleed=${(e: CustomEvent) =>
               (this._fullBleed = !!e.detail)}
           >
