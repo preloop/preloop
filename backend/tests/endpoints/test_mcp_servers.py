@@ -819,15 +819,15 @@ def test_oauth_durable_callback_and_disconnect(
 
 @pytest.mark.parametrize("synthetic_oauth", ["document"], indirect=True)
 def test_second_endpoint_signs_in_with_public_document(
-    client: TestClient, synthetic_oauth: list, monkeypatch: pytest.MonkeyPatch
+    client: TestClient,
+    synthetic_oauth: list,
+    monkeypatch: pytest.MonkeyPatch,
+    mock_tool_scan: AsyncMock,
 ) -> None:
     """Save both endpoints and complete the split server's browser-bound callback."""
     from urllib.parse import parse_qs, urlsplit
 
-    from preloop.api.endpoints import mcp_servers
-
     monkeypatch.setenv("PRELOOP_URL", "https://console.example.com")
-    monkeypatch.setattr(mcp_servers, "scan_mcp_server_tools", AsyncMock())
     resource = "https://ext.example/mcp"
     servers = []
     for name, url in [
@@ -857,6 +857,7 @@ def test_second_endpoint_signs_in_with_public_document(
         follow_redirects=False,
     )
     assert callback.headers["location"].endswith("setup_mcp=success")
+    assert str(mock_tool_scan.await_args.args[0]) == servers[1]
     assert (
         client.get(f"/api/v1/mcp-servers/{servers[1]}").json()["connection_state"]
         == "connected"
