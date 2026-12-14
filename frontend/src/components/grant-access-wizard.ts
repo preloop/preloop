@@ -515,6 +515,29 @@ export class GrantAccessWizard extends LitElement {
       </div>`;
   }
 
+  /** Current direct assignment of an existing caller, which binding replaces. */
+  private previousBinding(
+    kind: 'users' | 'agents',
+    id: string
+  ): Pick<GrantDraft, 'previousToolSetId' | 'previousToolSetName'> {
+    const current = this.callers.find((c) => c.kind === kind && c.id === id);
+    const previous = current?.tool_set_id ?? null;
+    return {
+      previousToolSetId: previous,
+      previousToolSetName: this.sets.find((s) => s.id === previous)?.name ?? '',
+    };
+  }
+
+  private reassignment(): TemplateResult | typeof nothing {
+    const d = this.draft;
+    if (!d.previousToolSetId || d.previousToolSetId === d.toolSetId)
+      return nothing;
+    return html`<p role="note" data-reassign>
+      Already assigned to ${d.previousToolSetName || 'another tool set'}.
+      Applying replaces that assignment; Revoke puts it back.
+    </p>`;
+  }
+
   private personDetails(): TemplateResult {
     const d = this.draft;
     const members = this.callers.filter((c) => c.kind === 'users');
@@ -527,6 +550,10 @@ export class GrantAccessWizard extends LitElement {
             aria-label="Member"
             @change=${(e: Event) =>
               this.patch({
+                ...this.previousBinding(
+                  'users',
+                  (e.target as HTMLSelectElement).value
+                ),
                 memberId: (e.target as HTMLSelectElement).value,
                 inviteEmail: '',
               })}
@@ -599,6 +626,7 @@ export class GrantAccessWizard extends LitElement {
             : nothing
         }
       </fieldset>
+      ${this.reassignment()}
       <p class="meta">
         Everyone assigned to this tool set shares its policy. Each person
         connects their own account on each upstream server the first time they
@@ -615,7 +643,14 @@ export class GrantAccessWizard extends LitElement {
           >Agent
           <select
             aria-label="Agent"
-            @change=${(e: Event) => this.patch({ agentId: (e.target as HTMLSelectElement).value })}
+            @change=${(e: Event) =>
+              this.patch({
+                ...this.previousBinding(
+                  'agents',
+                  (e.target as HTMLSelectElement).value
+                ),
+                agentId: (e.target as HTMLSelectElement).value,
+              })}
           >
             <option value="" ?selected=${!d.agentId}>
               Register a new agent
@@ -663,6 +698,7 @@ export class GrantAccessWizard extends LitElement {
         /></label>
         <small>No model configuration is needed to call tools.</small>
       </fieldset>
+      ${this.reassignment()}
       <fieldset>
         <legend>Upstream connections</legend>
         ${

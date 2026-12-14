@@ -3,6 +3,7 @@ import sinon from 'sinon';
 import {
   applyGrant,
   emptyDraft,
+  planSteps,
   revokeGrant,
   scopeDecisions,
   validate,
@@ -286,6 +287,90 @@ describe('Grant access adapter', () => {
       included: false,
       source: 'Not selected',
     });
+  });
+});
+
+describe('Grant access review fixes', () => {
+  beforeEach(() => localStorage.setItem('accessToken', 'test'));
+  afterEach(() => {
+    sinon.restore();
+    localStorage.removeItem('accessToken');
+  });
+
+  it('gates selected and all-included built-in writes under approval mode', () => {
+    const builtinTools = [
+      ...TOOLS,
+      {
+        name: 'list_items',
+        source: 'builtin',
+        is_enabled: true,
+        read_only_hint: true,
+      },
+    ];
+    const picked = withReadMode(
+      { ...SET, members: [{ mcp_server_id: null, tool_name: 'search' }] },
+      'approve_changes',
+      builtinTools
+    );
+    expect(picked.rules).to.deep.include({
+      mcp_server_id: null,
+      tool_name: 'search',
+      decision: 'require_approval',
+    });
+    const all = withReadMode(
+      { ...SET, members: [], include_builtins: true },
+      'approve_changes',
+      builtinTools
+    );
+    expect(all.rules).to.deep.equal([
+      {
+        mcp_server_id: null,
+        tool_name: 'search',
+        decision: 'require_approval',
+      },
+    ]);
+  });
+
+  it('shows a reassignment in the plan and restores the previous tool set on revoke', async () => {
+    const calls = stubApi();
+    const draft = {
+      ...emptyDraft('agent', 'set-1'),
+      agentId: 'a-1',
+      previousToolSetId: 'set-old',
+      previousToolSetName: 'Ops',
+    };
+    expect(planSteps(draft, 'Support', '')[0].label).to.contain(
+      'replacing their assignment to Ops'
+    );
+    const result = await applyGrant(draft, SET);
+    calls.length = 0;
+    expect(await revokeGrant(result.progress)).to.deep.equal([]);
+    expect(mutations(calls)).to.deep.equal([
+      'DELETE /agents/a-1/credentials/c-1',
+      'PUT /tool-sets/principals/agents/a-1',
+    ]);
+    expect(calls[1].body).to.deep.equal({ tool_set_id: 'set-old' });
+  });
+
+  it('keeps an unrevoked credential for cleanup and revokes it before retrying', async () => {
+    let calls = stubApi({
+      'PUT /tool-sets/keys/k-1': 500,
+      'DELETE /agents/a-1/credentials/c-1': 500,
+    });
+    const draft = { ...emptyDraft('agent', 'set-1'), agentId: 'a-1' };
+    const failed = await applyGrant(draft, SET);
+    expect(failed.error).to.contain('revoking it failed');
+    expect(failed.error).not.to.contain('so it was revoked');
+    expect(failed.progress.credentialId).to.equal('c-1');
+    sinon.restore();
+    calls = stubApi();
+    const retried = await applyGrant(draft, SET, failed.progress);
+    expect(retried.token).to.equal(SECRET);
+    expect(mutations(calls)).to.deep.equal([
+      'DELETE /agents/a-1/credentials/c-1',
+      'POST /agents/a-1/credentials',
+      'PUT /tool-sets/keys/k-1',
+    ]);
   });
 });
 

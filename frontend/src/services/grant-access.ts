@@ -46,6 +46,12 @@ export interface GrantDraft {
   readMode: ReadMode;
   /** Person path. */
   memberId: string;
+  /**
+   * Tool set the chosen existing member or agent is assigned to now, from
+   * `/tool-sets/callers`. Binding replaces it; revoke restores it.
+   */
+  previousToolSetId: string | null;
+  previousToolSetName: string;
   inviteEmail: string;
   roleId: string;
   teamId: string;
@@ -64,6 +70,8 @@ export function emptyDraft(path: GrantPath, toolSetId = ''): GrantDraft {
     newScope: null,
     readMode: 'as_selected',
     memberId: '',
+    previousToolSetId: null,
+    previousToolSetName: '',
     inviteEmail: '',
     roleId: '',
     teamId: '',
@@ -106,13 +114,19 @@ export function withReadMode(
   if (mode !== 'approve_changes') return { ...scope, read_only: false };
   const rules = [...(scope.rules ?? [])];
   for (const tool of tools) {
-    if (tool.read_only_hint || tool.source !== 'mcp' || !tool.upstream_name)
-      continue;
-    if (!scope.members.some((m) => matches(m, tool))) continue;
-    const id = {
-      mcp_server_id: tool.source_id ?? null,
-      tool_name: tool.upstream_name,
-    };
+    if (tool.read_only_hint || tool.missing_tool) continue;
+    const builtin = tool.source === 'builtin';
+    if (!builtin && (tool.source !== 'mcp' || !tool.upstream_name)) continue;
+    const selected =
+      scope.members.some((m) => matches(m, tool)) ||
+      (builtin && scope.include_builtins);
+    if (!selected) continue;
+    const id = builtin
+      ? { mcp_server_id: null, tool_name: tool.name }
+      : {
+          mcp_server_id: tool.source_id ?? null,
+          tool_name: tool.upstream_name!,
+        };
     if (
       rules.some(
         (r) =>
@@ -263,11 +277,15 @@ export function planSteps(
       label: `Create tool set ${draft.newScope.name} (no one is assigned yet)`,
       broadens: false,
     });
+  const replaces =
+    draft.previousToolSetId && draft.previousToolSetId !== draft.toolSetId
+      ? `, replacing their assignment to ${draft.previousToolSetName || 'another tool set'} (Revoke restores it)`
+      : '';
   if (draft.path === 'person') {
     if (draft.memberId) {
       steps.push({
         id: 'bind',
-        label: `Assign the member to ${scopeName}`,
+        label: `Assign the member to ${scopeName}${replaces}`,
         broadens: false,
       });
       steps.push({ id: 'role', label: `Add role ${roleName}`, broadens: true });
@@ -283,7 +301,7 @@ export function planSteps(
       draft.agentId
         ? {
             id: 'bind',
-            label: `Assign the agent to ${scopeName}`,
+            label: `Assign the agent to ${scopeName}${replaces}`,
             broadens: false,
           }
         : {
@@ -316,6 +334,8 @@ export interface GrantProgress {
   credentialId?: string;
   credentialAgentId?: string;
   roleId?: string;
+  /** Binding replaced by this grant, restored by `revokeGrant`. */
+  previousToolSetId?: string | null;
 }
 
 export interface GrantResult {
@@ -364,6 +384,7 @@ export async function applyGrant(
             { tool_set_id: setId }
           );
           progress.memberId = draft.memberId;
+          progress.previousToolSetId = draft.previousToolSetId;
         });
         await step('role', async () => {
           const held = await getUserRoles(draft.memberId);
@@ -391,6 +412,7 @@ export async function applyGrant(
             { tool_set_id: setId }
           );
           progress.agentId = draft.agentId;
+          progress.previousToolSetId = draft.previousToolSetId;
         } else {
           const agent = await createManagedAgent({
             display_name: draft.newAgentName.trim(),
@@ -401,6 +423,15 @@ export async function applyGrant(
       });
       const agentId = progress.agentId!;
       await step('credential', async () => {
+        if (progress.credentialId && progress.credentialAgentId) {
+          // A previous attempt could not clean up its credential; finish that
+          // before minting another one.
+          await revokeManagedAgentCredential(
+            progress.credentialAgentId,
+            progress.credentialId
+          );
+          progress.credentialId = undefined;
+        }
         const minted = await createManagedAgentCredential(agentId, {
           name: draft.credentialName.trim(),
           expires_in_days: draft.expiresInDays,
@@ -415,14 +446,21 @@ export async function applyGrant(
           });
         } catch (error) {
           // Never hand out a credential broader than the plan.
-          await revokeManagedAgentCredential(
-            agentId,
-            minted.credential.id
-          ).catch(() => undefined);
+          const reason = (error as Error).message;
+          try {
+            await revokeManagedAgentCredential(agentId, minted.credential.id);
+          } catch (revokeError) {
+            // Keep the id so Retry or Undo can finish the cleanup.
+            throw new Error(
+              'Could not limit the new credential, and revoking it failed: ' +
+                (revokeError as Error).message +
+                ' Use Undo completed steps to revoke it. ' +
+                reason
+            );
+          }
           progress.credentialId = undefined;
           throw new Error(
-            'Could not limit the new credential, so it was revoked. ' +
-              (error as Error).message
+            'Could not limit the new credential, so it was revoked. ' + reason
           );
         }
         token = minted.token;
@@ -436,8 +474,9 @@ export async function applyGrant(
 }
 
 /**
- * Undo what `applyGrant` added. Bindings are kept on purpose: clearing one
- * removes a tool set ceiling and would broaden access. Returns step errors.
+ * Undo what `applyGrant` added. A binding that replaced another tool set is
+ * put back; a binding that replaced none is kept, because clearing it removes
+ * a ceiling and would broaden access. Returns step errors.
  */
 export async function revokeGrant(progress: GrantProgress): Promise<string[]> {
   const errors: string[] = [];
@@ -459,5 +498,14 @@ export async function revokeGrant(progress: GrantProgress): Promise<string[]> {
     await attempt(() => cancelInvitation(progress.invitationId!));
   if (progress.memberId && progress.roleId)
     await attempt(() => removeUserRole(progress.memberId!, progress.roleId!));
+  const previous = progress.previousToolSetId;
+  if (previous && progress.done.includes('bind')) {
+    const subject = progress.memberId
+      ? `/principals/users/${encodeURIComponent(progress.memberId)}`
+      : `/principals/agents/${encodeURIComponent(progress.agentId!)}`;
+    await attempt(() =>
+      toolSetRequest(subject, 'PUT', { tool_set_id: previous })
+    );
+  }
   return errors;
 }

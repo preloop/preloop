@@ -27,12 +27,12 @@ and preserves their assignments.
 
 ## Grant access in one step
 
-On **Tools**, choose **Grant access**, or open `/console/tools?setup=access`. Pick a person or an agent, then an existing tool set or individual tools for a new one. For a new tool set you choose between strict read-only and reads allowed with changes requiring approval. Whole servers and built-in tools need their own checkbox. Before anything changes, the wizard lists every step and shows which tools are included or excluded, and why.
+On **Tools**, choose **Grant access**, or open `/console/tools?setup=access`. Pick a person or an agent, then an existing tool set or individual tools for a new one. For a new tool set you choose between strict read-only and reads allowed with changes requiring approval, which covers built-in tools too. Whole servers and built-in tools need their own checkbox. Before anything changes, the wizard lists every step and shows which tools are included or excluded, and why.
 
 - **Person**: pick a member or invite an email address with an explicit role and an optional team. An invitation stays pending and grants nothing until it is accepted. Assign the tool set after the person joins. Everyone on the tool set shares its policy, while each person connects their own account to each upstream server.
 - **Agent**: pick an agent or register one. The wizard creates a dedicated credential, limits it to the tool set and shows the credential once, along with the endpoint. If the credential cannot be limited, it is revoked and not shown. No model configuration is needed.
 
-A failed step can be retried without repeating the steps that already succeeded. **Revoke** removes what the grant added: the credential, the invitation or a newly added role. It keeps the tool set assignment, because removing it would widen access.
+A failed step can be retried without repeating the steps that already succeeded. **Revoke** removes what the grant added: the credential, the invitation or a newly added role. If the grant replaced an earlier tool set assignment, the plan says so and **Revoke** restores it. Otherwise the new assignment is kept, because removing it would widen access.
 
 ## Enforce the limit for a caller
 
