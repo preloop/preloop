@@ -21,6 +21,7 @@ from preloop.services.flow_precheck_reader import (
     CAUSE_SERVER_ERROR,
     CAUSE_TIMEOUT,
     CAUSE_UNREACHABLE,
+    CAUSE_UNSUPPORTED,
     DEFAULT_RATE_LIMIT_FLOOR,
     ETAG_CACHE,
     ETAG_TTL_SECONDS,
@@ -501,6 +502,16 @@ class GitLabPrecheckReader:
         if truncated:
             checks.append(CheckRunState("pipeline jobs", "pending"))
         return BranchCheckState(repository, branch, sha, tuple(checks))
+
+    async def list_queued_ci_runs(self, repository: str) -> ReadPage:
+        """Not available on GitLab yet: ``ci_queue`` reads GitHub only.
+
+        Raises:
+            PrecheckError: Always, with cause ``unsupported``.
+        """
+        raise PrecheckError(
+            CAUSE_UNSUPPORTED, "ci_queue is not available for GitLab yet"
+        )
 
     async def list_failed_ci_runs(
         self,

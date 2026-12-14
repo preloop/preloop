@@ -54,6 +54,7 @@ const NAV_PERMISSIONS: Record<string, string[]> = {
   '/console/agents': ['view_agents'],
   '/console/flows': ['view_flows'],
   '/console/settings/runners': ['view_flows'],
+  '/console/settings/flows': ['view_flows'],
   '/console/settings/device-fleet': ['view_device_fleet'],
   '/console/settings/compliance': ['view_agents'],
   '/console/settings/webhooks': ['view_policies'],
@@ -1578,6 +1579,10 @@ export class ConsoleShell extends LitElement {
                             this._renderNavLink(
                               '/console/settings/runners',
                               html`<span class="nav-row">Runners</span>`
+                            ),
+                            this._renderNavLink(
+                              '/console/settings/flows',
+                              html`<span class="nav-row">Flows</span>`
                             ),
                             this._renderNavLink(
                               '/console/settings/webhooks',

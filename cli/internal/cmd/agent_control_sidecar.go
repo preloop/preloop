@@ -103,7 +103,8 @@ type agentControlSidecarServiceEnv struct {
 	LogPath string
 	// Home pins HOME to the enabling user's home, so the job reads the same
 	// control config and socket the enabling shell does (#1531).
-	Home string
+	Home      string
+	CodexHome string
 }
 
 // npm and the plugin use env node, so Node must be on this process's PATH.
@@ -253,7 +254,12 @@ func agentControlSidecarServicePath(spec agentControlSidecarSpec, shellPath stri
 
 func agentControlSidecarServiceEnvFor(spec agentControlSidecarSpec) agentControlSidecarServiceEnv {
 	home, _ := os.UserHomeDir()
+	var codexHome string
+	if spec.Command == "codex" {
+		codexHome = strings.TrimSpace(os.Getenv("CODEX_HOME"))
+	}
 	return agentControlSidecarServiceEnv{
+		CodexHome:   codexHome,
 		PluginEntry: servicePluginEntry(spec),
 		Path:        agentControlSidecarServicePath(spec, os.Getenv("PATH")),
 		LogPath:     spec.logPath(),
@@ -264,8 +270,11 @@ func agentControlSidecarServiceEnvFor(spec agentControlSidecarSpec) agentControl
 func renderAgentControlSidecarLaunchd(spec agentControlSidecarSpec, bin string, env agentControlSidecarServiceEnv) string {
 	escaped := xmlEscapeAttr(bin)
 	var extra strings.Builder
-	if env.Path != "" || env.Home != "" || env.PluginEntry != "" {
+	if env.CodexHome != "" || env.Path != "" || env.Home != "" || env.PluginEntry != "" {
 		extra.WriteString("  <key>EnvironmentVariables</key>\n  <dict>")
+		if env.CodexHome != "" {
+			fmt.Fprintf(&extra, "<key>CODEX_HOME</key><string>%s</string>", xmlEscapeAttr(env.CodexHome))
+		}
 		if env.Home != "" {
 			fmt.Fprintf(&extra, "<key>HOME</key><string>%s</string>", xmlEscapeAttr(env.Home))
 		}
@@ -307,6 +316,9 @@ func renderAgentControlSidecarSystemd(spec agentControlSidecarSpec, bin string, 
 	var extra strings.Builder
 	if env.PluginEntry != "" {
 		fmt.Fprintf(&extra, "Environment=%s\n", systemdQuote(sidecarEntryEnv+"="+env.PluginEntry))
+	}
+	if env.CodexHome != "" {
+		fmt.Fprintf(&extra, "Environment=%s\n", systemdQuote("CODEX_HOME="+env.CodexHome))
 	}
 	if env.Home != "" {
 		fmt.Fprintf(&extra, "Environment=%s\n", systemdQuote("HOME="+env.Home))
@@ -537,7 +549,50 @@ func agentControlSidecarServiceFile(spec agentControlSidecarSpec) string {
 	}
 }
 
+func validCodexHome(home string) bool {
+	return filepath.IsAbs(home) && filepath.Clean(home) == home && strings.TrimSpace(home) == home && !strings.ContainsAny(home, "\r\n")
+}
+
+// Refuse to retarget an installed service during a refresh. Both the daemon
+// start path and automatic service repair must respect the original profile.
+func checkCodexServiceHome(spec agentControlSidecarSpec) error {
+	if spec.Command != "codex" {
+		return nil
+	}
+	home := os.Getenv("CODEX_HOME")
+	if home != "" && !validCodexHome(home) {
+		return fmt.Errorf("CODEX_HOME must be a clean absolute path")
+	}
+	path := agentControlSidecarServiceFile(spec)
+	if path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	body := string(data)
+	if strings.Contains(body, "CODEX_HOME=") || strings.Contains(body, "<key>CODEX_HOME</key>") {
+		if home != "" {
+			if runtime.GOOS == "linux" && strings.Contains(body, "\nEnvironment="+systemdQuote("CODEX_HOME="+home)+"\n") {
+				return nil
+			}
+			if _, rest, ok := strings.Cut(body, "<key>CODEX_HOME</key>"); runtime.GOOS == "darwin" && ok && strings.HasPrefix(strings.TrimSpace(rest), "<string>"+xmlEscapeAttr(home)+"</string>") {
+				return nil
+			}
+		}
+		return fmt.Errorf("set CODEX_HOME to the installed Codex profile or disable the sidecar before switching profiles")
+	}
+	return nil
+}
+
 func installAgentControlSidecarService(spec agentControlSidecarSpec, out io.Writer) error {
+	if err := checkCodexServiceHome(spec); err != nil {
+		return err
+	}
 	self, err := os.Executable()
 	if err != nil {
 		return err

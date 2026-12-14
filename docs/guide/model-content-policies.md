@@ -436,6 +436,18 @@ Where hits show up:
   user list, and each breakdown are capped at 100 rows. Within that
   cap, the per-user counts add up to the rule totals. Past it the lists
   are truncated separately, so those two sums can diverge.
+- Attention: one "Policy block" card per rule, target, classifier
+  category and agent that denied something in the last 7 days, covering
+  model I/O denies and sensitive-data tool denies. It shows the count, last
+  seen time and, when a classifier decided, the last verdict's latency, its
+  cache state and the mean latency. "View blocks" opens the `policy_deny`
+  events in the audit log.
+- `GET /api/v1/policies/notices/blocks?days=7` (requires `view_policies`)
+  returns those groups. It carries no excerpts. Each hit stores the
+  classifier name, top category, scan latency and whether the flagged
+  verdict was cached, so people who can view policies see verdict timing
+  without audit access; the notice summary rows carry `last_latency_ms`
+  and `last_cache_hit` too.
 
 Example:
 

@@ -244,6 +244,35 @@ The evaluator and CI collector share required-check state classification.
 They write observed state and head changes through the CRUD layer, and the
 collector measures red time only over windows covered by the retained samples.
 
+### Account governor
+
+The governor (#2542) is a stage inside `evaluate_precheck`, so it inherits
+every call site and bypass above. For a flow whose pre-check says
+`governor: obey`, on any trigger kind except `event`, the engine loads the
+account's `flow_governor_policy` row (one per account, through
+`crud_flow_governor_policy`; no row, `enabled` false or no rules means no
+stage and no tracker request) in the same off-loop call that resolves the
+repositories. The rules are `default_branch_ci`, `open_pull_requests` and
+`ci_queue` check models (`schemas/flow_governor.py`) and run through the
+same registry, reader, request budget and cache as the flow's checks, before
+them, against the flow's own repositories. Pull request exclusions are
+switched off for a rule, so a cap counts every open pull request by its
+authors. The first matching rule returns `skip` with reason `held` and a
+`governor` block (`held_by`, `rule_type`, `measured`, `threshold`,
+`repository`, `policy_revision`) before `max_skip_hours` is considered; a
+read error takes the flow's `on_error` path. A stored policy that no longer
+validates fails the tick as `flow_config`. Held skips fold like any other
+skip, so `crud_flow_execution.active_holds` reads a hold as "the newest row
+is a `SKIPPED` row with reason `held`" and its `first_skipped_at` as the
+start of the hold. That feeds `held_since` and `held_by` in the flow
+summary and `active_holds` on `GET /api/v1/flow-governor`; the console
+derives the escalation attention item from it, so nothing about a hold is
+stored apart from the execution row. The policy endpoints are in
+`api/endpoints/flow_governor.py`: `PUT` takes `If-Match` on the policy
+revision, needs `edit_flows` and writes a `flow_governor` audit row;
+`POST /evaluate` runs the engine with `trigger_kind="dry_run"` and
+`governor_only=True` after `_authorize_flow_run`, and records nothing.
+
 ## Configuration revisions and conditional writes
 
 `flow.config_revision` (#2375) increases by one in the same flush as any
@@ -333,13 +362,25 @@ settled absence returns 404. The public contracts and exact digest recipe are in
 **Per-account admission cap.** Admission is also bounded per account, so one account cannot fill every worker. `FLOW_EXECUTION_MAX_RUNNING_PER_ACCOUNT` (default 5, Helm `flowExecution.maxRunningPerAccount`) is enforced inside `claim_execution`. The cap bounds hosted compute only: an execution assigned to one of the account's private runners is bounded by that runner's own capacity, so it is neither counted nor held back. An account may override the cap through `account.meta_data["flow_execution_max_running_per_account"]`. A refused execution stays `PENDING` with `queued_reason=account_concurrency_cap` and its message is nacked for later redelivery. Independently, a flow gets at most one active execution per tracker object (issue, pull request, or merge request): a later matching trigger is recorded as skipped rather than queued. Comment and CI deliveries are exempt so they can still feed a live run. A `labels` condition on a labeled/unlabeled delivery tests the label the event carries, not the issue's full label list.
 
 **Planned upgrades.** A dedicated Helm worker becomes ready after subscribing
-to JetStream. On SIGTERM it stops taking new work, returns prefetched work
-and waits for existing handlers, including their approval waits and terminal
-side effects. Independent agent jobs keep their original controller. The
-worker keeps its connections and claim heartbeats until handlers finish or
-`FLOW_EXECUTION_DRAIN_SECONDS` expires. Set this variable explicitly outside
-Helm to opt in and reserve extra shutdown time for the final handoff.
-An idle worker does not wait. In-process API execution is outside this path.
+to JetStream. On SIGTERM it stops taking new work and returns prefetched
+messages. At the next poll wait, a monitor releases its claim and sends a
+resume task for the same runtime. The agent and its credentials stay live.
+Repeated upgrades can transfer the same execution again. The monitor owns
+executor cleanup once the runtime finishes. An Agent Control launch commits
+its command ID with the execution reference before transport delivery.
+While a new run waits for owner consent, the controller seals dispatch
+metadata in the monitor snapshot. The successor checks the stored prompt,
+execution, target and owner before dispatch. All workers must share the same
+encryption key. Older runs without this snapshot cannot resume from consent.
+
+Launch and finalization have a separate shutdown allowance
+(`FLOW_EXECUTION_DRAIN_SECONDS`, 180 seconds in Helm). Outside Helm the default
+is zero, which cancels handlers immediately. Set a positive value explicitly
+and allow additional termination time for claim release and redispatch.
+The retiring worker
+keeps heartbeats and connections open during this interval. If the deadline
+expires, interrupted claims return to the queue. Failed dispatch falls back
+to the stale-claim reaper. Inline API execution is outside this path.
 
 If a monitor must move, its successor uses the launch-time budget, result
 contract and runtime reference. Hosted isolated publication requires a

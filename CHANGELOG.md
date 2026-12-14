@@ -24,6 +24,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Account flow governor (#2542): one rule set per account that holds every
+  flow whose pre-check says `governor: obey` while the default branch is
+  red, too many pull requests by the listed authors are open, or CI is
+  backed up. A held tick is a `SKIPPED` execution with reason `held` naming
+  the rule, the measured value and the threshold; consecutive holds fold
+  into one row and `max_skip_hours` never forces a run during a hold. Flows
+  stay `exempt` by default, and with no policy nothing changes. Manage it
+  at `GET`/`PUT /api/v1/flow-governor` (`edit_flows`, audited, `If-Match`)
+  or in Settings, try it with `POST /api/v1/flow-governor/evaluate`. The
+  flow summary reports `held_since` and `held_by`, a hold longer than
+  `escalate_after_hours` (default 6) raises one attention item, and
+  `preloop flow precheck` and `preloop flow trigger` print the hold.
+- Pre-check `ci_queue` check: match when at least `max_queued` workflow runs
+  are queued or the oldest has waited `max_oldest_minutes` (GitHub).
 - Usage rows for runner models record per-hop latency in
   `meta_data.runner_timings` (gateway dispatch, relay authorization, upstream
   headers, first byte and end, round trips).
