@@ -861,4 +861,6 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert notice_classifier.down_revision == run_monitor.revision
     governor_policy = script.get_revision("20270217_flow_governor_policy")
     assert governor_policy.down_revision == notice_classifier.revision
-    assert script.get_heads() == [governor_policy.revision]
+    login_reason = script.get_revision("20270217_login_identity_reason")
+    assert login_reason.down_revision == governor_policy.revision
+    assert script.get_heads() == [login_reason.revision]

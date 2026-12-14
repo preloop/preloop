@@ -20,6 +20,34 @@ PROVIDERS = {
     "oauth_openai_codex": "openai",
 }
 
+#: Catalog plans billed to an organization rather than to one person.
+SHARED_PLAN_KEYS = frozenset({"claude_team", "chatgpt_business"})
+#: Provider plan names for organization plans the catalog does not price yet.
+SHARED_PLAN_LABELS = frozenset({"enterprise"})
+
+#: Bounded codes recorded on a login when its identity lookup did not resolve.
+IDENTITY_FAILURE_REASONS = frozenset(
+    {
+        "token_expired",
+        "token_rejected",
+        "no_organization",
+        "profile_malformed",
+        "provider_unavailable",
+        "unreadable_payload",
+        "no_identity",
+    }
+)
+
+
+def _shared_plan(provider: str, label: str | None) -> bool:
+    """Whether a plan label names an organization plan with many members."""
+    if not label:
+        return False
+    return (
+        match_label(provider, label) in SHARED_PLAN_KEYS
+        or label.strip().casefold() in SHARED_PLAN_LABELS
+    )
+
 
 @dataclass(frozen=True)
 class ProviderIdentity:
@@ -31,6 +59,20 @@ class ProviderIdentity:
     email: str | None
     source: str
     plan_label: str | None = None
+
+
+def _clear_shared_owner(sub: models.ProviderSubscription) -> None:
+    """Drop the single owner of a detected organization plan.
+
+    An organization plan belongs to no single member; each seat keeps its own
+    assignee. Manual subscriptions keep whatever owner an operator chose.
+    """
+    if (
+        sub.origin == "detected"
+        and sub.plan_source in ("provider", "device")
+        and _shared_plan(sub.provider, sub.plan_label)
+    ):
+        sub.owner_user_id = None
 
 
 def stage_device_hint(
@@ -85,6 +127,7 @@ def _apply_device_hint(
         sub.plan_label = label
         sub.plan_source = "device"
         sub.plan_key = match_label(sub.provider, label)
+        _clear_shared_owner(sub)
     if identity:
         login.pending_hint = None
 
@@ -210,6 +253,7 @@ def _find_or_create_seat(
         sub.plan_label = None
         sub.plan_key = None
         sub.plan_source = "unknown"
+    _clear_shared_owner(sub)
     return seat
 
 
@@ -323,6 +367,7 @@ def _attach(
     login.identity_checked_at = now if identity else None
     login.secret_version = secret.version
     login.identity_failures = 0
+    login.identity_failure_reason = None
     sub = db.get(models.ProviderSubscription, seat.subscription_id)
     assert sub is not None
     _apply_device_hint(db, login, seat, sub, secret.version, identity)
@@ -498,6 +543,12 @@ def _due(now: datetime) -> ColumnElement[bool]:
     return or_(
         login.id.is_(None),
         login.secret_version != secret.version,
+        # A resolved login never has a NULL check time except when it was
+        # queued to re-read its plan.
+        and_(
+            login.identity_status == "resolved",
+            login.identity_checked_at.is_(None),
+        ),
         and_(
             login.identity_status != "resolved",
             login.identity_failures < 7,
@@ -579,6 +630,15 @@ def claim_identity(
                 models.ProviderSubscriptionLogin.secret_reference_id == key
             )
         ).one()
+    if (
+        login.secret_version == secret.version
+        and login.identity_status == "resolved"
+        and login.identity_checked_at is None
+    ):
+        # Re-read the plan of a resolved login once; it stays on its seat.
+        login.identity_checked_at = now
+        db.flush()
+        return secret
     if login.secret_version != secret.version:
         login.identity_failures = 0
     elif (
@@ -603,8 +663,22 @@ def finish_identity(
     key: UUID,
     checked_at: datetime,
     identity: ProviderIdentity | None,
+    reason: str | None = None,
+    *,
+    counted: bool = True,
 ) -> None:
-    """Apply a lookup only to the same credential version and reservation."""
+    """Apply a lookup only to the same credential version and reservation.
+
+    Args:
+        db: Session; the caller commits.
+        account_id: Account that owns the login.
+        key: The login's secret reference id.
+        checked_at: The reservation time returned by ``claim_identity``.
+        identity: The resolved identity, or None when the lookup failed.
+        reason: A code from ``IDENTITY_FAILURE_REASONS`` for a failed lookup.
+        counted: False when the attempt never reached the provider (for example
+            an expired copy of the login), so it does not use up the budget.
+    """
     secret = crud_secret_reference.get_for_update(
         db, secret_id=key, account_id=account_id
     )
@@ -622,10 +696,20 @@ def finish_identity(
     if identity:
         attach_login(db, account_id, key, identity)
         return
-    failures = login.identity_failures + 1
+    if login.identity_status == "resolved":
+        # A failed plan re-read keeps the seat that was already verified.
+        login.identity_failure_reason = (
+            reason if reason in IDENTITY_FAILURE_REASONS else "no_identity"
+        )
+        db.flush()
+        return
+    failures = login.identity_failures + (1 if counted else 0)
     provider = PROVIDERS[(secret.meta_data or {})["credential_type"]]
     attach_unresolved(db, account_id, key, provider)
     login.identity_checked_at = checked_at
     login.identity_failures = failures
-    login.identity_status = "failed" if failures < 7 else "unresolved"
+    login.identity_failure_reason = (
+        reason if reason in IDENTITY_FAILURE_REASONS else "no_identity"
+    )
+    login.identity_status = "failed" if counted and failures < 7 else "unresolved"
     db.flush()
