@@ -34,10 +34,13 @@ import {
 import { sessionBelongsToAgent } from './agent-display';
 import { isCliOnboardableAgentKind } from './agent-kinds';
 import { shellQuote } from './shell';
+import { governorHeldLine, type GovernorPolicy } from './flow-governor';
 import {
   classifierUnavailableItems,
+  policyBlockItems,
   policyNoticeItems,
   type AttentionClassifierStatus,
+  type AttentionPolicyBlock,
   type AttentionPolicyNotice,
   type AttentionPolicyNoticeEvidence,
 } from './attention-policy';
@@ -357,6 +360,8 @@ export interface AttentionInputs {
   policyNotices?: AttentionPolicyNotice[];
   /** Classifiers with requests blocked as unavailable in the last hour. */
   classifierStatus?: AttentionClassifierStatus[];
+  /** Classifier and sensitive-data blocks of the last seven days. */
+  policyBlocks?: AttentionPolicyBlock[];
   mcpFindings?: MCPFinding[];
   /**
    * Resolved requests, for the "Answered, not picked up" lane. Only human
@@ -366,6 +371,15 @@ export interface AttentionInputs {
   /** A report permalink can open its resolved evidence without adding alerts. */
   focusedItemId?: string;
   extensionItems?: PreparedExtensionAttentionItem[];
+  /**
+   * The account flow governor (#2542): whether it is on, its active holds
+   * and after how many hours one is raised here. Null when it could not be
+   * read. A switched-off governor raises nothing, whatever it reports.
+   */
+  flowGovernor?: Pick<
+    GovernorPolicy,
+    'enabled' | 'escalate_after_hours' | 'active_holds'
+  > | null;
   /**
    * Active dismissals. `undefined` (an older backend without the endpoint)
    * hides nothing and is not an error.
@@ -935,6 +949,49 @@ function agentItems(
     });
   }
   return items;
+}
+
+/**
+ * One item per governor hold that has lasted longer than the policy's
+ * `escalate_after_hours` (#2542). The fingerprint is the hold's start, so a
+ * dismissal lasts for this hold only: when the flow is released the item
+ * goes, and the next hold raises a new one. No escalation hours, no items.
+ */
+function governorHoldItems(
+  governor: AttentionInputs['flowGovernor'],
+  now: Date
+): AttentionItem[] {
+  if (!governor?.enabled) return [];
+  const hours = governor.escalate_after_hours;
+  if (hours === null || hours === undefined || !(hours > 0)) return [];
+  const cutoff = now.getTime() - hours * 60 * 60 * 1000;
+  return (governor?.active_holds || [])
+    .filter(
+      (hold) =>
+        Boolean(hold.flow_id && hold.held_since) &&
+        timestampOf(hold.held_since) <= cutoff
+    )
+    .map((hold) => ({
+      id: `governor-hold:${hold.flow_id}`,
+      kind: 'flow' as const,
+      severity: 'warning' as const,
+      title: hold.flow_name || 'Unnamed flow',
+      detail: joinReasons([
+        governorHeldLine({
+          governor: hold.governor || { held_by: hold.held_by },
+          since: hold.held_since,
+        }),
+        `held for ${formatRelativeTime(hold.held_since as string, now, {
+          maxRelativeDays: Infinity,
+          withSuffix: false,
+        })}`,
+      ]),
+      href: `/console/flows/${encodeURIComponent(hold.flow_id)}`,
+      at: hold.held_since as string,
+      fingerprint: hold.held_since as string,
+      dismissable: true,
+      evidence: { flowId: hold.flow_id },
+    }));
 }
 
 /**
@@ -1772,6 +1829,7 @@ export function deriveAttentionItems(inputs: AttentionInputs): AttentionResult {
     ...approvalItems(inputs.approvals || [], now),
     ...agentItems(inputs.agents || [], inputs.sessions || [], now),
     ...flowItems(inputs.executions || [], now),
+    ...governorHoldItems(inputs.flowGovernor, now),
     ...modelItems(inputs.gatewayFailures || [], now),
     ...budgetItems(inputs.budgetPolicies || []),
     ...spendOutlierItems(inputs.spendOutliers || []),
@@ -1802,6 +1860,7 @@ export function deriveAttentionItems(inputs: AttentionInputs): AttentionResult {
       })),
     ...policyNoticeItems(inputs.policyNotices || []),
     ...classifierUnavailableItems(inputs.classifierStatus || []),
+    ...policyBlockItems(inputs.policyBlocks || []),
     ...(inputs.extensionItems || [])
       .filter((item) => /^\/console(?:[/?#][^\\\x00-\x20]*)?$/.test(item.href))
       .map((item): AttentionItem => ({

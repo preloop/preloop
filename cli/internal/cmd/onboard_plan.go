@@ -85,8 +85,10 @@ type onboardSelection struct {
 	ImportMCPServers bool
 
 	// Explicit flags take precedence when an interactive level changes.
-	controlChosen bool
-	importChosen  bool
+	levelChosen     bool
+	approvalsChosen bool
+	controlChosen   bool
+	importChosen    bool
 	// AgentControl is false under --no-agent-control.
 	AgentControl bool
 	// Approvals is initialized by the selected level and can be overridden.

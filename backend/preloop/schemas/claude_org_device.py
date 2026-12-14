@@ -194,10 +194,20 @@ class ClaudeOrgDeviceRead(BaseModel):
     offboard_requested_at: Optional[datetime]
 
 
+class ClaudeOrgDeviceCapacity(BaseModel):
+    """Connection-wide active devices and the subset without seat email."""
+
+    active: int
+    limit: int
+    unidentified: int
+    unidentified_limit: int
+
+
 class ClaudeOrgDevicePage(BaseModel):
     """One page of devices."""
 
     items: list[ClaudeOrgDeviceRead]
+    capacity: ClaudeOrgDeviceCapacity
     total: int
     limit: int
     offset: int

@@ -41,6 +41,7 @@ import {
 import {
   APPROVAL_REQUESTS_PAGE_LIMIT,
   approvalStatusLabel,
+  pendingDeclineMessage,
   approvalStatusVariant,
   callerStoppedWaiting,
   formatNextWaitingLabel,
@@ -68,6 +69,7 @@ import '../../components/repository-chip';
 import '../../components/args-diff';
 import {
   approvalQuestion,
+  classifierTiming,
   approvalTarget,
 } from '../../utils/approval-question';
 import '../../components/approval-request-content';
@@ -1141,7 +1143,12 @@ export class ApprovalView extends AuthedElement {
           this.history = updated.history;
         }
         this.decisionTaken = true;
-        showToast(successMessage, action === 'approve' ? 'success' : 'neutral');
+        showToast(
+          action === 'decline' && updated.status === 'pending'
+            ? pendingDeclineMessage(updated)
+            : successMessage,
+          action === 'approve' ? 'success' : 'neutral'
+        );
         this.comment = '';
       } catch (err: any) {
         if (
@@ -1203,7 +1210,12 @@ export class ApprovalView extends AuthedElement {
       if (!this.isLive) this.heldContent = null;
       this.comment = '';
       this.decisionTaken = true;
-      showToast(successMessage, action === 'approve' ? 'success' : 'neutral');
+      showToast(
+        action === 'decline' && updated.status === 'pending'
+          ? pendingDeclineMessage(updated)
+          : successMessage,
+        action === 'approve' ? 'success' : 'neutral'
+      );
       // The standing rule is written only after the decision landed: a
       // failed approve must not leave a rule behind.
       if (action === 'approve' && this.alwaysAllow && decided) {
@@ -1391,10 +1403,7 @@ export class ApprovalView extends AuthedElement {
     try {
       confirmed = await confirmDialog({
         title: 'Deny this request?',
-        message: `${request.tool_name} will not run.`,
-        detail: `${approvalRequesterName(
-          request
-        )} is told no and continues without it.`,
+        message: `Record your decline for ${request.tool_name}?`,
         confirmLabel: 'Deny',
         variant: 'danger',
       });
@@ -1831,21 +1840,32 @@ export class ApprovalView extends AuthedElement {
         </h1>
         <p>
           ${
-            isQuestion
-              ? `${requester} is waiting on your answer before it continues`
-              : runnerFlow
-                ? isPending
-                  ? 'Decide whether this flow may run on your runner'
-                  : 'Runner approval for this flow run'
-                : request.auto_approved_reason === 'timeout'
-                  ? `${requester}'s tool call was automatically approved`
-                  : autoApproved
-                    ? `${requester}'s tool call ran without review`
-                    : isPending
-                      ? (target && request.summary) || approvalQuestion(request)
-                      : `${requester}'s request for approval`
+            request.status === 'pending' && request.my_decision === 'declined'
+              ? pendingDeclineMessage(request)
+              : isQuestion
+                ? `${requester} is waiting on your answer before it continues`
+                : runnerFlow
+                  ? isPending
+                    ? 'Decide whether this flow may run on your runner'
+                    : 'Runner approval for this flow run'
+                  : request.auto_approved_reason === 'timeout'
+                    ? `${requester}'s tool call was automatically approved`
+                    : autoApproved
+                      ? `${requester}'s tool call ran without review`
+                      : isPending
+                        ? (target && request.summary) ||
+                          approvalQuestion(request)
+                        : `${requester}'s request for approval`
           }
         </p>
+        ${
+          classifierTiming(request)
+            ? html`<p class="classifier-timing" data-testid="classifier-timing">
+                <sl-icon name="stopwatch"></sl-icon>
+                ${classifierTiming(request)}
+              </p>`
+            : ''
+        }
       </div>
 
       ${

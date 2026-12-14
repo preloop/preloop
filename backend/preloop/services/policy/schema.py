@@ -249,6 +249,7 @@ class ApprovalWorkflowDefinition(BaseModel):
 
     name: str = Field(..., description="Unique name for this policy")
     description: Optional[str] = Field(None, description="Policy description")
+    close_on_decline: bool = Field(True, description="One decline closes the request")
     timeout_decision: Literal["decline", "approve"] = Field(
         "decline", description="Decision when the approval window closes unanswered"
     )

@@ -149,6 +149,9 @@ async function mount() {
     html`<policies-view></policies-view>`
   )) as PoliciesView;
   await waitUntil(() => !(element as any)._loading, 'still loading');
+  element
+    .shadowRoot!.querySelector<HTMLElement>('sl-tab[panel="files"]')!
+    .click();
   await waitUntil(
     () => (element as any)._versionsLoaded,
     'versions not loaded'
@@ -228,6 +231,10 @@ describe('Policies page against real API shapes', () => {
     const m = await mount();
     stub = m.stub;
 
+    m.element
+      .shadowRoot!.querySelector<HTMLElement>('sl-tab[panel="rules"]')!
+      .click();
+    await m.element.updateComplete;
     const pressed = () =>
       Array.from(
         m.element.shadowRoot!.querySelectorAll('.rule-filters sl-button')

@@ -1482,6 +1482,20 @@ describe('TrackerDetailView scoped Jira webhook instructions', () => {
     window.history.replaceState({}, '', '/');
   });
 
+  it('links to similar issues above the tabs only with duplicate analysis enabled', async () => {
+    fetchStub = stubFetch();
+    const el = await mountView();
+    const header = el.shadowRoot!.querySelector('.tracker-header')!;
+    expect(header.querySelector('.similar-issues')).to.equal(null);
+    Object.assign(el, { _features: { issue_duplicates: true } });
+    await el.updateComplete;
+    const link = header.querySelector('.similar-issues')!;
+    expect(link.textContent).to.contain('Similar issues');
+    expect(link.getAttribute('href')).to.equal(
+      '/console/issues?projects=aaaaaaaa,bbbbbbbb'
+    );
+  });
+
   it('shows the manual webhook steps with the organization id', async () => {
     fetchStub = stubFetch({
       trackerType: 'jira',
@@ -1505,6 +1519,14 @@ describe('TrackerDetailView scoped Jira webhook instructions', () => {
     const panel = el.shadowRoot!.querySelector('.jira-manual-webhook');
     expect(panel).to.exist;
     const text = panel!.textContent || '';
+    const details = panel!.querySelector('details')!;
+    expect(details.open).to.be.false;
+    expect(panel!.querySelector('strong')?.textContent).to.contain(
+      'Register the Jira webhook manually'
+    );
+    expect(details.querySelector('.jira-manual-webhook-events')).to.exist;
+    details.querySelector('summary')!.click();
+    expect(details.open).to.be.true;
     expect(text).to.contain('Jira admin');
     expect(text).to.contain('System');
     expect(text).to.contain('WebHooks');

@@ -420,6 +420,27 @@ def _complete(receipt=None, result_extra=None):
     return message
 
 
+def test_agent_document_cannot_bind_a_managed_pull_request() -> None:
+    receipt = {"status": "pushed", "branch": BRANCH, "head_sha": HEAD}
+    message = _complete(receipt)
+    message["agent_result"] = {
+        "signals": ["one"],
+        "pr_url": "https://example.com/org/repo/pull/1",
+        "pr_source_branch": "other",
+        "published_prs": [{"branch": "other"}],
+        "published_prs_truncated": True,
+        "host_publication": {"status": "no_changes"},
+    }
+    status, error, result = finalize_runner_completion(message, _pending())
+    assert status == "SUCCEEDED", error
+    assert result == {
+        "signals": ["one"],
+        "harness": "copilot_cli",
+        "host_publication": receipt,
+        "gateway_metered": False,
+    }
+
+
 def test_completion_binds_runner_receipt_and_drops_agent_claim():
     forged = {"status": "pushed", "branch": "preloop/evil", "head_sha": "c" * 40}
     status, error, result = finalize_runner_completion(

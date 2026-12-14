@@ -97,6 +97,12 @@ export interface FlowScheduleState {
 
 export interface FlowExecutionStats {
   total_execs?: number;
+  /** When the account governor (#2542) began holding this flow; null if not held. */
+  held_since?: string | null;
+  /** The governor rule holding this flow; null if not held. */
+  held_by?: string | null;
+  /** What the hold measured (rule, count, limit); null if not held. */
+  hold?: import('./utils/flow-governor').GovernorHoldDetail | null;
   running_execs?: number;
   last_seen_at?: string | null;
   /** All-time spend. Null on a windowed `/flows/summary` read, which skips it. */
@@ -2074,6 +2080,18 @@ export interface CostHealthResponse {
 }
 
 export interface CostAnalyticsSummaryResponse extends AccountGatewayUsageSummaryResponse {
+  has_imported_usage?: boolean | null;
+  attribution?:
+    | {
+        key: string;
+        name: string;
+        agent_id: string | null;
+        flow_id: string | null;
+        request_count: number;
+        token_usage: GatewayTokenUsage;
+        estimated_cost: number;
+      }[]
+    | null;
   /** Client-side: when this answer was read from the server (cache-aware). */
   fetched_at?: string;
   // Absent (null) when the window contains no imported usage.
@@ -2864,6 +2882,8 @@ export interface ApprovalRequest {
       approvers a Deny or a dismissed question can be one vote of many, so
       the request stays pending for the others but no longer waits on this
       user. */
+  decline_count?: number;
+  remaining_approver?: string | null;
   my_decision?: 'approved' | 'declined' | null;
   external_url?: string | null;
   external_reference?: string | null;

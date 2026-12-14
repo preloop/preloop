@@ -718,6 +718,7 @@ type flowSummaryResponse struct {
 }
 
 type managedAgentSummary struct {
+	AgentKind              string                            `json:"agent_kind,omitempty"`
 	ID                     string                            `json:"id"`
 	DisplayName            string                            `json:"display_name"`
 	SessionSourceType      string                            `json:"session_source_type"`
@@ -950,6 +951,8 @@ type localEnrollmentState struct {
 	ClaudeOAuthFailedExpiresMS int64 `json:"claude_oauth_failed_expires_ms,omitempty"`
 	// ClaudeOAuthWatchStartedAt limits detached native renewal watchers.
 	ClaudeOAuthWatchStartedAt string `json:"claude_oauth_watch_started_at,omitempty"`
+	ClaudeRecoveryIdentity    string `json:"claude_recovery_identity,omitempty"`
+	ClaudeRecoveryFailed      bool   `json:"claude_recovery_failed,omitempty"`
 	// ClaudeOAuthSyncModelIDs caches one model id per distinct Claude Code
 	// OAuth secret for this enrollment.
 	ClaudeOAuthSyncModelIDs []string `json:"claude_oauth_sync_model_ids,omitempty"`
@@ -1613,6 +1616,8 @@ func onboardSelectionFromFlags(cmd *cobra.Command, args []string) (onboardSelect
 		return selection, nil, errors.New("--approvals and --no-approvals cannot be combined")
 	}
 	explicit := flags.Changed("level")
+	selection.levelChosen = explicit || noRouting || governanceOnly
+	selection.approvalsChosen = flags.Changed("approvals") || noApprovals
 	if !explicit {
 		level = "full"
 		switch {
@@ -3035,6 +3040,7 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 		}
 	}
 	if local.Clean {
+		rememberOffboardChoices(agent, os.Stdout)
 		fmt.Printf("✓ Offboarded %s\n", resolveAgentDisplayName(agent))
 	} else {
 		fmt.Printf("✗ %s is NOT offboarded on this machine; the Preloop side was removed.\n", resolveAgentDisplayName(agent))

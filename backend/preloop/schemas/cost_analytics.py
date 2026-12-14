@@ -291,21 +291,26 @@ class UnpricedModelUsage(BaseModel):
     tokens: int = 0
 
 
-class CostAnalyticsSummaryResponse(BaseModel):
-    """Open-source cost overview response."""
+class CostAttribution(BaseModel):
+    """One disjoint bucket of gateway spending."""
+
+    key: str
+    name: str
+    agent_id: Optional[str] = None
+    flow_id: Optional[str] = None
+    request_count: int
+    token_usage: GatewayTokenUsage
+    estimated_cost: float
+
+
+class CostSections(BaseModel):
+    """Selected detail sections, without synthetic zero totals."""
 
     period_start: datetime
     period_end: datetime
-    total_requests: int = 0
-    successful_requests: int = 0
-    failed_requests: int = 0
-    token_usage: GatewayTokenUsage
-    estimated_cost: float = 0.0
-    unpriced_requests: int = 0
-    unpriced_tokens: int = 0
+    attribution: Optional[List[CostAttribution]] = None
     unpriced_models: List[UnpricedModelUsage] = Field(default_factory=list)
     price_catalog: Optional[PriceCatalogInfo] = None
-    budget: GatewayBudgetSummary
     requests_by_day: List[GatewayUsageByDay] = Field(default_factory=list)
     usage_by_model: List[GatewayUsageByModel] = Field(default_factory=list)
     usage_by_flow: List[GatewayUsageByFlow] = Field(default_factory=list)
@@ -320,6 +325,31 @@ class CostAnalyticsSummaryResponse(BaseModel):
     usage_by_tool: List[GatewayUsageByTool] = Field(default_factory=list)
     imported_usage: Optional[ImportedUsageSummary] = None
     subscription_usage: Optional[SubscriptionUsageSummary] = None
+
+
+class CostComparison(BaseModel):
+    """Scalar spend for a history-restricted comparison period."""
+
+    period_start: datetime
+    period_end: datetime
+    estimated_cost: float
+
+
+class CostAnalyticsSummaryResponse(CostSections):
+    """Open-source cost overview response."""
+
+    has_imported_usage: Optional[bool] = Field(
+        None, description="Whether the headline window contains imported events."
+    )
+
+    total_requests: int = 0
+    successful_requests: int = 0
+    failed_requests: int = 0
+    token_usage: GatewayTokenUsage
+    estimated_cost: float = 0.0
+    unpriced_requests: int = 0
+    unpriced_tokens: int = 0
+    budget: GatewayBudgetSummary
     previous: Optional["CostAnalyticsSummaryResponse"] = Field(
         default=None,
         description=(

@@ -298,8 +298,21 @@ class ApprovalWorkflow(Base):
     workflow_config: Mapped[Optional[Dict]] = mapped_column(
         JSON,
         nullable=True,
+        default=lambda: {"close_on_decline": True},
         comment="Configuration for the approval workflow (stages, teams, voting rules)",
     )
+
+    @property
+    def close_on_decline(self) -> bool:
+        """Legacy rows without an explicit voting rule retain quorum semantics."""
+        return (self.workflow_config or {}).get("close_on_decline") is True
+
+    @close_on_decline.setter
+    def close_on_decline(self, enabled: bool) -> None:
+        self.workflow_config = {
+            **(self.workflow_config or {}),
+            "close_on_decline": enabled,
+        }
 
     # Approvers (proprietary features)
     approver_user_ids: Mapped[Optional[List[uuid.UUID]]] = mapped_column(

@@ -1,15 +1,24 @@
 """Process supervision API for enrolled runtimes."""
 
 import asyncio
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+)
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.orm import Session
 
+from preloop.api.auth import get_current_active_user
 from preloop.api.auth.jwt import get_current_user
 from preloop.api.endpoints.agent_permission import (
     PermissionIdentity,
@@ -25,17 +34,21 @@ from preloop.models.crud import (
     crud_runtime_session,
 )
 from preloop.models.crud import session_supervision as supervision
-from preloop.models.db.session import get_session_factory
+from preloop.models.db.session import get_db_session, get_session_factory
 from preloop.plugins import get_plugin_manager
 from preloop.services import operator_notes
-from preloop.services.member_scope import ensure_session_visible
+from preloop.services.member_scope import ensure_session_visible, own_work_user_id
 from preloop.services.account_realtime import (
     ACCOUNT_TOPIC_RUNTIME_SESSIONS,
     build_account_event,
     emit_account_event,
 )
 from preloop.services.event_webhooks.emitters import emit_session_ended
-from preloop.utils.permissions import user_holds_permission
+from preloop.utils.permissions import (
+    ensure_permission_in_oss,
+    require_permission,
+    user_holds_permission,
+)
 
 router = APIRouter(tags=["Session Supervision"])
 
@@ -169,6 +182,7 @@ class TreeNode(BaseModel):
     parent_session_id: UUID | None = None
     root_session_id: UUID | None = None
     spawn_id: UUID | None = None
+    spawned_at: datetime | None = None
     alias: str | None = None
     supervision_state: str | None = None
     task: str | None = None
@@ -185,7 +199,7 @@ def _session_access(
     token: str,
     permission: str,
     session_id: UUID | None = None,
-) -> tuple[str, PermissionIdentity | None]:
+) -> tuple[str, PermissionIdentity | None, models.User | None]:
     """Authorize a runtime or an account operator for this session action.
 
     A member kept to their own work gets 404 for another member's
@@ -203,8 +217,8 @@ def _session_access(
             ) from error
         if session_id is not None:
             ensure_session_visible(db, user, session_id)
-        return str(user.account_id), None
-    return runtime.account_id, runtime
+        return str(user.account_id), None, user
+    return runtime.account_id, runtime, None
 
 
 def _require_parent(
@@ -547,7 +561,7 @@ def declare_outcome(
                 raise HTTPException(409, "The process exit is already finalized")
             declared_by = "session"
         else:
-            account_id, caller = _session_access(
+            account_id, caller, _ = _session_access(
                 db, request, token, "manage_runtime_sessions"
             )
             assert payload.session_id is not None
@@ -569,16 +583,77 @@ def declare_outcome(
             _queue_owner_notification(tasks, account_id, spawn.id)
 
 
+def _worker_node(
+    spawn: models.SessionSpawn, outcome: models.SessionOutcome | None
+) -> TreeNode:
+    """Project only public invocation facts, even for an unregistered child."""
+    state = supervision.state(spawn, outcome)
+    return TreeNode(
+        id=spawn.runtime_session_id or spawn.id,
+        parent_session_id=spawn.parent_session_id,
+        alias=spawn.alias,
+        spawn_id=spawn.id,
+        spawned_at=spawn.created_at.replace(tzinfo=UTC),
+        supervision_state=state,
+        exited=spawn.finalized_at is not None or state == "never_started",
+        task=spawn.task,
+        exit_code=spawn.exit_code,
+        exit_signal=spawn.exit_signal,
+        stop_reason=spawn.stop_reason,
+        outcome=_outcome_value(outcome),
+    )
+
+
+class WorkerResults(BaseModel):
+    """One bounded page of supervised invocations."""
+
+    items: list[TreeNode]
+    has_more: bool
+
+
+@router.get("/runtime-sessions/workers/results")
+@require_permission("view_runtime_sessions")
+def list_worker_results(
+    current_user: Annotated[models.User, Depends(get_current_active_user)],
+    db: Annotated[Session, Depends(get_db_session)],
+    result: Literal[
+        "exceptions",
+        "needs_owner",
+        "failed",
+        "ended_without_outcome",
+        "clean",
+        "stopped",
+    ]
+    | None = None,
+    limit: Annotated[int, Query(ge=1, le=50)] = 20,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> WorkerResults:
+    """List recent worker results within the caller's session visibility."""
+    ensure_permission_in_oss(db, current_user, "view_runtime_sessions")
+    rows = supervision.worker_results(
+        db,
+        str(current_user.account_id),
+        owner_id=own_work_user_id(db, current_user),
+        result=result,
+        limit=limit + 1,
+        offset=offset,
+    )
+    return WorkerResults(
+        items=[_worker_node(*row) for row in rows[:limit]], has_more=len(rows) > limit
+    )
+
+
 @router.get("/runtime-sessions/{session_id}/tree")
 def read_tree(session_id: UUID, request: Request, token: Token) -> list[TreeNode]:
     """Read the caller's subtree, including children that never registered."""
     with get_session_factory()() as db:
-        account_id, caller = _session_access(
+        account_id, caller, user = _session_access(
             db, request, token, "view_runtime_sessions", session_id
         )
         if caller is not None:
             _own_session(db, caller, session_id)
-        sessions = supervision.tree_sessions(db, account_id, session_id)
+        owner_id = own_work_user_id(db, user) if user is not None else None
+        sessions = supervision.tree_sessions(db, account_id, session_id, owner_id)
         if not sessions:
             raise HTTPException(404, "Runtime session not found")
         ids = [session.id for session in sessions]
@@ -591,44 +666,17 @@ def read_tree(session_id: UUID, request: Request, token: Token) -> list[TreeNode
         for session in sessions:
             spawn = spawns.get(session.id)
             outcome = outcomes.get(spawn.id) if spawn else None
-            nodes.append(
-                TreeNode(
-                    id=session.id,
-                    parent_session_id=session.parent_session_id,
-                    root_session_id=session.root_session_id,
-                    alias=session.alias or session.title,
-                    spawn_id=spawn.id if spawn else None,
-                    supervision_state=supervision.state(spawn, outcome)
-                    if spawn
-                    else None,
-                    exited=spawn.finalized_at is not None
-                    if spawn
-                    else session.ended_at is not None,
-                    task=spawn.task if spawn else None,
-                    exit_code=spawn.exit_code if spawn else None,
-                    exit_signal=spawn.exit_signal if spawn else None,
-                    stop_reason=spawn.stop_reason if spawn else None,
-                    outcome=_outcome_value(outcome),
-                )
+            node = (
+                _worker_node(spawn, outcome)
+                if spawn
+                else TreeNode(id=session.id, exited=session.ended_at is not None)
             )
+            node.parent_session_id = session.parent_session_id
+            node.root_session_id = session.root_session_id
+            node.alias = session.alias or session.title or node.alias
+            nodes.append(node)
         for spawn in unclaimed:
-            outcome = outcomes.get(spawn.id)
-            state = supervision.state(spawn, outcome)
-            nodes.append(
-                TreeNode(
-                    id=spawn.id,
-                    parent_session_id=spawn.parent_session_id,
-                    alias=spawn.alias,
-                    spawn_id=spawn.id,
-                    supervision_state=state,
-                    exited=spawn.finalized_at is not None or state == "never_started",
-                    task=spawn.task,
-                    exit_code=spawn.exit_code,
-                    exit_signal=spawn.exit_signal,
-                    stop_reason=spawn.stop_reason,
-                    outcome=_outcome_value(outcome),
-                )
-            )
+            nodes.append(_worker_node(spawn, outcomes.get(spawn.id)))
         return nodes
 
 
@@ -638,7 +686,7 @@ def stop_spawn(
 ) -> None:
     """Record a deliberate stop for an account operator or parent."""
     with get_session_factory()() as db:
-        account_id, caller = _session_access(
+        account_id, caller, _ = _session_access(
             db, request, token, "manage_runtime_sessions", session_id
         )
         spawn = _named_spawn(db, account_id, session_id)

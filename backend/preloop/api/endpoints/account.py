@@ -1251,8 +1251,8 @@ def _build_managed_agent_detail_response(
         sessions = crud_runtime_session.list_account_sessions(
             db,
             account_id=account_id,
-            runtime_principal_type=summary["session_source_type"],
-            runtime_principal_id=summary["session_source_id"],
+            # Use the scoped ranking probes for direct and legacy requests.
+            principals=[(summary["session_source_type"], summary["session_source_id"])],
             min_requests=1,
             status="all",
             limit=session_limit,

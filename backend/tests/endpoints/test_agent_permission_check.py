@@ -712,8 +712,29 @@ def test_flow_execution_id_needs_an_execution_scoped_flow_token() -> None:
     )
 
 
+def test_codex_work_ref() -> None:
+    """Codex namespaced shell calls retain the same parsed PR reference."""
+    from preloop.api.endpoints.agent_permission import (
+        AgentPermissionCheckRequest,
+        _native_work_ref,
+    )
+
+    def reference(tool: str) -> dict | None:
+        return _native_work_ref(
+            AgentPermissionCheckRequest(
+                tool_name=tool, tool_input={"cmd": "gh pr merge 8 -R octo/cat"}
+            )
+        )
+
+    assert reference("functions.exec_command") == reference("exec_command") is not None
+    assert reference("other.exec_command") is None
+
+
+@pytest.mark.parametrize(
+    ("tool", "field"), [("Bash", "command"), ("functions.exec_command", "cmd")]
+)
 def test_shell_denials_record_redacted_command_and_runtime_principal(
-    client: TestClient, db_session: Session
+    client: TestClient, db_session: Session, tool: str, field: str
 ) -> None:
     """Each authenticated shell refusal retains the safe command and agent."""
     from preloop.models import models
@@ -728,15 +749,15 @@ def test_shell_denials_record_redacted_command_and_runtime_principal(
                 PERMISSION_CHECK_URL,
                 headers={"Authorization": f"Bearer {token}"},
                 json={
-                    "tool_name": "Bash",
-                    "tool_input": {"command": f"example --header 'Bearer {token}'"},
+                    "tool_name": tool,
+                    "tool_input": {field: f"example --header 'Bearer {token}'"},
                 },
             )
             assert response.status_code == 200
             assert response.json()["decision"] == "deny"
     rows = (
         db_session.query(models.AuditLog)
-        .filter_by(action="tool_call", status="denied", resource_id="Bash")
+        .filter_by(action="tool_call", status="denied", resource_id=tool)
         .all()
     )
     assert len(rows) == 7

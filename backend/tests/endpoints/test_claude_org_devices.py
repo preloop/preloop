@@ -13,13 +13,15 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from threading import Barrier
 from typing import Any, Iterator
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from preloop.api.app import create_app
@@ -27,11 +29,13 @@ from preloop.models import models
 from preloop.models.crud import (
     crud_account,
     crud_api_key,
+    crud_claude_org_connection,
     crud_claude_org_device,
     crud_user,
 )
 from preloop.models.db.session import get_db_session
 from preloop.models.models.audit_log import AuditLog
+from preloop.schemas.claude_org_device import ClaudeOrgDeviceClaim
 from preloop.services import claude_org_devices as devices_service
 from preloop.services import rate_limit
 from tests.route_paths import collect_route_paths
@@ -353,6 +357,159 @@ def test_connection_device_cap_and_raising_it(
         client.patch(f"{API}/{org['id']}", json={"max_devices": 4}).status_code == 200
     )
     assert _claim(client, org["key"], fourth).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("limit", "slots"), [(1, 1), (9, 1), (19, 1), (20, 2), (100_000, 10_000)]
+)
+def test_capacity_bounds(
+    client: TestClient, org: dict[str, str], limit: int, slots: int
+) -> None:
+    """The allowance rounds down but never disables small organizations."""
+    path = f"{API}/{org['id']}"
+    assert client.patch(path, json={"max_devices": limit}).status_code == 200
+    assert (
+        client.get(f"{path}/devices").json()["capacity"]["unidentified_limit"] == slots
+    )
+
+
+def test_identified_seat_can_use_reserved_capacity(
+    client: TestClient, org: dict[str, str]
+) -> None:
+    """The subset cap reserves space but never expands the overall cap."""
+    path = f"{API}/{org['id']}"
+    assert client.patch(path, json={"max_devices": 2}).status_code == 200
+    for invalid in (0, 100_001):
+        assert client.patch(path, json={"max_devices": invalid}).status_code == 422
+    first = _claim_body(org["id"], seat_email=None)
+    second = _claim_body(org["id"], plugin_device_ref=_ref("second"))
+    assert _claim(client, org["key"], first).status_code == 200
+    assert _claim(client, org["key"], second).status_code == 200
+    first["seat_email"] = "seat@example.com"
+    assert _claim(client, org["key"], first).status_code == 200
+    third = _claim_body(org["id"], plugin_device_ref=_ref("third"), seat_email=None)
+    assert _claim(client, org["key"], third).status_code == 409
+
+
+def test_concurrent_unidentified_claims(db_engine: Engine) -> None:
+    """Two independent transactions competing for one slot admit one device."""
+    unique = uuid.uuid4().hex
+    with Session(db_engine) as db:
+        account_id = crud_account.create(db, obj_in={"organization_name": unique}).id
+    try:
+        with Session(db_engine) as db:
+            user = crud_user.create(
+                db,
+                obj_in={
+                    "account_id": account_id,
+                    "username": unique,
+                    "email": f"{unique}@example.com",
+                    "hashed_password": "unused",
+                },
+            )
+            key, _ = crud_api_key.create_runtime_key(
+                db, name=unique, account_id=account_id, user_id=user.id
+            )
+            org_id = uuid.uuid4()
+            connection = crud_claude_org_connection.create_for_account(
+                db,
+                account_id=account_id,
+                api_key_id=key.id,
+                fields={
+                    "name": "Example",
+                    "claude_organization_uuid": str(org_id),
+                    "discovery_enabled": True,
+                    "max_devices": 2,
+                },
+            )
+            connection_id = connection.id
+            devices_service.ensure_enrollment_key(
+                db, connection=connection, owner_id=user.id, actor_id=user.id
+            )
+            enrollment_id = devices_service.active_enrollment_keys(
+                db, connection=connection
+            )[0].id
+            db.commit()
+        barrier = Barrier(2, timeout=10)
+
+        def claim(label: str) -> str:
+            with Session(db_engine) as session:
+                enrollment = crud_api_key.get(session, id=enrollment_id)
+                assert enrollment is not None
+                payload = ClaudeOrgDeviceClaim(
+                    org=connection_id,
+                    claude_org_id=org_id,
+                    plugin_device_ref=_ref(label),
+                    user_ref=_ref("user"),
+                )
+                barrier.wait()
+                try:
+                    devices_service.claim_device(
+                        session, enrollment_key=enrollment, payload=payload
+                    )
+                except devices_service.DeviceRefusedError as exc:
+                    return exc.code
+                session.commit()
+                return "accepted"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert sorted(pool.map(claim, ["one", "two"])) == [
+                "accepted",
+                "device_limit",
+            ]
+        with Session(db_engine) as db:
+            assert crud_claude_org_device.capacity_counts(
+                db, account_id=uuid.uuid4(), connection_id=connection_id
+            ) == (0, 0)
+    finally:
+        with Session(db_engine) as db:
+            crud_account.delete_where_in(db, column="id", values=[account_id])
+            db.commit()
+
+
+def test_unidentified_capacity(client: TestClient, org: dict[str, str]) -> None:
+    """Lower limits preserve active devices and identification releases a slot."""
+    path = f"{API}/{org['id']}"
+    first = _claim_body(org["id"], seat_email=None)
+    second = _claim_body(org["id"], plugin_device_ref=_ref("second"), seat_email=" ")
+    third = _claim_body(org["id"], plugin_device_ref=_ref("third"), seat_email=None)
+    assert client.patch(path, json={"max_devices": 20}).status_code == 200
+    for body in (first, second):
+        assert _claim(client, org["key"], body).status_code == 200
+    assert client.patch(path, json={"max_devices": 1}).status_code == 200
+    assert _claim(client, org["key"], first).status_code == 200
+    assert _claim(client, org["key"], _claim_body(org["id"])).status_code == 200
+    assert _claim(client, org["key"], first).status_code == 200
+    assert client.patch(path, json={"max_devices": 3}).status_code == 200
+    page = client.get(f"{path}/devices?limit=1").json()
+    assert page["capacity"] == {
+        "active": 2,
+        "limit": 3,
+        "unidentified": 1,
+        "unidentified_limit": 1,
+    }
+    assert _claim(client, org["key"], third).status_code == 409
+    second["seat_email"] = "other@example.com"
+    assert _claim(client, org["key"], second).status_code == 200
+    assert _claim(client, org["key"], third).status_code == 200
+    fourth = _claim_body(org["id"], plugin_device_ref=_ref("fourth"))
+    assert _claim(client, org["key"], fourth).status_code == 409
+
+
+def test_offboarded_claim_needs_capacity(
+    client: TestClient, org: dict[str, str]
+) -> None:
+    """A retired device may return only when an unidentified slot is free."""
+    path = f"{API}/{org['id']}"
+    assert client.patch(path, json={"max_devices": 2}).status_code == 200
+    first = _claim_body(org["id"], seat_email=None)
+    token = _claim(client, org["key"], first).json()["token"]
+    assert _status(client, token, "offboarded").status_code == 200
+    second = _claim_body(org["id"], plugin_device_ref=_ref("second"), seat_email=None)
+    assert _claim(client, org["key"], second).status_code == 200
+    assert _claim(client, org["key"], first).status_code == 409
+    first["seat_email"] = "seat@example.com"
+    assert _claim(client, org["key"], first).status_code == 200
 
 
 def test_claim_rate_limited_per_address(

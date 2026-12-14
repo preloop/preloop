@@ -82,6 +82,7 @@ PLATFORM_RESULT_KEYS = frozenset(
         "gateway_request_count",
         "gateway_bypass_allowed",
         "host_read_only_review",
+        "host_publication",
     }
 )
 

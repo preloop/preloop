@@ -247,6 +247,32 @@ version when the sidecar supports maintenance. After moving Node or the CLI
 to a different path, run `sidecar enable` again to refresh the service file.
 The same commands work with `preloop claude sidecar`.
 
+#### Control an existing custom Codex registration
+
+On Linux or macOS, sign in to the registration's Preloop instance. Use the
+agent UUID from Agents, the profile's existing Codex home and a private
+permission hook JSON file containing that registration's durable agent key.
+
+```bash
+export CODEX_HOME="$HOME/.codex-work"
+preloop agents control enable "Codex CLI" \
+  --agent-id "$AGENT_ID" \
+  --credential-file "$HOME/.preloop/work/permission_hook.json"
+```
+
+The CLI verifies the key and any Preloop MCP registration in
+`$CODEX_HOME/config.toml`, then writes a copy of the key to
+`$CODEX_HOME/preloop-control.json` with owner-only permissions. It leaves
+approval hooks unchanged. Check **Agent Control online** on the selected
+agent before using Talk. Live steering requires a shared Codex daemon in
+the same home and a backend that supports custom Codex registrations.
+
+One Codex sidecar service runs per OS user. Keep the same absolute
+`CODEX_HOME` for `sidecar enable` refreshes. Before switching profiles or
+refreshing a rotated key, finish active turns, run
+`preloop codex sidecar disable`, then repeat the command for the intended
+home. Disabling the service retains its configuration file.
+
 ### Cursor Agent CLI
 
 ```bash

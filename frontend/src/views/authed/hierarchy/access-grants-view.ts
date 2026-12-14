@@ -25,6 +25,7 @@ import {
   type Subaccount,
   isNotFound,
 } from '../../../hierarchy-api';
+import { grantScopePreview, grantScopeStyles } from './grant-scope-preview';
 import { GRANT_LEVELS } from './grant-levels';
 
 interface SubjectOption {
@@ -47,6 +48,7 @@ const LEVELS = GRANT_LEVELS;
 export class AccessGrantsView extends LitElement {
   private readonly accessibilityStatus = new ConsoleStatus(this);
   static styles = [
+    grantScopeStyles,
     tableScrollStyles,
     [
       unsafeCSS(consoleStyles),
@@ -322,6 +324,14 @@ export class AccessGrantsView extends LitElement {
                       )
                     : nothing
                 }
+                ${grantScopePreview(
+                  this.subjects.find(
+                    (s) => `${s.type}:${s.id}` === this.subjectKey
+                  )?.label,
+                  this.level,
+                  this.subaccounts,
+                  this.target === 'all' ? null : this.selected
+                )}
                 <div>
                   <sl-button size="small" variant="primary" type="submit"
                     >Add grant</sl-button

@@ -469,7 +469,9 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
             self._unmark_default(db, account_id)
 
         # Create the workflow
+        close_on_decline = obj_data.pop("close_on_decline", True)
         db_obj = self.model(**obj_data)
+        db_obj.close_on_decline = close_on_decline
         db.add(db_obj)
         db.commit()
         db.refresh(db_obj)
@@ -505,8 +507,11 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
             self._unmark_default(db, db_obj.account_id)
 
         # Update the object
+        close_on_decline = update_data.pop("close_on_decline", db_obj.close_on_decline)
         for field, value in update_data.items():
             setattr(db_obj, field, value)
+        if db_obj.close_on_decline != close_on_decline:
+            db_obj.close_on_decline = close_on_decline
 
         db.add(db_obj)
         db.commit()

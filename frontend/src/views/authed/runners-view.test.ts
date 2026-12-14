@@ -1074,6 +1074,14 @@ describe('RunnersView', () => {
     const readonly = element.shadowRoot?.querySelector(
       '[data-testid="default-pool-readonly"]'
     );
+    const jumps =
+      element.shadowRoot!.querySelectorAll<HTMLElement>('.jumps sl-button');
+    jumps[0].click();
+    expect(
+      element.shadowRoot!.activeElement?.matches('.empty-state, .table-scroll')
+    ).to.equal(true);
+    jumps[1].click();
+    expect(element.shadowRoot!.activeElement).to.equal(readonly);
     const text = (readonly?.textContent || '').replace(/\s+/g, ' ');
     expect(text).to.contain('Default runner pool:');
     expect(text).to.contain('Preloop hosted only');

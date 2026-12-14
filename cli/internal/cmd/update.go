@@ -31,7 +31,8 @@ an exact published release.
 Use --check to print the latest version and exit without installing.
 Use --yes to skip confirmation (required when stdin is not a TTY).
 Existing runner services are always refreshed and restarted after an update.
-To change agent enrollment, run preloop agents onboard separately.
+Afterward, review missing agent capabilities interactively. With --yes or
+without a terminal, setup suggestions are printed without changing enrollment.
 
 The connected instance supplies the eligible releases for all selection modes.
 PRELOOP_DISABLE_TELEMETRY skips version lookup for all three modes.`,

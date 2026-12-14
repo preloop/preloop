@@ -25,10 +25,11 @@ func TestHostAgentResultFailureFailsTheExecution(t *testing.T) {
 	workspace := t.TempDir()
 	checkout := &hostExecCheckout{Repositories: []hostExecCheckoutRepo{{Path: "workspace"}}}
 	prior := snapshotHostAgentResults(workspace, checkout)
+	writeAgentResult(t, workspace, `{"signals":["one"]}`)
 	writeAgentResult(t, filepath.Join(workspace, "workspace"), `{"status":"failure","summary":"could not resolve api.github.com"}`)
 	outcome := succeededOutcome()
 	applyHostAgentResultFile(&outcome, workspace, checkout, prior)
-	if outcome.status != "FAILED" || outcome.result["status"] != "failure" ||
+	if outcome.status != "FAILED" || outcome.agentResult != nil || outcome.result["status"] != "failure" ||
 		!strings.HasPrefix(outcome.errMsg, "Agent reported an explicit failure in result.json") || !strings.Contains(outcome.errMsg, "could not resolve api.github.com") {
 		t.Fatalf("outcome = %+v", outcome)
 	}
@@ -43,6 +44,35 @@ func TestHostAgentResultSuccessOrAuditFailKeepsSuccess(t *testing.T) {
 		if outcome.status != "SUCCEEDED" {
 			t.Fatalf("%s: outcome = %+v", body, outcome)
 		}
+	}
+}
+
+func TestHostAgentResultMasksRunnerCredentials(t *testing.T) {
+	workspace := t.TempDir()
+	writeAgentResult(t, workspace, `{"signals":[{"text":"prefix synthetic-token"}],"synthetic-token":true}`)
+	outcome := succeededOutcome()
+	outcome.logBuffer = &runnerLogBuffer{secrets: []string{"synthetic-token"}}
+	applyHostAgentResultFile(&outcome, workspace, nil, nil)
+	signals := outcome.agentResult["signals"].([]any)
+	if signals[0].(map[string]any)["text"] != "prefix [REDACTED]" || len(outcome.agentResult) != 1 {
+		t.Fatalf("unmasked document: %v", outcome.agentResult)
+	}
+}
+
+func TestHostAgentResultBoundsTransportButStillChecksFailures(t *testing.T) {
+	workspace := t.TempDir()
+	large := strings.Repeat("a", runnerResultLimit)
+	writeAgentResult(t, workspace, `{"text":"`+large+`"}`)
+	outcome := succeededOutcome()
+	applyHostAgentResultFile(&outcome, workspace, nil, nil)
+	if outcome.agentResult != nil || outcome.status != "SUCCEEDED" {
+		t.Fatal("oversized document changed completion")
+	}
+	writeAgentResult(t, workspace, `{"status":"failed","reason":"synthetic-token expired","text":"`+large+`"}`)
+	outcome.logBuffer = &runnerLogBuffer{secrets: []string{"synthetic-token"}}
+	applyHostAgentResultFile(&outcome, workspace, nil, nil)
+	if outcome.status != "FAILED" || !strings.HasSuffix(outcome.errMsg, "[REDACTED] expired") {
+		t.Fatal("expected a masked failure summary")
 	}
 }
 

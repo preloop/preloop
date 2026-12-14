@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Permission hooks now block on dial, TLS and response timeouts even with
+  `--fail-open`. A stalled TLS handshake gets one retry before submission
+  within the original deadline. Adjust `--tls-handshake-timeout` if needed.
+  Hooks using `--credential-file` always fail closed.
+
+### Fixed
+
+- Streamed replies from runner-routed local models no longer pay a full
+  runner round trip per SSE line. The runner keeps up to 32 frames in flight,
+  the server batches them to the gateway and blank separators are dropped:
+  with a 36 ms link to the runner, a 40-chunk reply went from 3.6 s to 0.12 s
+  (#2760). Older runners and servers keep the one-frame protocol.
+
+### Added
+
+- Account flow governor (#2542): one rule set per account that holds every
+  flow whose pre-check says `governor: obey` while the default branch is
+  red, too many pull requests by the listed authors are open, or CI is
+  backed up. A held tick is a `SKIPPED` execution with reason `held` naming
+  the rule, the measured value and the threshold; consecutive holds fold
+  into one row and `max_skip_hours` never forces a run during a hold. Flows
+  stay `exempt` by default, and with no policy nothing changes. Manage it
+  at `GET`/`PUT /api/v1/flow-governor` (`edit_flows`, audited, `If-Match`)
+  or in Settings, try it with `POST /api/v1/flow-governor/evaluate`. The
+  flow summary reports `held_since` and `held_by`, a hold longer than
+  `escalate_after_hours` (default 6) raises one attention item, and
+  `preloop flow precheck` and `preloop flow trigger` print the hold.
+- Pre-check `ci_queue` check: match when at least `max_queued` workflow runs
+  are queued or the oldest has waited `max_oldest_minutes` (GitHub).
+- Usage rows for runner models record per-hop latency in
+  `meta_data.runner_timings` (gateway dispatch, relay authorization, upstream
+  headers, first byte and end, round trips).
+- `preloop runner models --register` takes `--model <id>` (repeatable) to
+  register only the named discovered models and `--alias <name>` to choose the
+  gateway alias of a single model.
+- `preloop runner setup --name <name>` sets the runner's display name, and
+  `preloop runner rename <name>` changes it, restarting an installed service.
+  `runner fg` without `--name` now keeps the saved name instead of resetting
+  it to the hostname.
+
 ## [1.1.0-rc.13] - 2026-12-09
 
 ### Security

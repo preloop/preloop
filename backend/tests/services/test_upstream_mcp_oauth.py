@@ -1,5 +1,6 @@
 """Synthetic MCP OAuth providers; no external provider traffic."""
 
+from fastapi.testclient import TestClient
 import httpx
 import pytest
 
@@ -798,3 +799,39 @@ async def test_client_metadata_requires_public_https(
     with pytest.raises(OAuthError, match="Configure a client_id"):
         await configure_client({}, CIMD_METADATA, CALLBACK, http)
     assert not requests
+
+
+@pytest.mark.parametrize("advertised", [True, False])
+def test_custom_url_probe(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    provider: tuple[OAuthHTTP, dict, list],
+    advertised: bool,
+) -> None:
+    """The form and sign-in use the same validated upstream metadata."""
+    from preloop.api.endpoints import mcp_servers
+
+    http, routes, requests = provider
+    if not advertised:
+        routes.clear()
+    monkeypatch.setattr(mcp_servers, "OAuthHTTP", lambda: http)
+    response = client.post("/api/v1/mcp-servers/probe-auth", json={"url": RESOURCE})
+    assert response.status_code == 200 and response.json() == {"oauth": advertised}
+    assert requests and all("authorization" not in req.headers for req in requests)
+
+
+def test_auth_probe_requires_create_permission(client: TestClient) -> None:
+    """Deny a caller without create permission before contacting an upstream."""
+    from unittest.mock import patch
+    from fastapi import HTTPException
+    from preloop.api.endpoints import mcp_servers
+
+    with (
+        patch.object(
+            mcp_servers, "ensure_permission_in_oss", side_effect=HTTPException(403)
+        ),
+        patch.object(mcp_servers, "discover") as discover_metadata,
+    ):
+        response = client.post("/api/v1/mcp-servers/probe-auth", json={"url": RESOURCE})
+    assert response.status_code == 403
+    discover_metadata.assert_not_called()

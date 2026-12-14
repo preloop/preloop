@@ -153,6 +153,24 @@ describe('Copilot vendor activity', () => {
   });
 
   for (const status of [402, 403, 404]) {
+    it(`only describes missing inventory coverage for a 404 (HTTP ${status})`, async () => {
+      fetchStub.callsFake(async () => json({}, status));
+      const el = await fixture<CopilotActivityPanel>(
+        html`<copilot-activity-panel
+          enabled
+          inventory
+        ></copilot-activity-panel>`
+      );
+      await waitUntil(() => !el['loading']);
+      expect(el.shadowRoot!.textContent!.includes('Inventory gaps')).to.equal(
+        status === 404
+      );
+      expect(el.shadowRoot!.querySelector('table, [role=alert]')).to.equal(
+        null
+      );
+      expect(fetchStub.callCount).to.equal(1);
+    });
+
     it(`hides data and avoids upgrade popups for HTTP ${status}`, async () => {
       fetchStub.callsFake(async () =>
         json(

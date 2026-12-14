@@ -89,8 +89,7 @@ export class IssuesView extends LitElement {
   @state()
   private _verdicts: Record<string, VerdictState> = {};
 
-  /** Bumped per page load so an older verdict poll stops. */
-  private _verdictRound = 0;
+  private _verdictPage = new AbortController();
 
   @state()
   private _aiModelName = '';
@@ -230,6 +229,7 @@ export class IssuesView extends LitElement {
     super.connectedCallback();
     // Fetch projects first so we can map short IDs from the URL to full IDs.
     await this.fetchProjects();
+    if (!this.isConnected) return;
     this.parseUrlAndUpdateState();
     this.fetchDuplicates();
     this.fetchOrganizations();
@@ -239,6 +239,7 @@ export class IssuesView extends LitElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    this._verdictPage.abort();
     window.removeEventListener('popstate', this.handlePopState);
 
     // Check if we are still on the issues path before cleaning up.
@@ -325,6 +326,9 @@ export class IssuesView extends LitElement {
   }
 
   async fetchDuplicates() {
+    this._verdictPage.abort();
+    this._verdictPage = new AbortController();
+    const { signal } = this._verdictPage;
     this._loading = true;
     this._error = null;
     const skip = (this._currentPage - 1) * this._pageSize;
@@ -341,16 +345,18 @@ export class IssuesView extends LitElement {
         similarity_threshold: this._similarityThreshold,
       });
 
+      if (signal.aborted) return;
       this._hasMorePages = data.duplicates.length > this._pageSize;
       this._duplicates = data.duplicates.slice(0, this._pageSize);
       this._updateUrl(); // Update URL after fetching
       void this.fetchAIModelVerdicts();
     } catch (error) {
+      if (signal.aborted) return;
       this._error =
         error instanceof Error ? error.message : 'An unknown error occurred.';
       console.error('Failed to fetch duplicate issues:', error);
     } finally {
-      this._loading = false;
+      if (!signal.aborted) this._loading = false;
     }
   }
 
@@ -375,12 +381,15 @@ export class IssuesView extends LitElement {
   }
 
   async fetchAIModelVerdicts() {
+    const { signal } = this._verdictPage;
     let configured = true;
     try {
       const status = await getIssueDuplicateAiStatus();
+      if (signal.aborted) return;
       configured = status.configured;
       this._aiModelName = status.model_name || '';
     } catch (error) {
+      if (signal.aborted) return;
       console.error('Failed to fetch AI status:', error);
     }
 
@@ -397,17 +406,16 @@ export class IssuesView extends LitElement {
       const current = this._verdicts[this._pairKey(pair)];
       return !current || current.state === 'checking';
     });
-    this._verdictRound += 1;
-    await this._loadVerdicts(pending, this._verdictRound, false);
+    await this._loadVerdicts(pending, signal, false);
   }
 
   /**
    * Ask for the verdicts of `pairs` in one call, then again for the pairs
-   * still pending. A newer page load (a higher `round`) stops this loop.
+   * still pending. A newer page load or disconnection stops this loop.
    */
   private async _loadVerdicts(
     pairs: DuplicatePair[],
-    round: number,
+    signal: AbortSignal,
     retry: boolean
   ) {
     for (const pair of pairs) {
@@ -423,7 +431,19 @@ export class IssuesView extends LitElement {
       attempt++
     ) {
       if (attempt > 0) await sleep(IssuesView.verdictPollMs);
-      if (round !== this._verdictRound) return;
+      // Waiting for visibility consumes neither a retry nor a stall attempt.
+      while (document.hidden && !signal.aborted) {
+        await new Promise<void>((resolve) => {
+          const wake = () => {
+            document.removeEventListener('visibilitychange', wake);
+            signal.removeEventListener('abort', wake);
+            resolve();
+          };
+          document.addEventListener('visibilitychange', wake);
+          signal.addEventListener('abort', wake);
+        });
+      }
+      if (signal.aborted) return;
       let response;
       try {
         response = await getAIVerdicts(
@@ -434,6 +454,7 @@ export class IssuesView extends LitElement {
           { retry: retry && attempt === 0 }
         );
       } catch (error) {
+        if (signal.aborted) return;
         console.warn('AI verdicts unavailable:', error);
         const next = this._stateFromError(error);
         for (const pair of remaining) {
@@ -441,7 +462,7 @@ export class IssuesView extends LitElement {
         }
         return;
       }
-      if (round !== this._verdictRound) return;
+      if (signal.aborted) return;
       const stillPending: DuplicatePair[] = [];
       const updates: Record<string, VerdictState> = {};
       remaining.forEach((pair, index) => {
@@ -467,7 +488,7 @@ export class IssuesView extends LitElement {
   }
 
   private _retryVerdict(pair: DuplicatePair) {
-    void this._loadVerdicts([pair], this._verdictRound, true);
+    void this._loadVerdicts([pair], this._verdictPage.signal, true);
   }
 
   private _renderRowVerdict(

@@ -47,10 +47,12 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from preloop.models.crud.default_branch_ci import Observation
+from preloop.models.schemas.flow_governor import FlowGovernorPolicyDocument
 from preloop.models.schemas.flow_precheck import (
     DefaultBranchCiCheck,
     FlowPrecheck,
     OpenPullRequestsCheck,
+    PullRequestExclusions,
 )
 from preloop.services.flow_precheck_reader import (
     CAUSE_ENGINE_ERROR,
@@ -75,9 +77,10 @@ _RESERVED_BYTES = 1024
 #: Longest tracker title copied into the decision document.
 MAX_TITLE_CHARS = 120
 
-#: Skip reasons. ``held`` is produced by a later feature that builds on
-#: this engine.
+#: Skip reasons.
 SKIP_NOTHING_TO_DO = "nothing_to_do"
+#: The account governor (#2542) held the flow: a rule of the policy matched.
+SKIP_HELD = "held"
 #: ``skip_unchanged``: the matched items equal those of the last real run.
 SKIP_UNCHANGED = "unchanged"
 
@@ -163,6 +166,10 @@ class CheckResult:
     truncated: bool
     summary: str
     blocked_by: Optional[Dict[str, Any]] = None
+    #: What a governor hold reports as measured against which threshold, when
+    #: the check knows better than its count (``ci_queue`` by age).
+    measured: Any = None
+    threshold: Any = None
 
     def as_document(self, check_type: str) -> Dict[str, Any]:
         """The check's entry in the decision document."""
@@ -584,6 +591,120 @@ async def _off_loop(operation: Callable[[], Any]) -> Any:
 ReaderFactory = Callable[[Any, PrecheckBudget], Awaitable[PrecheckTrackerReader]]
 
 
+# -- the account governor (#2542) ---------------------------------------------
+
+
+@dataclass
+class GovernorPolicy:
+    """The enabled rules of an account's governor policy."""
+
+    rules: List[Any]
+    revision: int
+
+
+def governor_policy_from_document(
+    document: FlowGovernorPolicyDocument, revision: int = 0
+) -> Optional[GovernorPolicy]:
+    """The rules of an unsaved draft policy, or None when it holds nothing.
+
+    Args:
+        document: A validated policy document.
+        revision: Revision reported in a hold; 0 for a draft.
+
+    Returns:
+        The policy, or None when it is disabled or has no rules.
+    """
+    if not document.enabled or not document.rules:
+        return None
+    return GovernorPolicy(rules=list(document.rules), revision=revision)
+
+
+def _load_governor_policy(db: Session, account_id: Any) -> Optional[GovernorPolicy]:
+    """The account's governor policy, or None when it holds nothing.
+
+    None for no row, ``enabled`` false or no rules: the governor stage is
+    then a no-op that costs no tracker request.
+
+    Raises:
+        PrecheckConfigError: The stored rules no longer validate. Failing is
+            deliberate: a broken policy must not silently let work through.
+    """
+    from preloop.models.crud import crud_flow_governor_policy
+
+    if not account_id:
+        return None
+    row = crud_flow_governor_policy.get_for_account(db, account_id=account_id)
+    if row is None or not row.enabled or not row.rules:
+        return None
+    try:
+        parsed = FlowGovernorPolicyDocument.model_validate(
+            {"enabled": True, "rules": row.rules}
+        )
+    except ValidationError as exc:
+        errors = exc.errors()
+        reason = errors[0]["msg"] if errors else "invalid"
+        raise PrecheckConfigError(
+            f"stored flow governor policy is not valid: {reason}"
+        ) from exc
+    return GovernorPolicy(rules=list(parsed.rules), revision=int(row.revision or 0))
+
+
+def _as_governor_rule(rule: Any) -> Any:
+    """The rule as the check evaluates it.
+
+    A pull request cap counts every open pull request by the listed authors,
+    so the exclusions a flow check applies by default are switched off.
+    """
+    if isinstance(rule, OpenPullRequestsCheck):
+        return rule.model_copy(
+            update={
+                "exclude": PullRequestExclusions(
+                    approved_and_mergeable=False, active_execution=False
+                )
+            }
+        )
+    return rule
+
+
+def _hold_document(
+    rule: Any,
+    result: CheckResult,
+    repositories: Sequence[PrecheckRepository],
+    revision: int,
+) -> Dict[str, Any]:
+    """The ``governor`` block of a held skip: which rule, and what it measured."""
+    repository = next(
+        (str(item["repository"]) for item in result.items if item.get("repository")),
+        repositories[0].slug if len(repositories) == 1 else None,
+    )
+    if result.measured is not None:
+        measured: Any = result.measured
+        threshold: Any = result.threshold
+    elif isinstance(rule, OpenPullRequestsCheck):
+        measured = result.count
+        threshold = rule.min_count
+    else:
+        measured = getattr(rule, "state", result.count)
+        threshold = None
+    return {
+        "held_by": rule.id,
+        "rule_type": rule.type,
+        "measured": measured,
+        "threshold": threshold,
+        "repository": repository,
+        "policy_revision": revision,
+    }
+
+
+def _hold_summary(rule: Any, result: CheckResult, hold: Mapping[str, Any]) -> str:
+    """One line for the held execution, e.g. "Held by cap: 8 open pull requests, cap 6"."""
+    if isinstance(rule, OpenPullRequestsCheck):
+        detail = f"{hold['measured']} open pull requests, cap {hold['threshold']}"
+    else:
+        detail = result.summary or f"{rule.type} matched"
+    return f"Held by {rule.id}: {detail}"[:1000]
+
+
 async def evaluate_precheck(
     db: Session,
     flow: Any,
@@ -593,6 +714,8 @@ async def evaluate_precheck(
     precheck: Any = None,
     reader_factory: Optional[ReaderFactory] = None,
     now: Optional[datetime] = None,
+    governor_policy: Optional[FlowGovernorPolicyDocument] = None,
+    governor_only: bool = False,
 ) -> Optional[PrecheckOutcome]:
     """Evaluate the flow's pre-check for one trigger.
 
@@ -608,6 +731,10 @@ async def evaluate_precheck(
         reader_factory: Builds a reader for a tracker; defaults to
             :func:`~preloop.services.flow_precheck_reader.build_reader`.
         now: Clock override for tests.
+        governor_policy: A draft governor policy to evaluate instead of the
+            account's stored one (dry run of ``/flow-governor/evaluate``).
+        governor_only: Evaluate only the governor stage; the flow's own
+            checks are not read. A flow that is not held then runs.
 
     Returns:
         None when no pre-check applies (none configured, the feature is
@@ -639,8 +766,12 @@ async def evaluate_precheck(
         return None
 
     _ensure_checks_loaded()
+    # The governor stage: schedule and manual triggers of a flow that obeys.
+    # Event triggers are never held, so review flows stay out of reach.
+    governed = parsed.governor == "obey" and trigger_kind != "event"
+    policy: Optional[GovernorPolicy] = None
     try:
-        available, facts = await _off_loop(
+        available, facts, policy = await _off_loop(
             lambda: (
                 resolve_flow_repositories(
                     db,
@@ -653,10 +784,24 @@ async def evaluate_precheck(
                     flow,
                     needs_active=_needs_active_executions(parsed),
                 ),
+                (
+                    None
+                    if not governed
+                    else (
+                        governor_policy_from_document(governor_policy)
+                        if governor_policy is not None
+                        else _load_governor_policy(db, flow.account_id)
+                    )
+                ),
             )
         )
+        rule_plans = [
+            (_as_governor_rule(rule), repositories_for_check(rule, available))
+            for rule in (policy.rules if policy else [])
+        ]
         plans = [
-            (check, repositories_for_check(check, available)) for check in parsed.checks
+            (check, repositories_for_check(check, available))
+            for check in ([] if governor_only else parsed.checks)
         ]
     except PrecheckConfigError as exc:
         return _config_failure(moment, str(exc))
@@ -689,9 +834,42 @@ async def evaluate_precheck(
     error: Optional[PrecheckError] = None
     blocked_by: Optional[Dict[str, Any]] = None
     branch_observations: List[Observation] = []
+    rule_results: Dict[str, Dict[str, Any]] = {}
+    hold: Optional[Dict[str, Any]] = None
+    hold_summary = ""
 
     async def run_all() -> None:
-        nonlocal blocked_by
+        nonlocal blocked_by, hold, hold_summary
+        # Governor rules first: a hold short-circuits the flow's own checks.
+        for rule, repositories in rule_plans:
+            evaluate_rule = CHECKS.get(rule.type)
+            if evaluate_rule is None:
+                raise PrecheckError(
+                    CAUSE_UNSUPPORTED,
+                    f"check type '{rule.type}' is not available",
+                    check=rule.id,
+                )
+            rule_context = CheckContext(
+                repositories=repositories,
+                readers=reader_for,
+                now=moment,
+                last_run_at=facts.last_run_at,
+                previous_tick_at=previous_tick,
+                active_pull_request_urls=set(),
+                flow_id=str(flow.id),
+                branch_observations=branch_observations,
+            )
+            try:
+                verdict = await evaluate_rule(rule, rule_context)
+            except PrecheckError as exc:
+                exc.check = exc.check or rule.id
+                raise
+            rule_results[rule.id] = verdict.as_document(rule.type)
+            if verdict.matched:
+                assert policy is not None
+                hold = _hold_document(rule, verdict, repositories, policy.revision)
+                hold_summary = _hold_summary(rule, verdict, hold)
+                return
         # A guard must get its answer before an unrelated check can fail or match.
         for check, repositories in sorted(
             plans,
@@ -731,13 +909,23 @@ async def evaluate_precheck(
                 blocked_by = result.blocked_by
                 break
 
-    current = parsed.checks[0].id if parsed.checks else None
+    current = (
+        rule_plans[0][0].id
+        if rule_plans
+        else (parsed.checks[0].id if parsed.checks else None)
+    )
+
+    def pending_ids() -> List[str]:
+        return [r.id for r, _ in rule_plans if r.id not in rule_results] + [
+            c.id for c, _ in plans if c.id not in results
+        ]
+
     try:
         await asyncio.wait_for(run_all(), timeout=budget.remaining_seconds())
     except PrecheckError as exc:
         error = exc
     except asyncio.TimeoutError:
-        pending = [c.id for c, _ in plans if c.id not in results]
+        pending = pending_ids()
         error = PrecheckError(
             CAUSE_TIMEOUT,
             "pre-check ran out of time",
@@ -748,7 +936,7 @@ async def evaluate_precheck(
         logger.error(
             "Pre-check engine error for flow %s: %s", flow.id, type(exc).__name__
         )
-        pending = [c.id for c, _ in plans if c.id not in results]
+        pending = pending_ids()
         error = PrecheckError(
             CAUSE_ENGINE_ERROR,
             f"pre-check failed unexpectedly ({type(exc).__name__})",
@@ -776,6 +964,8 @@ async def evaluate_precheck(
         "requests": budget.requests,
         "checks": results,
     }
+    if rule_plans:
+        document["governor_rules"] = rule_results
     if error is not None:
         document["precheck_error"] = {"check": error.check, "cause": error.cause}
         message = f"pre-check '{error.check}' failed: {error.cause}: {error.message}"
@@ -797,6 +987,15 @@ async def evaluate_precheck(
             summary=message[:1000],
             failure_category=FAILURE_CATEGORY_PRECHECK_FAILED,
             error_message=message[:2000],
+        )
+
+    if hold is not None:
+        # Before ``max_skip_hours``: a forced run would defeat an explicit
+        # "do not add work now". Escalation is the safety net instead.
+        document.update(decision="skip", reason=SKIP_HELD, governor=hold)
+        cap_document(document)
+        return PrecheckOutcome(
+            action="skip", document=document, summary=hold_summary, reason=SKIP_HELD
         )
 
     if blocked_by:

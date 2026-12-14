@@ -600,6 +600,7 @@ def get_ai_models_overview(
         end_date=period_end,
         ai_model_ids=model_ids,
         failed_since=failed_since_by_model or None,
+        include_zero_priced_count=False,
         limit=None,
     )
     usage_by_model = _collapse_usage_by_model(usage_rows)
@@ -714,6 +715,42 @@ def get_ai_models_usage_overview(
         )
     return AIModelsUsageOverviewResponse(
         period_start=period_start, period_end=period_end, models=items
+    )
+
+
+@router.get(
+    "/ai-models/overview/failure-counts",
+    summary="Count AI Model Failures Since Acknowledgement",
+    tags=["AI Models"],
+)
+@heavy_route
+@require_permission("view_ai_models")
+def get_ai_models_failure_counts(
+    start_date: Optional[datetime] = Query(None),
+    end_date: Optional[datetime] = Query(None),
+    failed_since: Optional[List[str]] = Query(
+        None, description="Repeatable '<ai_model_id>:<ISO-8601 timestamp>' pair."
+    ),
+    db: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_active_user),
+) -> dict[str, int]:
+    """Return post-marker failure counts for the requested visible models."""
+    period_start, period_end = normalize_usage_period(start_date, end_date)
+    markers = _parse_failed_since(failed_since)
+    if not markers:
+        return {}
+    models, _ = _visible_overview_models(db, current_user)
+    visible_markers = {
+        str(model.id): markers[str(model.id)]
+        for model in models
+        if str(model.id) in markers
+    }
+    return crud_api_usage.count_gateway_model_failures_since(
+        db,
+        account_id=str(current_user.account_id),
+        start_date=period_start,
+        end_date=period_end,
+        failed_since=visible_markers,
     )
 
 

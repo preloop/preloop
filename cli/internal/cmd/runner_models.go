@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,7 +44,15 @@ type runnerModelRequest struct {
 	BaseURL   string               `json:"base_url"`
 	Body      json.RawMessage      `json:"body"`
 	Timeouts  *runnerModelTimeouts `json:"timeouts,omitempty"`
+	// Window is how many frames the server buffers before it needs pull
+	// credit. An older server omits it, which keeps one frame in flight.
+	Window int `json:"window,omitempty"`
+	// Credit is how many buffered frames a `next` releases (0 means 1).
+	Credit int `json:"credit,omitempty"`
 }
+
+// The server's buffer bound; a larger advertised window is clamped to it.
+const runnerModelMaxWindow = 32
 
 type runnerModelTimeouts struct {
 	IdleSeconds   float64 `json:"idle_seconds"`
@@ -103,7 +113,8 @@ func runnerLocalHTTPClient(timeout time.Duration) *http.Client {
 type runnerModelCall struct {
 	cancel       context.CancelFunc
 	silentCancel func()
-	next         chan struct{}
+	// One token per frame the runner may send beyond the one in flight.
+	next chan struct{}
 }
 
 type runnerModelProxy struct {
@@ -128,9 +139,18 @@ func newRunnerModelProxy(allowed []runnerLocalModel) *runnerModelProxy {
 }
 
 func (p *runnerModelProxy) emit(ctx context.Context, requestID string, status int, data string, done bool, errorCode string) {
+	p.emitTimed(ctx, requestID, status, data, done, errorCode, nil)
+}
+
+// emitTimed attaches upstream hop timings (ms since the start arrived) so the
+// gateway can record where a runner-routed request spent its time.
+func (p *runnerModelProxy) emitTimed(ctx context.Context, requestID string, status int, data string, done bool, errorCode string, timings map[string]float64) {
 	frame := map[string]any{"type": "model_response", "request_id": requestID, "status": status, "data": data, "done": done}
 	if errorCode != "" {
 		frame["error"] = errorCode
+	}
+	if len(timings) > 0 {
+		frame["timings"] = timings
 	}
 	select {
 	case p.frames <- frame:
@@ -150,10 +170,7 @@ func (p *runnerModelProxy) handle(request runnerModelRequest) {
 	}
 	if request.Operation == "next" {
 		if call != nil {
-			select {
-			case call.next <- struct{}{}:
-			default:
-			}
+			grantRunnerModelCredit(call.next, max(1, request.Credit))
 		}
 		return
 	}
@@ -171,7 +188,9 @@ func (p *runnerModelProxy) handle(request runnerModelRequest) {
 	ctx, deadlineCancel := context.WithTimeout(p.ctx, total)
 	ctx, cancelCause := context.WithCancelCause(ctx)
 	cancel := func() { cancelCause(context.Canceled); deadlineCancel() }
-	call = &runnerModelCall{cancel: cancel, silentCancel: func() { cancelCause(errRunnerModelSilent) }, next: make(chan struct{}, 1)}
+	call = &runnerModelCall{cancel: cancel, silentCancel: func() { cancelCause(errRunnerModelSilent) }, next: make(chan struct{}, runnerModelMaxWindow)}
+	// The first frame is free, so a window of w grants w-1 more up front.
+	grantRunnerModelCredit(call.next, min(request.Window, runnerModelMaxWindow)-1)
 	p.calls[request.RequestID] = call
 	go func() {
 		defer func() { cancel(); p.mu.Lock(); delete(p.calls, request.RequestID); p.mu.Unlock() }()
@@ -179,7 +198,20 @@ func (p *runnerModelProxy) handle(request runnerModelRequest) {
 	}()
 }
 
+// Credits beyond the channel's capacity are dropped, never blocking the reader.
+func grantRunnerModelCredit(next chan struct{}, n int) {
+	for ; n > 0; n-- {
+		select {
+		case next <- struct{}{}:
+		default:
+			return
+		}
+	}
+}
+
 func (p *runnerModelProxy) forward(ctx context.Context, call *runnerModelCall, request runnerModelRequest) {
+	received := time.Now()
+	since := func(t time.Time) float64 { return math.Round(float64(t.Sub(received).Microseconds())/100) / 10 }
 	approved, ok := p.allowed[request.ModelID]
 	base, err := normalizeRunnerModelURL(request.BaseURL)
 	var body struct {
@@ -254,7 +286,13 @@ func (p *runnerModelProxy) forward(ctx context.Context, call *runnerModelCall, r
 	}
 	defer response.Body.Close()
 	activity.Store(true)
+	timings := map[string]float64{"upstream_headers_ms": since(time.Now())}
 	reader := &runnerModelReader{reader: response.Body, timeout: silent, cancel: call.silentCancel, activity: &activity}
+	firstByte := func() {
+		if !reader.firstByte.IsZero() {
+			timings["upstream_first_byte_ms"] = since(reader.firstByte)
+		}
+	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		p.emit(ctx, request.RequestID, response.StatusCode, "", true, "runner_upstream_error")
 		return
@@ -265,12 +303,14 @@ func (p *runnerModelProxy) forward(ctx context.Context, call *runnerModelCall, r
 			emitError(502, "runner_response_limit")
 			return
 		}
-		p.emit(ctx, request.RequestID, response.StatusCode, string(data), true, "")
+		firstByte()
+		timings["upstream_end_ms"] = since(time.Now())
+		p.emitTimed(ctx, request.RequestID, response.StatusCode, string(data), true, "", timings)
 		return
 	}
 	scanner := bufio.NewScanner(io.LimitReader(reader, runnerModelResponseLimit+1))
 	scanner.Buffer(make([]byte, 4096), runnerModelFrameLimit)
-	total := 0
+	total, sent := 0, 0
 	for {
 		if !scanner.Scan() {
 			code := ""
@@ -286,8 +326,22 @@ func (p *runnerModelProxy) forward(ctx context.Context, call *runnerModelCall, r
 			p.emit(ctx, request.RequestID, 502, "", true, "runner_response_limit")
 			return
 		}
+		if strings.TrimSpace(line) == "" {
+			// SSE event separators carry nothing the gateway parses, and
+			// each frame costs pull credit.
+			continue
+		}
 		done := strings.TrimSpace(line) == "data: [DONE]"
-		p.emit(ctx, request.RequestID, response.StatusCode, line, done, "")
+		var frameTimings map[string]float64
+		if sent == 0 || done {
+			firstByte()
+			if done {
+				timings["upstream_end_ms"] = since(time.Now())
+			}
+			frameTimings = maps.Clone(timings)
+		}
+		p.emitTimed(ctx, request.RequestID, response.StatusCode, line, done, "", frameTimings)
+		sent++
 		if done {
 			return
 		}
@@ -302,10 +356,11 @@ func (p *runnerModelProxy) forward(ctx context.Context, call *runnerModelCall, r
 // Each timer covers only a blocking upstream read. Time spent waiting for
 // consumer pull credit is covered by the total deadline instead.
 type runnerModelReader struct {
-	reader   io.Reader
-	timeout  time.Duration
-	cancel   func()
-	activity *atomic.Bool
+	firstByte time.Time
+	reader    io.Reader
+	timeout   time.Duration
+	cancel    func()
+	activity  *atomic.Bool
 }
 
 func (r *runnerModelReader) Read(data []byte) (int, error) {
@@ -313,6 +368,9 @@ func (r *runnerModelReader) Read(data []byte) (int, error) {
 	n, err := r.reader.Read(data)
 	timer.Stop()
 	if n > 0 {
+		if r.firstByte.IsZero() {
+			r.firstByte = time.Now()
+		}
 		r.activity.Store(true)
 	}
 	return n, err
@@ -347,7 +405,10 @@ var runnerModelsCmd = &cobra.Command{
 		bases, _ := cmd.Flags().GetStringSlice("base-url")
 		register, _ := cmd.Flags().GetBool("register")
 		yes, _ := cmd.Flags().GetBool("yes")
-		return discoverAndRegisterRunnerModels(cmd.InOrStdin(), cmd.OutOrStdout(), bases, register, yes)
+		models, _ := cmd.Flags().GetStringSlice("model")
+		alias, _ := cmd.Flags().GetString("alias")
+		return discoverAndRegisterRunnerModels(cmd.InOrStdin(), cmd.OutOrStdout(), bases, register, yes,
+			runnerModelSelection{Models: models, Alias: alias})
 	},
 }
 
@@ -355,6 +416,8 @@ func init() {
 	runnerCmd.AddCommand(runnerModelsCmd)
 	runnerModelsCmd.Flags().StringSlice("base-url", nil, "additional loopback OpenAI-compatible /v1 base URL")
 	runnerModelsCmd.Flags().Bool("register", false, "offer to register discovered models")
+	runnerModelsCmd.Flags().StringSlice("model", nil, "only these discovered model IDs (repeatable)")
+	runnerModelsCmd.Flags().String("alias", "", "gateway model name for the one selected model (default: runner-<id>/<host:port>/v1/<model>)")
 	runnerModelsCmd.Flags().Bool("yes", false, "explicitly approve registration without prompting (requires --register)")
 }
 
@@ -410,13 +473,63 @@ func discoverRunnerModelsAt(all []string) ([]runnerLocalModel, error) {
 	return found, nil
 }
 
-func discoverAndRegisterRunnerModels(in io.Reader, out io.Writer, bases []string, register, yes bool) error {
-	return discoverAndRegisterRunnerModelsWithTTY(in, out, bases, register, yes, loginTerminal())
+// runnerModelSelection narrows discovery to named models and optionally
+// names the gateway alias of the single model selected.
+type runnerModelSelection struct {
+	Models []string
+	Alias  string
 }
 
-func discoverAndRegisterRunnerModelsWithTTY(in io.Reader, out io.Writer, bases []string, register, yes, tty bool) error {
+func (s runnerModelSelection) apply(found []runnerLocalModel) ([]runnerLocalModel, error) {
+	alias := strings.TrimSpace(s.Alias)
+	if s.Alias != "" && (alias == "" || len(alias) > 255 ||
+		strings.IndexFunc(alias, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0) {
+		return nil, fmt.Errorf("--alias must be 1-255 characters without spaces")
+	}
+	if len(s.Models) == 0 {
+		if alias != "" && len(found) != 1 {
+			return nil, fmt.Errorf("--alias names one model; select it with --model")
+		}
+		return found, nil
+	}
+	wanted := map[string]bool{}
+	for _, name := range s.Models {
+		wanted[strings.TrimSpace(name)] = true
+	}
+	selected := []runnerLocalModel{}
+	matched := map[string]bool{}
+	for _, model := range found {
+		if wanted[model.Model] {
+			selected = append(selected, model)
+			matched[model.Model] = true
+		}
+	}
+	var missing []string
+	for name := range wanted {
+		if !matched[name] {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		return nil, fmt.Errorf("no discovered model named %s", strings.Join(missing, ", "))
+	}
+	if alias != "" && len(selected) != 1 {
+		return nil, fmt.Errorf("--alias names one model, but %d match --model", len(selected))
+	}
+	return selected, nil
+}
+
+func discoverAndRegisterRunnerModels(in io.Reader, out io.Writer, bases []string, register, yes bool, selection runnerModelSelection) error {
+	return discoverAndRegisterRunnerModelsWithTTY(in, out, bases, register, yes, loginTerminal(), selection)
+}
+
+func discoverAndRegisterRunnerModelsWithTTY(in io.Reader, out io.Writer, bases []string, register, yes, tty bool, selection runnerModelSelection) error {
 	found, err := discoverRunnerModels(bases)
 	if err != nil {
+		return err
+	}
+	if found, err = selection.apply(found); err != nil {
 		return err
 	}
 	for _, model := range found {
@@ -436,10 +549,10 @@ func discoverAndRegisterRunnerModelsWithTTY(in io.Reader, out io.Writer, bases [
 			return err
 		}
 	}
-	return registerDiscoveredRunnerModels(found, out)
+	return registerDiscoveredRunnerModels(found, out, strings.TrimSpace(selection.Alias))
 }
 
-func registerDiscoveredRunnerModels(found []runnerLocalModel, out io.Writer) error {
+func registerDiscoveredRunnerModels(found []runnerLocalModel, out io.Writer, aliasOverride string) error {
 	state, err := readRunnerState()
 	if err != nil || state == nil || state.ID == "" {
 		return fmt.Errorf("start or set up this runner before registering models")
@@ -454,15 +567,28 @@ func registerDiscoveredRunnerModels(found []runnerLocalModel, out io.Writer) err
 		for _, existing := range state.LocalModels {
 			if existing.BaseURL == model.BaseURL && existing.Model == model.Model {
 				already = true
+				model.ID = existing.ID
 			}
 		}
 		if already {
+			if aliasOverride == "" {
+				continue
+			}
+			// An earlier registration keeps its row; only its alias changes.
+			if err := setRunnerModelAlias(client, model.ID, aliasOverride); err != nil {
+				failures = append(failures, fmt.Errorf("%s: %w", model.Model, err))
+				continue
+			}
+			fmt.Fprintf(out, "Renamed %s to %s\n", model.Model, aliasOverride)
 			continue
 		}
 		var response struct {
 			ID string `json:"id"`
 		}
 		alias := "runner-" + strings.Split(state.ID, "-")[0] + "/" + strings.TrimPrefix(model.BaseURL, "http://") + "/" + model.Model
+		if aliasOverride != "" {
+			alias = aliasOverride
+		}
 		err = client.Post(api.RESTPrefix+"/runners/"+state.ID+"/models", map[string]any{
 			"name": model.Model + " (runner)", "provider_name": "openai", "model_identifier": model.Model,
 			"api_endpoint": model.BaseURL, "meta_data": map[string]any{"gateway": map[string]any{"enabled": true, "model_alias": alias}},
@@ -484,6 +610,33 @@ func registerDiscoveredRunnerModels(found []runnerLocalModel, out io.Writer) err
 	}
 	fmt.Fprintln(out, "Reconnect the runner to load saved local model registrations.")
 	return errors.Join(failures...)
+}
+
+// setRunnerModelAlias changes the gateway alias of a registered model. The
+// update replaces meta_data, so the stored metadata is read and merged first.
+func setRunnerModelAlias(client *api.Client, modelID, alias string) error {
+	if modelID == "" {
+		return fmt.Errorf("registration has no model ID; register it again")
+	}
+	var current struct {
+		MetaData map[string]any `json:"meta_data"`
+	}
+	path := api.RESTPrefix + "/ai-models/" + url.PathEscape(modelID)
+	if err := client.Get(path, &current); err != nil {
+		return err
+	}
+	meta := current.MetaData
+	if meta == nil {
+		meta = map[string]any{}
+	}
+	gateway, _ := meta["gateway"].(map[string]any)
+	if gateway == nil {
+		gateway = map[string]any{}
+	}
+	gateway["enabled"] = true
+	gateway["model_alias"] = alias
+	meta["gateway"] = gateway
+	return client.Put(path, map[string]any{"meta_data": meta}, nil)
 }
 
 // The caller supplies terminal detection so setup's TTY override is preserved.

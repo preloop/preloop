@@ -42,6 +42,9 @@ def test_recorded_profile_fields() -> None:
     assert profile.email == "seat@example.com"
     assert profile.plan_label == "Ultra"
     payload["organization"]["plan_display_name"] = "Unobserved"
+    # An unknown display name falls back to the organization type.
+    assert parse_profile(payload).plan_label == "Max"
+    payload["organization"]["organization_type"] = "unobserved"
     assert parse_profile(payload).plan_label is None
 
 

@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from nats.aio.client import Client
 
 from preloop.agents.docker_lifecycle import retire_successful_agent
+from preloop.services.flow_handoff import wait_for_poll
 from preloop.models import models, schemas
 from preloop.models.crud import (
     crud_account,
@@ -1213,6 +1214,7 @@ class FlowExecutionOrchestrator:
         self._emitted_warnings: set[str] = set()
         # Set when a sync worker owns this orchestrator (claim lease heartbeat).
         self._orchestrator_worker_id: Optional[str] = None
+        self._verified_launch_reference: Optional[str] = None
 
     def _extract_commit_sha(self) -> Optional[str]:
         """Extract the commit SHA from the trigger event data.
@@ -5415,8 +5417,11 @@ class FlowExecutionOrchestrator:
                     # Expected after cancelling the log streaming task on timeout.
                     pass
             except asyncio.CancelledError:
-                # Task was cancelled while awaiting completion during cleanup.
-                pass
+                # Suppress cancellation of the log task only, never a drain
+                # or a lost execution claim on the monitor itself.
+                owner = asyncio.current_task()
+                if owner is not None and owner.cancelling():
+                    raise
             except Exception as e:
                 logger.warning(
                     f"Error waiting for log streaming task: {type(e).__name__}"
@@ -5484,11 +5489,24 @@ class FlowExecutionOrchestrator:
                 execution_context=execution_context,
             )
 
+            from preloop.services.execution_monitor_config import monitor_config
+
+            handoff = {}
+            if isinstance(self.execution_log, models.FlowExecution):
+                self._monitor_budget = self._execution_timeout_budget()
+                handoff = {
+                    "monitor_config": monitor_config(
+                        self, hosted=isinstance(agent_executor, ContainerAgentExecutor)
+                    ),
+                    "worker_id": self._orchestrator_worker_id,
+                }
+
             # Admission and account activation share a row lock. If activation
             # wins, do not launch. If launch wins, activation persists stop intent.
             if not crud_flow_execution.admit_runtime_start(
                 self.db,
                 execution_id=self.execution_log.id,
+                **handoff,
             ):
                 crud_flow_execution.cancel_unstarted_stop(
                     self.db, execution_id=self.execution_log.id
@@ -9159,6 +9177,9 @@ class FlowExecutionOrchestrator:
         bad number cannot make a flow unrunnable or let one hold a worker
         slot indefinitely.
         """
+        pinned = getattr(self, "_monitor_budget", None)
+        if isinstance(pinned, TimeoutBudget):
+            return pinned
         seconds, source = resolve_flow_timeout_seconds(self.flow)
         return self._budget_after_park(TimeoutBudget(seconds=seconds, source=source))
 
@@ -9701,6 +9722,8 @@ class FlowExecutionOrchestrator:
             },
         )
 
+        interrupted: asyncio.CancelledError | None = None
+        timeout_stopped = False
         try:
             # Start listening for user commands
             await self._listen_for_commands()
@@ -9783,7 +9806,7 @@ class FlowExecutionOrchestrator:
                         )
                     if not already_terminal:
                         self._end_read_transaction()
-                        await asyncio.sleep(poll_interval)
+                        await wait_for_poll(poll_interval, session_reference)
                         deadline.credit_sleep(poll_interval)
                         continue
 
@@ -9823,7 +9846,7 @@ class FlowExecutionOrchestrator:
                             is not True
                         ):
                             self._end_read_transaction()
-                            await asyncio.sleep(poll_interval)
+                            await wait_for_poll(poll_interval, session_reference)
                             deadline.credit_sleep(poll_interval)
                             continue
                         await self._publish_update("user_stopped", {"elapsed": elapsed})
@@ -9902,7 +9925,7 @@ class FlowExecutionOrchestrator:
 
                         # Continue polling for transient errors
                         self._end_read_transaction()
-                        await asyncio.sleep(poll_interval)
+                        await wait_for_poll(poll_interval, session_reference)
                         deadline.credit_sleep(poll_interval)
                         continue
 
@@ -10346,7 +10369,7 @@ class FlowExecutionOrchestrator:
 
                 # Wait before next poll, outside any transaction.
                 self._end_read_transaction()
-                await asyncio.sleep(poll_interval)
+                await wait_for_poll(poll_interval, session_reference)
                 deadline.credit_sleep(poll_interval)
 
             # Timeout reached
@@ -10425,6 +10448,7 @@ class FlowExecutionOrchestrator:
                 )
             finally:
                 await agent_executor.stop(session_reference)
+                timeout_stopped = True
 
             # The limit can fire after the agent already answered (a container
             # that outlives its agent, or a final answer that lands just
@@ -10467,6 +10491,9 @@ class FlowExecutionOrchestrator:
             self._explain_model_call_timeout(timeout_result, timeout_budget, elapsed)
             return timeout_result
 
+        except asyncio.CancelledError as exc:
+            interrupted = exc
+            raise
         except Exception as e:
             error_message = _monitoring_error_message(e)
             logger.error(
@@ -10492,8 +10519,26 @@ class FlowExecutionOrchestrator:
                 ),
             }
         finally:
-            # Always cleanup monitoring resources
-            await self._cleanup_monitoring()
+            # A handoff leaves the runtime and its work with the next
+            # monitor. Do not remove isolated jobs or publish partial evidence.
+            owner = asyncio.current_task()
+            try:
+                if interrupted and self._log_streaming_task:
+                    self._log_streaming_task.cancel()
+                    await asyncio.gather(
+                        self._log_streaming_task, return_exceptions=True
+                    )
+                await self._cleanup_monitoring()
+                if interrupted is not None:
+                    raise interrupted
+                if owner is not None and owner.cancelling():
+                    raise asyncio.CancelledError
+            except asyncio.CancelledError:
+                # A completed timeout stop leaves no live runtime to hand off.
+                # Otherwise cleanup could delete a running job's dependencies.
+                if timeout_stopped:
+                    await self._cleanup_agent_executor(agent_executor)
+                raise
             # Closing clients is not proof that sandbox writers are gone.
             # Evidence/checkpoints have already been captured above.
             self._publication_runtime_stopped = False
@@ -10516,13 +10561,17 @@ class FlowExecutionOrchestrator:
                     f"Error during agent removal: {type(cleanup_error).__name__}"
                 )
             finally:
-                try:
-                    await agent_executor.cleanup()
-                except Exception as cleanup_error:
-                    self._publication_runtime_stopped = False
-                    logger.warning(
-                        f"Error during agent cleanup: {type(cleanup_error).__name__}"
-                    )
+                await self._cleanup_agent_executor(agent_executor)
+
+    async def _cleanup_agent_executor(self, agent_executor: Any) -> None:
+        """Release executor resources without masking the monitor outcome."""
+        try:
+            await agent_executor.cleanup()
+        except Exception as cleanup_error:
+            self._publication_runtime_stopped = False
+            logger.warning(
+                "Error during agent cleanup: %s", type(cleanup_error).__name__
+            )
 
     def _create_execution_log(self) -> None:
         """Create an initial record in FlowExecutions.
@@ -10821,6 +10870,16 @@ class FlowExecutionOrchestrator:
             The status to write.
         """
         execution_id = self.execution_log.id
+        if getattr(
+            self, "_orchestrator_worker_id", None
+        ) and not crud_flow_execution.lock_owned_execution(
+            self.db,
+            execution_id=execution_id,
+            worker_id=self._orchestrator_worker_id,
+        ):
+            raise asyncio.CancelledError(
+                "Execution ownership changed before status write"
+            )
         if status in crud_flow_execution.LIVE_LAUNCH_STATUSES:
             if crud_flow_execution.claim_live_status(
                 self.db, execution_id=execution_id, status=status
@@ -12261,6 +12320,7 @@ class FlowExecutionOrchestrator:
         from preloop.services.isolated_publication import finish_isolated_publication
         from preloop.services.multi_repo_publication import (
             IncompleteMultiRepoPublicationError,
+            finish_multi_repo_isolated_publication,
             is_multi_repo_policy,
         )
         from preloop.services.publication_credentials import revoke_repository_lease
@@ -12297,6 +12357,32 @@ class FlowExecutionOrchestrator:
                 )
                 from preloop.services.trusted_publisher import read_publication_bundle
 
+                def claim_publication() -> Any:
+                    execution = getattr(self, "execution_log", None)
+                    saved = getattr(execution, "monitor_config", None)
+                    if not isinstance(saved, dict):
+                        raise PublicationError(
+                            "Hosted publication requires durable launch admission"
+                        )
+                    from preloop.services.execution_monitor_config import (
+                        authorized_hosted_flow,
+                    )
+
+                    live = authorized_hosted_flow(
+                        self.db,
+                        self.execution_log,
+                        saved,
+                    )
+                    if not crud_flow_execution.claim_external_effect(
+                        self.db,
+                        execution_id=self.execution_log.id,
+                        worker_id=getattr(self, "_orchestrator_worker_id", None),
+                    ):
+                        raise PublicationError(
+                            "Hosted publication stopped or already claimed; inspect the original publication"
+                        )
+                    return live
+
                 executor = getattr(self, "_publication_executor", None)
                 if executor is None:
                     raise PublicationError("Missing trusted verifier runtime adapter")
@@ -12308,13 +12394,14 @@ class FlowExecutionOrchestrator:
                                 executor, target_policy, bundle
                             )
 
-                        publication = await finish_isolated_publication(
-                            self.db,
-                            policy,
-                            agent_result,
-                            self._evidence_archive,
-                            None,
+                        publication = await finish_multi_repo_isolated_publication(
+                            db=self.db,
+                            policy=policy,
+                            agent_result=agent_result,
+                            archive=self._evidence_archive,
                             verify=verify,
+                            flow=self.flow,
+                            claim_publication=claim_publication,
                         )
                     else:
                         verified = await verify_hosted_publication(
@@ -12337,6 +12424,7 @@ class FlowExecutionOrchestrator:
                             agent_result,
                             self._evidence_archive,
                             getattr(self, "_publication_verification", None),
+                            flow=claim_publication(),
                         )
                 finally:
                     await executor.cleanup()
@@ -12638,6 +12726,16 @@ class FlowExecutionOrchestrator:
                         + ", ".join(backport_plan.target_branches)
                     ),
                 )
+                if isinstance(
+                    self.execution_log, models.FlowExecution
+                ) and not crud_flow_execution.claim_external_effect(
+                    self.db,
+                    execution_id=self.execution_log.id,
+                    worker_id=self._orchestrator_worker_id,
+                ):
+                    raise RuntimeError(
+                        "Backport may have started before interruption; inspect the original targets before retrying"
+                    )
                 agent_result = await self._run_backport_within_budget(backport_plan)
             else:
                 # Legacy queued rows can bypass trigger admission. Check the

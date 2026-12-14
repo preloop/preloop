@@ -91,6 +91,9 @@ from preloop.services.agent_control_dispatch import (
     TERMINAL_SESSION_REASON_CODE,
     is_ended_subagent,
     native_session_id,
+    control_runtime,
+    native_control_session,
+    live_codex_daemon_thread,
     resolve_session_control_mode,
     session_managed_agent,
     session_reachable_by_control,
@@ -99,8 +102,6 @@ from preloop.services.agent_control_dispatch import (
 
 logger = logging.getLogger(__name__)
 
-#: Harnesses whose idle or terminal sessions take a prompt as an operator note.
-NATIVE_NOTE_ROUTED_SOURCES = frozenset({"claude_code", "codex"})
 router = APIRouter()
 
 # Close code sent to an evicted WebSocket so clients can distinguish eviction
@@ -702,11 +703,27 @@ def _mark_control_verified_from_capabilities(
     commit: bool = True,
 ) -> None:
     """Treat a live capabilities envelope as runtime-plugin verification."""
-    if inbound.type != "presence" or inbound.name not in {
-        "capabilities",
-        "checkout_inventory",
-        "session_mode",
-    }:
+    heartbeat = (
+        inbound.type == "status"
+        and inbound.name == "heartbeat"
+        and (
+            context.managed_agent_session_source_type == "codex"
+            or (
+                context.managed_agent_session_source_type == "custom"
+                and context.agent_kind == "codex"
+            )
+        )
+        and "daemon_thread_ids" in inbound.payload
+    )
+    if not heartbeat and (
+        inbound.type != "presence"
+        or inbound.name
+        not in {
+            "capabilities",
+            "checkout_inventory",
+            "session_mode",
+        }
+    ):
         return
 
     agent_kind = str(
@@ -729,11 +746,11 @@ def _mark_control_verified_from_capabilities(
         agent_id=str(context.managed_agent_id),
         enrollment_type="runtime_plugin_control",
     )
+    from preloop.models.crud.managed_agent import normalize_reachable_session_ids
+
     owned = inbound.payload.get("owned_session_ids")
     ownership = {}
     if isinstance(owned, list):
-        from preloop.models.crud.managed_agent import normalize_reachable_session_ids
-
         ids = {
             value.strip()
             for value in owned
@@ -743,6 +760,11 @@ def _mark_control_verified_from_capabilities(
             "talk_owned_count": len(ids),
             "talk_owned_session_ids": normalize_reachable_session_ids(owned),
         }
+    if agent_kind == "codex" and inbound.name != "checkout_inventory":
+        daemon = inbound.payload.get("daemon_thread_ids")
+        ownership["talk_daemon_thread_ids"] = normalize_reachable_session_ids(
+            daemon if isinstance(daemon, list) else []
+        )
     if inbound.name != "capabilities":
         changes = (
             {"talk_checkouts": inbound.payload.get("checkouts", [])}
@@ -751,7 +773,9 @@ def _mark_control_verified_from_capabilities(
         )
         if latest_enrollment is not None and changes:
             previous = latest_enrollment.validation_result or {}
-            if previous.get("talk_connection_id") == context.connection_id:
+            if previous.get("talk_connection_id") == context.connection_id and any(
+                previous.get(key) != value for key, value in changes.items()
+            ):
                 crud_managed_agent_enrollment.mark_validated(
                     db,
                     account_id=context.account_id,
@@ -886,6 +910,32 @@ def _safe_mark_command_delivered(
         logger.error("Failed to mark Agent Control command %s delivered", command_id)
 
 
+def _reject_replaced_daemon_command(
+    db: Session,
+    connection: AgentControlConnectionContext,
+    record: models.AgentControlCommand,
+) -> bool:
+    """Never replay a live daemon prompt to a replacement or older plugin."""
+    payload = (
+        record.envelope.get("payload") if isinstance(record.envelope, dict) else None
+    )
+    metadata = payload.get("metadata") if isinstance(payload, dict) else None
+    if not isinstance(metadata, dict) or "daemon_thread_id" not in metadata:
+        return False
+    if metadata.get("daemon_connection_id") == connection.connection_id:
+        return False
+    if record.status == "pending":
+        crud_agent_control_command.mark_failed(
+            db,
+            account_id=connection.account_id,
+            managed_agent_id=connection.managed_agent_id,
+            command_id=record.command_id,
+            error="The Codex daemon connection changed. Check the thread before retrying.",
+            commit=False,
+        )
+    return True
+
+
 async def _send_control_command(
     database: _ControlDatabase,
     connection: AgentControlConnectionContext,
@@ -921,6 +971,9 @@ async def _send_control_command(
         if record.expires_at is not None and record.expires_at.replace(
             tzinfo=UTC
         ) <= datetime.now(UTC):
+            return None
+        if _reject_replaced_daemon_command(db, connection, record):
+            control_connection.commit(db)
             return None
         from preloop.utils.control_credentials import hydrate_control_credentials
 
@@ -1010,6 +1063,8 @@ def _releasable_commands(
     sessions: dict[str, Any] = {}
     releasable = []
     for record in pending:
+        if _reject_replaced_daemon_command(db, connection, record):
+            continue
         session_key = str(record.runtime_session_id or "")
         if session_key and session_key in blocked:
             continue
@@ -2141,7 +2196,9 @@ def _bind_command_session(
         return
     account_id = command.consuming_account_id or connection.account_id
     source_type = connection.managed_agent_session_source_type
-    if source_type not in {"claude_code", "codex", "opencode"}:
+    if source_type not in {"claude_code", "codex", "opencode"} and not (
+        source_type == "custom" and connection.agent_kind == "codex"
+    ):
         return
     source_id = session_source_id_for(
         connection.managed_agent_session_source_id, native
@@ -2588,6 +2645,17 @@ def _resolve_session_mode(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Target runtime session does not belong to this managed agent",
         )
+    if (
+        agent.session_source_type == "custom"
+        and control_runtime(agent) == "codex"
+        and (
+            target_session.session_source_type != "custom"
+            or not native_session_id(target_session, agent)
+        )
+    ):
+        raise HTTPException(
+            409, "Select a conversation belonging to this Codex profile"
+        )
     if is_ended_subagent(target_session):
         raise HTTPException(
             status.HTTP_409_CONFLICT,
@@ -2598,6 +2666,7 @@ def _resolve_session_mode(
 
 def _existing_session_identity(
     target_session: Optional[models.RuntimeSession],
+    agent: Any = None,
 ) -> dict[str, Any]:
     """Native resume fields for a targeted existing session.
 
@@ -2608,7 +2677,7 @@ def _existing_session_identity(
     if target_session is None:
         return {}
     return {
-        "session_source_id": native_session_id(target_session),
+        "session_source_id": native_session_id(target_session, agent),
         "session_reference": target_session.session_reference,
         "working_directory": getattr(target_session, "start_directory", None),
     }
@@ -2827,9 +2896,8 @@ async def _route_managed_agent_prompt(
         agent=agent,
         request=request,
     )
-    native_target = (
-        target_session is not None
-        and target_session.session_source_type in NATIVE_NOTE_ROUTED_SOURCES
+    native_target = target_session is not None and native_control_session(
+        agent, target_session
     )
     herdr_pane = native_target and (
         (getattr(target_session, "terminal_location", None) or {}).get("multiplexer")
@@ -2866,6 +2934,9 @@ async def _route_managed_agent_prompt(
     herdr_target = None
     cancel_notes_for = None
     hold_until_idle = False
+    daemon_thread = None
+    if target_session is not None and native_target and request.interrupt:
+        daemon_thread = live_codex_daemon_thread(db, agent, target_session)
     if target_session is not None and native_target and not request.interrupt:
         from preloop.services.agent_control_dispatch import resume_command
 
@@ -2883,7 +2954,7 @@ async def _route_managed_agent_prompt(
                     "code": "control_unsupported",
                     "reason_code": decision.reason_code,
                     "message": decision.reason,
-                    "resume_command": resume_command(target_session),
+                    "resume_command": resume_command(target_session, agent),
                 },
             )
         if decision.mode == "note":
@@ -2905,14 +2976,30 @@ async def _route_managed_agent_prompt(
                 text=request.message,
                 reason=decision.reason,
             )
+        daemon_thread = decision.daemon_thread_id
+        if daemon_thread and decision.agent.id != agent.id:
+            raise HTTPException(409, "Codex daemon session belongs to another agent")
         hold_until_idle = decision.hold_until_idle
         herdr_target = decision.herdr_target
         # Supersede pending notes only once the prompt was delivered.
-        cancel_notes_for = target_session.id
-    identity = _existing_session_identity(target_session)
+        # Steering the current daemon thread does not resume a session or
+        # supersede explicit notes waiting for the local hook.
+        if not daemon_thread:
+            cancel_notes_for = target_session.id
+    identity = _existing_session_identity(target_session, agent)
+    # The caller cannot select a daemon thread or a socket generation.
+    metadata = dict(request.metadata)
+    metadata.pop("daemon_thread_id", None)
+    metadata.pop("daemon_connection_id", None)
+    if daemon_thread:
+        # The daemon uses the loaded thread's cwd and checks approval hooks
+        # there. No new or resumed session directory may be supplied here.
+        identity.pop("working_directory", None)
+        metadata["daemon_thread_id"] = daemon_thread
+        metadata["daemon_connection_id"] = str(agent.control_connection_id)
     if target_session is None:
         identity["working_directory"] = request.working_directory
-        if not request.working_directory and agent.session_source_type not in {
+        if not request.working_directory and control_runtime(agent) not in {
             "claude_code",
             "codex",
         }:
@@ -2924,7 +3011,7 @@ async def _route_managed_agent_prompt(
             )
             identity["working_directory"] = directories[0] if directories else None
     if (
-        agent.session_source_type in {"claude_code", "codex"}
+        control_runtime(agent) in {"claude_code", "codex"}
         and herdr_target is None
         and not request.interrupt
     ):
@@ -3003,7 +3090,7 @@ async def _route_managed_agent_prompt(
                 spawn_worktree=request.spawn_worktree,
                 voice=request.voice,
                 session_mode=session_mode,
-                metadata=request.metadata,
+                metadata=metadata,
                 session_identity=identity,
                 created_by_user_id=current_user.id,
                 # Offline agents keep the prompt pending; it is redelivered
@@ -3172,6 +3259,7 @@ def get_agent_start_options(
 
     features = sidecar_features(db, agent)
     features.pop("owned_session_ids", None)
+    features.pop("daemon_thread_ids", None)
     checkouts = features.pop("checkouts", []) + observed_checkouts(
         db, account_id=current_user.account_id, agent=agent
     )
@@ -3518,7 +3606,7 @@ async def _route_session_action(
         "spawn_worktree": request.spawn_worktree,
     }
     payload.update(extra_payload or {})
-    payload.update(_existing_session_identity(target_session))
+    payload.update(_existing_session_identity(target_session, agent))
     envelope = _operator_command_envelope(agent, name=name, payload=payload)
     try:
         dispatched = await persist_and_deliver_command(

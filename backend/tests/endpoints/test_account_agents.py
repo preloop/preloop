@@ -1479,10 +1479,14 @@ def test_account_agent_detail_endpoint_includes_session_history(
         "preloop.models.crud.managed_agent._usage_aggregate_for_principal",
         side_effect=AssertionError("unrelated historical usage read"),
     ):
-        identity = client.get(
-            f"/api/v1/agents/{agent_id}",
-            params={"lightweight": "true", "include": ""},
-        )
+        with patch(
+            "preloop.models.crud.managed_agent._latest_agent_models",
+            side_effect=AssertionError("repeated latest model lookup"),
+        ):
+            identity = client.get(
+                f"/api/v1/agents/{agent_id}",
+                params={"lightweight": "true", "include": ""},
+            )
         assert identity.status_code == 200
         assert identity.json()["aggregate"] is None
         assert identity.json()["agent"]["usage_computed"] is False
@@ -1516,6 +1520,23 @@ def test_account_agent_detail_endpoint_includes_session_history(
         assert sessions_only.json()["session_total"] == 2
         assert len(sessions_only.json()["sessions"]) == 1
         assert sessions_only.json()["aggregate"] is None
+        with patch.object(
+            crud_runtime_session,
+            "_rank_principal_page",
+            wraps=crud_runtime_session._rank_principal_page,
+        ) as scoped_rank:
+            page = client.get(
+                f"/api/v1/agents/{agent_id}",
+                params={
+                    "lightweight": "true",
+                    "include": "sessions",
+                    "session_limit": 1,
+                    "session_offset": 1,
+                },
+            ).json()
+        scoped_rank.assert_called_once()
+        assert page["session_total"] == 2
+        assert page["sessions"] == second_page["sessions"]
 
     from preloop.models.crud.managed_agent import _usage_aggregate_for_principal
 

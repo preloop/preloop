@@ -27,6 +27,8 @@ export const consoleRouteLoaders = {
   'profile-view': () => import('../views/authed/settings/profile-view'),
   'security-view': () => import('../views/authed/settings/security-view'),
   'webhooks-view': () => import('../views/authed/settings/webhooks-view'),
+  'flows-settings-view': () =>
+    import('../views/authed/settings/flows-settings-view'),
   'appearance-view': () => import('../views/authed/settings/appearance-view'),
   'account-view': () => import('../views/authed/settings/account-view'),
   'plan-view': () => import('../views/authed/settings/plan-view'),
@@ -59,6 +61,7 @@ export const consoleRouteLoaders = {
   'agent-sessions-view': () => import('../views/authed/agent-sessions-view'),
   'runtime-sessions-view': () =>
     import('../views/authed/runtime-sessions-view'),
+  'worker-results-view': () => import('../views/authed/worker-results-view'),
   'artifacts-view': () => import('../views/authed/artifacts-view'),
   'delivery-reports-view': () =>
     import('../views/authed/delivery-reports-view'),

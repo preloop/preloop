@@ -316,11 +316,26 @@ export function deviceTable(
   paginate: (offset: number) => void
 ) {
   if (!page) return html`<p role="status">Loading devices…</p>`;
+  const capacity = page.capacity;
+  const summary = capacity
+    ? html`<p class="meta" data-device-capacity>
+        Active devices: ${capacity.active} of ${capacity.limit} · Without seat
+        email: ${capacity.unidentified} of ${capacity.unidentified_limit}.
+        ${
+          capacity.active >= capacity.limit
+            ? 'Device limit reached. Free up capacity before adding devices.'
+            : capacity.unidentified >= capacity.unidentified_limit
+              ? 'New devices must report a seat email.'
+              : nothing
+        }
+      </p>`
+    : nothing;
   if (!page.total)
-    return html`<p class="empty-state">
-      No device has reported yet. A device appears at its next Claude Code
-      session start after the block is saved.
-    </p>`;
+    return html`${summary}
+      <p class="empty-state">
+        No device has reported yet. A device appears at its next Claude Code
+        session start after the block is saved.
+      </p>`;
   const counts = new Map<string, number>();
   for (const [state, count] of Object.entries(page.bootstrap_counts)) {
     const label = coverage[state] ?? state;
@@ -338,7 +353,8 @@ export function deviceTable(
       @click=${() => action(operation, device)}
       >${label}</sl-button
     >`;
-  return html`<div class="code-head">
+  return html`${summary}
+    <div class="code-head">
       <p class="meta">
         ${[...counts].map(([label, count]) => `${label}: ${count}`).join(' · ')}
       </p>

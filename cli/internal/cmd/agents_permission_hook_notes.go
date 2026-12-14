@@ -128,7 +128,7 @@ func hookEventFieldFromRaw(raw []byte, keys ...string) string {
 // this call claimed plus anything an earlier non-carrying hook spooled, or
 // nothing at all when this hook has no field for it (in which case the claimed
 // note is spooled for the next tool call).
-func applyOperatorNoteDelivery(
+func (route permissionRoute) applyOperatorNoteDelivery(
 	decision hookDecision, source, hookEvent string, raw []byte,
 ) hookDecision {
 	claimed := strings.TrimSpace(decision.OperatorNote)
@@ -147,16 +147,16 @@ func applyOperatorNoteDelivery(
 	}
 	if !carries {
 		if claimed != "" {
-			spoolOperatorNote(source, sessionID, claimed)
+			route.spoolOperatorNote(source, sessionID, claimed)
 		}
 		return decision
 	}
-	blocks := drainOperatorNoteSpool(source, sessionID)
+	blocks := route.drainOperatorNoteSpool(source, sessionID)
 	if claimed != "" {
 		blocks = append(blocks, claimed)
 	}
 	decision.OperatorNote = joinOperatorNoteBlocks(source, blocks)
-	receiptDroppedBlocks(source, sessionID, blocks, decision.OperatorNote)
+	route.receiptDroppedBlocks(source, sessionID, blocks, decision.OperatorNote)
 	return decision
 }
 
@@ -179,14 +179,14 @@ func fitOperatorNoteBlocks(blocks []string, limit int) []string {
 
 // operatorNoteSpoolPath is the per-session spool file. The session id is
 // hashed so no harness identifier is written into a path.
-func operatorNoteSpoolPath(source, sessionID string) (string, error) {
+func (route permissionRoute) operatorNoteSpoolPath(source, sessionID string) (string, error) {
 	dir, err := permissionHookAgentsDir()
 	if err != nil {
 		return "", err
 	}
 	key := sha256.Sum256([]byte(source + "\x00" + strings.TrimSpace(sessionID)))
 	name := source + "-" + hex.EncodeToString(key[:])[:16] + ".json"
-	return filepath.Join(dir, operatorNoteSpoolDirName, name), nil
+	return filepath.Join(dir, operatorNoteSpoolDirName, route.spoolDir, name), nil
 }
 
 func operatorNoteSpoolLockPath(path string) string {
@@ -196,11 +196,11 @@ func operatorNoteSpoolLockPath(path string) string {
 // spoolOperatorNote stores a claimed note block for the next hook event that
 // can render it. Spooling is best effort: a failure here loses the note, which
 // is exactly what happens without a spool at all, so it never fails the hook.
-func spoolOperatorNote(source, sessionID, note string) {
+func (route permissionRoute) spoolOperatorNote(source, sessionID, note string) {
 	if strings.TrimSpace(sessionID) == "" {
 		return
 	}
-	path, err := operatorNoteSpoolPath(source, sessionID)
+	path, err := route.operatorNoteSpoolPath(source, sessionID)
 	if err != nil {
 		return
 	}
@@ -230,17 +230,17 @@ func spoolOperatorNote(source, sessionID, note string) {
 		return
 	}
 	// Report a drop only once the replacement is durable and the lock is released.
-	receiptSpoolDrops(source, sessionID, dropped)
-	purgeExpiredOperatorNoteSpoolFiles(path)
+	route.receiptSpoolDrops(source, sessionID, dropped)
+	route.purgeExpiredOperatorNoteSpoolFiles(path)
 }
 
 // drainOperatorNoteSpool returns the unexpired blocks spooled for this session
 // and removes the spool, so a note is rendered exactly once.
-func drainOperatorNoteSpool(source, sessionID string) []string {
+func (route permissionRoute) drainOperatorNoteSpool(source, sessionID string) []string {
 	if strings.TrimSpace(sessionID) == "" {
 		return nil
 	}
-	path, err := operatorNoteSpoolPath(source, sessionID)
+	path, err := route.operatorNoteSpoolPath(source, sessionID)
 	if err != nil {
 		return nil
 	}
@@ -270,7 +270,7 @@ func drainOperatorNoteSpool(source, sessionID string) []string {
 			blocks = append(blocks, note)
 		}
 	}
-	receiptSpoolDrops(source, sessionID, dropped)
+	route.receiptSpoolDrops(source, sessionID, dropped)
 	return blocks
 }
 
@@ -338,7 +338,7 @@ func writeOperatorNoteSpoolAtomic(path string, data []byte) error {
 // cleanup, not only a read-time filter. keepPath is the file just written.
 // Sweep at most one expired session per invocation and batch its receipt so
 // accumulated stale sessions cannot multiply network waits on a tool decision.
-func purgeExpiredOperatorNoteSpoolFiles(keepPath string) {
+func (route permissionRoute) purgeExpiredOperatorNoteSpoolFiles(keepPath string) {
 	dir := filepath.Dir(keepPath)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -376,7 +376,7 @@ func purgeExpiredOperatorNoteSpoolFiles(keepPath string) {
 		}
 		entry := dropped[0]
 		if entry.Source != "" && entry.SessionID != "" {
-			receiptSpoolDrops(entry.Source, entry.SessionID, dropped)
+			route.receiptSpoolDrops(entry.Source, entry.SessionID, dropped)
 		}
 		return
 	}
