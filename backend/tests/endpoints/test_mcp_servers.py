@@ -633,6 +633,7 @@ def synthetic_oauth(monkeypatch, request):
     from preloop.api.endpoints import mcp_servers
 
     registered_auth = getattr(request, "param", {"token_endpoint_auth_method": "none"})
+    document_client = registered_auth == "document"
     requests = []
     resource = "https://ext.example/mcp"
     issuer = "https://identity.example.com"
@@ -643,7 +644,11 @@ def synthetic_oauth(monkeypatch, request):
     def handle(request):
         requests.append(request)
         path = request.url.path
+        if document_client and path.endswith("/oauth/client.json"):
+            return httpx.Response(200, json=mcp_servers.mcp_oauth_client_metadata())
         if path == "/mcp":
+            if document_client and request.url.query != b"split_writes=true":
+                return httpx.Response(404)
             return httpx.Response(
                 401,
                 headers={
@@ -662,9 +667,12 @@ def synthetic_oauth(monkeypatch, request):
                     "authorization_endpoint": issuer + "/authorize",
                     "token_endpoint": issuer + "/token",
                     "registration_endpoint": issuer + "/register",
+                    "client_id_metadata_document_supported": document_client,
                 },
             )
         if path == "/register":
+            if document_client:
+                return httpx.Response(400, json={"error": "invalid_client_metadata"})
             return httpx.Response(
                 201,
                 json={
@@ -797,6 +805,59 @@ def test_oauth_durable_callback_and_disconnect(
     assert disconnected.json()["connection_state"] == "disconnected"
     assert "access_token" not in disconnected.json()["auth_config"]
     assert db_session.query(models.UpstreamMCPOAuthTransaction).count() == 0
+
+
+@pytest.mark.parametrize("synthetic_oauth", ["document"], indirect=True)
+def test_second_endpoint_signs_in_with_public_document(
+    client: TestClient, synthetic_oauth: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Save both endpoints and complete the split server's browser-bound callback."""
+    from urllib.parse import parse_qs, urlsplit
+
+    from preloop.api.endpoints import mcp_servers
+
+    monkeypatch.setenv("PRELOOP_URL", "https://console.example.com")
+    monkeypatch.setattr(mcp_servers, "scan_mcp_server_tools", AsyncMock())
+    resource = "https://ext.example/mcp"
+    servers = []
+    for name, url in [
+        ("Default", resource),
+        ("Split", resource + "?split_writes=true"),
+    ]:
+        response = client.post(
+            "/api/v1/mcp-servers", json={"name": name, "url": url, "auth_type": "oauth"}
+        )
+        assert response.is_success
+        assert response.json()["url"] == url
+        servers.append(response.json()["id"])
+    base = f"/api/v1/mcp-servers/{servers[1]}/oauth"
+    ticket = client.post(base + "/authorize-token").json()["authorize_token"]
+    consent = client.get(
+        base + "/authorize", params={"code": ticket}, follow_redirects=False
+    )
+    assert consent.status_code == 302
+    params = parse_qs(urlsplit(consent.headers["location"]).query)
+    document = "https://console.example.com/api/v1/mcp-servers/oauth/client.json"
+    assert params["client_id"] == [document]
+    assert params["resource"] == [resource]
+    callback = client.get(
+        str(client.base_url).replace("http:", "https:").rstrip("/")
+        + "/api/v1/mcp-servers/oauth/callback",
+        params={"code": "fixture", "state": params["state"][0]},
+        follow_redirects=False,
+    )
+    assert callback.headers["location"].endswith("setup_mcp=success")
+    assert (
+        client.get(f"/api/v1/mcp-servers/{servers[1]}").json()["connection_state"]
+        == "connected"
+    )
+    assert (
+        client.get(f"/api/v1/mcp-servers/{servers[0]}").json()["connection_state"]
+        == "disconnected"
+    )
+    assert all(req.url.path != "/register" for req in synthetic_oauth)
+    token = next(req for req in synthetic_oauth if req.url.path == "/token")
+    assert parse_qs(token.content.decode())["client_id"] == [document]
 
 
 def test_callback_wrong_browser_and_provider_denial_do_not_exchange(
