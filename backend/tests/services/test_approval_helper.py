@@ -205,7 +205,9 @@ class TestRequireApprovalWorkflowErrors:
 class TestRequireApprovalSuccess:
     """Test cases for successful approval flow."""
 
-    @pytest.mark.parametrize("hold", ["none", "sensitive", "gateway", "read_only"])
+    @pytest.mark.parametrize(
+        "hold", ["none", "sensitive", "gateway", "read_only", "async", "hidden"]
+    )
     async def test_approval_granted_returns_true(
         self,
         tool_config,
@@ -219,7 +221,11 @@ class TestRequireApprovalSuccess:
         from preloop.models.crud.tool_sets import ToolSurface
         from preloop.services.dynamic_mcp_server import UserContext
 
-        inline = hold != "none"
+        from preloop.services.dynamic_fastmcp import GrantDispatchSnapshot
+        from types import SimpleNamespace
+        import json
+
+        inline = hold not in {"none", "async"}
         caller = UserContext("member", "account_123", "Member")
         if hold in {"gateway", "read_only"}:
             caller.tool_surface = ToolSurface(
@@ -229,7 +235,15 @@ class TestRequireApprovalSuccess:
                 "Investigate",
                 read_only_tools=frozenset() if hold == "read_only" else None,
             )
-        approval_workflow.async_approval_enabled = inline
+        if hold in {"async", "hidden"}:
+            caller.credential_type = "restricted_runtime"
+            caller.mcp_tools_cache = (
+                [SimpleNamespace(name="get_approval_status")] if hold == "async" else []
+            )
+        approval_workflow.async_approval_enabled = hold != "none"
+        snapshot = GrantDispatchSnapshot(
+            "account_123", "test_tool", "fixture", "read", {"server_id": "server"}
+        )
         mock_db = create_mock_db_session()
         # Set up mock responses
         mock_config_result = AsyncMock()
@@ -245,8 +259,7 @@ class TestRequireApprovalSuccess:
             return_value=approval_workflow
         )
 
-        # Approval request is immediately approved
-        approval_request.status = "approved"
+        approval_request.status = "pending" if hold == "async" else "approved"
         approval_request.approver_comment = "Looks good"
 
         mock_approval_result = AsyncMock()
@@ -271,6 +284,10 @@ class TestRequireApprovalSuccess:
 
         with (
             patch(
+                "preloop.services.dynamic_fastmcp._grant_dispatch_var",
+                return_value=None,
+            ) as dispatch,
+            patch(
                 "preloop.services.dynamic_fastmcp_http.get_current_user_context",
                 return_value=caller,
             ),
@@ -292,6 +309,7 @@ class TestRequireApprovalSuccess:
                 return_value="http://test",
             ),
         ):
+            dispatch.get.return_value = snapshot
             approved, error = await require_approval(
                 tool_name="test_tool",
                 tool_source="mcp",
@@ -310,6 +328,16 @@ class TestRequireApprovalSuccess:
             "rule_context"
         ]
         assert context.get("original_call_only", False) is inline
+        if hold == "async":
+            assert not approved
+            payload = json.loads(error)
+            assert payload["status"] == "pending_approval"
+            assert payload["request_id"] == str(approval_request.id)
+            assert "get_approval_status" in payload["message"]
+            assert payload["poll_interval_seconds"] > 0
+            assert context["mcp_execution"] == "poll"
+            assert context["poll_resource"] == {"server_id": "server", "tool": "read"}
+            return
         assert context["mcp_execution"] == "inline"
         assert approved is True
         assert error == ""

@@ -220,7 +220,9 @@ async def test_note_approval_lifecycle(
         if decision == "approved":
             caller.managed_agent_id = str(target.id)
             blocked = json.loads(await status_tool.fn(request_id=str(request_id)))
-            assert "Only the sending agent" in blocked["tool_execution_error"]
+            assert blocked == {
+                "error": f"Approval request '{request_id}' not found or access denied"
+            }
             dispatch.assert_not_awaited()
             caller.managed_agent_id = str(author.id)
         result = json.loads(await status_tool.fn(request_id=str(request_id)))

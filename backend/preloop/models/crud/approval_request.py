@@ -1095,6 +1095,18 @@ async def get_approval_request_for_update_async(
     return result.scalar_one_or_none()
 
 
+async def get_replay_events_async(
+    db: AsyncSession, request_id: UUID
+) -> list[models.ApprovalEvent]:
+    """Load the timeline after the caller has been authorized for this request."""
+    result = await db.execute(
+        select(models.ApprovalEvent)
+        .where(models.ApprovalEvent.approval_request_id == request_id)
+        .order_by(models.ApprovalEvent.timestamp)
+    )
+    return list(result.scalars())
+
+
 async def get_replay_request_async(
     db: AsyncSession, *, request_id: UUID, account_id: str
 ) -> Optional[models.ApprovalRequest]:

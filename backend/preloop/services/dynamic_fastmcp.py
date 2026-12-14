@@ -1995,7 +1995,12 @@ class DynamicFastMCP(FastMCP):
             and (not surface or surface.allows(None, t.name))
         ]
         if getattr(user_context, "credential_type", "legacy") == "restricted_runtime":
-            builtin_tools = []
+            builtin_tools = [
+                tool
+                for tool in builtin_tools
+                if tool.name == "get_approval_status"
+                and "mcp:write" in (user_context.api_key_scopes or ())
+            ]
 
         builtin_meta = {t["name"]: t for t in BUILTIN_TOOLS}
 
@@ -2302,7 +2307,7 @@ class DynamicFastMCP(FastMCP):
 
         except Exception as e:
             logger.error(f"Error loading proxied tools: {type(e).__name__}")
-            if surface is not None:
+            if surface is not None or self._restricted_protocol():
                 return []
             # Continue with just default tools
 
@@ -2379,13 +2384,25 @@ class DynamicFastMCP(FastMCP):
                 # allow-list, see initialize_mcp.get_approval_status).
                 from preloop.services.approval_park import APPROVAL_STATUS_TOOL
 
-                allowed.add(APPROVAL_STATUS_TOOL)
+                # A same-named upstream operation never inherits this exception.
+                if any(
+                    id(tool) in builtin_ids and tool.name == APPROVAL_STATUS_TOOL
+                    for tool in available_tools
+                ):
+                    allowed.add(APPROVAL_STATUS_TOOL)
             available_tools = [tool for tool in available_tools if tool.name in allowed]
             logger.info(
                 f"Flow execution restriction: filtered {original_count} tools down to "
                 f"{len(available_tools)} allowed tools for flow execution "
                 f"{user_context.flow_execution_id}"
             )
+
+        # Restricted runtimes previously saw only proxies. Preserve an explicit
+        # grant with the same name and keep its approvals inline.
+        if self._restricted_protocol() and "get_approval_status" in proxy_server_names:
+            available_tools = [
+                tool for tool in available_tools if id(tool) not in builtin_ids
+            ]
 
         # A visible builtin owns its name even when a proxy wrapper was
         # registered earlier for this account or another caller.
@@ -2468,8 +2485,13 @@ class DynamicFastMCP(FastMCP):
             logger.error(
                 f"Error filtering tools through subject governance: {type(e).__name__}"
             )
-            if surface is not None:
+            if surface is not None or self._restricted_protocol():
                 return []
+
+        if self._restricted_protocol() and not any(
+            tool.name not in builtin_names for tool in available_tools
+        ):
+            return []
 
         for tool in available_tools:
             logger.info(f"  - {tool.name}")
@@ -3468,7 +3490,12 @@ async def proxied_tool_wrapper({params_str}):
             denial = await self._grant_dispatch_denial(snapshot, user_context)
             grant_binding = _grant_binding_var.get(None)
         else:
-            denial = await self._restricted_runtime_denial(user_context, snapshot)
+            # Polling checks the stored resource under the approval lock.
+            denial = await self._restricted_runtime_denial(
+                user_context,
+                snapshot,
+                invocation=is_proxied or name != "get_approval_status",
+            )
         if denial:
             return await _refuse(denial)
 
@@ -5385,6 +5412,15 @@ async def proxied_tool_wrapper({params_str}):
                     "upstream_identity"
                 )
                 snapshot = _grant_dispatch_var.get()
+                if self._restricted_protocol() and (
+                    snapshot is None
+                    or (request.rule_context or {}).get("poll_resource")
+                    != {
+                        "server_id": str(snapshot.client_config["server_id"]),
+                        "tool": snapshot.upstream_name,
+                    }
+                ):
+                    return "Access denied: approved runtime resource changed"
                 if snapshot and snapshot.identity != (
                     approved_identity or {"mode": "shared"}
                 ):
@@ -5468,7 +5504,8 @@ async def proxied_tool_wrapper({params_str}):
                     server_name=server_name,
                 )
                 return _tool_error_result(denial)
-        if getattr(user_context, "credential_type", "legacy") == "restricted_runtime":
+        restricted = self._restricted_protocol()
+        if restricted and (builtin or not _approved_id_var.get(None)):
             return _tool_error_result(
                 "Access denied: restricted runtime approval replay unsupported"
             )
@@ -5491,8 +5528,17 @@ async def proxied_tool_wrapper({params_str}):
         if not builtin and client_name in self._proxied_tool_servers:
             try:
                 replay_snapshot, replay_grant = await _prepare_grant_dispatch(
-                    account_id, client_name, caller=user_context
+                    account_id,
+                    client_name,
+                    caller=user_context,
+                    introspect=not restricted,
                 )
+                if restricted:
+                    denial = await self._restricted_runtime_denial(
+                        user_context, replay_snapshot
+                    )
+                    if denial:
+                        return _tool_error_result(denial)
             except SignInRequiredError as error:
                 await asyncio.to_thread(
                     self._record_attributed_refusal,
