@@ -1734,11 +1734,11 @@ export class ToolsView extends LitElement {
   }
 
   private async _editServer(id: string, useApiKey = false) {
-    this._rememberMcpSetupReturn('discovery', id);
     try {
       // Lists contain public OAuth config only. Fetch redacted credential
       // markers on demand so an edit preserves stored write-only secrets.
       const detail = await getMCPServer(id);
+      this._rememberMcpSetupReturn('discovery', detail.id);
       this.editingWithKey = useApiKey;
       this.editingMCPServer = detail;
       this.isAddingMCPServer = false;

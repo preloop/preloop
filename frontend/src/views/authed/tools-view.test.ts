@@ -1843,6 +1843,45 @@ describe('ToolsView – tabs and toolbar', () => {
     }
   });
 
+  it('uses the server lookup identity for the OAuth recovery resume marker', async () => {
+    const previous = location.href;
+    const id = 'abcdef00-0000-4000-8000-000000000022';
+    const callbackId = id.toUpperCase();
+    history.replaceState(
+      {},
+      '',
+      '/console/tools?setup=mcp#setup_mcp=error&stage=discovery&server=' +
+        callbackId
+    );
+    fetchStub.withArgs('/api/v1/mcp-servers/' + callbackId).callsFake(
+      async () =>
+        new Response(
+          JSON.stringify({
+            id,
+            name: 'Example service',
+            url: 'https://service.example.com/mcp',
+            status: 'active',
+            auth_type: 'oauth',
+          }),
+          { headers: { 'Content-Type': 'application/json' } }
+        )
+    );
+    try {
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      const root = el.shadowRoot!;
+      [...root.querySelectorAll('sl-button')]
+        .find((button) => button.textContent?.trim() === 'Edit connection')!
+        .click();
+      await waitUntil(() => !!root.querySelector('mcp-server-form'));
+      expect(sessionStorage.getItem('preloop.tools.mcpSetup')).to.equal(
+        'discovery:' + id
+      );
+    } finally {
+      sessionStorage.removeItem('preloop.tools.mcpSetup');
+      history.replaceState({}, '', previous);
+    }
+  });
+
   it('reopens the saved server after a discovery OAuth callback', async () => {
     const previous = location.href;
     sessionStorage.setItem('preloop.tools.mcpSetup', 'discovery:');
