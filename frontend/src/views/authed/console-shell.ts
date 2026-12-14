@@ -3,6 +3,7 @@ import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
 import {
   areaKey,
+  displayArea,
   AREAS,
   AREA_PAGES,
   PAGES,
@@ -1066,11 +1067,7 @@ export class ConsoleShell extends LitElement {
   };
 
   private _followRoute(): void {
-    // Following an external link must not change the user's preferred area.
-    this._area =
-      this._preferredArea === 'everything'
-        ? 'everything'
-        : (routeArea(this._currentPath) ?? this._preferredArea);
+    this._area = displayArea(this._preferredArea, this._currentPath);
   }
 
   private _saveArea(area: Area): void {
@@ -1112,7 +1109,19 @@ export class ConsoleShell extends LitElement {
       <sl-icon slot="prefix" name=${AREAS[this._area].icon}></sl-icon>
       ${Object.entries(AREAS).map(
         ([id, area]) =>
-          html` <sl-option value=${id}>
+          html`<sl-option
+            value=${id}
+            @mouseup=${(event: MouseEvent) => {
+              // Shoelace emits sl-change for keyboard selection, but skips
+              // it when a pointer selects the already displayed option.
+              if (
+                event.button === 0 &&
+                id === this._area &&
+                id !== this._preferredArea
+              )
+                this._chooseArea(this._area);
+            }}
+          >
             <sl-icon slot="prefix" name=${area.icon}></sl-icon>${area.label}
           </sl-option>`
       )}

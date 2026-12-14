@@ -101,3 +101,10 @@ export function areaKey(account: string, user: string): string {
     return '';
   }
 }
+
+/** A deep link temporarily overrides only a focused preference. */
+export function displayArea(preferred: Area, path: string): Area {
+  return preferred === 'everything'
+    ? preferred
+    : (routeArea(path) ?? preferred);
+}

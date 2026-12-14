@@ -216,3 +216,16 @@ for (const policies of [false, true]) {
     }
   );
 }
+
+test('reselecting a temporary area makes it the saved choice', async ({
+  page,
+}) => {
+  await page.goto('/console/approvals');
+  await selectArea(page, 'models');
+  await page.goto('/console/flows/executions');
+  const selector = page.locator('#console-nav sl-select');
+  await expect(selector).toHaveJSProperty('value', 'factory');
+  await selectArea(page, 'factory');
+  await page.goto('/console/approvals');
+  await expect(selector).toHaveJSProperty('value', 'factory');
+});
