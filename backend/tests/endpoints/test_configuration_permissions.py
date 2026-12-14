@@ -551,9 +551,17 @@ def route_client(
 
 
 def test_reorder_access_rules(
-    route_client: TestClient, db_session: Session, permission_actor: models.User
+    route_client: TestClient,
+    db_session: Session,
+    permission_actor: models.User,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Only a successful reorder writes a new order and its audit entry."""
+    from preloop.services.audit import get_audit_service
+
+    # A previous full app can shut down the singleton. This router-only app
+    # has no startup hook to enable it again.
+    monkeypatch.setattr(get_audit_service(), "enabled", True)
     account_id = permission_actor.account_id
     other = crud.crud_account.create(
         db_session, obj_in={"organization_name": "Example organization"}

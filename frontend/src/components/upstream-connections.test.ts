@@ -79,33 +79,50 @@ describe('Your connections', () => {
     expect(panel.shadowRoot!.querySelector('sl-button')).to.equal(null);
   });
 
-  it('identifies an unassigned key even when the member is connected', async () => {
-    localStorage.setItem('accessToken', 'example-session');
-    sinon.stub(window, 'fetch').callsFake(async (url) => {
-      if (String(url).includes('/assignments/'))
-        return Response.json({ mode: 'unassigned' });
-      if (String(url).endsWith('/members')) return Response.json([]);
-      return Response.json([
-        {
-          server_id: 'example',
-          name: 'Example provider',
-          auth_type: 'oauth',
-          state: 'connected',
-          can_administer: true,
-          assignments: [],
-        },
-      ]);
+  for (const target of ['example', 'unknown']) {
+    it(`shows missing assignments and scrolls only to a matching key row (${target})`, async () => {
+      const original = location.href;
+      const scroll = sinon.stub(Element.prototype, 'scrollIntoView');
+      try {
+        history.replaceState({}, '', `?assign=${target}`);
+        localStorage.setItem('accessToken', 'example-session');
+        sinon.stub(window, 'fetch').callsFake(async (url) => {
+          if (String(url).includes('/assignments/'))
+            return Response.json({ mode: 'unassigned' });
+          if (String(url).endsWith('/members')) return Response.json([]);
+          return Response.json([
+            {
+              server_id: 'example',
+              name: 'Example provider',
+              auth_type: 'oauth',
+              state: 'connected',
+              can_administer: true,
+              assignments: [],
+            },
+          ]);
+        });
+        const panel = await fixture<UpstreamConnections>(
+          html`<upstream-connections
+            principalId="example-key"
+            kind="key"
+          ></upstream-connections>`
+        );
+        await waitUntil(() => !!panel.shadowRoot!.querySelector('sl-button'));
+        expect(panel.shadowRoot!.textContent).to.contain(
+          'No connection assigned to this key'
+        );
+        expect(panel.shadowRoot!.textContent).to.contain('Assign connection');
+        if (target === 'example') {
+          expect(scroll.calledOnce).to.equal(true);
+          expect(scroll.firstCall.thisValue).to.equal(
+            panel.shadowRoot!.querySelector('[data-server="example"]')
+          );
+        } else {
+          expect(scroll.called).to.equal(false);
+        }
+      } finally {
+        history.replaceState({}, '', original);
+      }
     });
-    const panel = await fixture<UpstreamConnections>(
-      html`<upstream-connections
-        principalId="example-key"
-        kind="key"
-      ></upstream-connections>`
-    );
-    await waitUntil(() => !!panel.shadowRoot!.querySelector('sl-button'));
-    expect(panel.shadowRoot!.textContent).to.contain(
-      'No connection assigned to this key'
-    );
-    expect(panel.shadowRoot!.textContent).to.contain('Assign connection');
-  });
+  }
 });
