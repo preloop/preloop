@@ -150,16 +150,21 @@ class TestInitializeMcpWithTools:
 
 @pytest.mark.asyncio
 class TestRegisteredToolBehaviour:
+    @pytest.mark.parametrize("source", ["builtin", "mcp"])
     async def test_approval_replay_uses_the_owning_live_server(
-        self, mcp_server: DynamicFastMCP
+        self, mcp_server: DynamicFastMCP, source: str
     ) -> None:
         """Creating another server must not redirect an earlier callback."""
         other_server = initialize_mcp_with_tools()
         tool = await mcp_server.get_tool("get_approval_status")
         request_id = uuid4()
         account_id = uuid4()
+        proxy_name = f"account_{str(account_id).replace('-', '_')}_get_issue"
+        mcp_server._registered_proxied_tools.add(proxy_name)
+        config = models.ToolConfiguration(id=uuid4(), tool_source=source)
         approval = models.ApprovalRequest(
-            tool_configuration_id=uuid4(),
+            tool_configuration_id=config.id,
+            tool_configuration=config,
             id=request_id,
             account_id=account_id,
             status="approved",
@@ -204,11 +209,9 @@ class TestRegisteredToolBehaviour:
         assert result["tool_result"] == {"text": "Replay completed"}
         assert result["approval_outcome"]["required"] is True
         assert result["approval_outcome"]["status"] == "approved"
-        # get_issue is built in: replayed under its own name. The namespaced
-        # name is refused as "not available" (no exception), so trying it
-        # first never reached the built-in tool (live rehearsal 2026-10-09).
+        # A registered proxy can share the built-in's name. Replay the recorded source.
         replay.assert_awaited_once_with(
-            "get_issue",
+            proxy_name if source == "mcp" else "get_issue",
             {"issue": "ABC-1"},
             account_id=str(account_id),
         )
@@ -313,8 +316,10 @@ class TestRegisteredToolBehaviour:
         request_id = uuid4()
         account_id = uuid4()
         internal = f"account_{str(account_id).replace('-', '_')}_{tool_name}"
+        config = models.ToolConfiguration(id=uuid4(), tool_source="mcp")
         approval = models.ApprovalRequest(
-            tool_configuration_id=uuid4(),
+            tool_configuration_id=config.id,
+            tool_configuration=config,
             id=request_id,
             account_id=account_id,
             status="approved",

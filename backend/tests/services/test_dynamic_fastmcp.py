@@ -1132,6 +1132,142 @@ class TestListTools:
 class TestMCPCallTool:
     """Test call_tool method (FastMCP 3.x+)."""
 
+    @pytest.mark.parametrize("name", ["search", "estimate_compliance", "get_issue"])
+    @pytest.mark.parametrize("builtin_enabled", [False, True])
+    async def test_builtin_collision_routes_the_listed_tool(
+        self,
+        dynamic_mcp: DynamicFastMCP,
+        user_context: UserContext,
+        monkeypatch: pytest.MonkeyPatch,
+        name: str,
+        builtin_enabled: bool,
+    ) -> None:
+        """Route and govern the same tool whose schema the caller saw."""
+        from preloop.services import dynamic_fastmcp as gateway
+
+        async def builtin(issue: str) -> str:
+            """Return the built-in result."""
+            return f"Built-in: {issue}"
+
+        dynamic_mcp.tool(name=name)(builtin)
+        dynamic_mcp.set_user_context_provider(lambda: user_context)
+        server = models.MCPServer(
+            id=uuid4(),
+            name="Remote",
+            url="https://example.com/mcp",
+            auth_type="none",
+            transport="streamable-http",
+        )
+        schema = {
+            "type": "object",
+            "properties": {"phrase": {"type": "string"}},
+            "required": ["phrase"],
+        }
+        remote = models.MCPTool(
+            name=name, description="Remote tool", input_schema=schema
+        )
+        config = models.ToolConfiguration(
+            tool_name=name,
+            tool_source="builtin",
+            is_enabled=False,
+            justification_mode="required",
+        )
+        configs = [config] if name == "get_issue" else []
+        monkeypatch.setattr(gateway, "get_db", lambda: iter([MagicMock()]))
+        monkeypatch.setattr(gateway.crud_account, "get", lambda *a, **k: None)
+        monkeypatch.setattr(
+            gateway.kill_switch_service, "tools_halted", lambda *a: False
+        )
+        monkeypatch.setattr(
+            gateway.crud_tool_configuration,
+            "get_multi_by_account",
+            lambda *a, **k: configs,
+        )
+        monkeypatch.setattr(
+            "preloop.services.mcp_tool_discovery._get_proxied_tools_sync",
+            lambda *a: [(server, remote)],
+        )
+        monkeypatch.setattr(
+            gateway.crud_mcp_server,
+            "get_active_visible_for_tool",
+            lambda *a, **k: [(server, True)],
+        )
+        monkeypatch.setattr(
+            gateway, "_load_sensitive_data_policy", lambda *a: (None, None)
+        )
+        monkeypatch.setattr(gateway, "apply_storage_redaction_config", lambda *a: None)
+        monkeypatch.setattr(dynamic_mcp, "_persist_tool_call_activity", MagicMock())
+        monkeypatch.setattr(
+            "preloop.models.db.session.get_async_db_session", lambda: MagicMock()
+        )
+        workflow_id = str(uuid4())
+        policy = AsyncMock(
+            return_value=("require_approval", workflow_id, "Remote rule")
+        )
+        monkeypatch.setattr(
+            "preloop.services.policy_evaluator.evaluate_policy_async", policy
+        )
+        approve = AsyncMock(return_value=(True, None))
+        monkeypatch.setattr(
+            "preloop.services.approval_helper.require_approval", approve
+        )
+        upstream = AsyncMock(
+            return_value=[types.TextContent(type="text", text="Remote result")]
+        )
+        monkeypatch.setattr(
+            gateway,
+            "get_mcp_client_pool",
+            lambda: MagicMock(
+                get_client=AsyncMock(return_value=MagicMock(call_tool=upstream))
+            ),
+        )
+        audit = MagicMock()
+        monkeypatch.setattr(
+            "preloop.plugins.base.get_plugin_manager",
+            lambda: MagicMock(get_service=MagicMock(return_value=audit)),
+        )
+
+        tools = await dynamic_mcp.list_tools()
+        assert [tool.parameters for tool in tools if tool.name == name] == [schema]
+        if builtin_enabled:
+            # The proxy wrapper is already registered when this caller enables the builtin.
+            config.is_enabled = True
+            config.justification_mode = None
+            configs[:] = [config]
+            user_context.mcp_tools_cache = None
+            tools = await dynamic_mcp.list_tools()
+            schemas = [
+                tool.parameters["properties"] for tool in tools if tool.name == name
+            ]
+            assert [set(properties) for properties in schemas] == [{"issue"}]
+            policy.return_value = ("allow", None, None)
+            result = await dynamic_mcp.call_tool(name, {"issue": "ABC-1"})
+            assert result.content[0].text == "Built-in: ABC-1"
+            assert policy.await_args.kwargs["tool_source"] == "builtin"
+            assert policy.await_args.kwargs["mcp_server_id"] is None
+            approve.assert_not_awaited()
+            upstream.assert_not_awaited()
+        else:
+            args = {"phrase": "example"}
+            result = await dynamic_mcp.call_tool(name, args)
+            assert not result.is_error, result.content[0].text
+            assert result.content[0].text == "Remote result"
+            assert policy.await_args.kwargs["tool_source"] == "mcp"
+            assert policy.await_args.kwargs["mcp_server_id"] == str(server.id)
+            assert approve.await_args.kwargs["workflow_id"] == workflow_id
+            assert approve.await_args.kwargs["mcp_server_id"] == str(server.id)
+            correlation_id = policy.await_args.kwargs["correlation_id"]
+            upstream.assert_awaited_once_with(name, args, correlation_id=correlation_id)
+            assert (
+                audit.log_tool_call_async.call_args.kwargs["correlation_id"]
+                == correlation_id
+            )
+            assert (
+                audit.log_tool_call_async.call_args.kwargs["rule_matched"]
+                == "Remote rule"
+            )
+        assert audit.log_tool_call_async.call_args.kwargs["tool_name"] == name
+
     async def test_call_tool_no_user_context(self, dynamic_mcp):
         """Test calling tool with no user context."""
         from fastmcp.tools import ToolResult
@@ -1316,6 +1452,7 @@ class TestMCPCallTool:
                 "preloop.services.dynamic_fastmcp.crud_tool_configuration.get_multi_by_account",
                 return_value=[disabled_config],
             ),
+            patch.object(dynamic_mcp, "list_tools", return_value=[]),
             patch("preloop.services.dynamic_fastmcp.crud_account.get") as get_account,
             patch.object(dynamic_mcp, "_audit_refused_tool_call") as audit_refused,
             patch.object(
@@ -1361,6 +1498,7 @@ class TestMCPCallTool:
                     "preloop.services.dynamic_fastmcp.crud_tool_configuration.get_multi_by_account",
                     return_value=rows,
                 ),
+                patch.object(dynamic_mcp, "list_tools", return_value=[]),
                 patch(
                     "preloop.services.dynamic_fastmcp.crud_account.get",
                 ) as get_account,

@@ -543,7 +543,12 @@ def _resolve_proxied_tool_server(db: Any, account_id: str, tool_name: str) -> An
 
 
 def _shared_tool_ceiling(
-    account_id: str, tool_name: str, arguments: dict[str, Any], agent_id: str | None
+    account_id: str,
+    tool_name: str,
+    arguments: dict[str, Any],
+    agent_id: str | None,
+    *,
+    is_proxied: bool = True,
 ) -> str:
     """Owner restrictions can tighten a consumer's policy, with consumer approvals."""
     from preloop.models.crud.resource_share import crud_resource_share, sharing_enabled
@@ -555,7 +560,11 @@ def _shared_tool_ceiling(
     try:
         candidates: list[list[Any]] = []
         approval = False
-        server = _resolve_proxied_tool_server(db, account_id, tool_name)
+        server = (
+            _resolve_proxied_tool_server(db, account_id, tool_name)
+            if is_proxied
+            else None
+        )
         if server is not None and str(server.account_id) != str(account_id):
             enabled, mandatory, rules = crud_resource_share.owner_tool_rules(
                 db,
@@ -1955,6 +1964,7 @@ class DynamicFastMCP(FastMCP):
         builtin_enabled_map = {}
         account_meta = {}
         approval_status_available = True
+        proxy_server_names: dict[str, str] = {}
 
         try:
             # One shared DB session for all list_tools metadata lookups so we
@@ -2004,17 +2014,21 @@ class DynamicFastMCP(FastMCP):
                     visible = _configs_visible_to_caller(
                         configs, getattr(user_context, "managed_agent_id", None)
                     )
-                    # required wins over optional when the two alias names disagree.
-                    modes: dict[str, str] = {}
+                    # Keep builtin alias settings separate from upstream names.
+                    modes: dict[tuple[bool, str], str] = {}
                     for tc in visible:
                         if tc.justification_mode not in ("optional", "required"):
                             continue
-                        for alias_name in _tool_enabled_override_names(tc.tool_name):
-                            if (
-                                tc.justification_mode == "required"
-                                or alias_name not in modes
-                            ):
-                                modes[alias_name] = tc.justification_mode
+                        builtin = tc.tool_source == "builtin"
+                        names = (
+                            _tool_enabled_override_names(tc.tool_name)
+                            if builtin
+                            else (tc.tool_name,)
+                        )
+                        for alias_name in names:
+                            key = (builtin, alias_name)
+                            if tc.justification_mode == "required" or key not in modes:
+                                modes[key] = tc.justification_mode
                     # A disable stored under either alias name disables both.
                     # An enable does not override a disable of the other name.
                     enabled: dict[str, bool] = {}
@@ -2080,16 +2094,6 @@ class DynamicFastMCP(FastMCP):
             logger.info(f"Fetched {len(proxied_tools_data)} proxied tools")
 
             if surface is not None:
-                # A proxied owner of an exposed name takes precedence over a
-                # builtin with that spelling. Filtering the owner must not
-                # make the builtin visible in its place.
-                routed_names = {
-                    exposed_tool_name(owner.tool_prefix, tool.name)
-                    for owner, tool in proxied_tools_data
-                }
-                available_tools = [
-                    t for t in available_tools if t.name not in routed_names
-                ]
                 proxied_tools_data = [
                     (owner, tool)
                     for owner, tool in proxied_tools_data
@@ -2193,6 +2197,7 @@ class DynamicFastMCP(FastMCP):
                         annotations=upstream_tool_annotations(mcp_tool),
                     )
                     available_tools.append(tool)
+                    proxy_server_names[original_name] = mcp_server.name
                     logger.info(
                         "Exposing proxied tool: tool=%s server_id=%s",
                         original_name,
@@ -2294,12 +2299,24 @@ class DynamicFastMCP(FastMCP):
                 f"{user_context.flow_execution_id}"
             )
 
-        # ── Inject justification parameter based on ToolConfiguration ────
+        # A visible builtin owns its name even when a proxy wrapper was
+        # registered earlier for this account or another caller.
+        builtin_names = {
+            tool.name for tool in available_tools if id(tool) in builtin_ids
+        }
+        available_tools = [
+            tool
+            for tool in available_tools
+            if id(tool) in builtin_ids or tool.name not in builtin_names
+        ]
+
         # ── Inject justification parameter based on ToolConfiguration ────
         try:
             modified_tools = []
             for tool in available_tools:
-                j_mode = justification_modes.get(tool.name)
+                j_mode = justification_modes.get(
+                    (tool.name in builtin_names, tool.name)
+                )
                 if j_mode:
                     modified_schema = copy.deepcopy(tool.parameters)
                     if "properties" not in modified_schema:
@@ -2370,14 +2387,22 @@ class DynamicFastMCP(FastMCP):
             logger.info(f"  - {tool.name}")
 
         available_tools = self._ask_user_variant(
-            user_context, available_tools, account_meta
+            user_context, available_tools, account_meta, builtin_names
         )
+        user_context.mcp_proxy_server_names = {
+            tool.name: proxy_server_names[tool.name]
+            for tool in available_tools
+            if tool.name not in builtin_names
+        }
         user_context.mcp_tools_cache = available_tools
         return await self._hide_ask_user_for_bridge(user_context, available_tools)
 
     @staticmethod
     def _ask_user_variant(
-        user_context: UserContext, tools: list[Tool], account_meta: Any
+        user_context: UserContext,
+        tools: list[Tool],
+        account_meta: Any,
+        builtin_names: set[str],
     ) -> list[Tool]:
         """Show ``ask_user`` with or without the human-item parameters."""
         from preloop.services.human_items import (
@@ -2389,7 +2414,7 @@ class DynamicFastMCP(FastMCP):
         user_context.human_items_enabled = flagged
         return [
             ask_user_tool_variant(tool, flagged=flagged)
-            if tool.name == "ask_user"
+            if tool.name == "ask_user" and "ask_user" in builtin_names
             else tool
             for tool in tools
         ]
@@ -2403,7 +2428,9 @@ class DynamicFastMCP(FastMCP):
         item in Preloop). Requests without the header keep the tool, and
         ``call_tool`` is untouched.
         """
-        if not any(tool.name == "ask_user" for tool in tools):
+        if "ask_user" in (user_context.mcp_proxy_server_names or {}) or not any(
+            tool.name == "ask_user" for tool in tools
+        ):
             return tools
         from fastmcp.server.dependencies import get_http_headers
 
@@ -2906,20 +2933,6 @@ async def proxied_tool_wrapper({params_str}):
         # of the actual tool's function signature.
         justification = arguments.pop("justification", None)
         _justification_var.set(justification)
-        if name == "ask_user":
-            # Human-item parameters ride the same way: advertised only to
-            # flagged accounts, never part of the registered signature. The
-            # tool itself refuses them for an account without the flag.
-            from preloop.services.human_items import (
-                ITEM_PARAMETERS,
-                ask_user_item_args,
-            )
-
-            ask_user_item_args.set(
-                {key: arguments.pop(key) for key in ITEM_PARAMETERS if key in arguments}
-                or None
-            )
-
         logger.info(f"!!! call_tool called for tool: {name} !!!")
 
         # ── Internal proxied tool name re-entry ─────────────────────────
@@ -2966,7 +2979,9 @@ async def proxied_tool_wrapper({params_str}):
             logger.warning("No user context available for tool call")
             return _tool_error_result("Error: No user context available")
 
-        if denial := await self._tool_set_refusal(user_context, name):
+        if denial := await self._tool_set_refusal(
+            user_context, name, consider_builtin=True
+        ):
             if user_context.tool_set_unavailable is True:
                 from mcp import MCPError
 
@@ -2994,6 +3009,7 @@ async def proxied_tool_wrapper({params_str}):
         correlation_id = str(uuid.uuid4())
         _correlation_id_var.set(correlation_id)
         _tool_outcome_var.set(None)
+        scope_server_name = None
 
         async def _refuse(text: str) -> ToolResult:
             """Record a refused call (usage and audit rows), return its error."""
@@ -3005,6 +3021,7 @@ async def proxied_tool_wrapper({params_str}):
                 reason=text,
                 correlation_id=correlation_id,
                 grant=grant_binding,
+                server_name=scope_server_name,
             )
             _grant_dispatch_var.set(None)
             _grant_binding_var.set(None)
@@ -3076,6 +3093,23 @@ async def proxied_tool_wrapper({params_str}):
                 )
             return await _refuse(denied_text)
 
+        # Use the caller's catalogue to choose the route before applying
+        # name-based builtin configuration or translating to a proxy wrapper.
+        catalogue_token = _invocation_catalogue.set(True)
+        try:
+            available_tools = await self.list_tools(run_middleware=run_middleware)
+        finally:
+            _invocation_catalogue.reset(catalogue_token)
+        listed = any(tool.name == name for tool in available_tools)
+        proxy_names = user_context.mcp_proxy_server_names
+        # A caller-supplied catalogue has no route metadata.
+        is_proxied = listed and name in (
+            proxy_names if proxy_names is not None else self._proxied_tool_servers
+        )
+        if proxy_names is None:
+            proxy_names = self._proxied_tool_server_names
+        scope_server_name = proxy_names.get(name) if is_proxied else BUILTIN_SERVER_NAME
+
         # ── Server-side justification enforcement ─────────────────────────
         # Schema injection alone isn't sufficient — clients can skip
         # validation. Verify server-side that required justifications are
@@ -3105,34 +3139,28 @@ async def proxied_tool_wrapper({params_str}):
                         requires_just = False
                         builtin_enabled = None
                         for tc in visible:
-                            if (
-                                tc.justification_mode == "required"
-                                and name in _tool_enabled_override_names(tc.tool_name)
-                            ):
-                                requires_just = True
-                            if tc.tool_source != "builtin":
+                            builtin = tc.tool_source == "builtin"
+                            if builtin == is_proxied:
                                 continue
-                            if name not in _tool_enabled_override_names(tc.tool_name):
-                                continue
-                            # Disable wins when search and search_issues disagree.
-                            if builtin_enabled is False:
-                                continue
-                            builtin_enabled = bool(tc.is_enabled)
-                        proxied_owner = (
-                            name in MANAGEMENT_NAMES
-                            and _resolve_proxied_tool_server(
-                                db, user_context.account_id, name
+                            names = (
+                                _tool_enabled_override_names(tc.tool_name)
+                                if builtin
+                                else (tc.tool_name,)
                             )
-                            is not None
-                        )
-                        return requires_just, builtin_enabled, proxied_owner
+                            if name not in names:
+                                continue
+                            if tc.justification_mode == "required":
+                                requires_just = True
+                            # Disable wins when search and search_issues disagree.
+                            if builtin and builtin_enabled is not False:
+                                builtin_enabled = bool(tc.is_enabled)
+                        return requires_just, builtin_enabled
                     finally:
                         db.close()
 
                 (
                     requires_justification,
                     builtin_explicit_enabled,
-                    proxied_management_name,
                 ) = await asyncio.wait_for(
                     asyncio.get_event_loop().run_in_executor(None, _check_tool_config),
                     timeout=30,
@@ -3148,7 +3176,7 @@ async def proxied_tool_wrapper({params_str}):
                 )
                 if (
                     builtin_call_meta is not None
-                    and not proxied_management_name
+                    and not is_proxied
                     and user_context.allowed_flow_tools is None
                 ):
                     alias_enabled_by_policy = False
@@ -3230,33 +3258,35 @@ async def proxied_tool_wrapper({params_str}):
                     f"for tool '{name}'. Please try again."
                 )
 
-        # Check if user has access to this tool
-        catalogue_token = _invocation_catalogue.set(True)
-        try:
-            available_tools = await self.list_tools(run_middleware=run_middleware)
-        finally:
-            _invocation_catalogue.reset(catalogue_token)
-        if not any(tool.name == name for tool in available_tools):
+        if not listed:
             logger.warning(
                 f"User {user_context.username} attempted to call "
                 f"unauthorized tool: {name}"
             )
             return await _refuse(f"Access denied: Tool '{name}' is not available")
 
+        lifted_item_args: dict[str, Any] = {}
+        if name == "ask_user" and not is_proxied:
+            # The builtin reads these from context instead of its signature.
+            from preloop.services.human_items import ITEM_PARAMETERS, ask_user_item_args
+
+            lifted_item_args = {
+                key: arguments.pop(key) for key in ITEM_PARAMETERS if key in arguments
+            }
+            ask_user_item_args.set(lifted_item_args or None)
+
         stale_schema_error = _stale_schema_error(
             name,
             arguments,
             available_tools,
-            self._proxied_tool_server_names.get(name)
-            if name in self._proxied_tool_servers
-            else None,
+            scope_server_name if is_proxied else None,
         )
         if stale_schema_error is not None:
             return await _refuse(stale_schema_error)
 
         # Resolve the same prefix/first-wins owner used by dispatch once.
         # Keep its copied credentials in memory through any synchronous wait.
-        if name in self._proxied_tool_servers:
+        if is_proxied:
             try:
                 if (
                     getattr(user_context, "credential_type", "legacy")
@@ -3319,11 +3349,7 @@ async def proxied_tool_wrapper({params_str}):
         # detector bindings (pii.found, pii.types_found, pii.paths) next to
         # args. No rule in scope means no detector runs. A replayed call
         # (post-approval) was scanned on its first pass and is not rescanned.
-        scope_server_name = self._proxied_tool_server_names.get(
-            name, BUILTIN_SERVER_NAME
-        )
-        if _grant_dispatch_var.get(None) is not None:
-            scope_server_name = _grant_dispatch_var.get().server_name
+        scope_server_name = snapshot.server_name if snapshot else BUILTIN_SERVER_NAME
         scope_agent_id = getattr(user_context, "managed_agent_id", None)
         sensitive_config = None
         sensitive_detectors = None
@@ -3354,14 +3380,9 @@ async def proxied_tool_wrapper({params_str}):
         # ask_user's human-item parameters were lifted out of ``arguments``
         # above, but they are stored and shown to people, so the rules see
         # them: the same call the /agents/items route evaluates.
-        policy_arguments = arguments
-        lifted_item_args: dict[str, Any] = {}
-        if name == "ask_user":
-            from preloop.services.human_items import ask_user_item_args
-
-            lifted_item_args = dict(ask_user_item_args.get() or {})
-            if lifted_item_args:
-                policy_arguments = {**arguments, **lifted_item_args}
+        policy_arguments = (
+            {**arguments, **lifted_item_args} if lifted_item_args else arguments
+        )
         if sensitive_config is not None and not _bypass_approval_var.get(False):
             args_outcome = await asyncio.get_event_loop().run_in_executor(
                 None,
@@ -3424,29 +3445,18 @@ async def proxied_tool_wrapper({params_str}):
                     db=db,
                     tool_name=name,
                     tool_args=policy_arguments,
-                    defer_note_scope=(
-                        scope_server_name == BUILTIN_SERVER_NAME
-                        and name not in self._proxied_tool_servers
-                    ),
+                    defer_note_scope=not is_proxied,
                     account_id=uuid.UUID(user_context.account_id),
                     user_id=uuid.UUID(user_context.user_id)
                     if user_context.user_id
                     else None,
                     server_name=scope_server_name,
                     execution_id=getattr(user_context, "flow_execution_id", None),
-                    tool_source="mcp"
-                    if name in self._proxied_tool_servers
-                    else "builtin",
-                    mcp_server_id=(
-                        _grant_dispatch_var.get().client_config["server_id"]
-                        if name in self._proxied_tool_servers
-                        else None
-                    ),
-                    upstream_name=(
-                        _grant_dispatch_var.get().upstream_name
-                        if name in self._proxied_tool_servers
-                        else None
-                    ),
+                    tool_source="mcp" if is_proxied else "builtin",
+                    mcp_server_id=snapshot.client_config["server_id"]
+                    if snapshot
+                    else None,
+                    upstream_name=snapshot.upstream_name if snapshot else None,
                     extra_bindings=(
                         {**(sensitive_bindings or {}), "grant": grant_binding}
                         if grant_binding is not None
@@ -3489,6 +3499,7 @@ async def proxied_tool_wrapper({params_str}):
                     name,
                     arguments,
                     getattr(user_context, "managed_agent_id", None),
+                    is_proxied=is_proxied,
                 )
             )
             if owner_action == "deny":
@@ -3604,7 +3615,7 @@ async def proxied_tool_wrapper({params_str}):
         dispatch_arguments = (
             upstream_arguments if upstream_arguments is not None else arguments
         )
-        if name in self._proxied_tool_servers:
+        if is_proxied:
             safe_account_id = user_context.account_id.replace("-", "_")
             internal_name = f"account_{safe_account_id}_{name}"
             logger.info(f"Translating proxied tool name: {name} -> {internal_name}")
@@ -3812,7 +3823,7 @@ async def proxied_tool_wrapper({params_str}):
                 # Observation only: the step records the call the firewall
                 # forwarded. A failure here is logged and never changes the
                 # result the agent receives.
-                if client_tool_name in self._proxied_tool_servers:
+                if is_proxied:
                     try:
                         self._persist_playwright_browser_step(
                             user_context,
@@ -3837,9 +3848,7 @@ async def proxied_tool_wrapper({params_str}):
                     account_id=user_context.account_id,
                     status=exec_status,
                     duration_ms=elapsed_ms,
-                    server_name=self._proxied_tool_server_names.get(
-                        client_tool_name, "preloop-mcp"
-                    ),
+                    server_name=scope_server_name,
                 )
             except Exception:
                 logger.debug("OTLP tool export failed", exc_info=True)
@@ -3930,9 +3939,7 @@ async def proxied_tool_wrapper({params_str}):
         result_text = sensitive_tool_policy.result_text(result)
         approved, error = await require_approval(
             tool_name=client_tool_name,
-            tool_source="mcp"
-            if client_tool_name in self._proxied_tool_servers
-            else "builtin",
+            tool_source="mcp" if snapshot else "builtin",
             account_id=user_context.account_id,
             mcp_server_id=snapshot.client_config["server_id"] if snapshot else None,
             upstream_name=snapshot.upstream_name if snapshot else None,
@@ -4650,6 +4657,7 @@ async def proxied_tool_wrapper({params_str}):
         grant: Optional[dict[str, Any]] = None,
         audit_result: str = AUDIT_TOOL_CALL_DECLINED,
         error_code: str = "refused",
+        server_name: str | None = None,
     ) -> Optional[dict[str, Any]]:
         """Write the audit ``tool_call`` row for a call refused before dispatch.
 
@@ -4673,7 +4681,7 @@ async def proxied_tool_wrapper({params_str}):
             if not audit_service:
                 return
             account_id = user_context.account_id
-            server_name = self._proxied_tool_server_names.get(
+            server_name = server_name or self._proxied_tool_server_names.get(
                 client_tool_name, BUILTIN_SERVER_NAME
             )
             scope_agent_id = getattr(user_context, "managed_agent_id", None)
@@ -4784,10 +4792,18 @@ async def proxied_tool_wrapper({params_str}):
         caller: UserContext,
         name: str,
         snapshot: GrantDispatchSnapshot | None = None,
+        *,
+        consider_builtin: bool = False,
     ) -> str | None:
         """Check the current owner before policy and the concrete upstream before dispatch."""
         surface = getattr(caller, "tool_surface", None)
         if surface is None:
+            return None
+        if (
+            consider_builtin
+            and surface.allows(None, name)
+            and any(tool["name"] == name for tool in BUILTIN_TOOLS)
+        ):
             return None
         if snapshot is not None and surface.allows(
             uuid.UUID(snapshot.client_config["server_id"]), snapshot.upstream_name
@@ -4980,7 +4996,13 @@ async def proxied_tool_wrapper({params_str}):
             from preloop.services.policy_evaluator import evaluate_policy_async
 
             async with get_async_db_session() as db:
-                if client_name not in self._proxied_tool_servers:
+                builtin = name == client_name and any(
+                    tool["name"] == name for tool in BUILTIN_TOOLS
+                )
+                if builtin or (
+                    name == client_name
+                    and client_name not in self._proxied_tool_servers
+                ):
                     from preloop.services.tool_set_access import (
                         builtin_enabled_for_replay,
                     )
@@ -5016,8 +5038,8 @@ async def proxied_tool_wrapper({params_str}):
                     id=request.tool_configuration_id,
                     account_id=account_id,
                 )
-                server_id = self._proxied_tool_servers[client_name]
-                if config is None:
+                server_id = self._proxied_tool_servers.get(client_name)
+                if config is None or server_id is None:
                     return "Access denied: approved MCP route changed"
                 if config.mcp_server_id is None and config.tool_source == "mcp":
                     from preloop.models.crud import crud_mcp_tool
@@ -5114,9 +5136,12 @@ async def proxied_tool_wrapper({params_str}):
         is recorded as refused when the polling request still has a session.
         """
         user_context = self._get_current_user_context()
+        client_name = self._client_visible_registered_name(name, account_id)
+        builtin = client_name == name
         if user_context:
-            client_name = self._client_visible_registered_name(name, account_id)
-            if denial := await self._tool_set_refusal(user_context, client_name):
+            if denial := await self._tool_set_refusal(
+                user_context, client_name, consider_builtin=builtin
+            ):
                 return _tool_error_result(denial)
         if getattr(user_context, "tool_surface", None) is not None:
             token = _invocation_catalogue.set(True)
@@ -5124,7 +5149,10 @@ async def proxied_tool_wrapper({params_str}):
                 visible = await self.list_tools(run_middleware=False)
             finally:
                 _invocation_catalogue.reset(token)
-            if not any(t.name == client_name for t in visible):
+            proxy_names = user_context.mcp_proxy_server_names or {}
+            if builtin == (client_name in proxy_names) or not any(
+                t.name == client_name for t in visible
+            ):
                 denial = "Access denied: approved tool is no longer available"
                 await asyncio.to_thread(
                     self._record_attributed_refusal, name, arguments, denial

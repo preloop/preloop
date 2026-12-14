@@ -228,6 +228,30 @@ async def test_06_query(stack: Stack) -> None:
         await stack.allowed(region, region + "_only", {"text": region}, "none")
 
 
+async def test_unprefixed_builtin_collision(stack: Stack) -> None:
+    """A same-named upstream keeps its schema, approval rule and audit entry."""
+    assert "search" not in await stack.names()
+    await stack.add("u3")
+    async with stack.client() as client:
+        tools = [tool for tool in await client.list_tools() if tool.name == "search"]
+    assert len(tools) == 1
+    assert set(tools[0].input_schema["properties"]) == {"query"}
+    await stack.allowed("u3", "search", {"query": "example"}, "none")
+
+    path = await stack.rule("u3", "search")
+    rule = (await stack.api(path))[0]
+    args = {"query": "review this"}
+    rid, task = await stack.held("search", args)
+    request = await stack.api("approval-requests/" + rid)
+    assert request["rule_context"]["rule_id"] == rule["id"]
+    await stack.decide(rid, True)
+    await task
+    await stack.audit("search", "executed", args=args)
+    assert stack.fake.calls[1:] == [
+        dict(server="u3", identity="none", name="search", args=args)
+    ]
+
+
 async def test_07_tool_sets(stack: Stack) -> None:
     """Check both endpoints, REST, precedence and disabling a bound set."""
     await stack.require("tool-sets/callers")

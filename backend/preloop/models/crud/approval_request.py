@@ -1098,7 +1098,7 @@ async def get_approval_request_for_update_async(
 async def get_replay_request_async(
     db: AsyncSession, *, request_id: UUID, account_id: str
 ) -> Optional[models.ApprovalRequest]:
-    """Lock an account-owned replay with its comment policy eagerly loaded."""
+    """Lock an account-owned replay and load its workflow and tool identity."""
     from .account_halt import crud_account_halt
 
     await db.run_sync(
@@ -1110,7 +1110,10 @@ async def get_replay_request_async(
             models.ApprovalRequest.id == request_id,
             models.ApprovalRequest.account_id == account_id,
         )
-        .options(selectinload(models.ApprovalRequest.approval_workflow))
+        .options(
+            selectinload(models.ApprovalRequest.approval_workflow),
+            selectinload(models.ApprovalRequest.tool_configuration),
+        )
         .with_for_update()
     )
     return result.scalar_one_or_none()
