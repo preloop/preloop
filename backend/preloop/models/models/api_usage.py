@@ -437,8 +437,26 @@ class ApiUsage(Base):
                 "(runtime_session_id IS NOT NULL OR flow_execution_id IS NOT NULL)"
             ),
         ),
-        # Subscription-billed gateway rows (Spend subscription block). Few
-        # rows, and without it the block was a sequential scan of the table.
+        # Requests priced at exactly $0 outside a subscription, per model
+        # identity: the "priced at zero" count of the per-model breakdown
+        # (Attention, Overview, Models). Covering and partial on exactly those
+        # rows, so the count never walks the subscription zeros, which
+        # outnumber them by orders of magnitude (20270217_zero_priced_idx).
+        Index(
+            "ix_api_usage_customer_zero_priced",
+            "account_id",
+            "timestamp",
+            postgresql_include=["ai_model_id", "model_alias", "provider_name"],
+            postgresql_where=text(
+                f"{CUSTOMER_GATEWAY_PREDICATE} AND "
+                "estimated_cost = 0 AND total_tokens > 0 AND "
+                "cost_source IS DISTINCT FROM 'subscription'"
+            ),
+        ),
+        # Subscription-billed gateway rows (Spend subscription block). Not a
+        # covering index: on an account that routes subscriptions through the
+        # gateway these are most of the traffic, so only read it for a bounded
+        # window. Without it the block was a sequential scan of the table.
         Index(
             "ix_api_usage_gateway_subscription",
             "account_id",
