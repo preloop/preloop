@@ -9,12 +9,19 @@ connection records and their references; grants created by this lifecycle then
 need reconnecting. Existing bearer/API-key connections are unchanged; existing OAuth grants remain
 usable and are moved into encrypted storage on their next refresh or reconnect.
 
+A server in member sign-in mode uses the administrator's grant for discovery.
+Each member or assigned service connection has its own authorization transaction,
+refresh lease and upstream client. The account-wide catalogue and approval rules
+still govern calls. [Upstream connection modes](../guide/tools/upstream-connection-modes.md)
+
 ## Discovery and authorization
 
 An unauthenticated GET reads the MCP endpoint's `WWW-Authenticate`
 `resource_metadata` challenge. Without an advertised location, discovery tries
 the path-aware and origin `/.well-known/oauth-protected-resource` locations.
-The metadata's resource must match the configured URL. Its selected
+The metadata's resource must match the configured URL. A transport URL with
+a query may explicitly advertise the same resource without the query. In
+that case OAuth uses the advertised audience and MCP requests keep the query. Its selected
 `authorization_servers` issuer is resolved through RFC 8414 or OIDC metadata,
 whose issuer must match exactly. Several advertised issuers require an explicit
 `auth_config.issuer`; explicit metadata never falls back to contradictory
@@ -35,10 +42,10 @@ parameters for the authorization request, such as
 `code_challenge_method`, `resource` or `scope`. When the issuer is
 `https://accounts.google.com`, `access_type=offline` and `prompt=consent` are
 sent by default so Google returns a refresh token; `authorization_params`
-overrides either value. Without a configured client ID, setup first attempts
-advertised RFC 7591 dynamic client registration. If the issuer omits a registration
-endpoint or explicitly rejects the callback address, a provider supporting
-client ID metadata documents can use the instance's public client ID. Configure
+overrides either value. Without a configured client ID, setup prefers a verified public client ID
+metadata document when the issuer advertises support for one. It falls back to
+advertised RFC 7591 dynamic registration when the document is unavailable.
+Configure
 the external HTTPS `PRELOOP_URL` and allow anonymous GET requests to
 `/api/v1/mcp-servers/oauth/client.json` through the reverse proxy. The issuer
 must be able to fetch that URL. Preloop checks that it serves the matching

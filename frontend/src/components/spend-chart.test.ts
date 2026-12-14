@@ -123,6 +123,35 @@ describe('spend-chart', () => {
     );
   });
 
+  it('clips pointer and keyboard drilldowns to the exact parent period', async () => {
+    const investigate = sinon.spy();
+    const period = {
+      startDate: '2026-03-30T12:00:00.123456Z',
+      endDate: '2026-03-31T12:00:00Z',
+    };
+    const el = await fixture<SpendChart>(
+      html`<spend-chart
+        .period=${period}
+        .investigate=${investigate}
+      ></spend-chart>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('svg'));
+    el.shadowRoot!.querySelector('rect.hit')!.dispatchEvent(
+      new MouseEvent('click')
+    );
+    expect(investigate.firstCall.args[0]).to.deep.equal({
+      startDate: period.startDate,
+      endDate: '2026-03-31T00:00:00Z',
+    });
+    const picker = el.shadowRoot!.querySelector('select')!;
+    picker.value = '1';
+    picker.dispatchEvent(new Event('change'));
+    expect(investigate.lastCall.args[0]).to.deep.equal({
+      startDate: '2026-03-31T00:00:00Z',
+      endDate: period.endDate,
+    });
+  });
+
   it('shows a tooltip with the bucket, spend and requests on hover', async () => {
     const el = await chart();
     const hits = el.shadowRoot!.querySelectorAll('rect.hit');

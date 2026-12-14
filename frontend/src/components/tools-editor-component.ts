@@ -10,6 +10,7 @@ import {
 } from '@lit-labs/virtualizer/virtualize.js';
 import { styleMap } from 'lit/directives/style-map.js';
 import { repeat } from 'lit/directives/repeat.js';
+import './upstream-connections';
 import type { MCPServer } from './mcp-server-card';
 import type { Tool, ApprovalWorkflow } from './tool-card';
 import type { AccessRuleSummary } from './governance-rule-set-editor';
@@ -313,11 +314,16 @@ export class ToolsEditorComponent extends LitElement {
       grid-template-rows: subgrid;
       min-width: 0;
       margin-top: var(--sl-spacing-medium, 16px);
-      padding: 0 var(--sl-spacing-medium, 16px);
+      --card-inset: var(--sl-spacing-medium, 16px);
+      padding: 0 var(--card-inset);
       background: var(--console-surface);
       border: var(--console-card-border);
       border-radius: var(--console-card-radius);
       box-shadow: var(--console-card-shadow);
+    }
+    .server-card[data-expanded] .section-toggle {
+      color: var(--console-link-color);
+      font-weight: 600;
     }
     .card-heading,
     .card-meta,
@@ -408,9 +414,14 @@ export class ToolsEditorComponent extends LitElement {
       border-top: 1px solid var(--console-hairline);
       justify-content: space-between;
       min-height: 44px;
-      width: 100%;
+      margin-inline: calc(-1 * var(--card-inset));
+      padding: var(--sl-spacing-small) var(--card-inset);
+      border-radius: 0 0 var(--console-card-radius) var(--console-card-radius);
       color: var(--console-body-color);
       font-size: var(--sl-font-size-small);
+    }
+    .server-card .section-toggle:hover {
+      background: var(--console-hover-tint);
     }
     .server-panel {
       order: calc(var(--row) * 2 + 1);
@@ -439,9 +450,17 @@ export class ToolsEditorComponent extends LitElement {
       overflow: hidden;
       min-height: 0;
     }
+    .server-panel .panel-clip {
+      margin-top: var(--sl-spacing-small);
+      background: var(--console-surface);
+      border: var(--console-card-border);
+      border-radius: var(--console-card-radius);
+    }
     .panel-title {
       margin: 0;
-      padding: 1rem 0 0.6rem;
+      padding: var(--sl-spacing-small) var(--sl-spacing-medium);
+      overflow-wrap: anywhere;
+      box-shadow: inset 3px 0 var(--sl-color-primary-600);
       font-size: var(--sl-font-size-small);
       color: var(--console-body-color);
     }
@@ -1145,7 +1164,20 @@ export class ToolsEditorComponent extends LitElement {
       } as Record<string, string>
     )[server.auth_type];
     return html`<section class="connection" aria-label="Connection">
-      <h2>Connection</h2>
+      <h2>
+        ${server.connection_mode === 'per_member' ? 'Discovery connection' : 'Connection'}
+      </h2>
+      ${
+        server.connection_mode === 'per_member'
+          ? html`<p>
+                Each member signs in. This administrator connection discovers
+                the tools available to the account.
+              </p>
+              <upstream-connections
+                .serverId=${server.id}
+              ></upstream-connections>`
+          : nothing
+      }
       <p>
         <strong>${state}</strong> ${method ? `· ${method}` : ''}
         ${host ? `· ${host}` : ''}
@@ -1509,7 +1541,12 @@ export class ToolsEditorComponent extends LitElement {
         : `${counts.total} ${counts.total === 1 ? 'tool' : 'tools'}`;
     const action = `${group.collapsed ? 'Show' : 'Hide'} ${subject}`;
     return html`
-      <article class="server-card" style=${placement} aria-label=${group.name}>
+      <article
+        class="server-card"
+        ?data-expanded=${!group.collapsed}
+        style=${placement}
+        aria-label=${group.name}
+      >
         <div class="card-heading">
           ${
             server

@@ -280,6 +280,7 @@ export class FleetActivityCard extends LitElement {
           </button>
           <div id="fleet-detail" class="detail ${this.open ? 'open' : ''}">
             <activity-feed
+              .auditWindow=${this.pulse ?? undefined}
               .preview=${rows}
               .filter=${this.filter}
               .parallelHistory=${true}

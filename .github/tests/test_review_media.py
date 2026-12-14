@@ -22,6 +22,7 @@ def test_review_capture_paths() -> None:
     pattern = re.compile(hook["files"])
     review = [
         "docs/pr-screenshots/123/after.png",
+        "docs/pr-screenshots/123/before.txt",
         "runtime-plugins/docs/pr-screenshots/change/replay.webm",
         ".github/pr-assets/sample.mov",
         "frontend/docs/ux-round-2027-01-02/after/browse.webp",

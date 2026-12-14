@@ -21,6 +21,7 @@ import {
   getRunners,
   getFlowHarnessOptions,
   getAllFlowSummaries,
+  getFlow,
   uniqueFlowsById,
   listOrganizations,
   listProjects,
@@ -30,6 +31,9 @@ import {
   updateRunnerConsent,
   type HarnessOption,
   type RunnerRecord,
+  type FlowExecutionMatchOp,
+  type FlowExecutionTriggerConfig,
+  type FlowExecutionTriggerStatus,
 } from '../api';
 import type {
   Flow,
@@ -56,7 +60,21 @@ import {
   trackerHasIssuePriority,
   trackerHasMilestones,
 } from '../constants/tracker-event-types';
-import { triggerIsAboutIssue } from '../utils/flow-trigger-subject';
+import {
+  triggerIsAboutIssue,
+  type FlowTriggerType,
+} from '../utils/flow-trigger-subject';
+import {
+  CHAIN_MATCH_OPS,
+  CHAIN_STATUSES,
+  CHAIN_TRIGGER_EVENT_TYPE,
+  CHAIN_TRIGGER_SOURCE,
+  chainErrorField,
+  formatMatchValue,
+  isOrderingOp,
+  parseMatchValue,
+  type ChainErrorField,
+} from '../utils/flow-chain-trigger';
 import {
   resolveAccountPoolLabel,
   runnerSelectionKind,
@@ -534,6 +552,62 @@ export class PreloopFlowForm extends LitElement {
         margin: 0 0 0.5rem 0;
       }
 
+      .chain-trigger {
+        display: flex;
+        flex-direction: column;
+        gap: var(--sl-spacing-small);
+        margin-bottom: var(--sl-spacing-medium);
+      }
+
+      .chain-trigger-intro,
+      .chain-trigger-help {
+        margin: 0;
+        color: var(--sl-color-neutral-600);
+        font-size: var(--sl-font-size-small);
+      }
+
+      .chain-trigger-error {
+        margin: 0;
+        color: var(--sl-color-danger-600);
+        font-size: var(--sl-font-size-small);
+      }
+
+      .chain-trigger-label {
+        font-size: var(--sl-input-label-font-size-medium);
+        color: var(--sl-input-label-color);
+      }
+
+      .chain-trigger-statuses {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-large);
+      }
+
+      .chain-trigger-match {
+        border: 1px solid var(--sl-color-neutral-200);
+        border-radius: var(--sl-border-radius-medium);
+        padding: var(--sl-spacing-small) var(--sl-spacing-medium);
+        margin: 0;
+        display: flex;
+        flex-direction: column;
+        gap: var(--sl-spacing-small);
+      }
+
+      .chain-trigger-match[disabled] {
+        opacity: 0.7;
+      }
+
+      .chain-trigger-match-row {
+        display: grid;
+        grid-template-columns: 2fr 1.5fr 2fr;
+        gap: var(--sl-spacing-small);
+      }
+
+      .chain-trigger .field-invalid::part(base) {
+        border-color: var(--sl-color-danger-500);
+      }
+
       .callable-flows-help,
       .callable-flows-empty {
         margin: 0 0 var(--sl-spacing-medium) 0;
@@ -720,7 +794,39 @@ export class PreloopFlowForm extends LitElement {
   private precheckTouched = false;
 
   @state()
-  private triggerType: 'webhook' | 'tracker' | 'schedule' = 'webhook';
+  private triggerType: FlowTriggerType = 'webhook';
+
+  // The "Flow result" trigger (#1417) as edited. The upstream is a flow id
+  // when picked from the list, or a name when typed (the list was cut off).
+  @state()
+  private chainUpstreamId = '';
+
+  @state()
+  private chainUpstreamName = '';
+
+  @state()
+  private chainOnStatus: FlowExecutionTriggerStatus[] = ['succeeded'];
+
+  @state()
+  private chainMatchPath = '';
+
+  @state()
+  private chainMatchOp: FlowExecutionMatchOp = 'eq';
+
+  @state()
+  private chainMatchValue = '';
+
+  private loadedChainFlowId?: string;
+
+  // Whether an upstream flow enforces a result schema, by flow id. The flow
+  // summaries do not carry the schema, so the full flow is read once.
+  @state()
+  private upstreamSchemaById: Record<string, boolean | 'loading' | 'unknown'> =
+    {};
+
+  // A refusal found before sending, shown on the chained-trigger field.
+  private chainClientError: { field: ChainErrorField; message: string } | null =
+    null;
 
   // The approval window as typed. Undefined means "not touched on this form",
   // in which case the saved seconds are split back into an amount and a unit.
@@ -1282,12 +1388,174 @@ export class PreloopFlowForm extends LitElement {
     `;
   }
 
+  /** Read the "Flow result" trigger fields from the stored block. */
+  private loadChainDraftFromFlow() {
+    const block = (this.flow?.trigger_config as any)?.flow_execution as
+      FlowExecutionTriggerConfig | undefined;
+    this.chainUpstreamId = block?.upstream_flow_id || '';
+    this.chainUpstreamName = block?.upstream_flow || '';
+    this.chainOnStatus = Array.isArray(block?.on_status)
+      ? [...block.on_status]
+      : ['succeeded'];
+    this.chainMatchPath = block?.match?.path || '';
+    this.chainMatchOp = block?.match?.op || 'eq';
+    this.chainMatchValue = block?.match
+      ? formatMatchValue(block.match.value)
+      : '';
+  }
+
+  /** The account's flows this flow may follow: not itself, not presets. */
+  private get chainUpstreamCandidates(): any[] {
+    return uniqueFlowsById(this.accountFlows).filter((candidate: any) => {
+      if (typeof candidate?.name !== 'string' || !candidate.name.trim())
+        return false;
+      if (candidate.is_preset === true) return false;
+      return !(this.flow?.id && candidate.id === this.flow.id);
+    });
+  }
+
+  /** A text input replaces the list when the list is not the whole account. */
+  private get chainUpstreamByName(): boolean {
+    return !this.accountFlowsComplete || this.accountFlowsLoadError;
+  }
+
+  /** The id of the selected upstream flow, when it can be known here. */
+  private chainSelectedUpstreamId(): string {
+    if (this.chainUpstreamId) return this.chainUpstreamId;
+    const typed = this.chainUpstreamName.trim().toLowerCase();
+    if (!typed) return '';
+    const found = this.chainUpstreamCandidates.find(
+      (candidate: any) =>
+        candidate.id === this.chainUpstreamName.trim() ||
+        candidate.name.trim().toLowerCase() === typed
+    );
+    return found?.id || '';
+  }
+
+  /**
+   * Whether the selected upstream enforces a result schema: true, false, or
+   * 'unknown' (nothing selected, a typed name not in the list, or the read
+   * failed). Starts the read of the upstream flow when it is not cached.
+   */
+  private chainUpstreamSchema(): boolean | 'loading' | 'unknown' {
+    const id = this.chainSelectedUpstreamId();
+    if (!id) return 'unknown';
+    const row = this.accountFlows.find((candidate: any) => candidate.id === id);
+    if (row && 'result_schema' in row) {
+      return Boolean(row.result_schema) && row.validate_result !== false;
+    }
+    const cached = this.upstreamSchemaById[id];
+    if (cached !== undefined) return cached;
+    this.upstreamSchemaById = { ...this.upstreamSchemaById, [id]: 'loading' };
+    void getFlow(id)
+      .then((upstream: any) => {
+        this.upstreamSchemaById = {
+          ...this.upstreamSchemaById,
+          [id]:
+            Boolean(upstream?.result_schema) &&
+            upstream?.validate_result !== false,
+        };
+      })
+      .catch(() => {
+        this.upstreamSchemaById = {
+          ...this.upstreamSchemaById,
+          [id]: 'unknown',
+        };
+      });
+    return 'loading';
+  }
+
+  /** The block to send, built from the fields; `match` only when allowed. */
+  private composedChainConfig(): FlowExecutionTriggerConfig {
+    const block: FlowExecutionTriggerConfig = {
+      on_status: [...this.chainOnStatus],
+    };
+    if (this.chainUpstreamId) {
+      block.upstream_flow_id = this.chainUpstreamId;
+    } else if (this.chainUpstreamName.trim()) {
+      block.upstream_flow = this.chainUpstreamName.trim();
+    }
+    const path = this.chainMatchPath.trim();
+    if (path && this.chainUpstreamSchema() !== false) {
+      const parsed = parseMatchValue(this.chainMatchOp, this.chainMatchValue);
+      if ('value' in parsed) {
+        block.match = { path, op: this.chainMatchOp, value: parsed.value };
+      }
+    }
+    return block;
+  }
+
+  /** Keep `trigger_config.flow_execution` in step with the fields. */
+  private writeChainConfig() {
+    const current = this.flow.trigger_config;
+    const rest =
+      current && typeof current === 'object' && !Array.isArray(current)
+        ? current
+        : {};
+    this.flow.trigger_config = {
+      ...rest,
+      flow_execution: this.composedChainConfig(),
+    };
+    this.requestUpdate();
+  }
+
+  /** The first problem with the "Flow result" fields, before sending. */
+  private chainTriggerError(): {
+    field: ChainErrorField;
+    message: string;
+  } | null {
+    if (!this.chainUpstreamId && !this.chainUpstreamName.trim()) {
+      return {
+        field: 'upstream',
+        message: 'Choose the upstream flow whose result starts this flow.',
+      };
+    }
+    if (this.chainOnStatus.length === 0) {
+      return {
+        field: 'on_status',
+        message: 'Choose at least one result: Succeeded, Failed, or both.',
+      };
+    }
+    if (this.chainUpstreamSchema() === false) return null;
+    const path = this.chainMatchPath.trim();
+    if (!path) {
+      return this.chainMatchValue.trim()
+        ? { field: 'match', message: 'Name the result field to compare.' }
+        : null;
+    }
+    const parsed = parseMatchValue(this.chainMatchOp, this.chainMatchValue);
+    return 'error' in parsed ? { field: 'match', message: parsed.error } : null;
+  }
+
+  /** The error to show on one chained-trigger field, client or server. */
+  private chainFieldError(field: ChainErrorField): string | null {
+    if (this.chainClientError?.field === field && this.formError) {
+      return this.chainClientError.message;
+    }
+    return chainErrorField(this.formError) === field ? this.formError : null;
+  }
+
+  private setChainField(update: () => void) {
+    update();
+    this.chainClientError = null;
+    this.writeChainConfig();
+  }
+
   private async syncTriggerStateFromFlow() {
     const source = this.flow?.trigger_event_source;
+    if (source !== CHAIN_TRIGGER_SOURCE) this.loadedChainFlowId = undefined;
     if (source === 'webhook') {
       this.triggerType = 'webhook';
     } else if (source === 'schedule') {
       this.triggerType = 'schedule';
+    } else if (source === CHAIN_TRIGGER_SOURCE) {
+      // Checked before the tracker fallback: any other source is a tracker.
+      this.triggerType = 'flow';
+      const flowId = this.flow?.id || '';
+      if (this.loadedChainFlowId !== flowId) {
+        this.loadChainDraftFromFlow();
+        this.loadedChainFlowId = flowId;
+      }
     } else if (source) {
       this.triggerType = 'tracker';
     } else if (this.flow?.webhook_secret_set) {
@@ -1437,12 +1705,21 @@ export class PreloopFlowForm extends LitElement {
     this.filtersExpanded = false;
   }
 
-  private handleTriggerTypeChange(newType: 'webhook' | 'tracker' | 'schedule') {
+  private handleTriggerTypeChange(newType: FlowTriggerType) {
     if (newType !== this.triggerType) {
+      // Also drops trigger_config.flow_execution when leaving "Flow result":
+      // the server refuses that block under any other source.
       this.clearEventFilters();
     }
     this.triggerType = newType;
-    if (newType === 'webhook') {
+    if (newType === 'flow') {
+      this.flow.trigger_event_source = CHAIN_TRIGGER_SOURCE;
+      this.flow.trigger_event_types = [CHAIN_TRIGGER_EVENT_TYPE];
+      this.flow.trigger_organization_id = undefined;
+      this.flow.trigger_project_ids = undefined;
+      this.loadChainDraftFromFlow();
+      this.writeChainConfig();
+    } else if (newType === 'webhook') {
       this.flow.trigger_event_source = 'webhook';
       this.flow.trigger_event_types = ['webhook'];
       this.flow.trigger_organization_id = undefined;
@@ -2042,6 +2319,7 @@ export class PreloopFlowForm extends LitElement {
       return;
     }
     this.formError = null;
+    this.chainClientError = null;
     this.revisionConflict = false;
 
     if (!this.flow.name) {
@@ -2157,10 +2435,28 @@ export class PreloopFlowForm extends LitElement {
       }
     }
 
+    if (this.triggerType === 'flow') {
+      const chainError = this.chainTriggerError();
+      if (chainError) {
+        this.chainClientError = chainError;
+        const selector = {
+          upstream: '[data-field="upstream_flow"]',
+          on_status: '[data-field="on_status"]',
+          match: '[data-field="match_value"]',
+        }[chainError.field];
+        await this.failField(selector, chainError.message);
+        return;
+      }
+      this.writeChainConfig();
+    }
+
     // Only a webhook or schedule trigger has a fixed source to fall back to.
-    // A tracker trigger was validated above and is never sent as a webhook.
+    // A tracker trigger was validated above and is never sent as a webhook;
+    // a flow-result trigger always carries its own source.
     const fallbackSource =
-      this.triggerType === 'tracker' ? undefined : this.triggerType;
+      this.triggerType === 'webhook' || this.triggerType === 'schedule'
+        ? this.triggerType
+        : undefined;
 
     this.isSaving = true;
     try {
@@ -4287,14 +4583,25 @@ export class PreloopFlowForm extends LitElement {
     const webhook =
       preset.trigger_event_source === 'webhook' ||
       !triggerEventTypes?.some((type) => type !== 'webhook');
-    this.triggerType = scheduled ? 'schedule' : webhook ? 'webhook' : 'tracker';
+    const chained = preset.trigger_event_source === CHAIN_TRIGGER_SOURCE;
+    this.triggerType = chained
+      ? 'flow'
+      : scheduled
+        ? 'schedule'
+        : webhook
+          ? 'webhook'
+          : 'tracker';
     this.flow = {
       name: preset.name,
       description: preset.description,
       icon: preset.icon,
       prompt_template: preset.prompt_template,
       trigger_event_types: triggerEventTypes,
-      trigger_event_source: scheduled ? 'schedule' : undefined,
+      trigger_event_source: chained
+        ? CHAIN_TRIGGER_SOURCE
+        : scheduled
+          ? 'schedule'
+          : undefined,
       schedule_config: scheduled
         ? structuredClone(preset.schedule_config ?? defaultScheduleConfig())
         : undefined,
@@ -4407,6 +4714,221 @@ export class PreloopFlowForm extends LitElement {
         >Remove shared model bindings</sl-button
       >
     </sl-alert>`;
+  }
+
+  /**
+   * The "Flow result" trigger (#1417): which flow, which outcomes, and an
+   * optional condition on one field of its result.
+   */
+  private renderChainTrigger() {
+    const byName = this.chainUpstreamByName;
+    const candidates = this.chainUpstreamCandidates;
+    const schema = this.chainUpstreamSchema();
+    const conditionDisabled = schema === false;
+    const upstreamError = this.chainFieldError('upstream');
+    const statusError = this.chainFieldError('on_status');
+    const matchError = this.chainFieldError('match');
+    const storedMissing =
+      this.chainUpstreamId &&
+      !candidates.some(
+        (candidate: any) => candidate.id === this.chainUpstreamId
+      );
+    const selectedName =
+      candidates.find((candidate: any) => candidate.id === this.chainUpstreamId)
+        ?.name || '';
+    const schemaHelp =
+      schema === true
+        ? 'This flow enforces a result schema, so its result fields can be compared below.'
+        : schema === false
+          ? 'This flow has no enforced result schema (a schema with Validate result on), so the result condition is not available.'
+          : schema === 'loading'
+            ? 'Checking whether this flow has a result schema...'
+            : this.chainUpstreamId || this.chainUpstreamName.trim()
+              ? 'Whether this flow has a result schema is checked when you save.'
+              : 'Choose the flow whose finished runs start this one.';
+
+    return html`
+      <div class="chain-trigger" data-chain-trigger>
+        <p class="chain-trigger-intro">
+          This flow starts each time the upstream flow finishes with a chosen
+          result. Its own pre-check does not run on a chained start; the result
+          condition below is the gate.
+        </p>
+        ${
+          byName
+            ? html`<sl-input
+                label="Upstream flow"
+                data-field="upstream_flow"
+                required
+                placeholder="Flow name"
+                class=${upstreamError ? 'field-invalid' : ''}
+                help-text="The account's flow list is incomplete, so type the flow's name."
+                .value=${this.chainUpstreamName || selectedName || this.chainUpstreamId}
+                @sl-input=${(e: Event) =>
+                  this.setChainField(() => {
+                    this.chainUpstreamName = (
+                      e.target as HTMLInputElement
+                    ).value;
+                    this.chainUpstreamId = '';
+                  })}
+              ></sl-input>`
+            : html`<sl-select
+                label="Upstream flow"
+                data-field="upstream_flow"
+                required
+                placeholder="Select a flow"
+                class=${upstreamError ? 'field-invalid' : ''}
+                .value=${this.chainUpstreamId}
+                @sl-change=${(e: Event) =>
+                  this.setChainField(() => {
+                    this.chainUpstreamId = (
+                      e.target as HTMLSelectElement
+                    ).value;
+                    this.chainUpstreamName = '';
+                  })}
+              >
+                ${candidates.map(
+                  (candidate: any) =>
+                    html`<sl-option .value=${candidate.id}
+                      >${candidate.name.trim()}</sl-option
+                    >`
+                )}
+                ${
+                  storedMissing
+                    ? html`<sl-option .value=${this.chainUpstreamId}
+                        >Flow not in this account
+                        (${this.chainUpstreamId})</sl-option
+                      >`
+                    : nothing
+                }
+              </sl-select>`
+        }
+        <p class="chain-trigger-help" data-upstream-schema-help>
+          ${schemaHelp}
+        </p>
+        ${
+          upstreamError
+            ? html`<p class="chain-trigger-error" data-chain-error="upstream">
+                ${upstreamError}
+              </p>`
+            : nothing
+        }
+
+        <div
+          class="chain-trigger-statuses"
+          data-field="on_status"
+          role="group"
+          aria-labelledby="chain-on-status-label"
+          tabindex="-1"
+        >
+          <span id="chain-on-status-label" class="chain-trigger-label"
+            >Run when it</span
+          >
+          ${CHAIN_STATUSES.map(
+            (status) =>
+              html`<sl-checkbox
+                data-chain-status=${status.value}
+                .checked=${this.chainOnStatus.includes(status.value)}
+                @sl-change=${(e: any) =>
+                  this.setChainField(() => {
+                    const others = this.chainOnStatus.filter(
+                      (value) => value !== status.value
+                    );
+                    this.chainOnStatus = e.target.checked
+                      ? CHAIN_STATUSES.map((s) => s.value).filter(
+                          (value) =>
+                            value === status.value || others.includes(value)
+                        )
+                      : others;
+                  })}
+                >${status.label}</sl-checkbox
+              >`
+          )}
+        </div>
+        ${
+          statusError
+            ? html`<p class="chain-trigger-error" data-chain-error="on_status">
+                ${statusError}
+              </p>`
+            : nothing
+        }
+
+        <fieldset
+          class="chain-trigger-match"
+          data-chain-match
+          ?disabled=${conditionDisabled}
+        >
+          <legend class="chain-trigger-label">
+            Only when a result field matches (optional)
+          </legend>
+          <div class="chain-trigger-match-row">
+            <sl-input
+              data-field="match_path"
+              label="Result field"
+              placeholder="verdict"
+              ?disabled=${conditionDisabled}
+              .value=${this.chainMatchPath}
+              @sl-input=${(e: Event) =>
+                this.setChainField(() => {
+                  this.chainMatchPath = (e.target as HTMLInputElement).value;
+                })}
+            ></sl-input>
+            <sl-select
+              data-field="match_op"
+              label="Comparison"
+              ?disabled=${conditionDisabled}
+              .value=${this.chainMatchOp}
+              @sl-change=${(e: Event) =>
+                this.setChainField(() => {
+                  this.chainMatchOp = (e.target as HTMLSelectElement)
+                    .value as FlowExecutionMatchOp;
+                })}
+            >
+              ${CHAIN_MATCH_OPS.map(
+                (op) =>
+                  html`<sl-option .value=${op.value}>${op.label}</sl-option>`
+              )}
+            </sl-select>
+            <sl-input
+              data-field="match_value"
+              label="Value"
+              class=${matchError ? 'field-invalid' : ''}
+              placeholder=${
+                this.chainMatchOp === 'in'
+                  ? 'approve, merge'
+                  : isOrderingOp(this.chainMatchOp)
+                    ? '0.8'
+                    : 'approve'
+              }
+              ?disabled=${conditionDisabled}
+              .value=${this.chainMatchValue}
+              @sl-input=${(e: Event) =>
+                this.setChainField(() => {
+                  this.chainMatchValue = (e.target as HTMLInputElement).value;
+                })}
+            ></sl-input>
+          </div>
+          <p class="chain-trigger-help" data-chain-match-help>
+            ${
+              conditionDisabled
+                ? 'Unavailable: the upstream flow has no enforced result schema. Add a result schema with Validate result on to that flow to compare its fields. A condition entered earlier is not saved.'
+                : this.chainMatchOp === 'in'
+                  ? 'Separate values with commas. true, false and numbers are read as such.'
+                  : isOrderingOp(this.chainMatchOp)
+                    ? 'This comparison needs a number.'
+                    : 'true, false and numbers are read as such; anything else is text. Leave Result field blank to start on every matching run.'
+            }
+          </p>
+          ${
+            matchError
+              ? html`<p class="chain-trigger-error" data-chain-error="match">
+                  ${matchError}
+                </p>`
+              : nothing
+          }
+        </fieldset>
+      </div>
+    `;
   }
 
   /** One picker row: the flow, and its two ceilings once it is selected. */
@@ -5503,6 +6025,7 @@ export class PreloopFlowForm extends LitElement {
               <sl-radio value="webhook">Webhook</sl-radio>
               <sl-radio value="tracker">Tracker event</sl-radio>
               <sl-radio value="schedule">Schedule</sl-radio>
+              <sl-radio value="flow">Flow result</sl-radio>
             </sl-radio-group>
           </div>
 
@@ -5536,112 +6059,115 @@ export class PreloopFlowForm extends LitElement {
                       ></schedule-config-editor>
                     </div>
                   `
-                : html`
-                    <div class="form-grid">
-                      <div
-                        style="display: flex; flex-direction: column; gap: var(--sl-spacing-2x-small);"
-                      >
-                        <sl-select
-                          label="Tracker"
-                          data-field="tracker"
-                          required
-                          placeholder="Select a tracker"
-                          .value=${this.flow.trigger_event_source || ''}
-                          @sl-change=${this.handleTrackerChange}
-                          style="margin-bottom: 0;"
+                : this.triggerType === 'flow'
+                  ? this.renderChainTrigger()
+                  : html`
+                      <div class="form-grid">
+                        <div
+                          style="display: flex; flex-direction: column; gap: var(--sl-spacing-2x-small);"
                         >
-                          ${this.trackers.map(
-                            (t) =>
-                              html`<sl-option .value=${t.id}
-                                >${t.name} (${t.tracker_type})</sl-option
+                          <sl-select
+                            label="Tracker"
+                            data-field="tracker"
+                            required
+                            placeholder="Select a tracker"
+                            .value=${this.flow.trigger_event_source || ''}
+                            @sl-change=${this.handleTrackerChange}
+                            style="margin-bottom: 0;"
+                          >
+                            ${this.trackers.map(
+                              (t) =>
+                                html`<sl-option .value=${t.id}
+                                  >${t.name} (${t.tracker_type})</sl-option
+                                >`
+                            )}
+                          </sl-select>
+                          <sl-button
+                            size="small"
+                            variant="text"
+                            @click=${this.openAddTrackerDialog}
+                            style="align-self: flex-start; margin-top: -0.25rem; height: auto; padding: 0;"
+                          >
+                            <sl-icon slot="prefix" name="plus-lg"></sl-icon> Add
+                            new tracker
+                          </sl-button>
+                        </div>
+
+                        <sl-select
+                          label="Organization"
+                          placeholder="Select an organization"
+                          .value=${this.flow.trigger_organization_id || ''}
+                          @sl-change=${this.handleOrganizationChange}
+                          ?disabled=${
+                            this.orgStatus === 'loading' ||
+                            !this.flow.trigger_event_source
+                          }
+                        >
+                          ${this.organizations.map(
+                            (org) =>
+                              html`<sl-option .value=${org.id}
+                                >${org.name}</sl-option
                               >`
                           )}
                         </sl-select>
-                        <sl-button
-                          size="small"
-                          variant="text"
-                          @click=${this.openAddTrackerDialog}
-                          style="align-self: flex-start; margin-top: -0.25rem; height: auto; padding: 0;"
+
+                        ${this.renderScopeStatus('Organizations')}
+                        <sl-select
+                          label="Projects (optional)"
+                          help-text=${projectScopeHelp}
+                          placeholder=${
+                            this.flow.trigger_organization_id &&
+                            scopedProjects.length === 0
+                              ? 'No projects available'
+                              : 'All projects'
+                          }
+                          multiple
+                          clearable
+                          .value=${this.flow.trigger_project_ids || []}
+                          @sl-change=${(e: any) => {
+                            this.flow.trigger_project_ids = e.target.value;
+                          }}
+                          ?disabled=${
+                            !this.flow.trigger_organization_id ||
+                            (scopedProjects.length === 0 &&
+                              !hasProjectSelection)
+                          }
                         >
-                          <sl-icon slot="prefix" name="plus-lg"></sl-icon> Add
-                          new tracker
-                        </sl-button>
+                          ${scopedProjects.map(
+                            (project) =>
+                              html`<sl-option .value=${project.id}
+                                >${project.name || project.identifier || project.key}</sl-option
+                              >`
+                          )}
+                        </sl-select>
+
+                        ${this.renderScopeStatus('Projects')}
+                        <sl-select
+                          label="Events"
+                          data-field="events"
+                          help-text=${this.eventsHelpText()}
+                          placeholder="Select the events that trigger this flow"
+                          multiple
+                          .value=${this.flow.trigger_event_types || []}
+                          @sl-change=${(e: any) => {
+                            this.flow.trigger_event_types = e.target.value;
+                            // The issue comment section is gated on these event
+                            // types. `flow` is mutated in place, so without this
+                            // the section only appears after some unrelated
+                            // update happens to re-render the form.
+                            this.requestUpdate();
+                          }}
+                        >
+                          ${this.getEventOptions().map(
+                            (ev) =>
+                              html`<sl-option .value=${ev.value}
+                                >${ev.name}</sl-option
+                              >`
+                          )}
+                        </sl-select>
                       </div>
-
-                      <sl-select
-                        label="Organization"
-                        placeholder="Select an organization"
-                        .value=${this.flow.trigger_organization_id || ''}
-                        @sl-change=${this.handleOrganizationChange}
-                        ?disabled=${
-                          this.orgStatus === 'loading' ||
-                          !this.flow.trigger_event_source
-                        }
-                      >
-                        ${this.organizations.map(
-                          (org) =>
-                            html`<sl-option .value=${org.id}
-                              >${org.name}</sl-option
-                            >`
-                        )}
-                      </sl-select>
-
-                      ${this.renderScopeStatus('Organizations')}
-                      <sl-select
-                        label="Projects (optional)"
-                        help-text=${projectScopeHelp}
-                        placeholder=${
-                          this.flow.trigger_organization_id &&
-                          scopedProjects.length === 0
-                            ? 'No projects available'
-                            : 'All projects'
-                        }
-                        multiple
-                        clearable
-                        .value=${this.flow.trigger_project_ids || []}
-                        @sl-change=${(e: any) => {
-                          this.flow.trigger_project_ids = e.target.value;
-                        }}
-                        ?disabled=${
-                          !this.flow.trigger_organization_id ||
-                          (scopedProjects.length === 0 && !hasProjectSelection)
-                        }
-                      >
-                        ${scopedProjects.map(
-                          (project) =>
-                            html`<sl-option .value=${project.id}
-                              >${project.name || project.identifier || project.key}</sl-option
-                            >`
-                        )}
-                      </sl-select>
-
-                      ${this.renderScopeStatus('Projects')}
-                      <sl-select
-                        label="Events"
-                        data-field="events"
-                        help-text=${this.eventsHelpText()}
-                        placeholder="Select the events that trigger this flow"
-                        multiple
-                        .value=${this.flow.trigger_event_types || []}
-                        @sl-change=${(e: any) => {
-                          this.flow.trigger_event_types = e.target.value;
-                          // The issue comment section is gated on these event
-                          // types. `flow` is mutated in place, so without this
-                          // the section only appears after some unrelated
-                          // update happens to re-render the form.
-                          this.requestUpdate();
-                        }}
-                      >
-                        ${this.getEventOptions().map(
-                          (ev) =>
-                            html`<sl-option .value=${ev.value}
-                              >${ev.name}</sl-option
-                            >`
-                        )}
-                      </sl-select>
-                    </div>
-                    ${this.flow.trigger_event_source ? this.renderEventFilters() : nothing}
-                  `
+                      ${this.flow.trigger_event_source ? this.renderEventFilters() : nothing}
+                    `
           }
           ${this.renderPrecheckSection()}
         </sl-card>

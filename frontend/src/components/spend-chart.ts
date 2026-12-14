@@ -121,6 +121,10 @@ export class SpendChart extends LitElement {
   } | null = null;
   /** The parent supplies a stable preset key or the exact digest bounds. */
   @property({ attribute: false }) snapshotWindow: string | null = null;
+  /** The owning page may narrow its investigation to a plotted bucket. */
+  @property({ attribute: false }) investigate?: (
+    period: NonNullable<SpendChart['period']>
+  ) => void;
   @state() private preset: SpendPreset = '30d';
   @state() private granularity: CostGranularity = 'day';
   /** Window as [start, end): end is exclusive, UTC midnight. */
@@ -374,8 +378,32 @@ export class SpendChart extends LitElement {
     return `${fmt(start)} to ${fmt(last)} (UTC)`;
   }
 
+  private selectBucket(date: string, next?: string): void {
+    if (!this.investigate || !this.period || this.usingSnapshot || this.loading)
+      return;
+    const start = date + 'T00:00:00Z';
+    const end = next ? next + 'T00:00:00Z' : this.end.toISOString();
+    // Keep the original precision at the edges, including digest fractions.
+    // The headline may echo UTC as +00:00 instead of Z.
+    const utc = (value: string) => value.replace(/\+00:00$/, 'Z');
+    this.investigate({
+      startDate:
+        Date.parse(start) <= this.start.getTime()
+          ? utc(this.period.startDate)
+          : start,
+      endDate:
+        Date.parse(end) >= Date.parse(this.period.endDate)
+          ? utc(this.period.endDate)
+          : end,
+    });
+  }
+
   private renderChart() {
     const rows = this.series();
+    const interactive =
+      this.investigate && !this.usingSnapshot && !this.loading;
+    const select = (index: number) =>
+      this.selectBucket(rows[index].date, rows[index + 1]?.date);
     const width = 1000;
     const height = 240;
     const pad = { left: 56, right: 8, top: 12, bottom: 28 };
@@ -394,6 +422,29 @@ export class SpendChart extends LitElement {
         <strong>${formatUsd(total)}</strong> across ${requests.toLocaleString()}
         ${requests === 1 ? 'request' : 'requests'}
         <span class="meta">${this.rangeLabel()}</span>
+        ${
+          interactive
+            ? html`<select
+                aria-label="Investigate a spend bucket"
+                @change=${(event: Event) => {
+                  const field = event.target as HTMLSelectElement;
+                  if (field.value) select(Number(field.value));
+                  field.value = '';
+                }}
+              >
+                <option value="">Investigate ${this.granularity}…</option>
+                ${rows
+                  .map((row, index) => ({ row, index }))
+                  .sort((a, b) => b.row.estimated_cost - a.row.estimated_cost)
+                  .map(
+                    ({ row, index }) =>
+                      html`<option value=${index}>
+                        ${row.date} · ${formatUsd(row.estimated_cost)}
+                      </option>`
+                  )}
+              </select>`
+            : nothing
+        }
       </p>
       <div class="plot" @mouseleave=${() => (this.hover = null)}>
         <svg
@@ -410,6 +461,8 @@ export class SpendChart extends LitElement {
             const h = (row.estimated_cost / max) * plotH;
             const x = pad.left + index * slot + (slot - barW) / 2;
             return svg`<rect class="hit" x=${pad.left + index * slot} y=${pad.top} width=${slot} height=${plotH}
+                cursor=${interactive ? 'pointer' : 'default'}
+                @click=${() => interactive && select(index)}
                 @mouseenter=${() => (this.hover = index)}></rect>
               <rect class="bar ${this.hover === index ? 'active' : ''}" x=${x}
                 y=${pad.top + plotH - h} width=${barW} height=${Math.max(h, row.estimated_cost > 0 ? 1 : 0)}></rect>`;
@@ -658,6 +711,13 @@ export class SpendChart extends LitElement {
     }
     .bar.active {
       fill: var(--sl-color-primary-700);
+    }
+    select {
+      color: inherit;
+      background: var(--sl-input-background-color);
+      border: 1px solid var(--sl-input-border-color);
+      padding: var(--sl-spacing-x-small);
+      border-radius: var(--sl-border-radius-medium);
     }
     .hit {
       fill: transparent;

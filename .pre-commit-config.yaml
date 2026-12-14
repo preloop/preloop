@@ -35,7 +35,8 @@ repos:
         language: fail
         files: |
           (?ix)
-          (?:
+          (?: ^ | / ) pr-screenshots / .* \.txt$
+          | (?:
           (?: ^ | / ) (?: pr-screenshots | pr-assets ) /
           | ^ (?: frontend/ )? docs/ux-(?:review|study|round)-[^/]+ /
           | ^ frontend/docs/(?:mobile-lists|overview-side-stack-gap)-[^/]+ /

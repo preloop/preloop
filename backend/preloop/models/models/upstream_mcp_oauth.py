@@ -73,6 +73,9 @@ class UpstreamMCPOAuthTransaction(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("user.id", ondelete="CASCADE")
     )
+    connection_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("upstream_connection.id", ondelete="CASCADE")
+    )
     auth_generation: Mapped[int] = mapped_column(Integer)
     version: Mapped[int] = mapped_column(Integer)
     state_hash: Mapped[str] = mapped_column(String(64), unique=True)

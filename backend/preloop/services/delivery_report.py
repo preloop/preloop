@@ -1125,8 +1125,9 @@ def merge_audit_record(execution: Any) -> Optional[Dict[str, Any]]:
 
     Reads the execution's lifecycle envelope (the issue, the acceptance
     contract and the closing merge SHA the controller pinned) and its
-    stored result. Returns None unless the run checked out exactly that
-    merge SHA, so a record is always pinned to the issue's closing
+    stored result. Jira audits require a live terminal authority recheck, so
+    raw execution results cannot report them. Returns None unless the run checked
+    out exactly that merge SHA, so a record is always pinned to the issue's closing
     revision. Deployment audits are not merge audits and are skipped.
     """
     details = getattr(execution, "trigger_event_details", None)
@@ -1136,6 +1137,8 @@ def merge_audit_record(execution: Any) -> Optional[Dict[str, Any]]:
     if not isinstance(envelope, Mapping) or not isinstance(result, Mapping):
         return None
     if envelope.get("audit_kind", "merge_audit") != "merge_audit":
+        return None
+    if envelope.get("provider") == "jira_bitbucket":
         return None
     merge_sha = str(envelope.get("merge_sha") or "")
     if not merge_sha or result.get("checked_out_sha") != merge_sha:
