@@ -14,6 +14,7 @@ import re
 import uuid
 from typing import Any, Callable, Dict, Optional
 
+from preloop.models import models
 from preloop.models.crud import (
     crud_account,
     crud_approval_workflow,
@@ -1190,6 +1191,8 @@ def evaluate_policy(
     mcp_server_id: Optional[uuid.UUID] = None,
     upstream_name: Optional[str] = None,
     server_label: Optional[str] = None,
+    preview_rules: tuple[models.ToolConfiguration, list[models.ToolAccessRule]]
+    | None = None,
 ) -> PolicyDecision:
     """Evaluate tool access policy and determine the action to take.
 
@@ -1214,6 +1217,7 @@ def evaluate_policy(
         resolve_tool_configuration: Look up a configuration by name when no ID is given.
         extra_bindings: Additional condition roots, such as sensitive-data findings.
         record: Emit audit records when True; disable for read-only simulation.
+        preview_rules: Simulation-only configuration and ordered rules for a draft.
         trace: Optional list populated with condition results in evaluation order.
 
     Returns:
@@ -1227,6 +1231,8 @@ def evaluate_policy(
           decisions, else None. Persisted on the approval request so the
           approver can see WHICH rule fired and what its expression was.
     """
+    if record and preview_rules is not None:
+        raise ValueError("Draft rules require read-only evaluation.")
     writes: list[Callable[[Session], None]] = []
     audit_token = _policy_audit_writes.set(writes)
     code_token = _inspected_code.set(None)
@@ -1273,7 +1279,9 @@ def evaluate_policy(
                 )
 
         # Get tool configuration
-        if tool_configuration_id:
+        if preview_rules is not None:
+            tool_config = preview_rules[0]
+        elif tool_configuration_id:
             tool_config = crud_tool_configuration.get(
                 db, id=tool_configuration_id, account_id=account_id
             )
@@ -1371,11 +1379,15 @@ def evaluate_policy(
             )
         else:
             # Load all access rules for this tool, ordered by priority (lower first)
-            rules = crud_tool_access_rule.get_multi_by_config(
-                db,
-                config_id=tool_config.id,
-                account_id=account_id,
-                enabled_only=True,
+            rules = (
+                preview_rules[1]
+                if preview_rules is not None
+                else crud_tool_access_rule.get_multi_by_config(
+                    db,
+                    config_id=tool_config.id,
+                    account_id=account_id,
+                    enabled_only=True,
+                )
             )
 
             decision = _evaluate_loaded_access_rules(

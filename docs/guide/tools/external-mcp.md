@@ -325,16 +325,14 @@ Once tools are discovered, you control access using **access rules**. Each rule 
 
 1. Find the tool on the **Tools** page
 2. Click the tool to expand it
-3. Click **Add rule** to create an access rule
-4. Configure the rule:
-   - **Action**: Deny, Require approval, or Allow
-   - **Condition**: build it with the condition builder, or write a **CEL Expression** (e.g., `args.amount > 500`)
-   - **Approval workflow** (for Require approval): select an existing workflow or create a new one
-     - **Human approval**: designated approvers review and decide
-     - **AI-driven approval**: an AI model evaluates the request against guidelines (offered in the Cloud and Enterprise console)
-   - **Description**: explain what this rule does
-5. Drag rules to reorder priority
-6. Click **Save**
+3. Choose **Add a rule** in the decision ladder.
+4. Choose **Conditions** to build a condition or **Expression** to enter
+   an expression such as `args.amount > 500`.
+5. Choose whether to allow, deny or require approval. For approval, select
+   a workflow or create one with human approvers or an AI reviewer where available.
+6. Select **Check rule**, add a description and choose **Save rule**.
+7. To change rule priority, drag the reorder handle or focus it and press
+   **Alt + Up** or **Alt + Down**.
 
 
 ### Option 2: Via Policy-as-Code (YAML)

@@ -867,6 +867,11 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert connections.down_revision == login_reason.revision
     zero_priced = script.get_revision("20270217_zero_priced_idx")
     assert zero_priced.down_revision == connections.revision
+    # protects=Codex scope extends the published migration chain;
+    # fails_when=the new revision forks the graph or has the wrong parent;
+    # no_claim=revision graph only, PostgreSQL DDL is tested separately.
+    codex_managed_scope = script.get_revision("20270217_codex_managed_scope")
+    assert codex_managed_scope.down_revision == zero_priced.revision
     set_rules = script.get_revision("20270217_tool_set_rules")
-    assert set_rules.down_revision == zero_priced.revision
+    assert set_rules.down_revision == codex_managed_scope.revision
     assert script.get_heads() == [set_rules.revision]

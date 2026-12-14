@@ -21,11 +21,9 @@ import {
   getUserProfile,
   getAIModels,
   getToolUsageStats,
-  createAccessRule,
-  DuplicateAccessRuleError,
   saveSuggestedRules,
   type RuleAction,
-  updateAccessRule,
+  reorderAccessRules,
   deleteAccessRule,
   fetchWithAuth,
   getAccountGovernanceDefaults,
@@ -36,7 +34,6 @@ import {
 import type { AccountGovernanceDefaults, McpDefault } from '../../types';
 import '../../components/mcp-server-form';
 import '../../components/upstream-connections';
-import '../../components/policy-generate-dialog';
 import {
   clearRuleSuggestions,
   pendingRuleSuggestions,
@@ -53,7 +50,6 @@ import '../../components/list-toolbar';
 import type { Tool, ApprovalWorkflow } from '../../components/tool-card';
 import type { MCPServer } from '../../components/mcp-server-card';
 import type { AccessRuleSummary } from '../../components/governance-rule-set-editor';
-import type { RuleFormData } from '../../components/tool-rule-editor';
 import {
   loadViewMode,
   saveViewMode,
@@ -210,12 +206,6 @@ function selectValue(event: Event): string {
 export class ToolsView extends LitElement {
   private readonly accessibilityStatus = new ConsoleStatus(this);
   @state() private tools: ToolWithRules[] = [];
-  /** "Describe a rule" opened from a server or a tool. */
-  @state() private _describeScope: {
-    serverName: string;
-    toolName?: string;
-    freeFormCode?: boolean;
-  } | null = null;
   @state() private mcpServers: MCPServer[] = [];
   @state() private approvalPolicies: ApprovalWorkflow[] = [];
   @state() private shellPreset: NativeShellPreset | null = null;
@@ -1512,97 +1502,6 @@ export class ToolsView extends LitElement {
     }
   }
 
-  private async _handleSaveRule(e: CustomEvent) {
-    const { resolve, reject } = e.detail;
-    if (this._isSharedTool(e.detail.tool)) {
-      reject?.('Shared server configuration is read-only.');
-      return;
-    }
-    if (!this.toolsSchemasReady) {
-      try {
-        await this.loadToolSchemas();
-      } catch (err: any) {
-        reject?.(
-          err.message || 'Could not load tool schemas. Please try again.'
-        );
-        return;
-      }
-      if (!this.toolsSchemasReady) {
-        reject?.('Could not load tool schemas. Please try again.');
-        return;
-      }
-    }
-    const { tool, existingRule, formData } = e.detail as {
-      tool: ToolWithRules;
-      existingRule: AccessRuleSummary | null;
-      formData: RuleFormData;
-    };
-
-    try {
-      let configId: string = tool.config_id || '';
-      if (!configId) {
-        const config = await createToolConfiguration({
-          tool_name: tool.name,
-          upstream_name: tool.upstream_name,
-          tool_source: tool.source,
-          mcp_server_id: tool.source_id,
-          account_id: '',
-        });
-        configId = config.id;
-        this.tools = this.tools.map((t) => {
-          if (toolRowKey(t) === toolRowKey(tool)) {
-            return { ...t, config_id: configId };
-          }
-          return t;
-        });
-      }
-
-      if (existingRule) {
-        await updateAccessRule(existingRule.id, {
-          action: formData.action,
-          condition_expression: formData.condition_expression,
-          condition_type: formData.condition_type,
-          description: formData.description,
-          is_enabled: formData.is_enabled,
-          approval_workflow_id: formData.approval_workflow_id,
-        });
-      } else {
-        const existingRules = tool.access_rules || [];
-        const maxPriority = existingRules.reduce(
-          (max, r) => Math.max(max, r.priority),
-          -1
-        );
-
-        await createAccessRule(configId, {
-          action: formData.action,
-          condition_expression: formData.condition_expression,
-          condition_type: formData.condition_type,
-          priority: maxPriority + 1,
-          description: formData.description,
-          is_enabled: formData.is_enabled,
-          approval_workflow_id: formData.approval_workflow_id,
-        });
-      }
-
-      await this.loadData();
-      resolve?.();
-      this.dispatchEvent(
-        new CustomEvent('show-toast', {
-          detail: { message: 'Rule saved.' },
-          bubbles: true,
-          composed: true,
-        })
-      );
-    } catch (err: any) {
-      if (err instanceof DuplicateAccessRuleError && reject) {
-        reject(err);
-        return;
-      }
-      this.error = err.message || 'Failed to save rule';
-      reject?.(this.error);
-    }
-  }
-
   private async _handleDeleteRule(e: CustomEvent) {
     if (e.detail.tool && this._isSharedTool(e.detail.tool)) return;
     const { rule, tool } = e.detail as {
@@ -1634,30 +1533,23 @@ export class ToolsView extends LitElement {
 
   private async _handleReorderRules(e: CustomEvent) {
     if (e.detail.tool && this._isSharedTool(e.detail.tool)) return;
-    const { reorderedRules } = e.detail as {
-      tool: any;
-      reorderedRules: { id: string; priority: number }[];
-    };
-
+    const { tool, previous, ordered, resolve, reject } = e.detail;
     try {
-      // Update each rule's priority
-      await Promise.all(
-        reorderedRules.map((r) =>
-          updateAccessRule(r.id, { priority: r.priority })
-        )
+      await reorderAccessRules(tool.config_id, previous, ordered);
+      this.tools = this.tools.map((item) =>
+        item.config_id !== tool.config_id
+          ? item
+          : {
+              ...item,
+              access_rules: ordered.map((id: string, priority: number) => ({
+                ...item.access_rules?.find((rule) => rule.id === id),
+                priority,
+              })),
+            }
       );
-      await this.loadData();
-    } catch (err: any) {
-      this.error = err.message || 'Failed to reorder rules';
-    }
-  }
-
-  private async _handlePolicyCreated() {
-    try {
-      // Reload policies so the new policy appears in all dropdowns
-      this.approvalPolicies = await getApprovalWorkflows();
-    } catch (err: any) {
-      this.error = err.message || 'Failed to refresh approval workflows';
+      resolve();
+    } catch (error) {
+      reject(error);
     }
   }
 
@@ -2916,18 +2808,12 @@ export class ToolsView extends LitElement {
         mode="global"
         @toggle-enabled=${this._handleToggleEnabled}
         @code-rules-added=${() => this.loadData()}
-        @save-rule=${this._handleSaveRule}
         @delete-rule=${this._handleDeleteRule}
-        @policy-created=${this._handlePolicyCreated}
         @reorder-rules=${this._handleReorderRules}
         @tool-updated=${() => this.loadData()}
         @connect-oauth=${(e: CustomEvent) => this._handleConnectOAuth(e.detail)}
         @disconnect-oauth=${(e: CustomEvent) => this._handleDisconnectOAuth(e.detail)}
         @scan-server=${(e: CustomEvent) => this._handleScanMCPServer(e.detail)}
-        @describe-rule=${(e: CustomEvent) => {
-          e.stopPropagation();
-          this._describeScope = e.detail;
-        }}
         @suggest-rules=${(e: CustomEvent) =>
           this._openRuleSuggestions(e.detail)}
         @edit-server=${this._handleServerEdit}
@@ -3087,9 +2973,7 @@ export class ToolsView extends LitElement {
         mode="global"
         @toggle-enabled=${this._handleToggleEnabled}
         @code-rules-added=${() => this.loadData()}
-        @save-rule=${this._handleSaveRule}
         @delete-rule=${this._handleDeleteRule}
-        @policy-created=${this._handlePolicyCreated}
         @reorder-rules=${this._handleReorderRules}
         @tool-updated=${() => this.loadData()}
       ></tools-editor-component>
@@ -3296,18 +3180,6 @@ export class ToolsView extends LitElement {
       ? this.mcpServers.find((s) => s.id === this.detailId)
       : undefined;
     return html`
-      <policy-generate-dialog
-        .open=${this._describeScope !== null}
-        scopeServer=${this._describeScope?.serverName || ''}
-        scopeTool=${this._describeScope?.toolName || ''}
-        .freeFormCode=${this._describeScope?.freeFormCode === true}
-        .workflows=${this.approvalPolicies}
-        @policy-saved=${() => {
-          this._describeScope = null;
-          void this.loadData();
-        }}
-        @closed=${() => (this._describeScope = null)}
-      ></policy-generate-dialog>
       <view-header
         headerText=${this.detailId ? detail?.name || 'MCP server' : 'Tools'}
         description=${this.detailId ? '' : 'Tools your agents can call and the rules that govern them.'}

@@ -126,6 +126,38 @@ class CRUDDiscoveryObservation:
         )
         return rows, total
 
+    def latest_codex_policies(
+        self, db: Session, *, account_id: UUID, fingerprint: str
+    ) -> list[dict[str, Any]]:
+        """Read the policy summaries from the device's latest retained Codex report.
+
+        Args:
+            db: Active session.
+            account_id: Account that owns the observations.
+            fingerprint: Device fingerprint within that account.
+
+        Returns:
+            Safe policy records from the reported profiles, when available.
+        """
+        model = models.DiscoveryObservation
+        cutoff = datetime.now(UTC) - timedelta(days=CANDIDATE_RETENTION_DAYS)
+        evidence = db.scalar(
+            select(model.evidence)
+            .where(
+                model.account_id == account_id,
+                model.workstation_fingerprint == fingerprint,
+                model.received_at >= cutoff,
+                model.evidence["applications"].contains([{"agent_kind": "codex"}]),
+            )
+            .order_by(model.ended_at.desc(), model.received_at.desc(), model.id)
+            .limit(1)
+        )
+        return [
+            app["codex_managed_policy"]
+            for app in (evidence or {}).get("applications", [])
+            if app.get("agent_kind") == "codex" and app.get("codex_managed_policy")
+        ]
+
     def purge_all_expired(self, db: Session, *, now: datetime | None = None) -> int:
         """Privileged background retention across all tenants, including inactive.
 

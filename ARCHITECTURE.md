@@ -100,7 +100,7 @@ graph LR
 | [Runner-proxied local models](docs/architecture/runner-local-models.md) | Local models proxied through a private runner (#1833), with request keepalives and configurable deadlines bounded by the flow. |
 | [Identity, membership and SSO](docs/architecture/identity.md) | Canonical person identities, users, teams, edition overlays, enterprise sign-on persistence, session assurance and offboarding. |
 | [Chat connections](docs/architecture/chat.md) | Chat provider setup (including single-tenant Teams REST transport), signed Slack approval interactions, authenticated operations, durable chat-triggered flow replies, and bindings to shared interactive conversations. |
-| [Discovery source observations](docs/architecture/discovery.md) | Versioned discovery evidence: storage, correlation boundary and presentation. |
+| [Discovery source observations](docs/architecture/discovery.md) | Versioned discovery evidence, Codex managed policy, correlation boundaries and console presentation. |
 | [Telemetry and activity](docs/architecture/telemetry.md) | OpenTelemetry export and ingest, activity and analytics primitives, vendor activity imports, recording timeline sync. |
 | [Similar sessions](docs/architecture/similar-sessions.md) | Finding sessions similar to the one being viewed. |
 | [Session search and navigation](docs/operations/session-search.md) | Identity and content search, scoped turn-page cursors, and deep links into captured activity. |

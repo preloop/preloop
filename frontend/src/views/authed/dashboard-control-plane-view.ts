@@ -5618,6 +5618,7 @@ export class DashboardView extends AuthedElement {
         ?usersFromHost=${
           !this.profileResolved || !this.featuresResolved || this.fetchesUsers
         }
+        ?canManageTools=${hasPermission(this.permissions, 'manage_tools') && hasPermission(this.permissions, 'view_audit_logs')}
         ?canDefineOutcomes=${hasPermission(this.permissions, 'manage_budgets')}
         @open-budget-limits=${() => (this.showBudgetDialog = true)}
       ></fleet-activity-card>

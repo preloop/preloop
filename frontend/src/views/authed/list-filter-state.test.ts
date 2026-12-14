@@ -282,28 +282,7 @@ describe('List filter navigation', () => {
       const scroll = column.scrollTop;
       expect(scroll).to.be.greaterThan(0);
       refresh = true;
-      element.toolsSchemasReady = true;
-      const settled = sinon.spy();
-      const rejected = sinon.spy();
-      const pending = initialEmpty
-        ? element.loadData()
-        : element._handleSaveRule(
-            new CustomEvent('save-rule', {
-              detail: {
-                tool,
-                existingRule: null,
-                formData: {
-                  action: 'allow',
-                  condition_expression: '',
-                  condition_type: 'cel',
-                  description: '',
-                  is_enabled: true,
-                },
-                resolve: settled,
-                reject: rejected,
-              },
-            })
-          );
+      const pending = element.loadData();
       await waitUntil(() => !!release);
       await element.updateComplete;
       expect(element.loading).to.equal(false);
@@ -319,19 +298,6 @@ describe('List filter navigation', () => {
       await pending;
       await element.updateComplete;
       expect(element.refreshing).to.equal(false);
-      if (!initialEmpty) {
-        expect(settled.calledOnce).to.equal(true);
-        expect(rejected.called).to.equal(false);
-        expect(
-          fetch
-            .getCalls()
-            .some(
-              (call) =>
-                call.args[1]?.method === 'POST' &&
-                String(call.args[0]).includes('access-rules')
-            )
-        ).to.equal(true);
-      }
       expect(element.shadowRoot.querySelector('sl-tab-group')).to.equal(tabs);
     });
   }

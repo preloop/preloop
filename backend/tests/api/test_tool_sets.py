@@ -11,6 +11,7 @@ from httpx import Response
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from mcp import MCPError
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from preloop.models import models, schemas
@@ -954,3 +955,151 @@ async def test_set_decisions_before_builtin_dispatch(
             account_workflow if account_action == "require_approval" else workflow_id
         )
     dispatch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "action", "decision"),
+    [
+        ("get_issue", "require_approval", "approved"),
+        ("get_issue", "require_approval", "declined"),
+        ("get_issue", "deny", None),
+        ("get_approval_status", "require_approval", "approved"),
+        ("get_approval_status", "require_approval", "declined"),
+    ],
+)
+async def test_builtin_set_approval(
+    name: str,
+    action: str,
+    decision: str | None,
+    approval_db_engine: Engine,
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The client sees one decision for a builtin, with or without a wrapper gate."""
+    from fastmcp import Client
+
+    from preloop.api.endpoints import mcp
+    from preloop.models.crud import crud_approval_request, crud_approval_workflow
+    from preloop.models.db.session import get_session_factory
+    from preloop.services import dynamic_fastmcp_http, tool_set_access
+    from preloop.services.approval_service import ApprovalService
+    from preloop.services.initialize_mcp import initialize_mcp_with_tools
+
+    def cleanup() -> None:
+        """Remove the account shared by the independent approval sessions."""
+        with Session(approval_db_engine) as db:
+            crud_account.delete_where_in(db, column="id", values=[account_id])
+            db.commit()
+
+    with Session(approval_db_engine) as db:
+        account_id = crud_account.create(db, obj_in={"organization_name": "Example"}).id
+        request.addfinalizer(cleanup)
+        user_id = crud_user.create(
+            db,
+            obj_in={
+                "account_id": account_id,
+                "username": f"member-{account_id}",
+                "email": "member@example.com",
+                "hashed_password": "unused",
+                "is_active": True,
+            },
+        ).id
+        workflow = crud_approval_workflow.create(
+            db,
+            account_id=str(account_id),
+            obj_in={
+                "approval_type": "standard",
+                "name": "Review",
+                "is_default": True,
+                "approver_user_ids": [user_id],
+            },
+        )
+        crud_tool_configuration.create(
+            db,
+            config_in=schemas.ToolConfigurationCreate(
+                account_id=str(account_id),
+                tool_source="builtin",
+                tool_name=name,
+                approval_workflow_id=workflow.id if name == "get_issue" else None,
+                is_enabled=True,
+            ),
+        )
+        tool_sets.save(
+            db,
+            account_id,
+            user_id,
+            None,
+            name="Support",
+            slug="support",
+            enabled=True,
+            description="",
+            include_builtins=True,
+            members=set(),
+            rules={(None, name): action},
+        )
+        caller = UserContext(str(user_id), str(account_id), "member", has_tracker=True)
+        caller.tool_set_slug = "support"
+        caller.tool_surface = tool_sets.resolve(db, account_id, None, "support")
+
+    async def decide(service: ApprovalService, row: models.ApprovalRequest) -> None:
+        """Answer each new request before the first poll, including duplicates."""
+        respond = (
+            service.approve_request
+            if decision == "approved"
+            else service.decline_request
+        )
+        await respond(row.id, user_id=user_id, channel="console")
+
+    server = initialize_mcp_with_tools()
+    server.set_user_context_provider(lambda: caller)
+    monkeypatch.setattr(
+        dynamic_fastmcp_http, "get_current_user_context", lambda: caller
+    )
+    monkeypatch.setattr(tool_set_access, "get_session_factory", get_session_factory)
+    monkeypatch.setattr(ApprovalService, "_broadcast_pending", decide)
+    monkeypatch.setattr(ApprovalService, "send_notifications", AsyncMock())
+    monkeypatch.setattr(ApprovalService, "_broadcast_approval_update", AsyncMock())
+    monkeypatch.setattr(
+        "preloop.services.approval_summary.generate_approval_summary",
+        AsyncMock(return_value=None),
+    )
+    read = AsyncMock()
+    read.return_value.model_dump_json = MagicMock(return_value='{"title":"Example"}')
+    monkeypatch.setattr(mcp, "get_issue", read)
+    progress = AsyncMock()
+    args = {"issue": "42"} if name == "get_issue" else {"request_id": "invalid"}
+    async with Client(server, progress_handler=progress) as client:
+        result = await client.call_tool_mcp(name, args)
+    with Session(approval_db_engine) as db:
+        requests = crud_approval_request.get_multi_by_account(
+            db, account_id=str(account_id)
+        )
+    text = result.content[0].text
+    if decision is None:
+        assert "tool_set_denied" in text
+        assert not requests
+    else:
+        assert len(requests) == 1, text
+        assert requests[0].rule_context["tool_set"] == "Support"
+        request_id = str(requests[0].id)
+        assert requests[0].status == decision
+        assert any(
+            request_id in (call.args[2] or "") for call in progress.await_args_list
+        )
+        outcomes = result.meta["preloop.dev/approval-outcomes"]
+        assert [(o["request_id"], o["status"]) for o in outcomes] == [
+            (request_id, decision)
+        ]
+        assert request_id in result.content[-1].text
+        if decision == "declined":
+            assert "declined" in text
+        elif name == "get_approval_status":
+            assert "Invalid approval request id" in text
+        else:
+            assert "Example" in text
+            assert result.structured_content["result"] == text
+    if name == "get_issue" and decision == "approved":
+        read.assert_awaited_once_with("42", include=None)
+    else:
+        read.assert_not_awaited()

@@ -268,7 +268,7 @@ func prepareDiscoveryReport(client *api.Client, deviceRef string, review bool, p
 	if err != nil {
 		return prepared, err
 	}
-	report, _, err := collectDiscoveryInventoryReport(salt, deviceRef, false, projects...)
+	report, _, err := collectDiscoveryInventoryReport(salt, deviceRef, client.BaseURL(), false, projects...)
 	if err != nil {
 		return prepared, err
 	}

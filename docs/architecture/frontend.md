@@ -219,8 +219,10 @@ The Tools page has three tabs. MCP and Native use a summary strip of filterable 
 *   **URL state:** `mcp_q`, `mcp_status`, `mcp_server`, `mcp_rule`, `mcp_workflow`, `mcp_sort`, `mcp_open` and `mcp_closed` (and the `native_*` equivalents) keep search, filters, sort and open sections across reloads and shared links.
 *   **Import/Export:** Full configuration export/import as YAML.
 *   **Key components:**
-    *   `tool-list-item.ts`: Individual tool row with expand/collapse, enable/disable toggle, rule summary badges, and drag-and-drop rule reordering.
-    *   `tool-rule-editor.ts`: Dialog for creating/editing access rules with action selection (deny/require approval/allow), condition builder (simple or CEL), and approval workflow configuration (human or AI-driven).
+    *   `tool-list-item.ts` expands a tool and shows its enabled state and rule summary.
+    *   `tool-rule-ladder.ts` shows first-match order and the fallback. Drag a rule or use Alt + Up or Down to change priority.
+    *   `views/authed/tool-rule-page.ts` shares scope, conditions, decision and review across Tools, Policies, approvals and Fleet activity. Each step has a URL. Breadcrumbs and browser history keep the draft. Scoped overrides use the same component inside the owning form.
+    *   `rule-call-preview.ts` replays recorded calls against a draft when policy simulation is enabled and the viewer has `view_policies`. For multiple tools, only the expanded tool runs a preview.
     *   `approval-workflow-dialog.ts`: Dialog for creating/editing approval workflows.
 *   **Access rule UI semantics:** Actions use semantic icons and colors, Deny (red, `x-octagon-fill`), Require Approval (blue/primary, `shield-lock-fill`), Allow (green, `check-circle-fill`).
 

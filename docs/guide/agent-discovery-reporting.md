@@ -624,7 +624,7 @@ only by SHA-256 hashes; project references use the config-path hashing scheme
 | Claude Code | MCP server | User `mcpServers` and project-local `projects.<root>.mcpServers` in `.claude.json`; `.mcp.json` in known or explicit project roots | Server identifier, scope, configuration hash; no commands, arguments, environment values, headers or URLs |
 | Codex CLI | Plugin | `.codex/plugins/cache/<marketplace>/<name>/<version>/`, `[plugins]` in `.codex/config.toml` | Name and marketplace, manifest version, description, author name, component counts, source hash, enabled state |
 | Codex CLI | Skill | `.agents/skills/<name>/`, legacy `.codex/skills/<name>/`, and `.codex/skills/.system/<name>/` | One row per skill directory, front matter name and description, invocation, script count, tree hash |
-| Codex CLI | Hook | `.codex/hooks.json`, `[hooks]` in `.codex/config.toml` | Event, matchers, command counts, executable basenames, Preloop classification, aggregate hash |
+| Codex CLI | Hook | `.codex/hooks.json` and `[hooks]` in `.codex/config.toml`, including explicit project roots, plus managed hooks | Event, matchers, command counts, executable basenames, Preloop classification, aggregate hash |
 | Codex CLI | MCP server | `[mcp_servers.<name>]` in `.codex/config.toml`, including explicit project roots | Server identifier, scope, configured enabled state, configuration hash; no commands, arguments, environment values, headers or URLs |
 
 Claude local MCP entries use project scope, matching local plugin reporting.
@@ -694,6 +694,59 @@ Use the same project selection for local checks and reporting. Roots saved with
 `preloop agents discover projects add` are added to every `--report` and to
 every `preloop agents extensions` listing and check. `--project` cannot
 be combined with `--all-users`; the all-users scan remains profile-local.
+
+### Codex managed policy
+
+`preloop agents discover` shows **Managed policy** for Codex CLI. With
+`--report` or scheduled runner reporting, the latest Codex report appears on
+the device detail page in **Compliance**. A blocked extension keeps its
+installation and approval status and displays **Installed, not loaded**.
+`--inventory` also includes the local policy summary in its offline JSON.
+
+| Source in the report | File read |
+| --- | --- |
+| `system_requirements` | `/etc/codex/requirements.toml` on macOS and Linux, `%ProgramData%\OpenAI\Codex\requirements.toml` on Windows |
+| `system_config` | `config.toml` in the same system directory |
+| `system_hooks` | `hooks.json` in the same system directory |
+| `legacy_managed_config` | `/etc/codex/managed_config.toml` on macOS and Linux, `.codex\managed_config.toml` under the profile on Windows |
+| `mdm_requirements`, `mdm_config` | `com.openai.codex.plist` under `/Library/Managed Preferences` and its per-profile directory on macOS. XML and binary plists can carry the `requirements_toml_base64` and `config_toml_base64` fields. |
+
+The collector merges readable requirements in system, legacy, then MDM order.
+A higher layer replaces scalar and list values and merges tables by key.
+It marks inspection incomplete when a layer cannot be read or evaluated.
+Offline inventory uses the session login for per-user macOS preferences.
+An offline all-user scan marks ambiguous per-user preference paths incomplete.
+**Workspace (cloud) policy is not inspected on the device.** A workspace
+policy can still affect extensions and routing.
+
+The `codex_managed_policy` record contains the source IDs above and these
+fixed key names when present in the effective requirements. `model_provider`,
+`model_providers`, `mcp_servers`, `plugins`, `marketplaces`,
+`allow_managed_hooks_only`, `features.hooks`, `features.plugins`,
+`hooks`, `otel`, `rules`, `allowed_approval_policies`,
+`allowed_sandbox_modes` and `config_server`.
+
+| Reported block | Meaning |
+| --- | --- |
+| `mcp_servers.allowlist` | User and project MCP servers must be listed and match the configured identity |
+| `allow_managed_hooks_only` | Only managed hooks may load |
+| `features.hooks_off` | Hooks are disabled, including managed hooks |
+| `features.plugins_off` | Plugins are disabled |
+| `marketplaces.restricted` | Plugin marketplace sources must match the requirements |
+| `model_provider.enforced` | An administrator set a required model provider |
+
+The provider summary is `preloop` when the required provider's host matches
+the enrolled Preloop host or its provider table includes the
+`X-Preloop-ChatGPT-Workspace` header name. It is `other` for another
+required provider and `none` when the readable policy sets no provider.
+It describes configuration. Gateway activity provides evidence of actual traffic.
+
+The policy summary omits values, URLs, header values, hook commands, rule
+text and paths. Managed hook rows include an event, count and content hash.
+Managed MCP rows use the same metadata rules as user and project MCP rows,
+including the existing safe host and executable details. Schema 8 adds the
+policy and managed extension scope. The CLI retries against older servers
+without these additions when they reject schema 8.
 
 ### Removal and partial reports
 

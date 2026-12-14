@@ -511,8 +511,24 @@ async def require_approval(
             _approved_answer_var,
             _approved_comment_var,
             _approved_id_var,
+            _builtin_approval_var,
             _bypass_approval_var,
         )
+
+        # Only the ordinary policy gate can reuse this decision. An explicit
+        # workflow (e.g. a human question or note scope) is a separate request.
+        decision = _builtin_approval_var.get()
+        if (
+            decision is not None
+            and tool_source == "builtin"
+            and workflow_id is None
+            and decision.account_id == account_id
+            and decision.tool_name == tool_name
+            and decision.correlation_id == correlation_id
+        ):
+            _builtin_approval_var.set(None)
+            _set_last_approval_meta(decision.request_id, "approved")
+            return await approved_result(fresh=True)
 
         if _bypass_approval_var.get(False):
             logger.info(f"Bypassing approval for '{tool_name}' (async re-execution)")

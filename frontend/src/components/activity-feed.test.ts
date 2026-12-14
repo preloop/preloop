@@ -1737,6 +1737,25 @@ describe('activity-feed: count this as work', () => {
   beforeEach(() => localStorage.setItem('accessToken', 'test-token'));
   afterEach(() => localStorage.removeItem('accessToken'));
 
+  it('links the exact activity entry only for tool managers', async () => {
+    const { restore } = stubWithDraft();
+    try {
+      const feed = await openRow(false);
+      const link = () =>
+        feed.shadowRoot!.querySelector<HTMLAnchorElement>(
+          'a[href*="from_activity"]'
+        );
+      expect(link()).to.be.null;
+      feed.canManageTools = true;
+      await feed.updateComplete;
+      expect(new URL(link()!.href).searchParams.get('from_activity')).to.equal(
+        'audit-send-1'
+      );
+    } finally {
+      restore();
+    }
+  });
+
   it('offers the action only to a viewer who may define outcomes', async () => {
     // AC 23. Protects the permission gate; rejects a button that would end
     // in a 403 for a viewer without manage_budgets.

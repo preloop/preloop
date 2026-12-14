@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Codex CLI discovery shows readable managed policy, managed hooks and MCP
+  servers, blocked extensions, and the required provider. Device detail shows
+  these observations after a report and explains the cloud policy limit (#2858).
 - Flows can be triggered by another flow's result (#1417): a "Flow result"
   trigger starts a flow when a chosen upstream flow of the same account
   succeeds or fails, optionally only when one field of its schema-validated

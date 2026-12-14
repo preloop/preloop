@@ -1,3 +1,5 @@
+import type { ToolWithRules } from '../../components/tools-editor-component';
+import { Router } from '../../router';
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import {
   pendingRuleSuggestions,
@@ -725,41 +727,6 @@ describe('ToolsView (approvals + conditions)', () => {
     expect(schemas.callCount).to.equal(2);
   });
 
-  it('does not save a rule if full tool schemas cannot be loaded', async () => {
-    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
-    await waitUntil(() => !(el as any).toolsContextLoading);
-    const reject = sinon.spy();
-    const previous = (el as any).tools;
-    fetchStub
-      .withArgs('/api/v1/tools')
-      .resolves(new Response('{}', { status: 500 }));
-    fetchStub.resetHistory();
-    await (el as any)._handleSaveRule(
-      new CustomEvent('save-rule', {
-        detail: {
-          reject,
-          tool: previous[0],
-          existingRule: null,
-          formData: {
-            action: 'allow',
-            condition_expression: '',
-            description: '',
-            is_enabled: true,
-          },
-        },
-      })
-    );
-    expect((el as any).tools).to.equal(previous);
-    expect(
-      fetchStub
-        .getCalls()
-        .filter((call) => (call.args[1]?.method || 'GET') !== 'GET')
-    ).to.have.length(0);
-    expect((el as any).error).to.include('Could not load tool schemas');
-    expect(reject.calledOnce).to.equal(true);
-    expect(reject.firstCall.args[0]).to.include('Could not load tool schemas');
-  });
-
   it('renders the summary strip counts and the unavailable count', async () => {
     const availableTool = {
       name: 'example_tool',
@@ -1221,20 +1188,14 @@ describe('ToolsView (approvals + conditions)', () => {
       source: 'mcp',
       source_id: 'shared-server',
     };
-    const reject = sinon.spy();
     fetchStub.resetHistory();
     await view._handleToggleEnabled(
       new CustomEvent('toggle-enabled', { detail: { tool, isEnabled: false } })
     );
-    await view._handleSaveRule(
-      new CustomEvent('save-rule', { detail: { tool, reject } })
-    );
-    expect(reject.calledOnce).to.equal(true);
-    expect(reject.firstCall.args[0]).to.include('read-only');
     expect(fetchStub.called).to.equal(false);
   });
 
-  it('does not create tool configuration twice when adding a rule immediately after toggling enabled', async () => {
+  it('updates the tool identity after toggling enabled', async () => {
     const element = (await fixture(
       html`<tools-view></tools-view>`
     )) as ToolsView;
@@ -1277,29 +1238,6 @@ describe('ToolsView (approvals + conditions)', () => {
     const updatedTool = (element as any).tools[0];
     expect(updatedTool.config_id).to.equal('cfg-1');
 
-    // Step 2: immediately save a rule - must NOT try to create config again
-    toolItem.dispatchEvent(
-      new CustomEvent('save-rule', {
-        detail: {
-          tool: updatedTool,
-          existingRule: null,
-          formData: {
-            action: 'require_approval',
-            condition_expression: null,
-            condition_type: 'cel',
-            description: null,
-            is_enabled: true,
-            approval_workflow_id: 'policy-1',
-          },
-        },
-        bubbles: true,
-        composed: true,
-      })
-    );
-
-    await new Promise((r) => setTimeout(r, 0));
-    await element.updateComplete;
-
     const toolConfigCreateCalls = fetchStub.getCalls().filter((c) => {
       const url = String(c.args[0]);
       const method = String(
@@ -1310,46 +1248,6 @@ describe('ToolsView (approvals + conditions)', () => {
 
     expect(toolConfigCreateCalls.length).to.equal(1);
     expect((element as any).error).to.equal(null);
-  });
-  it('settles successful saves with a toast and surfaces server failures to the dialog', async () => {
-    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
-    await waitUntil(() => !(el as any).toolsContextLoading);
-    const view = el as any;
-    view.toolsSchemasReady = true;
-    const tool = { ...view.tools[0], config_id: 'cfg-1' };
-    const resolve = sinon.spy();
-    const reject = sinon.spy();
-    const toast = sinon.spy();
-    el.addEventListener('show-toast', toast);
-    const detail = {
-      tool,
-      existingRule: null,
-      resolve,
-      reject,
-      formData: {
-        action: 'deny',
-        condition_expression: null,
-        condition_type: 'simple',
-        description: '',
-        is_enabled: true,
-      },
-    };
-    await view._handleSaveRule(new CustomEvent('save-rule', { detail }));
-    expect(resolve.calledOnce).to.equal(true);
-    expect(reject.called).to.equal(false);
-    expect(toast.firstCall.args[0].detail.message).to.equal('Rule saved.');
-    fetchStub
-      .withArgs('/api/v1/tool-configurations/cfg-1/access-rules')
-      .resolves(
-        new Response(JSON.stringify({ detail: 'Invalid CEL condition' }), {
-          status: 422,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      );
-    await view._handleSaveRule(new CustomEvent('save-rule', { detail }));
-    expect(resolve.calledOnce).to.equal(true);
-    expect(reject.calledOnce).to.equal(true);
-    expect(reject.firstCall.args[0]).to.include('Invalid CEL condition');
   });
 });
 
@@ -2253,62 +2151,27 @@ describe('ToolsView – tabs and toolbar', () => {
     await nativeEditor.updateComplete;
     await bashItem!.updateComplete;
 
-    const ruleSet = bashItem!.shadowRoot?.querySelector(
-      'governance-rule-set-editor'
-    ) as LitElement & {
-      toolSchema?: { properties?: Record<string, unknown> };
-    };
-    expect(ruleSet).to.exist;
-    expect(Object.keys(ruleSet.toolSchema?.properties || {})).to.deep.equal([
+    const ladder = bashItem!.shadowRoot!.querySelector(
+      'tool-rule-ladder'
+    ) as LitElement & { tool: ToolWithRules };
+    expect(ladder).to.exist;
+    expect(Object.keys(ladder.tool.parameters || {})).to.deep.equal([
       'command',
       'description',
       'timeout',
     ]);
-
-    const addRule = [
-      ...(ruleSet.shadowRoot?.querySelectorAll('sl-button') || []),
-    ].find((button) => button.textContent?.includes('Add rule')) as
-      (HTMLElement & { click: () => void }) | undefined;
-    expect(addRule).to.exist;
-    await waitUntil(
-      () => Boolean(addRule!.shadowRoot?.querySelector('button')),
-      'Add rule button did not upgrade'
-    );
-    addRule!.click();
-    await waitUntil(
-      () =>
-        (
-          ruleSet.shadowRoot?.querySelector('tool-rule-editor') as {
-            open?: boolean;
-          } | null
-        )?.open === true,
-      'Rule editor did not open'
-    );
-    await ruleSet.updateComplete;
-
-    const ruleEditor = ruleSet.shadowRoot?.querySelector('tool-rule-editor') as
-      | (HTMLElement & {
-          open?: boolean;
-          toolSchema?: { properties?: Record<string, unknown> };
-        })
-      | null;
-    expect(ruleEditor?.open).to.equal(true);
-    expect(Object.keys(ruleEditor?.toolSchema?.properties || {})).to.include(
-      'command'
-    );
-
-    await waitUntil(() => {
-      const select = ruleEditor?.shadowRoot?.querySelector(
-        'sl-select.param-select'
-      );
-      return Boolean(select);
-    }, 'Parameter select did not render');
-    const options = [
-      ...(ruleEditor!.shadowRoot?.querySelectorAll(
-        'sl-select.param-select sl-option'
-      ) || []),
-    ].map((option) => option.getAttribute('value'));
-    expect(options).to.deep.equal(['command', 'description', 'timeout']);
+    const go = sinon.stub(Router, 'go').returns(false);
+    try {
+      ladder.shadowRoot!.querySelector<HTMLButtonElement>('.add')!.click();
+      await waitUntil(() => go.called);
+      const url = new URL(String(go.firstCall.args[0]), location.origin);
+      expect(url.pathname).to.equal('/console/rule-editor');
+      expect(url.searchParams.get('tool')).to.equal('Bash');
+      expect(url.searchParams.get('source')).to.equal('agent');
+      expect(url.searchParams.get('step')).to.equal('when');
+    } finally {
+      go.restore();
+    }
   });
 
   it('counts only enabled rules as "with rules", as the rows do (B-16)', async () => {
@@ -2475,78 +2338,6 @@ describe('ToolsView – tabs and toolbar', () => {
     expect(await nativeNoRulesText(el)).to.equal('No rules');
     expect(await nativeNoRulesText(el)).to.not.include('allowed');
     expect(await nativeNoRulesText(el)).to.not.include('asks a human');
-  });
-
-  it('saving a native rule creates an agent-source configuration without a server id', async () => {
-    tools = [makeTool(), makeNativeTool()];
-    window.history.replaceState(
-      {},
-      '',
-      `${window.location.pathname}?tab=native`
-    );
-
-    const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
-    await waitUntil(
-      () => (el as any).tools?.length === 2,
-      'Tools did not load'
-    );
-    await el.updateComplete;
-
-    const nativeEditor = el.shadowRoot?.querySelector(
-      'sl-tab-panel[name="native"] tools-editor-component'
-    ) as LitElement;
-    const bashItem = [
-      ...(nativeEditor.shadowRoot?.querySelectorAll('tool-list-item') || []),
-    ].find(
-      (item) =>
-        (item as LitElement & { tool?: { name: string } }).tool?.name === 'Bash'
-    ) as LitElement;
-    expect(bashItem).to.exist;
-
-    bashItem.dispatchEvent(
-      new CustomEvent('save-rule', {
-        detail: {
-          tool: (el as any).tools.find(
-            (tool: { name: string }) => tool.name === 'Bash'
-          ),
-          existingRule: null,
-          formData: {
-            action: 'require_approval',
-            condition_expression: 'args.command.matches("rm -rf")',
-            condition_type: 'simple',
-            description: 'Block recursive deletes',
-            is_enabled: true,
-            approval_workflow_id: 'policy-1',
-          },
-        },
-        bubbles: true,
-        composed: true,
-      })
-    );
-
-    await waitUntil(() => {
-      return fetchStub.getCalls().some((call) => {
-        const url = String(call.args[0]);
-        const method = String(
-          (call.args[1] as RequestInit | undefined)?.method || 'GET'
-        ).toUpperCase();
-        return url.endsWith('/api/v1/tool-configurations') && method === 'POST';
-      });
-    }, 'Native tool configuration was not created');
-
-    const createCall = fetchStub.getCalls().find((call) => {
-      const url = String(call.args[0]);
-      const method = String(
-        (call.args[1] as RequestInit | undefined)?.method || 'GET'
-      ).toUpperCase();
-      return url.endsWith('/api/v1/tool-configurations') && method === 'POST';
-    });
-    const body = JSON.parse(
-      String((createCall?.args[1] as RequestInit | undefined)?.body || '{}')
-    );
-    expect(body.tool_source).to.equal('agent');
-    expect(body.mcp_server_id).to.equal(null);
-    expect(body.tool_name).to.equal('Bash');
   });
 
   it('blocked switch sends is_enabled=false', async () => {

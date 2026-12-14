@@ -4,7 +4,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "20270217_tool_set_rules"
-down_revision = "20270217_zero_priced_idx"
+down_revision = "20270217_codex_managed_scope"
 branch_labels = None
 depends_on = None
 

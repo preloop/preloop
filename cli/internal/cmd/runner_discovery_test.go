@@ -213,7 +213,7 @@ func TestRunnerDiscoveryMeasuredCost(t *testing.T) {
 	inventoryProbes.Home = func() (string, error) { return measurementHome, nil }
 	t.Cleanup(func() { inventoryProbes = oldProbes })
 	started := time.Now()
-	report, scan, err := collectDiscoveryInventoryReport("measurement-salt", "measurement-device", false)
+	report, scan, err := collectDiscoveryInventoryReport("measurement-salt", "measurement-device", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +303,7 @@ func TestRunnerDiscoveryReportPreservesEnrollmentHash(t *testing.T) {
 	resetInventoryCommand(t)
 	home := setupDiscoveryHome(t)
 	inventoryProbes = inventoryTestDependencies(t, home)
-	report, _, err := collectDiscoveryInventoryReport(testDiscoverySalt, "fixture-device", false)
+	report, _, err := collectDiscoveryInventoryReport(testDiscoverySalt, "fixture-device", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +334,7 @@ func TestRunnerDiscoveryHonorsExtensionDetailOptOut(t *testing.T) {
 			}
 			inventoryProbes = inventoryTestDependencies(t, home)
 			before := inventorySnapshot(t, home)
-			report, _, err := collectDiscoveryInventoryReport(testDiscoverySalt, "fixture-device", false)
+			report, _, err := collectDiscoveryInventoryReport(testDiscoverySalt, "fixture-device", "", false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -398,7 +398,10 @@ func TestRunnerDiscoveryRejectsMissingSalt(t *testing.T) {
 	w := runnerDiscoveryWorker{
 		schedule:    newRunnerDiscoverySchedule(now, runnerDiscoveryState{}, func() float64 { return 0 }),
 		fetchPolicy: func(p *runnerDiscoveryPolicy) error { *p = runnerDiscoveryPolicy{Enabled: true}; return nil },
-		report:      func(string) (*runnerDiscoveryCoverage, error) { t.Fatal("collected without an account privacy salt"); return nil, nil },
+		report: func(string) (*runnerDiscoveryCoverage, error) {
+			t.Fatal("collected without an account privacy salt")
+			return nil, nil
+		},
 	}
 	w.tick(now.Add(time.Hour), config.RunnerDiscoveryConfig{}, nil)
 	if w.schedule.Failures != 1 {
@@ -426,7 +429,7 @@ func TestRunnerDiscoveryRecognizesEnrollmentWithoutMCP(t *testing.T) {
 	for _, allUsers := range []bool{false, true} {
 		oldProfiles := inventoryProfiles
 		inventoryProfiles.Profiles = func() ([]inventoryProfile, bool, error) { return []inventoryProfile{{Home: home}}, false, nil }
-		report, _, err := collectDiscoveryInventoryReport(testDiscoverySalt, "fixture-device", allUsers)
+		report, _, err := collectDiscoveryInventoryReport(testDiscoverySalt, "fixture-device", "", allUsers)
 		inventoryProfiles = oldProfiles
 		if err != nil {
 			t.Fatal(err)

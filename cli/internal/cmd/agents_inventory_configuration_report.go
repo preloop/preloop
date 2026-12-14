@@ -26,7 +26,7 @@ func inventoryReportControls(controls []inventoryControl) []inventoryReportContr
 }
 
 // Reuse confined, bounded reads, rejecting symlinks and non-regular files in
-// every path component. The single allowlisted system file is the entire scope.
+// every path component. Callers supply fixed managed configuration paths.
 func readManagedInventoryConfig(path string) ([]byte, error) {
 	volumeRoot := filepath.VolumeName(path) + string(filepath.Separator)
 	root, err := os.OpenRoot(volumeRoot)
@@ -136,4 +136,47 @@ func markManagedInventoryIncomplete(evidence *inventoryReportEvidence, code stri
 	if len(evidence.Errors) < 5 {
 		evidence.Errors = append(evidence.Errors, code)
 	}
+}
+
+// appendCodexManagedConfigurationEvidence records the machine context once,
+// including when the collector found no managed files.
+func appendCodexManagedConfigurationEvidence(evidence *inventoryReportEvidence, salt string, scan inventoryEnvelope) {
+	var systemPath string
+	var configured bool
+	var codes []string
+	for _, app := range scan.Apps {
+		p := app.CodexManagedPolicy
+		if app.Presence != "present" || p == nil || p.systemPath == "" {
+			continue
+		}
+		systemPath = p.systemPath
+		configured = configured || len(p.Sources) > 0
+		codes = append(codes, p.errorCodes...)
+	}
+	if systemPath == "" {
+		return
+	}
+	if evidence.ScopeCompleteness == nil {
+		evidence.ScopeCompleteness = map[string]string{"user_config": evidence.Completeness, "managed_config": "complete"}
+		evidence.ScanScope = append(evidence.ScanScope, "managed_config")
+	}
+	state := "false"
+	if configured {
+		state = "true"
+	}
+	for _, code := range codes {
+		if code == "policy_unevaluated" {
+			code = "unavailable"
+		}
+		markManagedInventoryIncomplete(evidence, code)
+		state = "unknown"
+	}
+	if len(evidence.Applications) >= 100 {
+		markManagedInventoryIncomplete(evidence, "unavailable")
+		return
+	}
+	evidence.Applications = append(evidence.Applications, inventoryReportApplication{
+		AgentKind: "codex", ConfigPathHash: configPathHash(salt, "", systemPath), ConfigScope: "managed_config",
+		Installed: "unknown", Configured: state,
+	})
 }
