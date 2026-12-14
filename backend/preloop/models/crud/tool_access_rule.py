@@ -4,9 +4,8 @@ from typing import Any, Dict, List, Optional, Sequence
 from uuid import UUID
 
 from sqlalchemy import func
-
-from sqlalchemy.orm import Session
 from sqlalchemy.future import select
+from sqlalchemy.orm import Session
 
 from ..models.tool_access_rule import ToolAccessRule
 from .base import CRUDBase
@@ -183,6 +182,7 @@ class CRUDToolAccessRule(CRUDBase[ToolAccessRule]):
         config_id: Any,
         account_id: str,
         rules: list[dict[str, Any]],
+        previous_conditions: dict[str, str] | None = None,
     ) -> tuple[int, int]:
         """Stage new or rebound approval rules and return both counts."""
         existing = self.get_multi_by_config(
@@ -195,12 +195,24 @@ class CRUDToolAccessRule(CRUDBase[ToolAccessRule]):
         updated = 0
         for rule in rules:
             row = matches.get((rule["condition_expression"], rule["action"]))
+            if row is None and previous_conditions:
+                # Upgrade only the original starter rule on explicit reinstall.
+                previous = previous_conditions.get(rule["condition_expression"])
+                legacy = matches.get((previous, rule["action"])) if previous else None
+                if (
+                    legacy is not None
+                    and legacy.description == rule["description"]
+                    and legacy.condition_type == rule["condition_type"]
+                ):
+                    row = legacy
             if row is None:
                 missing.append(rule)
             elif (
-                row.approval_workflow_id != rule["approval_workflow_id"]
+                row.condition_expression != rule["condition_expression"]
+                or row.approval_workflow_id != rule["approval_workflow_id"]
                 or not row.is_enabled
             ):
+                row.condition_expression = rule["condition_expression"]
                 row.approval_workflow_id = rule["approval_workflow_id"]
                 row.is_enabled = True
                 updated += 1

@@ -1365,6 +1365,7 @@ describe('AgentsView', () => {
         'devin',
         'desktop_agent',
         'custom',
+        'api',
         'windsurf',
         'vscode',
         'copilot_cli',

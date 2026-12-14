@@ -534,6 +534,7 @@ export class PreloopCodexSidecar {
           session_mode: this.currentMode(),
           owned_session_ids: this.sessions?.ownedSessionIds() ?? [],
           reachable_session_ids: this.reachableSessionIds(),
+          daemon_thread_ids: this.daemonThreadIds(),
           queued_count: 0,
           runtime_principal_id: config.runtime_principal_id,
           runtime_principal_name: config.runtime_principal_name,
@@ -709,12 +710,12 @@ export class PreloopCodexSidecar {
       throw new Error("Sidecar is draining for an update. Retry this turn shortly.");
     }
     this.maintenance.active++;
-    const before = this.reachableSessionIds().join("\n");
+    const before = this.presenceKey();
     try {
       return await this.runCommand(command);
     } finally {
       this.maintenance.active--;
-      const after = this.reachableSessionIds().join("\n");
+      const after = this.presenceKey();
       if (after !== before && after !== this.advertisedReachable) {
         this.publishPresence();
       }
@@ -735,6 +736,22 @@ export class PreloopCodexSidecar {
     const targetSessionId = resolveTargetSessionId(payload);
     const resumeSessionId = resolveResumeSessionId(payload);
 
+    // The server binds a live terminal delivery to one *native* thread.
+    // target_session_id is a Preloop UUID and must never select the thread.
+    let daemonThread: string | undefined;
+    if (Object.hasOwn(payload.metadata ?? {}, "daemon_thread_id")) {
+      const id = payload.metadata?.["daemon_thread_id"];
+      if (command.name !== "send_message" || typeof id !== "string" ||
+          !id.trim() || id !== id.trim() || id !== payload.session_source_id ||
+          payload.start_new_session || payload.spawn_worktree ||
+          payload.metadata?.["spawn_worktree"] ||
+          (payload.session_mode !== undefined && payload.session_mode !== "existing")) {
+        throw new Error("Invalid Codex daemon thread target for an existing session");
+      }
+      await this.requireLiveDaemonThread(id);
+      daemonThread = id;
+    }
+
     if (command.name === "request_takeover") {
       return this.takeOver(targetSessionId ?? resumeSessionId);
     }
@@ -753,7 +770,7 @@ export class PreloopCodexSidecar {
       if (payload.session_mode === "existing" && !targetSessionId && !resumeSessionId && typeof targetCommandId !== "string") {
         throw new Error("Existing-session interrupt requires an owned command or session");
       }
-      const liveThread = this.appServerThread(targetSessionId, resumeSessionId);
+      const liveThread = daemonThread ?? this.appServerThread(targetSessionId, resumeSessionId);
       if (liveThread) {
         await this.appServer!.interrupt(liveThread);
         return "interrupted";
@@ -769,7 +786,7 @@ export class PreloopCodexSidecar {
     const override = this.overrideFor(targetSessionId, resumeSessionId);
     const liveThread = payload.start_new_session === true
       ? undefined
-      : this.appServerThread(targetSessionId, resumeSessionId);
+      : daemonThread ?? this.appServerThread(targetSessionId, resumeSessionId);
     if (liveThread) {
       // A TUI on the shared daemon: type into it. Never resume it through
       // the SDK (that would fork the user's session) and never take over.
@@ -784,6 +801,12 @@ export class PreloopCodexSidecar {
       const prepared = await prepareAttachments(payload.attachments, text,
         liveCwd,
         config.bearer_token, config.control_ws_url, this.attachmentFetch);
+      if (daemonThread) {
+        // Approval checks and attachment downloads may outlive the TUI.
+        await this.requireLiveDaemonThread(daemonThread);
+        const cwd = this.appServer!.threadCwd?.(daemonThread) ?? config.workspace_root ?? os.homedir();
+        if (cwd !== liveCwd) throw new Error("Codex daemon thread changed directory during delivery");
+      }
       const turnOptions = {
         ...(override.model ? { model: override.model } : {}),
         ...(override.mode ? { sandboxMode: override.mode } : {}),
@@ -972,6 +995,27 @@ export class PreloopCodexSidecar {
     return ids;
   }
 
+  /** Separate live terminal presence from SDK and launcher reachability. */
+  private daemonThreadIds(): string[] {
+    const excluded = new Set(this.sessions?.ownedSessionIds() ?? []);
+    if (this.launcher.hasLauncher() && this.launcher.lastSessionId) {
+      excluded.add(this.launcher.lastSessionId);
+    }
+    return (this.appServer?.reachableThreadIds() ?? []).filter((id) => !excluded.has(id));
+  }
+
+  private presenceKey(): string {
+    // Ownership can change without altering the union of reachable IDs.
+    return JSON.stringify([this.reachableSessionIds(), this.daemonThreadIds()]);
+  }
+
+  private async requireLiveDaemonThread(id: string): Promise<void> {
+    const loaded = await this.appServer?.refresh();
+    if (!loaded?.includes(id) || !this.daemonThreadIds().includes(id)) {
+      throw new Error("The requested Codex daemon thread is no longer live");
+    }
+  }
+
   /** The daemon thread a command targets, when it is a reachable TUI. */
   private appServerThread(...candidates: (string | undefined)[]): string | undefined {
     if (!this.appServer) return undefined;
@@ -1082,7 +1126,7 @@ export class PreloopCodexSidecar {
 
   /** Send the session_mode presence frame, with the reachable list. */
   private publishPresence(sessionId?: string): void {
-    this.advertisedReachable = this.reachableSessionIds().join("\n");
+    this.advertisedReachable = this.presenceKey();
     this.sendEnvelope({
       type: "presence",
       name: "session_mode",
@@ -1094,6 +1138,7 @@ export class PreloopCodexSidecar {
         session_id: this.launcher.lastSessionId,
         owned_session_ids: this.sessions?.ownedSessionIds() ?? [],
         reachable_session_ids: this.reachableSessionIds(),
+        daemon_thread_ids: this.daemonThreadIds(),
         models: this.models,
         modes: this.modes(),
         current_model: this.currentModel(sessionId),
@@ -1195,6 +1240,7 @@ export class PreloopCodexSidecar {
           runtime_principal_id: config.runtime_principal_id,
           session_mode: this.currentMode(),
           reachable_session_ids: this.reachableSessionIds(),
+          daemon_thread_ids: this.daemonThreadIds(),
         },
       });
     }, HEARTBEAT_INTERVAL_MS);

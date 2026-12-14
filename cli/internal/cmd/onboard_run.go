@@ -718,6 +718,7 @@ func (r *onboardRun) chooseGoal() error {
 			return nil
 		}
 		if r.sel.setLevel(map[string]string{"1": "full", "2": "native", "3": "tools"}[answer]) {
+			r.sel.levelChosen = true
 			return nil
 		}
 	}
@@ -874,6 +875,11 @@ func (r *onboardRun) execute() error {
 		}
 	}
 	outcomes, receipts, firstErr := r.apply(plan)
+	for _, outcome := range outcomes {
+		if outcome.Status == agentOnboardingStatusOnboarded || outcome.Status == agentOnboardingStatusPartial {
+			r.rememberOnboardingChoices(outcome.Agent)
+		}
+	}
 	r.finish(plan, outcomes, receipts)
 
 	if r.single && len(plan.Agents) == 1 {
@@ -1396,21 +1402,27 @@ func (p *plainReviewer) Review(plan onboardPlan) (onboardPlan, reviewDecision, e
 }
 
 func (p *plainReviewer) askYesNo(question string, current bool) (bool, error) {
+	answer, _, err := p.askYesNoChoice(question, current)
+	return answer, err
+}
+
+// askYesNoChoice distinguishes an explicit answer from keeping a default.
+func (p *plainReviewer) askYesNoChoice(question string, current bool) (bool, bool, error) {
 	hint := "[y/N]"
 	if current {
 		hint = "[Y/n]"
 	}
 	answer, err := promptForTextInput(p.run.input, p.run.output, fmt.Sprintf("%s %s: ", question, hint))
 	if err != nil {
-		return current, fmt.Errorf("failed to read answer: %w", err)
+		return current, false, fmt.Errorf("failed to read answer: %w", err)
 	}
 	switch strings.ToLower(strings.TrimSpace(answer)) {
 	case "y", "yes":
-		return true, nil
+		return true, true, nil
 	case "n", "no":
-		return false, nil
+		return false, true, nil
 	}
-	return current, nil
+	return current, false, nil
 }
 
 // eligibleForDefaultSetup includes fresh and previously offboarded installations.
@@ -1521,9 +1533,12 @@ func (p *plainReviewer) change(plan onboardPlan) error {
 		}
 	}
 	if r.sel.Full {
-		enabled, err := p.askYesNo("Allow prompts from the console?", r.sel.AgentControl)
+		enabled, answered, err := p.askYesNoChoice("Allow prompts from the console?", r.sel.AgentControl)
 		if err != nil {
 			return err
+		}
+		if answered {
+			r.sel.controlChosen = true
 		}
 		r.sel.AgentControl = enabled
 		// An empty answer preserves each selected agent's existing gates.
@@ -1534,6 +1549,7 @@ func (p *plainReviewer) change(plan onboardPlan) error {
 		switch strings.ToLower(answer) {
 		case "y", "yes", "n", "no":
 			enable := strings.HasPrefix(strings.ToLower(answer), "y")
+			r.sel.approvalsChosen = true
 			r.sel.Approvals = &enable
 			r.sel.RemoveApprovals = !enable
 		}
