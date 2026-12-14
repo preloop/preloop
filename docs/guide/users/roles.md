@@ -365,7 +365,7 @@ grant after the upgrade.
 
 ## Managing User Roles
 
-![Settings > Users listing members with their status, sign-in method, roles and teams](../../assets/screenshots/guide/users.png)
+![Users with Invite people, member roles and team membership](../../assets/screenshots/settings/users-overview.png)
 
 ### Invite people
 
