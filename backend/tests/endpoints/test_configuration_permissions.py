@@ -32,6 +32,7 @@ from preloop.models import crud, models
 from preloop.models.db.session import get_db_session
 from preloop.models.schemas.tool_configuration import ToolConfigurationCreate
 from preloop.plugins import account_hooks
+from preloop.services.audit import get_audit_service
 from preloop.utils import permissions
 
 
@@ -551,9 +552,15 @@ def route_client(
 
 
 def test_reorder_access_rules(
-    route_client: TestClient, db_session: Session, permission_actor: models.User
+    route_client: TestClient,
+    db_session: Session,
+    permission_actor: models.User,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Only a successful reorder writes a new order and its audit entry."""
+    # The router-only app has no startup hook to re-enable collection after
+    # a full app's lifespan stops the shared audit service.
+    monkeypatch.setattr(get_audit_service(), "enabled", True)
     account_id = permission_actor.account_id
     other = crud.crud_account.create(
         db_session, obj_in={"organization_name": "Example organization"}

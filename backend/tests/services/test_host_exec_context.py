@@ -120,6 +120,7 @@ async def test_native_unsupported_setup_fails_before_credentials(
     )
     setattr(orchestrator.flow, field, value)
     orchestrator.trigger_event_data = {}
+    orchestrator.ai_model = None
     mint = MagicMock(side_effect=AssertionError("must not mint credentials"))
     monkeypatch.setattr(orchestrator, "_create_temporary_api_token", mint)
     with pytest.raises(ValueError, match="does not (support|run) remote"):
@@ -232,6 +233,7 @@ async def test_copilot_without_profile_fails_before_credentials(monkeypatch):
         custom_commands=None,
     )
     orchestrator.trigger_event_data = {}
+    orchestrator.ai_model = None
     mint = MagicMock(side_effect=AssertionError("must not mint credentials"))
     monkeypatch.setattr(orchestrator, "_create_temporary_api_token", mint)
     with pytest.raises(ValueError, match="copilot requires"):

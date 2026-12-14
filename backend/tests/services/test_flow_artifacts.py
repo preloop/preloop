@@ -226,6 +226,8 @@ async def test_private_executor_never_receives_hosted_artifact_capability(
     from preloop.services import checkpoint_runtime, flow_orchestrator
 
     orchestrator = object.__new__(flow_orchestrator.FlowExecutionOrchestrator)
+    orchestrator.trigger_event_data = {}
+    orchestrator.ai_model = None
     orchestrator.flow = Mock()
     orchestrator.execution_log = Mock()
     orchestrator.db = Mock()
@@ -297,6 +299,8 @@ async def test_unreserved_resume_never_starts_a_hosted_agent_on_a_cold_workspace
     mint = Mock()
     monkeypatch.setattr(flow_artifacts, "mint_artifact_capability", mint)
     orchestrator = object.__new__(flow_orchestrator.FlowExecutionOrchestrator)
+    orchestrator.trigger_event_data = {}
+    orchestrator.ai_model = None
     orchestrator.flow = Mock()
     orchestrator.execution_log = Mock()
     orchestrator.db = Mock()

@@ -152,6 +152,8 @@ async def test_private_runner_receives_evidence_capability_not_workspace(
         lambda *a, **k: True,
     )
     orchestrator = object.__new__(flow_orchestrator.FlowExecutionOrchestrator)
+    orchestrator.trigger_event_data = {}
+    orchestrator.ai_model = None
     orchestrator.flow = Mock()
     orchestrator.execution_log = Mock()
     orchestrator.db = Mock()
