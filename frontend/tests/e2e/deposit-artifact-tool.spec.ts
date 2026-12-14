@@ -123,14 +123,13 @@ test('deposit_artifact: Tools page opt in, MCP deposit, session list', async ({
 
   // 1. Discoverable on the Tools page, off by default.
   await page.goto('/console/tools');
-  const row = page
-    .locator('tool-list-item')
-    .filter({ has: page.locator('.tool-name', { hasText: TOOL }) });
-  await row.first().scrollIntoViewIfNeeded({ timeout: 30_000 });
-  await expect(row.first()).toContainText(
-    'visible in the Preloop session timeline'
-  );
-  const toggle = row.first().locator('sl-switch');
+  await page.getByPlaceholder('Search tools or servers').fill(TOOL);
+  const row = page.locator('tool-list-item').filter({
+    has: page.locator('.tool-name').filter({ hasText: /^deposit_artifact$/ }),
+  });
+  await expect(row).toBeVisible();
+  await expect(row).toContainText('visible in the Preloop session timeline');
+  const toggle = row.locator('sl-switch');
   // A rerun against the same stack starts from the default again.
   if ((await toggle.getAttribute('checked')) !== null) {
     await toggle.click();
@@ -180,7 +179,7 @@ test('deposit_artifact: Tools page opt in, MCP deposit, session list', async ({
       { timeout: 15_000 }
     )
     .toContain(TOOL);
-  await row.first().locator('.tool-header').click();
+  await row.locator('.tool-header').click();
   await shot(page, '2-tools-page-enabled');
 
   // 3. Deposit a transcript and a summary over MCP.
