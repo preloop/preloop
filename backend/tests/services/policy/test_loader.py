@@ -551,6 +551,41 @@ tools:
         )
         assert rule["close_on_decline"] is expected
 
+    @pytest.mark.parametrize(("stored", "expected"), [(5, 30), (604800, 86400)])
+    def test_legacy_out_of_range_timeout_round_trips(
+        self,
+        db_session: Session,
+        test_user: Any,
+        existing_objects: tuple,
+        stored: int,
+        expected: int,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Export clamps a legacy timeout so export -> validate -> apply works."""
+        _, workflow = existing_objects
+        workflow.approver_user_ids = [str(test_user.id)]
+        workflow.timeout_seconds = stored
+        db_session.flush()
+        account = str(test_user.account_id)
+
+        exported = export_current_policy(db_session, account, include_mcp_servers=False)
+        assert any("outside" in rec.getMessage() for rec in caplog.records)
+        text = export_policy_to_yaml(exported, include_mcp_servers=False)
+        policy, result = load_policy_from_string(text)
+        assert result.is_valid, result.errors
+        assert policy is not None
+        rule = next(w for w in policy.approval_workflows if w.name == "my-workflow")
+        assert rule.timeout_seconds == expected
+        db_session.refresh(workflow)
+        assert workflow.timeout_seconds == stored
+
+        applied = PolicyApplier(db_session, account, actor_id=test_user.id).apply(
+            policy
+        )
+        assert applied.success, applied.errors
+        db_session.refresh(workflow)
+        assert workflow.timeout_seconds == expected
+
     def test_existing_workflow_only(self, db_session, test_user, existing_objects):
         policy, result = load_policy_from_string(self._yaml("builtin", "my-workflow"))
         assert result.is_valid, result.errors

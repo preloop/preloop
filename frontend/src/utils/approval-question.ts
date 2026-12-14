@@ -50,6 +50,23 @@ export function approvalQuestion(request: ApprovalRequest): string {
   return `${requester} wants to ${action}${reason}. Allow it?`;
 }
 
+/**
+ * Classifier verdict timing for a held request, from its detector summary.
+ *
+ * The approver already sees this request, so the latency and cache flag add
+ * no content. Returns null when no classifier ran.
+ */
+export function classifierTiming(request: ApprovalRequest): string | null {
+  const summary = request.rule_context?.detector_summary;
+  const latency = summary?.['classifier.latency_ms'];
+  if (typeof latency !== 'number') return null;
+  const name = summary?.['classifier.name'] || 'classifier';
+  const cached = summary?.['classifier.cache_hit'];
+  const source =
+    cached === true ? ' (cached)' : cached === false ? ' (fresh)' : '';
+  return `${name} verdict in ${Math.round(latency)} ms${source}`;
+}
+
 const TOOL_RULE_SOURCES = new Set([
   'tool_access_rule',
   'tool_default_workflow',

@@ -1,5 +1,5 @@
 import { expect } from '@open-wc/testing';
-import { approvalRuleHref } from './approval-question';
+import { approvalRuleHref, classifierTiming } from './approval-question';
 import type { ApprovalRequest } from '../types';
 
 describe('approval rule drafts', () => {
@@ -62,5 +62,35 @@ describe('approval rule drafts', () => {
         } as unknown as ApprovalRequest)
       ).to.equal(null);
     }
+  });
+});
+
+describe('classifier timing', () => {
+  const held = (summary: Record<string, unknown>) =>
+    ({
+      id: 'held',
+      tool_args: {},
+      rule_context: { source: 'model_io_rule', detector_summary: summary },
+    }) as unknown as ApprovalRequest;
+
+  it('shows verdict latency and cache state from the detector summary', () => {
+    expect(
+      classifierTiming(
+        held({
+          'classifier.name': 'program_secrets',
+          'classifier.latency_ms': 41.6,
+          'classifier.cache_hit': true,
+        })
+      )
+    ).to.equal('program_secrets verdict in 42 ms (cached)');
+    expect(
+      classifierTiming(
+        held({ 'classifier.latency_ms': 9, 'classifier.cache_hit': false })
+      )
+    ).to.equal('classifier verdict in 9 ms (fresh)');
+  });
+
+  it('is absent when no classifier ran', () => {
+    expect(classifierTiming(held({ 'pii.found': true }))).to.equal(null);
   });
 });

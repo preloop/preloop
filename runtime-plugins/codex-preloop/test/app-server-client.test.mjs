@@ -52,7 +52,7 @@ function fakeDaemon({ threads = { [TUI]: { ephemeral: false }, [HELPER]: { ephem
         case "thread/loaded/list":
           return reply(id, { data: Object.keys(threads), nextCursor: null });
         case "thread/read":
-          return reply(id, { thread: { id: params.threadId, ephemeral: threads[params.threadId]?.ephemeral ?? true } });
+          return reply(id, { thread: { id: params.threadId, ephemeral: true, ...threads[params.threadId] } });
         case "thread/start":
           return reply(id, { thread: { id: "owned-thread", status: { type: "idle" } } });
         case "thread/resume":
@@ -368,4 +368,25 @@ test("an owned stdio thread emits a token before completion and returns it on St
     assert.deepEqual(await turn, { finalResponse: "Partial", usage: null, interrupted: true });
     assert.equal(events.at(-1).status, "interrupted");
   } finally { driver.stop(); }
+});
+
+test("live daemon unload rejects pending turns and invalidates subscriptions", async () => {
+  const threads = {
+    [TUI]: { ephemeral: false, source: "vscode", status: { type: "idle" } },
+    helper: { ephemeral: false, source: "exec" },
+    child: { ephemeral: false, source: { subAgent: "review" } },
+    mismatch: { ephemeral: false, id: "another" },
+  };
+  const daemon = fakeDaemon({ threads });
+  const { driver } = makeDriver(daemon);
+  assert.deepEqual(await driver.refresh(), [TUI]);
+  const pending = driver.sendTurn(TUI, "hello");
+  await until(() => driver.activeTurnId(TUI));
+  threads[TUI].status.type = "notLoaded";
+  const rejected = assert.rejects(pending, /no longer loaded/);
+  assert.deepEqual(await driver.refresh(), []);
+  await rejected;
+  await assert.rejects(driver.sendTurn(TUI, "again"), /not loaded/);
+  assert.equal(daemon.peer.calls.filter((c) => c.method === "turn/start").length, 1);
+  driver.stop();
 });

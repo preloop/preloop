@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Optional
 
+from preloop.tools.native_defs import CODEX_EXEC_TOOLS
+
 if TYPE_CHECKING:
     from preloop.schemas.human_items import HumanItemExpireResult
 
@@ -668,7 +670,7 @@ _DENIED_COMMAND_PATTERNS = (
 _DENIED_URL_PATTERN = re.compile(r"/agents/items(?:[/?#\s'\"]|$)")
 
 _SHELL_TOOLS = frozenset(
-    {"bash", "shell", "exec_command", "run_shell_command", "terminal", "command"}
+    {"bash", "shell", *CODEX_EXEC_TOOLS, "run_shell_command", "terminal", "command"}
 )
 _FETCH_TOOLS = frozenset({"webfetch", "web_fetch", "fetch", "http_request", "curl"})
 

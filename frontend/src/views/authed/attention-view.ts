@@ -64,6 +64,7 @@ import {
   groupAttentionItems,
   type AttentionApproval,
   type AttentionFlowExecution,
+  type AttentionInputs,
   type AttentionItem,
   type AttentionKind,
   type AttentionPriceOverride,
@@ -78,6 +79,7 @@ import { loadAttentionInputs } from '../../utils/attention-data';
 import {
   POLICY_NOTICE_HREF,
   type AttentionClassifierStatus,
+  type AttentionPolicyBlock,
   type AttentionPolicyNotice,
 } from '../../utils/attention-policy';
 import { publishAttentionSummary } from '../../utils/attention-summary';
@@ -139,7 +141,10 @@ export class AttentionView extends AuthedElement {
   @state() private deliveryReports: DeliveryReportAttention[] = [];
   @state() private policyNotices: AttentionPolicyNotice[] = [];
   @state() private classifierStatus: AttentionClassifierStatus[] = [];
+  @state() private policyBlocks: AttentionPolicyBlock[] = [];
   @state() private spendOutliers: SpendOutlierFinding[] = [];
+  /** The flow governor's holds (#2542); null when it could not be read. */
+  @state() private flowGovernor: AttentionInputs['flowGovernor'] = null;
   @state() private showSpendSettings = false;
 
   @state() private usageSummary: AccountGatewayUsageSummaryResponse | null =
@@ -877,7 +882,9 @@ export class AttentionView extends AuthedElement {
     this.mcpFindings = inputs.mcpFindings || [];
     this.policyNotices = inputs.policyNotices || [];
     this.classifierStatus = inputs.classifierStatus || [];
+    this.policyBlocks = inputs.policyBlocks || [];
     this.spendOutliers = inputs.spendOutliers || [];
+    this.flowGovernor = inputs.flowGovernor ?? null;
     this.dismissals = (inputs.dismissals || []) as AttentionDismissal[];
     this.dismissalsSupported = inputs.dismissalsSupported;
     this.billingEnabled = features?.features?.billing === true;
@@ -917,7 +924,9 @@ export class AttentionView extends AuthedElement {
       mcpFindings: this.mcpFindings,
       policyNotices: this.policyNotices,
       classifierStatus: this.classifierStatus,
+      policyBlocks: this.policyBlocks,
       spendOutliers: this.spendOutliers,
+      flowGovernor: this.flowGovernor,
       dismissals: this.dismissals,
       extensionItems: this.extensionItems,
       deliveryReports: this.deliveryReports,

@@ -131,7 +131,7 @@ describe('loadPolicyNotices', () => {
     const rows = await loadPolicyNotices();
     expect(rows.map((row) => row.rule_id)).to.eql(['notify-codename']);
     expect(String(fetchStub.firstCall.args[0])).to.contain(
-      '/api/v1/policies/notices/summary?days=7'
+      '/api/v1/policies/notices/summary?days=7&include_blocks=true'
     );
   });
 

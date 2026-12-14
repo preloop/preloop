@@ -16,6 +16,10 @@ describe('agent kinds', () => {
       'DeepSeek Harness'
     );
   });
+  it('labels API agents created by `preloop agents create`', () => {
+    expect(getAgentKindPresentation('api')?.label).to.equal('API Agent');
+    expect(isCliOnboardableAgentKind('api')).to.equal(false);
+  });
   it('folds case and separators into one key', () => {
     expect(normalizeAgentKind('Gemini CLI')).to.equal('gemini_cli');
     expect(normalizeAgentKind('gemini-cli')).to.equal('gemini_cli');
