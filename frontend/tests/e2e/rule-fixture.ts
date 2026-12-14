@@ -108,7 +108,7 @@ export async function ruleFixture(
         username: 'Editor',
         is_active: true,
       },
-      features: { features: {}, plugins: [] },
+      features: { features: { policy_simulation: true }, plugins: [] },
       tools: tools,
       'tools/summary': tools,
       'tools/rules': tools,

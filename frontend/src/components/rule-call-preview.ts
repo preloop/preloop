@@ -43,8 +43,6 @@ export class RuleCallPreview extends LitElement {
   @property() configId = '';
   @property() beforeId = '';
   @property() source = '';
-  @property({ type: Boolean }) grouped = false;
-  @state() private expanded = false;
   @property({ attribute: false }) draft: PreviewDraft | null = null;
   @property({ attribute: false }) calls: RecentToolCall[] = [];
   @property({ attribute: false }) rules: AccessRule[] = [];
@@ -235,12 +233,19 @@ export class RuleCallPreview extends LitElement {
       ...(this.ruleId ? { draft_rule_id: this.ruleId } : {}),
     };
     try {
-      const rows = await Promise.all(
-        this.calls.map(async (call) => ({
-          call,
-          result: await evaluatePolicy({ ...request, args: call.arguments }),
-        }))
-      );
+      const rows: Replay[] = [];
+      const calls = this.calls;
+      // Stop scheduling samples when the draft changes or the panel closes.
+      for (let i = 0; i < calls.length; i += 2) {
+        if (version !== this.generation) return;
+        const batch = await Promise.all(
+          calls.slice(i, i + 2).map(async (call) => ({
+            call,
+            result: await evaluatePolicy({ ...request, args: call.arguments }),
+          }))
+        );
+        rows.push(...batch);
+      }
       if (version !== this.generation) return;
       await transitionRules({ results: this }, async () => {
         if (version === this.generation) {
@@ -273,8 +278,7 @@ export class RuleCallPreview extends LitElement {
     const matches = this.rows.filter(
       ({ result }) => result.matched_rule === 'draft-1'
     ).length;
-    const visible = !this.grouped || this.expanded;
-    return html`${this.grouped ? nothing : html`<h3>Effect on recent calls</h3>`}
+    return html`<h3>Effect on recent calls</h3>
       <p class="base" role="status">
         ${this.busy ? 'Checking recent calls…' : this.rows.length && !this.error ? 'This rule decided ' + matches + ' of ' + this.rows.length + ' calls in the proposed order.' : ''}
       </p>
@@ -291,16 +295,12 @@ export class RuleCallPreview extends LitElement {
                 ? html`<p>No recent calls with retained arguments.</p>`
                 : !this.rows.length
                   ? html`<div
-                      style=${'min-height:' + (this.grouped ? 52 : 54 + Math.min(this.calls.length, 6) * 36) + 'px'}
+                      style=${'min-height:' + (54 + Math.min(this.calls.length, 6) * 36) + 'px'}
                     ></div>`
                   : html` <div class="totals" aria-busy=${this.busy}>
                         ${Object.entries(outcomes).map(([key, label]) => html`<span class="total"><i class="dot ${key}"></i><strong>${this.rows.filter((r) => r.result.decision === key).length}</strong> ${label.toLowerCase()}</span>`)}
                       </div>
-                      <div
-                        class="calls"
-                        ?hidden=${!visible}
-                        aria-busy=${this.busy}
-                      >
+                      <div class="calls" aria-busy=${this.busy}>
                         ${this.rows.map(
                           ({ call, result }) =>
                             html`<details>
@@ -325,7 +325,6 @@ ${JSON.stringify(call.arguments, null, 2)}</pre>
                         )}
                       </div>`
       }
-      ${this.grouped ? html`<button aria-expanded=${visible} @click=${() => (this.expanded = !visible)}>${visible ? 'Hide details' : 'Show calls and ladder'}</button>` : nothing}
-      <div ?hidden=${!visible}><slot></slot></div>`;
+      <slot></slot>`;
   }
 }

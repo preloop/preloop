@@ -75,6 +75,7 @@ describe('Shared rule page', () => {
               'view_policies',
             ],
           },
+          features: { features: { policy_simulation: true } },
           tools: [
             tool,
             {
@@ -110,6 +111,31 @@ describe('Shared rule page', () => {
     sessionStorage.clear();
     invalidateApiCaches();
   });
+  for (const missing of ['feature', 'permission']) {
+    it(
+      'keeps the ladder without replay when missing the simulation ' + missing,
+      async () => {
+        if (missing === 'feature') overrides.features = { features: {} };
+        else
+          overrides['auth/users/me'] = {
+            id: 'viewer',
+            account_id: 'account',
+            permissions: ['manage_tools'],
+          };
+        const page = await mount('from_approval=call&step=check');
+        const root = page.shadowRoot!;
+        expect(root.querySelector('tool-rule-ladder')).to.exist;
+        expect(root.querySelector('policy-simulator, rule-call-preview')).to.be
+          .null;
+        expect(root.textContent).to.contain('Simulation is unavailable');
+        expect(
+          fetch
+            .getCalls()
+            .some((c) => String(c.args[0]).includes('policies/evaluate'))
+        ).to.be.false;
+      }
+    );
+  }
   it('pins an approval before its deciding rule and keeps JSON intact when dropping one argument', async () => {
     const page = await fixture<ToolRulePage>(
       html`<tool-rule-page></tool-rule-page>`
@@ -446,6 +472,19 @@ describe('Shared rule page', () => {
     });
     enter(page, 'server=payments&step=check');
     await waitUntil(() => !!root.querySelector('.summary'));
+    const toggles = root.querySelectorAll<HTMLButtonElement>(
+      '.effect button[aria-expanded]'
+    );
+    expect(toggles).to.have.length(2);
+    expect(root.querySelector('rule-call-preview')).to.be.null;
+    toggles[0].click();
+    await page.updateComplete;
+    expect(root.querySelectorAll('rule-call-preview')).to.have.length(1);
+    toggles[1].click();
+    await page.updateComplete;
+    expect(root.querySelectorAll('rule-call-preview')).to.have.length(1);
+    expect(toggles[0].getAttribute('aria-expanded')).to.equal('false');
+    expect(toggles[1].getAttribute('aria-expanded')).to.equal('true');
     click(page, 'Save 2 rules');
     await waitUntil(() => root.textContent!.includes('1 saved.'));
     expect(root.querySelector('.summary')!.textContent).to.contain(

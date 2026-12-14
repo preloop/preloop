@@ -136,6 +136,8 @@ export class ToolRulePage extends LitElement {
   @state() private calls = new Map<string, RecentToolCall[]>();
   @state() private callErrors = new Map<string, string>();
   @state() private groupPage = 0;
+  @state() private expandedTool = '';
+  @state() private canSimulate = false;
   private inventory: Tool[] = [];
   private byKey = new Map<string, Tool>();
   @state() private workflows: ApprovalWorkflow[] = [];
@@ -152,6 +154,18 @@ export class ToolRulePage extends LitElement {
     describe = false
   ): void {
     this.scoped = true;
+    const version = ++this.loadVersion;
+    this.canSimulate = false;
+    void Promise.all([getUserProfile(), getFeatures()])
+      .then(([profile, result]) => {
+        if (this.loadVersion === version)
+          this.canSimulate =
+            result.features?.policy_simulation === true &&
+            hasPermission(profile.permissions, 'view_policies');
+      })
+      .catch(() => {
+        /* An optional simulation cannot block scoped edits. */
+      });
     this.canTools = true;
     this.inventory = [tool];
     this.byKey = new Map([[toolKey(tool), tool]]);
@@ -336,6 +350,8 @@ export class ToolRulePage extends LitElement {
   private async load(): Promise<void> {
     const version = ++this.loadVersion;
     this.ready = false;
+    this.expandedTool = '';
+    this.canSimulate = false;
     this.proposalVersion++;
     this.busy = false;
     this.baseline = '';
@@ -361,8 +377,14 @@ export class ToolRulePage extends LitElement {
     const ruleId = params.get('rule');
     this.back = approvalId ? '/console/approvals' : ruleReturnHref(params);
     try {
-      const profile = await getUserProfile();
+      const [profile, features] = await Promise.all([
+        getUserProfile(),
+        getFeatures().catch(() => null),
+      ]);
       if (version !== this.loadVersion) return;
+      this.canSimulate =
+        features?.features?.policy_simulation === true &&
+        hasPermission(profile.permissions, 'view_policies');
       this.canTools = hasPermission(profile.permissions, 'manage_tools');
       this.canModels =
         hasPermission(profile.permissions, 'manage_policies') &&
@@ -703,7 +725,10 @@ export class ToolRulePage extends LitElement {
     this.proposalVersion++;
     this.busy = false;
     this.duplicate = undefined;
-    if (change.keys) this.groupPage = 0;
+    if (change.keys) {
+      this.groupPage = 0;
+      this.expandedTool = '';
+    }
     if (change.target === 'tool' && !isToolDecision(this.draft.action))
       change.action = 'deny';
     if (
@@ -1832,6 +1857,12 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
         />Enabled</label
       >`;
   }
+  private simulationUnavailable(): TemplateResult {
+    return html`<p class="help">
+      Simulation is unavailable for this account or role.
+    </p>`;
+  }
+
   private effect(tool: Tool): TemplateResult {
     const d = this.draft;
     if (!isToolDecision(d.action)) return html``;
@@ -1863,46 +1894,72 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
     ].map((r, priority) => ({ ...r, priority }));
     const key = toolKey(tool);
     const samples = this.samples(tool);
-    const simulator = html`<details>
-      <summary>Test with sample arguments</summary>
-      <policy-simulator
-        .draftRule=${rule}
-        .draftRuleId=${this.scoped ? undefined : this.editing?.id}
-        .toolName=${tool.name}
-        .server=${apiServer(tool)}
-        .toolSchema=${tool.schema}
-        .sampleContext=${{ context: { tool_source: tool.source }, ...(!this.scoped && tool.config_id ? { tool_configuration_id: tool.config_id } : {}), ...(this.anchor ? { draft_before_rule_id: this.anchor.id } : {}) }}
-        .recentCalls=${samples}
-      ></policy-simulator>
-    </details>`;
+    const simulator = !this.canSimulate
+      ? this.simulationUnavailable()
+      : html`<details>
+          <summary>Test with sample arguments</summary>
+          <policy-simulator
+            .draftRule=${rule}
+            .draftRuleId=${this.scoped ? undefined : this.editing?.id}
+            .toolName=${tool.name}
+            .server=${apiServer(tool)}
+            .toolSchema=${tool.schema}
+            .sampleContext=${{ context: { tool_source: tool.source }, ...(!this.scoped && tool.config_id ? { tool_configuration_id: tool.config_id } : {}), ...(this.anchor ? { draft_before_rule_id: this.anchor.id } : {}) }}
+            .recentCalls=${samples}
+          ></policy-simulator>
+        </details>`;
     if (this.scoped)
       return html`<p>Scoped override for ${tool.name}</p>
         ${simulator}`;
+    const ladderView = html` <tool-rule-ladder
+      readOnly
+      .previewId=${rule.id}
+      .tool=${{ ...tool, access_rules: ladder }}
+      .workflows=${this.workflows}
+      .mcpDefault=${this.mcpDefault}
+      .nativeDefault=${this.nativeDefault}
+    ></tool-rule-ladder>`;
+    const grouped = this.tools.length > 1;
+    const expanded = !grouped || this.expandedTool === key;
     return html`<section class="effect">
-      ${this.tools.length > 1 ? html`<h3>${serverName(tool)} · ${tool.name}</h3>` : nothing}
-      <rule-call-preview
-        .grouped=${this.tools.length > 1}
-        .toolName=${tool.name}
-        .server=${apiServer(tool)}
-        .source=${tool.source}
-        .configId=${tool.config_id || ''}
-        .ruleId=${this.editing?.id || ''}
-        .beforeId=${this.anchor?.id || ''}
-        .draft=${{ action: rule.action, condition_expression: expression, condition_type: rule.condition_type, is_enabled: d.enabled }}
-        .rules=${stored}
-        .calls=${samples}
-        .unavailable=${samples.length ? '' : this.callErrors.get(key) || (this.calls.has(key) ? '' : 'Loading recorded calls…')}
-      >
-        <tool-rule-ladder
-          readOnly
-          .previewId=${rule.id}
-          .tool=${{ ...tool, access_rules: ladder }}
-          .workflows=${this.workflows}
-          .mcpDefault=${this.mcpDefault}
-          .nativeDefault=${this.nativeDefault}
-        ></tool-rule-ladder
-      ></rule-call-preview>
-      ${simulator}
+      ${
+        grouped
+          ? html`<h3>${serverName(tool)} · ${tool.name}</h3>
+              ${
+                this.canSimulate
+                  ? html`<button
+                      class="link"
+                      aria-expanded=${expanded}
+                      aria-label=${(expanded ? 'Hide details for ' : 'Show calls and ladder for ') + tool.name}
+                      @click=${() => (this.expandedTool = expanded ? '' : key)}
+                    >
+                      ${expanded ? 'Hide details' : 'Show calls and ladder'}
+                    </button>`
+                  : nothing
+              }`
+          : nothing
+      }
+      ${
+        !this.canSimulate
+          ? ladderView
+          : expanded
+            ? html` <rule-call-preview
+                .toolName=${tool.name}
+                .server=${apiServer(tool)}
+                .source=${tool.source}
+                .configId=${tool.config_id || ''}
+                .ruleId=${this.editing?.id || ''}
+                .beforeId=${this.anchor?.id || ''}
+                .draft=${{ action: rule.action, condition_expression: expression, condition_type: rule.condition_type, is_enabled: d.enabled }}
+                .rules=${stored}
+                .calls=${samples}
+                .unavailable=${samples.length ? '' : this.callErrors.get(key) || (this.calls.has(key) ? '' : 'Loading recorded calls…')}
+              >
+                ${ladderView}
+              </rule-call-preview>`
+            : nothing
+      }
+      ${expanded || !this.canSimulate ? simulator : nothing}
       ${order.some((r, i) => i < (index < 0 ? order.length : index) && r.is_enabled && (!r.condition_expression || r.condition_expression === 'true')) ? html`<p class="warning">An earlier rule already matches every call.</p>` : nothing}
     </section>`;
   }
@@ -1944,9 +2001,13 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
                 ${this.models.filter((m) => m.target === d.target).length}
                 existing rules for this target.
               </p>
-              <policy-simulator
-                .draftModel=${this.modelRule}
-              ></policy-simulator>`
+              ${
+                this.canSimulate
+                  ? html`<policy-simulator
+                      .draftModel=${this.modelRule}
+                    ></policy-simulator>`
+                  : this.simulationUnavailable()
+              }`
           : html`${count > 1 ? html`<h3>Effect on recent calls</h3>` : nothing}
             ${
               count > 3
@@ -1954,6 +2015,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
                     <button
                       ?disabled=${!this.groupPage}
                       @click=${() => {
+                        this.expandedTool = '';
                         this.groupPage--;
                         this.fetchCalls();
                       }}
@@ -1965,6 +2027,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
                     <button
                       ?disabled=${(this.groupPage + 1) * 3 >= count}
                       @click=${() => {
+                        this.expandedTool = '';
                         this.groupPage++;
                         this.fetchCalls();
                       }}

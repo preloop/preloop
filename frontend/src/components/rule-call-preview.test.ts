@@ -4,7 +4,38 @@ import './rule-call-preview';
 import type { RuleCallPreview } from './rule-call-preview';
 
 describe('Call replay', () => {
-  it('checks a draft at its approval anchor and groups results without linking an approval as an audit event', async () => {
+  it('limits concurrent evaluations and stops scheduling after close', async () => {
+    localStorage.setItem('accessToken', 'test');
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fetch = sinon.stub(window, 'fetch').callsFake(async () => {
+      await pending;
+      return new Response(
+        JSON.stringify({ decision: 'allow', checked_rules: [] })
+      );
+    });
+    try {
+      const element = await fixture<RuleCallPreview>(
+        html`<rule-call-preview
+          toolName="read_record"
+          .draft=${{ action: 'allow', is_enabled: true, condition_expression: null, condition_type: 'auto' }}
+          .calls=${Array.from({ length: 8 }, (_, id) => ({ arguments: { id } }))}
+        ></rule-call-preview>`
+      );
+      await waitUntil(() => fetch.calledTwice);
+      element.remove();
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(fetch.callCount).to.equal(2);
+    } finally {
+      release();
+      fetch.restore();
+      localStorage.removeItem('accessToken');
+    }
+  });
+  it('checks a draft at its approval anchor without linking an approval as an audit event', async () => {
     localStorage.setItem('accessToken', 'test');
     const fetch = sinon.stub(window, 'fetch').resolves(
       new Response(
@@ -18,7 +49,6 @@ describe('Call replay', () => {
     try {
       const element = await fixture<RuleCallPreview>(
         html`<rule-call-preview
-          grouped
           toolName="refund"
           server="Payments"
           source="mcp"
@@ -35,8 +65,6 @@ describe('Call replay', () => {
         draft_before_rule_id: 'anchor',
         draft_with_stored_rules: true,
       });
-      root.querySelector('button')!.click();
-      await element.updateComplete;
       expect(root.querySelector('.calls')!.hasAttribute('hidden')).to.equal(
         false
       );
