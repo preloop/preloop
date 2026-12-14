@@ -1,7 +1,7 @@
 """Index requests priced at $0 outside a subscription, per model.
 
 Revision ID: 20270217_zero_priced_idx
-Revises: 20270216_tool_sets
+Revises: 20270218_member_connections
 
 The per-model usage breakdown reports how many requests of each model were
 priced at exactly zero, leaving out subscription traffic, which is recorded
@@ -28,7 +28,7 @@ from alembic import op
 from preloop.models.concurrent_index_ddl import concurrent_index_ddl
 
 revision: str = "20270217_zero_priced_idx"
-down_revision: Union[str, None] = "20270217_login_identity_reason"
+down_revision: Union[str, None] = "20270218_member_connections"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

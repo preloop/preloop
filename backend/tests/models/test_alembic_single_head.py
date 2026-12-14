@@ -863,6 +863,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert governor_policy.down_revision == notice_classifier.revision
     login_reason = script.get_revision("20270217_login_identity_reason")
     assert login_reason.down_revision == governor_policy.revision
+    connections = script.get_revision("20270218_member_connections")
+    assert connections.down_revision == login_reason.revision
     zero_priced = script.get_revision("20270217_zero_priced_idx")
-    assert zero_priced.down_revision == login_reason.revision
+    assert zero_priced.down_revision == connections.revision
     assert script.get_heads() == [zero_priced.revision]

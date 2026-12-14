@@ -5766,6 +5766,38 @@ export function uniqueFlowsById<T extends { id?: unknown }>(flows: T[]): T[] {
   return unique;
 }
 
+/** Statuses of an upstream execution that can start a chained flow. */
+export type FlowExecutionTriggerStatus = 'succeeded' | 'failed';
+
+/** Comparison a chained trigger applies to one field of the upstream result. */
+export type FlowExecutionMatchOp =
+  'eq' | 'ne' | 'in' | 'gt' | 'gte' | 'lt' | 'lte';
+
+export type FlowExecutionMatchScalar = string | number | boolean;
+
+/**
+ * Optional gate on the upstream flow's result: `path` names a field of its
+ * result.json. `in` takes a list of scalars, the ordering ops take a number.
+ * The server accepts it only when the upstream flow enforces a result schema.
+ */
+export interface FlowExecutionMatch {
+  path: string;
+  op: FlowExecutionMatchOp;
+  value: FlowExecutionMatchScalar | FlowExecutionMatchScalar[];
+}
+
+/**
+ * `trigger_config.flow_execution` on a flow whose `trigger_event_source` is
+ * `flow_execution` (#1417). Write either `upstream_flow` (a flow id or name,
+ * write-only) or `upstream_flow_id`; a read returns `upstream_flow_id`.
+ */
+export interface FlowExecutionTriggerConfig {
+  upstream_flow?: string;
+  upstream_flow_id?: string;
+  on_status: FlowExecutionTriggerStatus[];
+  match?: FlowExecutionMatch;
+}
+
 export interface FlowSummary {
   id: string;
   account_id: string | null;
@@ -11383,6 +11415,7 @@ export interface CatalogServer {
   prefix_note?: string | null;
   auth_note?: string | null;
   bearer_auth_note?: string | null;
+  endpoint_options?: Record<string, string>;
   docs_url: string;
   starter_rules: CatalogStarterRule[];
   /** Only on an account server's entry, with the server's tool names. */

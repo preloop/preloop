@@ -6301,3 +6301,87 @@ def test_monitor_exception_report_omits_locals_and_message(monkeypatch) -> None:
         "test_monitor_exception_report_omits_locals_and_message"
     )
     assert frame["lineno"]
+
+
+async def _notify_terminal_with_chain_hook(chain_hook):
+    """Run ``_notify_terminal`` with every collaborator but the chain hook stubbed.
+
+    Returns the orchestrator and the lifecycle hook stub, which runs right
+    after the chain hook.
+    """
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from uuid import uuid4
+
+    from sqlalchemy.orm import Session
+
+    from preloop.services.flow_orchestrator import FlowExecutionOrchestrator
+
+    orchestrator = FlowExecutionOrchestrator(
+        db=MagicMock(spec=Session),
+        flow_id=uuid4(),
+        trigger_event_data={},
+        nats_client=MagicMock(),
+    )
+    orchestrator.flow = SimpleNamespace(id=uuid4(), notifications=None)
+    orchestrator.execution_log = SimpleNamespace(
+        id=uuid4(), failure_category=None, result=None, trigger_event_details={}
+    )
+    orchestrator.execution_logger = MagicMock()
+    lifecycle = AsyncMock()
+    with (
+        patch(
+            "preloop.services.flow_orchestrator.crud_flow_execution."
+            "claim_terminal_effects",
+            return_value=True,
+        ),
+        patch(
+            "preloop.services.delivery_report_email.distribute_failure",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(orchestrator, "_publish_platform_review", new=AsyncMock()),
+        patch.object(orchestrator, "_emit_execution_finished_webhook"),
+        patch(
+            "preloop.services.flow_chain_trigger.chain_execution_finished",
+            new=chain_hook,
+        ),
+        patch(
+            "preloop.services.issue_lifecycle_runtime.lifecycle_execution_finished",
+            new=lifecycle,
+        ),
+    ):
+        await orchestrator._notify_terminal(status="SUCCEEDED")
+    return orchestrator, lifecycle
+
+
+@pytest.mark.asyncio
+async def test_notify_terminal_calls_the_chain_hook_with_the_finished_run():
+    """protects=a terminal status hands the stored execution, its flow and the
+    status to chain_execution_finished (#1417); fails_when=the hook is not
+    called or gets another execution; no_claim=every other post-terminal
+    step is stubbed and the database is a mock."""
+    from unittest.mock import AsyncMock
+
+    hook = AsyncMock(return_value=[])
+    orchestrator, lifecycle = await _notify_terminal_with_chain_hook(hook)
+
+    hook.assert_awaited_once_with(
+        orchestrator.db, orchestrator.execution_log, orchestrator.flow, "SUCCEEDED"
+    )
+    lifecycle.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_notify_terminal_survives_the_chain_hook_raising():
+    """protects=an exception inside the chain hook does not leave
+    _notify_terminal and the lifecycle hook after it still runs;
+    fails_when=a chained-trigger failure skips the later post-terminal steps
+    or propagates to the caller; no_claim=the raise is injected and every
+    other step is stubbed."""
+    from unittest.mock import AsyncMock
+
+    hook = AsyncMock(side_effect=RuntimeError("synthetic chain failure"))
+    _, lifecycle = await _notify_terminal_with_chain_hook(hook)
+
+    hook.assert_awaited_once()
+    lifecycle.assert_awaited_once()

@@ -793,6 +793,7 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
         db: Session,
         *,
         account_id: Union[UUID, str],
+        user_id: Optional[UUID] = None,
         skip: int = 0,
         limit: int = 50,
         event_type_filter: Optional[List[str]] = None,
@@ -820,6 +821,7 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
         Args:
             db: Database session
             account_id: Account to filter by
+            user_id: Actor of the primary event, within this account.
             skip: Pagination offset (over groups, not raw rows)
             limit: Max groups to return
             event_type_filter: Filter by event type(s). Plain values like
@@ -862,6 +864,8 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
 
         # Filters every count and page shares, whatever the event type.
         scope_filters: List[Any] = [AuditLog.account_id == account_id_str]
+        if user_id is not None:
+            scope_filters.append(AuditLog.user_id == user_id)
         if grant_reference is not None:
             decision_row = aliased(AuditLog)
             matching_decision = (

@@ -716,8 +716,18 @@ test.describe('local TOTP sign-in', () => {
     expect((await forgot).status()).toBe(200);
     await followMail(page, user, 'reset-password');
     user.password = 'Synthetic-reset-password-43!';
-    for (const input of await page.locator('sl-input input').all())
-      await input.fill(user.password);
+    for (const name of ['password', 'confirmPassword'] as const) {
+      const field = page.locator(`reset-password-view sl-input[name="${name}"]`);
+      await field.locator('input').fill(user.password);
+      await expect
+        .poll(() =>
+          field.evaluate(
+            (element: HTMLInputElement, expected) => element.value === expected,
+            user.password
+          )
+        )
+        .toBe(true);
+    }
     const reset = page.waitForResponse('**/auth/reset-password');
     await page.locator('sl-button[type="submit"]').click();
     const resetResult = await reset;

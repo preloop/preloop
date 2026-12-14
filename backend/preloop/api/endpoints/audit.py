@@ -45,6 +45,7 @@ def _audit_query_kwargs(method: Callable[..., Any], **kwargs: Any) -> dict[str, 
     parameters = inspect.signature(method).parameters
     for field, label in (
         ("consent_ref", "Consent reference"),
+        ("user_id", "Actor"),
         ("include_last_known_consent", "Last-known consent"),
         ("error_code", "Error code"),
         ("reason_code", "Reason code"),
@@ -398,6 +399,9 @@ def list_audit_logs(
 @heavy_route
 @require_permission("view_audit_logs")
 def list_grouped_audit_logs(
+    user_id: Annotated[
+        Optional[UUID], Query(description="Actor of the primary audit event")
+    ] = None,
     event_type: Optional[List[str]] = Query(
         None,
         description="Filter by event type(s): 'tool_call', 'model_gateway_request', 'config:mcp_server', 'config:tool_rule', etc.",
@@ -489,6 +493,7 @@ def list_grouped_audit_logs(
             db,
             **_audit_query_kwargs(
                 crud_audit_log.get_grouped_by_correlation,
+                user_id=user_id,
                 account_id=current_user.account_id,
                 skip=skip,
                 limit=limit,

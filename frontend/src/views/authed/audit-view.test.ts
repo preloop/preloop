@@ -1175,6 +1175,93 @@ describe('AuditView', () => {
       });
     }
 
+    it('restores actor and window on Back and removes them independently', async () => {
+      const actor = '00000000-0000-4000-8000-000000000001';
+      const element = openWith('?user_id=invalid');
+      try {
+        await waitUntil(() => !(element as any)._loading);
+        const query = () =>
+          new URL(
+            fetchStub
+              .getCalls()
+              .map((call) => String(call.args[0]))
+              .filter((url) => url.includes('/audit-logs/grouped?'))
+              .at(-1)!,
+            location.origin
+          ).searchParams;
+        expect(query().has('user_id')).to.equal(false);
+        const saved =
+          '/console/audit?event=audit-3&user_id=' +
+          actor +
+          '&since=2026-10-05T07:00:00Z&until=2026-10-12T07:00:00Z';
+        history.replaceState({}, '', saved);
+        window.dispatchEvent(new PopStateEvent('popstate'));
+        await waitUntil(() => !(element as any)._loading);
+        await element.updateComplete;
+        expect(query().get('user_id')).to.equal(actor);
+        expect(query().get('start_date')).to.equal('2026-10-05T07:00:00.000Z');
+        expect(element.shadowRoot!.querySelector('.linked')).to.exist;
+        element
+          .shadowRoot!.querySelector('[data-testid="audit-actor-tag"]')!
+          .dispatchEvent(new CustomEvent('sl-remove'));
+        await waitUntil(() => !(element as any)._loading);
+        expect(location.search).not.to.contain('user_id');
+        expect(query().has('user_id')).to.equal(false);
+        expect(query().has('end_date')).to.equal(true);
+        history.replaceState({}, '', '/console/audit');
+        window.dispatchEvent(new PopStateEvent('popstate'));
+        await element.updateComplete;
+        expect(element.shadowRoot!.querySelector('.linked-scope')).to.equal(
+          null
+        );
+      } finally {
+        element.remove();
+      }
+    });
+
+    it('finds a later page inside a linked window without changing its bounds', async () => {
+      const queries: URLSearchParams[] = [];
+      fetchStub.callsFake(async (input: string) => {
+        if (!input.includes('/grouped?')) return Response.json([]);
+        const params = new URL(input, location.origin).searchParams;
+        queries.push(params);
+        const groups = Array.from({ length: 26 }, (_, index) => ({
+          primary_event: {
+            id: 'row-' + index,
+            action: 'authentication',
+            details: {},
+            timestamp: '2026-10-06T12:00:00Z',
+          },
+          sub_events: [],
+          outcome: 'success',
+        }));
+        const skip = Number(params.get('skip'));
+        return Response.json({
+          groups: groups.slice(skip, skip + Number(params.get('limit'))),
+          total: groups.length,
+        });
+      });
+      const element = openWith(
+        '?event=row-25&size=25&since=2026-10-05T07:00:00Z&until=2026-10-12T07:00:00Z'
+      );
+      try {
+        await waitUntil(() => !!element.shadowRoot!.querySelector('.linked'));
+        expect(queries.map((q) => q.get('skip'))).to.deep.equal([
+          '0',
+          '0',
+          '25',
+        ]);
+        expect(
+          queries.every(
+            (q) => q.get('start_date') === '2026-10-05T07:00:00.000Z'
+          )
+        ).to.equal(true);
+        expect(location.search).to.contain('page=2');
+      } finally {
+        element.remove();
+      }
+    });
+
     it('expands, marks and holds the event the link asked for', async () => {
       // The id is a sub-event: the row that answers for it is its group.
       const element = openWith('?event=audit-3');
