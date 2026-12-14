@@ -412,6 +412,9 @@ url = "https://mcp.example.com/private-user-route"
 		return f.paths
 	}
 	inventoryProbes = deps
+	oldUsername := deviceProbes.Username
+	t.Cleanup(func() { deviceProbes.Username = oldUsername })
+	deviceProbes.Username = func() (string, error) { return "fixture-login", nil }
 	client := api.NewClientWithToken("https://preloop.example.net:8443", "fixture")
 	report, _, err := collectDiscoveryInventoryReport("fixture-salt", "test-device", client.BaseURL(), false)
 	if err != nil {
