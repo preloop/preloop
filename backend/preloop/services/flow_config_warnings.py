@@ -224,6 +224,14 @@ def flow_config_warnings(
                 warnings.append(
                     {"code": "invalid_tracker_trigger_source", "message": message}
                 )
+            try:
+                from preloop.services.flow_chain_trigger import (
+                    chain_config_warnings,
+                )
+
+                warnings.extend(chain_config_warnings(db, flow, account_id=owner))
+            except Exception:  # noqa: BLE001 - keep the other warnings
+                logger.warning("chain trigger warning failed")
         eligibility = executor_eligibility or flow_executor_eligibility(db, flow)
         if not eligibility.eligible:
             warnings.append(

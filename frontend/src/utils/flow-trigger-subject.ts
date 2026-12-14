@@ -26,8 +26,11 @@
  * option is never offered where nothing could be commented on.
  */
 
-/** The three trigger kinds the flow form can configure. */
-export type FlowTriggerType = 'webhook' | 'tracker' | 'schedule';
+/**
+ * The trigger kinds the flow form can configure. `flow` starts the flow on
+ * another flow's execution result (#1417); it never carries an issue.
+ */
+export type FlowTriggerType = 'webhook' | 'tracker' | 'schedule' | 'flow';
 
 const ISSUE_SUBJECT_PREFIXES = ['issue', 'comment'] as const;
 
