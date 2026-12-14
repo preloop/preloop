@@ -27,6 +27,14 @@ from preloop.services.upstream_identity import (
 from preloop.utils.encryption import decrypt_value, encrypt_value
 
 
+ACCOUNT_CALL_OPTIONS = (
+    *IDENTITY_FLAG_KEYS,
+    "approval_workflow",
+    "on_insufficient_scope",
+    "introspection",
+)
+
+
 class OAuthContextError(ValueError):
     """Expired, stale or mismatched upstream authorization context."""
 
@@ -43,6 +51,8 @@ class OAuthSnapshot:
     config: dict[str, Any] = field(repr=False)
     lease_id: UUID | None = None
     verifier: str | None = field(default=None, repr=False)
+    connection_id: UUID | None = None
+    switch_shared: bool = False
 
 
 def digest(value: str) -> str:
@@ -130,12 +140,47 @@ class CRUDUpstreamMCPOAuth:
             )
         return row
 
+    def _selected(
+        self, db: Session, server: models.MCPServer, connection_id: UUID | None
+    ) -> models.UpstreamConnection | models.UpstreamMCPOAuthConnection:
+        """Resolve the precise grant bound to the browser or runtime snapshot."""
+        if connection_id is None:
+            return self._connection(db, server)
+        if server.connection_mode == "per_member":
+            row = (
+                db.query(models.UpstreamConnection)
+                .filter_by(server_id=server.id, id=connection_id)
+                .populate_existing()
+                .with_for_update()
+                .one_or_none()
+            )
+            if row:
+                return row
+        raise OAuthContextError("Connection unavailable. Start sign-in again.")
+
     def _config(
         self,
         db: Session,
         server: models.MCPServer,
-        row: models.UpstreamMCPOAuthConnection,
+        row: models.UpstreamMCPOAuthConnection | models.UpstreamConnection,
     ) -> dict[str, Any]:
+        if isinstance(row, models.UpstreamConnection):
+            from .upstream_connections import credentials
+
+            config = credentials(row)
+            public = server.auth_config or {}
+            # The introspection client secret lives in the encrypted server
+            # registration. Read only enforcement options into the member grant.
+            options = (
+                self.config_for_edit(db, server)
+                if public.get("introspection") is not None
+                else public
+            )
+            for key in ACCOUNT_CALL_OPTIONS:
+                config.pop(key, None)
+                if key in options:
+                    config[key] = options[key]
+            return config
         config: dict[str, Any] = {}
         if row.secret_id:
             secret = (
@@ -173,9 +218,18 @@ class CRUDUpstreamMCPOAuth:
         self,
         db: Session,
         server: models.MCPServer,
-        row: models.UpstreamMCPOAuthConnection,
+        row: models.UpstreamMCPOAuthConnection | models.UpstreamConnection,
         config: dict[str, Any],
     ) -> None:
+        if isinstance(row, models.UpstreamConnection):
+            credential = {
+                key: value
+                for key, value in config.items()
+                if key not in ACCOUNT_CALL_OPTIONS
+            }
+            row.encrypted_config = encrypt_value(json.dumps(credential))
+            row.provider_identity = config.get("provider_identity")
+            return
         secret = None
         if row.secret_id:
             secret = (
@@ -228,6 +282,62 @@ class CRUDUpstreamMCPOAuth:
         db.commit()
         return snapshot
 
+    def member_setup(
+        self,
+        db: Session,
+        server_id: UUID,
+        account_id: UUID,
+        user_id: UUID,
+        service_id: UUID | None = None,
+    ) -> OAuthSnapshot:
+        """Start from the server registration without copying its discovery grant."""
+        from . import upstream_connections as connections
+
+        server = self._server(db, server_id, account_id)
+        if server.connection_mode != "per_member":
+            raise OAuthContextError("Member sign-in is unavailable.")
+        connections.member(db, server, user_id)
+        shared = self._connection(db, server)
+        registration = self._config(db, server, shared)
+        config = {
+            k: v
+            for k, v in registration.items()
+            if k
+            in {
+                "client_id",
+                "client_secret",
+                "authorization_endpoint",
+                "token_endpoint",
+                "issuer",
+                "scopes",
+                "scope",
+                "authorization_params",
+                "resource",
+                "token_endpoint_auth_method",
+            }
+        }
+        if service_id is not None:
+            row = self._selected(db, server, service_id)
+            if (
+                not isinstance(row, models.UpstreamConnection)
+                or row.user_id is not None
+            ):
+                raise OAuthContextError("Service connection unavailable.")
+        else:
+            row = connections.owned(db, server, {"user_id": user_id}, create=True)
+        assert row is not None
+        snapshot = OAuthSnapshot(
+            server.id,
+            server.account_id,
+            row.version,
+            server.url,
+            server.transport,
+            config,
+            connection_id=row.id,
+        )
+        db.commit()
+        return snapshot
+
     def cleanup(self, db: Session) -> int:
         """Remove expired encrypted handshakes; called on setup and callback."""
         return (
@@ -249,9 +359,10 @@ class CRUDUpstreamMCPOAuth:
         browser_nonce: str,
         verifier: str,
         config: dict[str, Any],
+        switch_shared: bool = False,
     ) -> None:
         server = self._server(db, snapshot.server_id, snapshot.account_id)
-        row = self._connection(db, server)
+        row = self._selected(db, server, snapshot.connection_id)
         if row.version != snapshot.version:
             raise OAuthContextError(
                 "OAuth configuration changed. Start authorization again."
@@ -265,9 +376,11 @@ class CRUDUpstreamMCPOAuth:
             raise OAuthContextError("OAuth initiating principal is unavailable.")
         self.cleanup(db)
         db.query(models.UpstreamMCPOAuthTransaction).filter_by(
-            server_id=server.id
+            server_id=server.id, connection_id=snapshot.connection_id
         ).delete(synchronize_session=False)
         row.version += 1
+        if isinstance(row, models.UpstreamConnection):
+            row.authorization_id = uuid4()
         row.state = "connecting"
         row.lease_id = row.lease_until = row.retry_at = None
         # Exclude any old grant from this new authorization transaction.
@@ -281,6 +394,7 @@ class CRUDUpstreamMCPOAuth:
                 server_id=server.id,
                 account_id=server.account_id,
                 user_id=user.id,
+                connection_id=snapshot.connection_id,
                 auth_generation=user.auth_generation or 0,
                 version=row.version,
                 state_hash=digest(state),
@@ -288,7 +402,13 @@ class CRUDUpstreamMCPOAuth:
                 issuer=config["issuer"],
                 redirect_uri=config["redirect_uri"],
                 context_encrypted=encrypt_value(
-                    json.dumps({"config": context, "verifier": verifier})
+                    json.dumps(
+                        {
+                            "config": context,
+                            "verifier": verifier,
+                            "switch_shared": switch_shared,
+                        }
+                    )
                 ),
                 expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
             )
@@ -317,7 +437,7 @@ class CRUDUpstreamMCPOAuth:
                 "Invalid or expired OAuth state. Start authorization again."
             )
         server = self._server(db, transaction.server_id, transaction.account_id)
-        row = self._connection(db, server)
+        row = self._selected(db, server, transaction.connection_id)
         transaction = (
             db.query(models.UpstreamMCPOAuthTransaction)
             .filter_by(state_hash=digest(state))
@@ -337,6 +457,15 @@ class CRUDUpstreamMCPOAuth:
             .one_or_none()
         )
         context = json.loads(decrypt_value(transaction.context_encrypted))
+        if context.get("switch_shared") or (
+            isinstance(row, models.UpstreamConnection) and not row.user_id
+        ):
+            from .tool_sets import can_manage
+
+            if user is None or not can_manage(db, user):
+                raise OAuthContextError(
+                    "An account administrator must authorize this connection."
+                )
         if (
             (
                 context["config"].get("authorization_response_iss_parameter_supported")
@@ -364,6 +493,8 @@ class CRUDUpstreamMCPOAuth:
             server.transport,
             context["config"],
             verifier=context["verifier"],
+            connection_id=transaction.connection_id,
+            switch_shared=context.get("switch_shared") is True,
         )
         db.delete(transaction)
         self.cleanup(db)
@@ -375,12 +506,23 @@ class CRUDUpstreamMCPOAuth:
     ) -> bool:
         """CAS both tokens and expiry in the same commit; stale results lose."""
         server = self._server(db, snapshot.server_id, snapshot.account_id)
-        row = self._connection(db, server)
+        row = self._selected(db, server, snapshot.connection_id)
         if row.version != snapshot.version or row.lease_id != snapshot.lease_id:
             db.commit()
             return False
-        server.status = "active"
-        server.last_error = None
+        if snapshot.connection_id is None:
+            server.status = "active"
+            server.last_error = None
+        if snapshot.switch_shared:
+            if snapshot.connection_id or server.connection_mode != "per_member":
+                raise OAuthContextError(
+                    "Connection mode changed. Start authorization again."
+                )
+            db.query(models.UpstreamConnection).filter_by(server_id=server.id).delete(
+                synchronize_session=False
+            )
+            server.grant_revision = uuid4()
+            server.connection_mode = "shared"
         self._store(db, server, row, config)
         row.version += 1
         row.state = "connected"
@@ -389,11 +531,16 @@ class CRUDUpstreamMCPOAuth:
         return True
 
     def prepare(
-        self, db: Session, server_id: UUID, *, force_version: int | None = None
+        self,
+        db: Session,
+        server_id: UUID,
+        *,
+        force_version: int | None = None,
+        connection_id: UUID | None = None,
     ) -> OAuthSnapshot | None:
         """Read current credentials or claim one 30s lease. None means busy."""
         server = self._server(db, server_id)
-        row = self._connection(db, server)
+        row = self._selected(db, server, connection_id)
         now = datetime.now(timezone.utc)
         config = self._config(db, server, row)
         if row.lease_id:
@@ -449,6 +596,7 @@ class CRUDUpstreamMCPOAuth:
             server.transport,
             config,
             lease_id=row.lease_id,
+            connection_id=connection_id,
         )
         db.commit()
         return snapshot
@@ -458,12 +606,16 @@ class CRUDUpstreamMCPOAuth:
     ) -> None:
         """Release a lease without making an ambiguous token reusable."""
         server = self._server(db, snapshot.server_id, snapshot.account_id)
-        row = self._connection(db, server)
+        row = self._selected(db, server, snapshot.connection_id)
+        if snapshot.connection_id is not None:
+            retry_after = None
         if row.version == snapshot.version and row.lease_id == snapshot.lease_id:
             row.lease_id = row.lease_until = None
             row.state = (
                 "connected"
-                if retry_after is not None and snapshot.lease_id
+                if retry_after is not None
+                and snapshot.lease_id
+                and snapshot.connection_id is None
                 else "reconnect_required"
             )
             row.retry_at = (
@@ -499,7 +651,7 @@ class CRUDUpstreamMCPOAuth:
                 if secret:
                     db.delete(secret)
             db.query(models.UpstreamMCPOAuthTransaction).filter_by(
-                server_id=server_id
+                server_id=server_id, connection_id=None
             ).delete(synchronize_session=False)
 
     def disconnect(self, db: Session, server_id: UUID, account_id: UUID) -> None:
@@ -560,6 +712,7 @@ class CRUDUpstreamMCPOAuth:
         pending = (
             select(transaction.id)
             .where(
+                transaction.connection_id.is_(None),
                 transaction.server_id == connection.server_id,
                 transaction.account_id == connection.account_id,
                 transaction.version == connection.version,

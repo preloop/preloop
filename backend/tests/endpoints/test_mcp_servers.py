@@ -3,9 +3,12 @@
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
+from preloop.models import models
 from preloop.models.models.mcp_server import MCPServer
 from preloop.models.models.mcp_tool import MCPTool
 
@@ -682,10 +685,17 @@ def synthetic_oauth(monkeypatch, request):
                 },
             )
         if path == "/token":
+            from urllib.parse import parse_qs
+
+            code = parse_qs(request.content.decode()).get("code")
             return httpx.Response(
                 200,
                 json={
-                    "access_token": "synthetic-access-token",
+                    "access_token": (
+                        "personal-access"
+                        if code == ["member-code"]
+                        else "synthetic-access-token"
+                    ),
                     "refresh_token": "synthetic-refresh-token",
                     "expires_in": 3600,
                 },
@@ -809,15 +819,15 @@ def test_oauth_durable_callback_and_disconnect(
 
 @pytest.mark.parametrize("synthetic_oauth", ["document"], indirect=True)
 def test_second_endpoint_signs_in_with_public_document(
-    client: TestClient, synthetic_oauth: list, monkeypatch: pytest.MonkeyPatch
+    client: TestClient,
+    synthetic_oauth: list,
+    monkeypatch: pytest.MonkeyPatch,
+    mock_tool_scan: AsyncMock,
 ) -> None:
     """Save both endpoints and complete the split server's browser-bound callback."""
     from urllib.parse import parse_qs, urlsplit
 
-    from preloop.api.endpoints import mcp_servers
-
     monkeypatch.setenv("PRELOOP_URL", "https://console.example.com")
-    monkeypatch.setattr(mcp_servers, "scan_mcp_server_tools", AsyncMock())
     resource = "https://ext.example/mcp"
     servers = []
     for name, url in [
@@ -847,6 +857,7 @@ def test_second_endpoint_signs_in_with_public_document(
         follow_redirects=False,
     )
     assert callback.headers["location"].endswith("setup_mcp=success")
+    assert str(mock_tool_scan.await_args.args[0]) == servers[1]
     assert (
         client.get(f"/api/v1/mcp-servers/{servers[1]}").json()["connection_state"]
         == "connected"
@@ -1116,3 +1127,75 @@ def test_crud_update_refuses_stranding_introspection(db_session, test_user):
     db_session.refresh(server)
     assert server.auth_type == "bearer"
     assert server.auth_config["introspection"] == _INTROSPECTION
+
+
+def test_shared_oauth_callback_replaces_member_grants(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    synthetic_oauth: list[httpx.Request],
+) -> None:
+    """Only completed administrator consent retires the personal connection."""
+    from urllib.parse import parse_qs, urlsplit
+
+    from preloop.models.crud import crud_mcp_server, upstream_connections
+    from preloop.models.crud.upstream_mcp_oauth import (
+        OAuthContextError,
+        crud_upstream_mcp_oauth,
+    )
+
+    server = crud_mcp_server.create(
+        db_session,
+        obj_in={
+            "name": "Example",
+            "url": "https://ext.example/mcp",
+            "account_id": test_user.account_id,
+            "auth_type": "oauth",
+            "auth_config": {"access_token": "old-discovery"},
+            "connection_mode": "per_member",
+            "status": "active",
+        },
+    )
+    path = f"/api/v1/upstream-connections/{server.id}"
+    owner = {"user_id": test_user.id}
+
+    def authorize(endpoint: str) -> str:
+        ticket = client.post(f"{path}/{endpoint}")
+        assert ticket.status_code == 200
+        redirect = client.get(
+            f"/api/v1/mcp-servers/{server.id}/oauth/authorize",
+            params={"code": ticket.json()["authorize_token"]},
+            follow_redirects=False,
+        )
+        assert redirect.status_code == 302
+        return parse_qs(urlsplit(redirect.headers["location"]).query)["state"][0]
+
+    def callback(state: str, code: str) -> str:
+        response = client.get(
+            "/api/v1/mcp-servers/oauth/callback",
+            params={"code": code, "state": state},
+            follow_redirects=False,
+        )
+        assert response.status_code == 302
+        return response.headers["location"]
+
+    assert callback(authorize("authorize-token"), "member-code").endswith(
+        "result=connected"
+    )
+    member = upstream_connections.owned(db_session, server, owner)
+    assert member is not None
+    member_id = member.id
+    assert upstream_connections.credentials(member)["access_token"] == "personal-access"
+    state = authorize("shared-authorize-token")
+    assert server.connection_mode == "per_member"
+    assert upstream_connections.owned(db_session, server, owner) is not None
+    assert callback(state, "shared-code").endswith("setup_mcp=success")
+    assert server.connection_mode == "shared"
+    assert upstream_connections.owned(db_session, server, {}) is None
+    grant = crud_upstream_mcp_oauth.prepare(db_session, server.id)
+    assert grant.config["access_token"] == "synthetic-access-token"
+    assert grant.config["refresh_token"] == "synthetic-refresh-token"
+    assert len([r for r in synthetic_oauth if r.url.path == "/token"]) == 2
+    assert client.put(f"{path}/token", json={"token": "personal"}).status_code == 404
+    with pytest.raises(OAuthContextError):
+        crud_upstream_mcp_oauth.prepare(db_session, server.id, connection_id=member_id)
