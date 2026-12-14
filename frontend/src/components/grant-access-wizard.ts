@@ -1,0 +1,918 @@
+import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
+import { customElement, property, state } from 'lit/decorators.js';
+import { getRoles, getTeams } from '../api';
+import type { Role, Team } from '../types';
+import { consoleDialogStyles } from '../styles/console-dialog';
+import {
+  applyGrant,
+  emptyDraft,
+  endpointFor,
+  planSteps,
+  revokeGrant,
+  roleCapabilities,
+  scopeDecisions,
+  validate,
+  withReadMode,
+  type GrantDraft,
+  type GrantPath,
+  type GrantProgress,
+  type GrantTool,
+  type ReadMode,
+} from '../services/grant-access';
+import {
+  toolSetRequest,
+  ToolSetRequestError,
+  type Caller,
+  type SetInput,
+  type SetMember,
+  type ToolSet,
+} from '../services/tool-sets';
+import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
+import '@shoelace-style/shoelace/dist/components/button/button.js';
+
+/** Tag of the optional preview element published by #3198. */
+export const PREVIEW_TAG = 'effective-access-preview';
+
+/** Contract of the #3198 element; every property is set by this wizard. */
+export interface PreviewElement extends HTMLElement {
+  subject: { kind: 'member' | 'agent' | 'client'; id: string };
+  toolSetId: string;
+  toolId: string;
+  arguments: Record<string, unknown>;
+}
+
+type Step = 'who' | 'scope' | 'details' | 'plan' | 'result';
+
+const READ_MODES: [ReadMode, string, string][] = [
+  ['as_selected', 'As selected', 'Every selected tool, with its own rules.'],
+  [
+    'strict_read_only',
+    'Strict read-only',
+    'Only tools the server marks read-only. Writes are excluded.',
+  ],
+  [
+    'approve_changes',
+    'Reads allowed, changes need approval',
+    'Read-only tools run; every other selected tool waits for approval.',
+  ],
+];
+
+function slugify(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+/**
+ * One guided flow that gives a person or an agent scoped tool access.
+ *
+ * @fires grant-access-closed - The wizard closed; `detail.applied` says
+ *   whether anything was changed so the host can reload.
+ */
+@customElement('grant-access-wizard')
+export class GrantAccessWizard extends LitElement {
+  @property({ attribute: false }) tools: GrantTool[] = [];
+  @property({ attribute: false }) servers: { id: string; name: string }[] = [];
+  @property({ attribute: false }) sets: ToolSet[] = [];
+  @property({ attribute: false }) initialSetId = '';
+
+  @state() private step: Step = 'who';
+  @state() private draft: GrantDraft = emptyDraft('person');
+  @state() private callers: Caller[] = [];
+  @state() private roles: Role[] = [];
+  @state() private teams: Team[] = [];
+  @state() private forbidden = false;
+  @state() private loadError = '';
+  @state() private busy = false;
+  @state() private error = '';
+  @state() private progress: GrantProgress = { done: [] };
+  @state() private revoked = false;
+  @state() private copied = false;
+  private previewKey = '';
+  private previewElement: PreviewElement | null = null;
+  /** One-time secret: rendered once, never persisted or logged. */
+  @state() private token = '';
+
+  static styles = [
+    consoleDialogStyles,
+    css`
+      sl-dialog {
+        --width: 44rem;
+      }
+      fieldset {
+        border: 0;
+        padding: 0;
+        margin: 0 0 0.75rem;
+        display: grid;
+        gap: 0.4rem;
+      }
+      legend {
+        font-weight: 600;
+        margin-bottom: 0.3rem;
+      }
+      label {
+        display: flex;
+        gap: 0.5rem;
+        align-items: baseline;
+      }
+      input[type='text'],
+      input[type='email'],
+      input[type='number'],
+      select {
+        font: inherit;
+        padding: 0.4rem 0.6rem;
+        border: 1px solid var(--sl-input-border-color);
+        border-radius: 4px;
+        background: var(--sl-input-background-color);
+        color: var(--sl-input-color);
+        flex: 1;
+      }
+      small,
+      .meta {
+        color: var(--console-meta-color);
+      }
+      small {
+        display: block;
+      }
+      .tools {
+        max-height: 14rem;
+        overflow: auto;
+        border-block: 1px solid var(--console-hairline);
+      }
+      table {
+        border-collapse: collapse;
+        width: 100%;
+      }
+      td,
+      th {
+        text-align: left;
+        padding: 0.3rem 0.4rem;
+        border-bottom: 1px solid var(--console-hairline);
+      }
+      .excluded {
+        color: var(--console-meta-color);
+      }
+      ol {
+        padding-inline-start: 1.2rem;
+      }
+      .secret {
+        font-family: var(--sl-font-mono);
+        overflow-wrap: anywhere;
+      }
+      [role='alert'] {
+        color: var(--sl-color-danger-600);
+      }
+      footer {
+        display: flex;
+        gap: 0.5rem;
+        justify-content: flex-end;
+        margin-top: 1rem;
+      }
+    `,
+  ];
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    this.draft = emptyDraft('person', this.initialSetId);
+    void this.loadChoices();
+  }
+
+  disconnectedCallback(): void {
+    this.token = '';
+    super.disconnectedCallback();
+  }
+
+  private async loadChoices(): Promise<void> {
+    try {
+      const [callers, roles, teams] = await Promise.all([
+        toolSetRequest<Caller[]>('/callers', 'GET'),
+        getRoles().then((r) => r.roles),
+        getTeams()
+          .then((t) => t.teams)
+          .catch(() => [] as Team[]),
+      ]);
+      this.callers = callers;
+      this.roles = roles;
+      this.teams = teams;
+    } catch (error) {
+      if (error instanceof ToolSetRequestError && error.status === 403)
+        this.forbidden = true;
+      else this.loadError = (error as Error).message;
+    }
+  }
+
+  private patch(patch: Partial<GrantDraft>): void {
+    this.draft = { ...this.draft, ...patch };
+    this.error = '';
+  }
+
+  private get existingSet(): ToolSet | null {
+    return this.sets.find((s) => s.id === this.draft.toolSetId) ?? null;
+  }
+
+  /** Scope as it will apply: the chosen set, or the new one with read mode. */
+  private get scope(): SetInput | null {
+    if (this.draft.newScope)
+      return withReadMode(this.draft.newScope, this.draft.readMode, this.tools);
+    return this.existingSet;
+  }
+
+  private get connections(): string[] {
+    const scope = this.scope;
+    if (!scope) return [];
+    const ids = new Set(
+      scope.members
+        .map((m) => m.mcp_server_id)
+        .filter((id): id is string => !!id)
+    );
+    return this.servers.filter((s) => ids.has(s.id)).map((s) => s.name);
+  }
+
+  private close(): void {
+    this.token = '';
+    this.dispatchEvent(
+      new CustomEvent('grant-access-closed', {
+        detail: { applied: this.progress.done.length > 0 },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
+  private async apply(): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    this.error = '';
+    const scope = this.scope;
+    const draft = this.draft.newScope
+      ? { ...this.draft, newScope: scope }
+      : this.draft;
+    const result = await applyGrant(draft, this.existingSet, this.progress);
+    this.busy = false;
+    this.progress = result.progress;
+    if (result.error) {
+      this.error = result.error;
+      return;
+    }
+    this.token = result.token ?? '';
+    this.step = 'result';
+  }
+
+  private async revoke(): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    const errors = await revokeGrant(this.progress);
+    this.busy = false;
+    this.token = '';
+    if (errors.length) this.error = errors.join(' ');
+    else this.revoked = true;
+  }
+
+  private async copy(text: string): Promise<void> {
+    await navigator.clipboard?.writeText(text);
+    this.copied = true;
+  }
+
+  // ---------------------------------------------------------------- steps
+
+  private who(): TemplateResult {
+    const option = (path: GrantPath, label: string, hint: string) =>
+      html`<label
+        ><input
+          type="radio"
+          name="path"
+          .checked=${this.draft.path === path}
+          @change=${() =>
+            (this.draft = {
+              ...emptyDraft(path, this.draft.toolSetId),
+              newScope: this.draft.newScope,
+              readMode: this.draft.readMode,
+            })}
+        />
+        <span>${label}<small>${hint}</small></span></label
+      >`;
+    return html`<fieldset>
+      <legend>Who needs access?</legend>
+      ${option('person', 'A person', 'A member of this account, or someone you invite by email.')}
+      ${option('agent', 'An agent', 'An agent with its own credential and endpoint.')}
+    </fieldset>`;
+  }
+
+  private scopeStep(): TemplateResult {
+    const draft = this.draft;
+    const creating = !!draft.newScope;
+    return html`<fieldset>
+        <legend>Which tools?</legend>
+        <label
+          >Tool set
+          <select
+            aria-label="Tool set"
+            @change=${(e: Event) => {
+              const value = (e.target as HTMLSelectElement).value;
+              this.patch(
+                value === '+'
+                  ? {
+                      toolSetId: '',
+                      newScope: {
+                        name: '',
+                        slug: '',
+                        description: '',
+                        enabled: true,
+                        include_builtins: false,
+                        members: [],
+                        rules: [],
+                      },
+                    }
+                  : { toolSetId: value, newScope: null }
+              );
+            }}
+          >
+            <option
+              value=""
+              ?selected=${!draft.toolSetId && !creating}
+              disabled
+            >
+              Choose a tool set
+            </option>
+            ${this.sets.map(
+              (s) =>
+                html`<option
+                  value=${s.id}
+                  ?selected=${s.id === draft.toolSetId}
+                >
+                  ${s.name}
+                </option>`
+            )}
+            <option value="+" ?selected=${creating}>
+              + New tool set from individual tools
+            </option>
+          </select></label
+        >
+      </fieldset>
+      ${creating ? this.newScopeEditor() : nothing} ${this.decisionsTable()}`;
+  }
+
+  private toggleMember(member: SetMember, on: boolean): void {
+    const scope = this.draft.newScope!;
+    const members = scope.members.filter(
+      (m) =>
+        !(
+          m.mcp_server_id === member.mcp_server_id &&
+          m.tool_name === member.tool_name
+        )
+    );
+    if (on) members.push(member);
+    this.patch({ newScope: { ...scope, members } });
+  }
+
+  private newScopeEditor(): TemplateResult {
+    const scope = this.draft.newScope!;
+    const has = (m: SetMember) =>
+      scope.members.some(
+        (x) =>
+          x.mcp_server_id === m.mcp_server_id && x.tool_name === m.tool_name
+      );
+    const box = (m: SetMember, label: TemplateResult | string) =>
+      html`<label
+        ><input
+          type="checkbox"
+          .checked=${has(m)}
+          @change=${(e: Event) => this.toggleMember(m, (e.target as HTMLInputElement).checked)}
+        />${label}</label
+      >`;
+    return html`<fieldset>
+        <label
+          >Name
+          <input
+            type="text"
+            aria-label="New tool set name"
+            maxlength="100"
+            .value=${scope.name}
+            @input=${(e: Event) => {
+              const name = (e.target as HTMLInputElement).value;
+              this.patch({ newScope: { ...scope, name, slug: slugify(name) } });
+            }}
+        /></label>
+        <small>Endpoint ${scope.slug ? endpointFor(scope.slug) : '—'}</small>
+      </fieldset>
+      <fieldset>
+        <legend>Reads and changes</legend>
+        ${READ_MODES.map(
+          ([mode, label, hint]) =>
+            html`<label
+              ><input
+                type="radio"
+                name="read-mode"
+                .checked=${this.draft.readMode === mode}
+                @change=${() => this.patch({ readMode: mode })}
+              /><span>${label}<small>${hint}</small></span></label
+            >`
+        )}
+      </fieldset>
+      <fieldset class="tools" aria-label="Tools">
+        <legend>Individual tools</legend>
+        ${this.servers.map(
+          (server) =>
+            html`<div>
+              <strong>${server.name}</strong>
+              ${this.tools
+                .filter(
+                  (t) =>
+                    t.source === 'mcp' &&
+                    t.source_id === server.id &&
+                    t.upstream_name &&
+                    !t.missing_tool
+                )
+                .map((t) =>
+                  box(
+                    { mcp_server_id: server.id, tool_name: t.upstream_name! },
+                    t.name
+                  )
+                )}
+              ${box(
+                { mcp_server_id: server.id, tool_name: null },
+                html`Whole server: every ${server.name} tool, including tools it
+                adds later`
+              )}
+            </div>`
+        )}
+        <div>
+          <strong>Built-in</strong>
+          ${this.tools
+            .filter((t) => t.source === 'builtin')
+            .map((t) =>
+              box({ mcp_server_id: null, tool_name: t.name }, t.name)
+            )}
+          <label
+            ><input
+              type="checkbox"
+              .checked=${scope.include_builtins}
+              @change=${(e: Event) =>
+                this.patch({
+                  newScope: {
+                    ...scope,
+                    include_builtins: (e.target as HTMLInputElement).checked,
+                  },
+                })}
+            />Every enabled built-in tool</label
+          >
+        </div>
+      </fieldset>`;
+  }
+
+  private decisionsTable(): TemplateResult | typeof nothing {
+    const scope = this.scope;
+    if (!scope) return nothing;
+    const rows = scopeDecisions(scope, this.tools);
+    const included = rows.filter((r) => r.included);
+    const excluded = rows.filter((r) => !r.included);
+    const restriction = {
+      allow: 'Allowed',
+      deny: 'Excluded',
+      require_approval: 'Requires approval',
+      inherited: 'Inherited',
+    };
+    const mode = scope.read_only
+      ? 'Strict read-only: only read-only tools are reachable.'
+      : scope.rules?.some((r) => r.decision === 'require_approval')
+        ? 'Reads allowed; some changes require approval.'
+        : 'Not read-only.';
+    if (!rows.length)
+      return html`<p class="meta">No tools in the catalogue yet.</p>`;
+    return html`<p>
+        ${included.length} included · ${excluded.length} excluded · ${mode}
+      </p>
+      ${
+        !included.length
+          ? html`<p role="alert">
+              This tool set grants no tools. The caller will see an empty list.
+            </p>`
+          : nothing
+      }
+      <div class="tools">
+        <table aria-label="Tool decisions">
+          <thead>
+            <tr>
+              <th>Tool</th>
+              <th>Effect</th>
+              <th>Decided by</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${[...included, ...excluded].map(
+              (r) =>
+                html`<tr class=${r.included ? '' : 'excluded'}>
+                  <td>${r.tool}<small>${r.server}</small></td>
+                  <td>
+                    ${r.included ? restriction[r.restriction] : 'Excluded'}
+                  </td>
+                  <td>${r.source}</td>
+                </tr>`
+            )}
+          </tbody>
+        </table>
+      </div>`;
+  }
+
+  private personDetails(): TemplateResult {
+    const d = this.draft;
+    const members = this.callers.filter((c) => c.kind === 'users');
+    const role = this.roles.find((r) => r.id === d.roleId);
+    return html`<fieldset>
+        <legend>Person</legend>
+        <label
+          >Member
+          <select
+            aria-label="Member"
+            @change=${(e: Event) =>
+              this.patch({
+                memberId: (e.target as HTMLSelectElement).value,
+                inviteEmail: '',
+              })}
+          >
+            <option value="" ?selected=${!d.memberId}>
+              Invite by email instead
+            </option>
+            ${members.map(
+              (m) =>
+                html`<option value=${m.id} ?selected=${m.id === d.memberId}>
+                  ${m.name}
+                </option>`
+            )}
+          </select></label
+        >
+        ${
+          !d.memberId
+            ? html`<label
+                  >Email
+                  <input
+                    type="email"
+                    aria-label="Invite email"
+                    placeholder="jane.doe@example.com"
+                    .value=${d.inviteEmail}
+                    @input=${(e: Event) => this.patch({ inviteEmail: (e.target as HTMLInputElement).value })}
+                /></label>
+                <small
+                  >An invitation stays pending until accepted. A pending
+                  invitation grants nothing.</small
+                >`
+            : nothing
+        }
+        <label
+          >Role
+          <select
+            aria-label="Role"
+            @change=${(e: Event) => this.patch({ roleId: (e.target as HTMLSelectElement).value })}
+          >
+            <option value="" ?selected=${!d.roleId} disabled>
+              Choose a role
+            </option>
+            ${this.roles.map(
+              (r) =>
+                html`<option value=${r.id} ?selected=${r.id === d.roleId}>
+                  ${r.name}
+                </option>`
+            )}
+          </select></label
+        >
+        ${
+          role
+            ? html`<small
+                >${role.description ?? ''} Can:
+                ${roleCapabilities(role).join(', ') || 'nothing beyond membership'}.</small
+              >`
+            : nothing
+        }
+        ${
+          !d.memberId
+            ? html`<label
+                >Team (optional)
+                <select
+                  aria-label="Team"
+                  @change=${(e: Event) => this.patch({ teamId: (e.target as HTMLSelectElement).value })}
+                >
+                  <option value="">No team</option>
+                  ${this.teams.map((t) => html`<option value=${t.id} ?selected=${t.id === d.teamId}>${t.name}</option>`)}
+                </select></label
+              >`
+            : nothing
+        }
+      </fieldset>
+      <p class="meta">
+        Everyone assigned to this tool set shares its policy. Each person
+        connects their own account on each upstream server the first time they
+        use it.
+      </p>`;
+  }
+
+  private agentDetails(): TemplateResult {
+    const d = this.draft;
+    const agents = this.callers.filter((c) => c.kind === 'agents');
+    return html`<fieldset>
+        <legend>Agent</legend>
+        <label
+          >Agent
+          <select
+            aria-label="Agent"
+            @change=${(e: Event) => this.patch({ agentId: (e.target as HTMLSelectElement).value })}
+          >
+            <option value="" ?selected=${!d.agentId}>
+              Register a new agent
+            </option>
+            ${agents.map((a) => html`<option value=${a.id} ?selected=${a.id === d.agentId}>${a.name}</option>`)}
+          </select></label
+        >
+        ${
+          !d.agentId
+            ? html`<label
+                >Agent name
+                <input
+                  type="text"
+                  aria-label="New agent name"
+                  maxlength="100"
+                  .value=${d.newAgentName}
+                  @input=${(e: Event) => this.patch({ newAgentName: (e.target as HTMLInputElement).value })}
+              /></label>`
+            : nothing
+        }
+        <label
+          >Credential name
+          <input
+            type="text"
+            aria-label="Credential name"
+            maxlength="100"
+            .value=${d.credentialName}
+            @input=${(e: Event) => this.patch({ credentialName: (e.target as HTMLInputElement).value })}
+        /></label>
+        <label
+          >Expires after (days)
+          <input
+            type="number"
+            aria-label="Credential expiry in days"
+            min="1"
+            max="3650"
+            .value=${String(d.expiresInDays)}
+            @input=${(e: Event) =>
+              this.patch({
+                expiresInDays: Math.min(
+                  3650,
+                  Math.max(1, Number((e.target as HTMLInputElement).value) || 1)
+                ),
+              })}
+        /></label>
+        <small>No model configuration is needed to call tools.</small>
+      </fieldset>
+      <fieldset>
+        <legend>Upstream connections</legend>
+        ${
+          this.connections.length
+            ? this.connections.map(
+                (name) =>
+                  html`<label
+                    ><input
+                      type="checkbox"
+                      .checked=${d.confirmedConnections.includes(name)}
+                      @change=${(e: Event) => {
+                        const on = (e.target as HTMLInputElement).checked;
+                        this.patch({
+                          confirmedConnections: on
+                            ? [...d.confirmedConnections, name]
+                            : d.confirmedConnections.filter((c) => c !== name),
+                        });
+                      }}
+                    />The agent calls ${name} through this account's
+                    connection</label
+                  >`
+              )
+            : html`<small>This tool set reaches no upstream server.</small>`
+        }
+      </fieldset>`;
+  }
+
+  /** Authoritative preview when #3198 is registered; explicit unknown otherwise. */
+  private preview(): TemplateResult {
+    const d = this.draft;
+    if (d.newScope)
+      return html`<p class="meta">
+        Plan for a new tool set, computed here. It is not an authoritative
+        preview; check it with the effective preview after the tool set exists.
+      </p>`;
+    const id = d.path === 'person' ? d.memberId : d.agentId;
+    const available = !!globalThis.customElements?.get(PREVIEW_TAG);
+    if (!available || !id)
+      return html`<p class="meta" data-preview="unknown">
+        Effective access: unknown.
+        ${available ? 'The caller does not exist yet.' : 'The effective preview is not available here.'}
+      </p>`;
+    const key = `${d.path}:${id}:${d.toolSetId}`;
+    if (this.previewKey !== key) {
+      this.previewKey = key;
+      this.previewElement = document.createElement(
+        PREVIEW_TAG
+      ) as PreviewElement;
+    }
+    const preview = this.previewElement!;
+    preview.subject = { kind: d.path === 'person' ? 'member' : 'agent', id };
+    preview.toolSetId = d.toolSetId;
+    preview.toolId = '';
+    preview.arguments = {};
+    return html`<section aria-label="Effective access preview">
+      ${preview}
+    </section>`;
+  }
+
+  private plan(): TemplateResult {
+    const scopeName = this.draft.newScope?.name || this.existingSet?.name || '';
+    const role = this.roles.find((r) => r.id === this.draft.roleId)?.name ?? '';
+    const steps = planSteps(this.draft, scopeName, role);
+    return html`<p>
+        Nothing has changed yet. Applying runs these steps in order:
+      </p>
+      <ol aria-label="Plan">
+        ${steps.map(
+          (s) =>
+            html`<li>
+              ${s.label}${this.progress.done.includes(s.id) ? html` <small>(done)</small>` : nothing}
+            </li>`
+        )}
+      </ol>
+      ${this.decisionsTable()} ${this.preview()}`;
+  }
+
+  private result(): TemplateResult {
+    const p = this.progress;
+    const slug = p.toolSet?.slug ?? this.existingSet?.slug ?? '';
+    const endpoint = slug ? endpointFor(slug) : '';
+    if (this.revoked)
+      return html`<p role="status">
+        Revoked what this grant added. The tool set assignment is kept, because
+        removing it would widen access; change it in Who uses this tool set.
+      </p>`;
+    return html`${
+      p.invitationId
+        ? html`<p role="status">
+            Invitation
+            pending${p.invitationExpiresAt ? html` until ${new Date(p.invitationExpiresAt).toLocaleDateString()}` : nothing}.
+            Not active: the person has no access until they accept. Then assign
+            them to this tool set.
+          </p>`
+        : html`<p role="status">Access granted.</p>`
+    }
+    ${
+      endpoint
+        ? html`<label
+            >Endpoint <code>${endpoint}</code
+            ><sl-button size="small" @click=${() => this.copy(endpoint)}
+              >Copy endpoint</sl-button
+            ></label
+          >`
+        : nothing
+    }
+    ${
+      this.token
+        ? html`<p>
+              Credential, shown once. Copy it now; it cannot be shown again.
+            </p>
+            <p class="secret" data-secret>${this.token}</p>
+            <sl-button size="small" @click=${() => this.copy(this.token)}
+              >Copy credential</sl-button
+            >`
+        : nothing
+    }
+    ${this.copied ? html`<small role="status">Copied.</small>` : nothing}`;
+  }
+
+  // ---------------------------------------------------------------- frame
+
+  private next(): Step | null {
+    return (
+      {
+        who: 'scope',
+        scope: 'details',
+        details: 'plan',
+        plan: null,
+        result: null,
+      } as const
+    )[this.step];
+  }
+
+  private back(): Step | null {
+    return (
+      {
+        who: null,
+        scope: 'who',
+        details: 'scope',
+        plan: 'details',
+        result: null,
+      } as const
+    )[this.step];
+  }
+
+  private blocking(): string[] {
+    const issues = validate(this.draft, this.connections);
+    if (this.step === 'scope')
+      return issues.filter((i) => /tool set|tool for/.test(i));
+    if (this.step === 'details' || this.step === 'plan') return issues;
+    return [];
+  }
+
+  render(): TemplateResult {
+    const body = this.forbidden
+      ? html`<p role="alert">
+          Granting access needs an account administrator. Ask one to grant it
+          for you.
+        </p>`
+      : this.loadError
+        ? html`<p role="alert">${this.loadError}</p>`
+        : {
+            who: () => this.who(),
+            scope: () => this.scopeStep(),
+            details: () =>
+              this.draft.path === 'person'
+                ? this.personDetails()
+                : this.agentDetails(),
+            plan: () => this.plan(),
+            result: () => this.result(),
+          }[this.step]();
+    const issues = this.blocking();
+    const next = this.next();
+    const back = this.back();
+    const applied = this.progress.done.length > 0;
+    return html`<sl-dialog
+      open
+      label="Grant access"
+      @sl-request-close=${(e: Event) => {
+        if (this.busy) e.preventDefault();
+        else this.close();
+      }}
+    >
+      ${body}
+      ${issues.length && this.step !== 'who' ? html`<small class="issues">${issues.join(' ')}</small>` : nothing}
+      ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
+      <footer>
+        ${
+          this.step === 'result' && !this.revoked
+            ? html`<sl-button
+                variant="danger"
+                outline
+                ?loading=${this.busy}
+                @click=${() => this.revoke()}
+                >Revoke</sl-button
+              >`
+            : nothing
+        }
+        ${
+          this.step === 'plan' && this.error && applied
+            ? html`<sl-button
+                variant="danger"
+                outline
+                ?disabled=${this.busy}
+                @click=${() => this.revoke()}
+                >Undo completed steps</sl-button
+              >`
+            : nothing
+        }
+        ${
+          back && !applied
+            ? html`<sl-button
+                ?disabled=${this.busy}
+                @click=${() => (this.step = back)}
+                >Back</sl-button
+              >`
+            : nothing
+        }
+        <sl-button ?disabled=${this.busy} @click=${() => this.close()}
+          >${this.step === 'result' ? 'Done' : 'Cancel'}</sl-button
+        >
+        ${
+          next && !this.forbidden
+            ? html`<sl-button
+                variant="primary"
+                ?disabled=${issues.length > 0}
+                @click=${() => (this.step = next)}
+                >Next</sl-button
+              >`
+            : nothing
+        }
+        ${
+          this.step === 'plan' && !this.forbidden
+            ? html`<sl-button
+                variant="primary"
+                ?loading=${this.busy}
+                ?disabled=${issues.length > 0}
+                @click=${() => this.apply()}
+                >${this.error && applied ? 'Retry' : 'Apply'}</sl-button
+              >`
+            : nothing
+        }
+      </footer>
+    </sl-dialog>`;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'grant-access-wizard': GrantAccessWizard;
+  }
+}

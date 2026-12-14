@@ -1,0 +1,455 @@
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+import {
+  applyGrant,
+  emptyDraft,
+  revokeGrant,
+  scopeDecisions,
+  validate,
+  withReadMode,
+} from '../services/grant-access';
+import type { ToolSet } from '../services/tool-sets';
+import { GrantAccessWizard } from './grant-access-wizard';
+import './grant-access-wizard';
+import { ToolSetsPanel } from './tool-sets-panel';
+import './tool-sets-panel';
+
+type Call = { method: string; path: string; body?: Record<string, unknown> };
+
+const SET: ToolSet = {
+  id: 'set-1',
+  slug: 'support',
+  name: 'Support',
+  description: '',
+  enabled: true,
+  include_builtins: false,
+  members: [{ mcp_server_id: 'desk', tool_name: null }],
+  rules: [],
+  bound_callers: [],
+};
+const TOOLS = [
+  {
+    name: 'desk_read',
+    source: 'mcp',
+    source_id: 'desk',
+    upstream_name: 'read',
+    source_name: 'Desk',
+    is_enabled: true,
+    read_only_hint: true,
+  },
+  {
+    name: 'desk_reply',
+    source: 'mcp',
+    source_id: 'desk',
+    upstream_name: 'reply',
+    source_name: 'Desk',
+    is_enabled: true,
+  },
+  { name: 'search', source: 'builtin', is_enabled: true },
+];
+const SECRET = 'agt_synthetic-test-value';
+
+/** Route fetch by method and path; `fail` maps "METHOD path-suffix" to status. */
+function stubApi(fail: Record<string, number> = {}): Call[] {
+  const calls: Call[] = [];
+  sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+    const url = new URL(String(input), window.location.origin);
+    const method = init?.method ?? 'GET';
+    const path = url.pathname.replace(/^.*\/api\/v1/, '');
+    const body = init?.body ? JSON.parse(init.body as string) : undefined;
+    calls.push({ method, path, body });
+    const failure = Object.entries(fail).find(([k]) =>
+      `${method} ${path}`.endsWith(k)
+    );
+    if (failure)
+      return new Response(JSON.stringify({ detail: 'Synthetic failure' }), {
+        status: failure[1],
+      });
+    const json = (value: unknown, status = 200) =>
+      new Response(JSON.stringify(value), { status });
+    if (path === '/tool-sets/callers')
+      return json([
+        {
+          kind: 'users',
+          id: 'u-1',
+          user_id: 'u-1',
+          name: 'Jane Doe',
+          tool_set_id: null,
+        },
+        {
+          kind: 'agents',
+          id: 'a-1',
+          user_id: null,
+          name: 'Example agent',
+          tool_set_id: null,
+        },
+      ]);
+    if (path === '/tool-sets' && method === 'GET') return json([SET]);
+    if (path === '/tool-sets' && method === 'POST')
+      return json({ ...body, id: 'set-new', bound_callers: [] });
+    if (path.startsWith('/tool-sets/'))
+      return new Response(null, { status: 204 });
+    if (path === '/roles')
+      return json({
+        roles: [
+          {
+            id: 'r-dev',
+            name: 'Developer',
+            description: 'Builds things.',
+            is_system_role: true,
+            permissions: [{ id: 'p', name: 'manage_own_agents' }],
+          },
+        ],
+        total: 1,
+      });
+    if (path.startsWith('/teams'))
+      return json({ teams: [], total: 0, skip: 0, limit: 100 });
+    if (path === '/users/u-1/roles' && method === 'GET') return json([]);
+    if (path === '/users/u-1/roles') return new Response(null, { status: 201 });
+    if (path.startsWith('/users/u-1/roles/'))
+      return new Response(null, { status: 204 });
+    if (path === '/invitations')
+      return json(
+        {
+          id: 'inv-1',
+          email: body?.email,
+          status: 'pending',
+          expires_at: '2026-12-21T00:00:00Z',
+        },
+        201
+      );
+    if (path.startsWith('/invitations/'))
+      return new Response(null, { status: 204 });
+    if (path === '/agents' && method === 'POST')
+      return json({ id: 'a-new' }, 201);
+    if (/\/agents\/[^/]+\/credentials$/.test(path))
+      return json(
+        {
+          credential: {
+            id: 'c-1',
+            api_key_id: 'k-1',
+            name: 'grant-access',
+            scopes: [],
+            status: 'active',
+            created_at: '',
+          },
+          token: SECRET,
+        },
+        201
+      );
+    if (/\/credentials\//.test(path))
+      return json({ id: 'c-1', status: 'revoked' });
+    return json({}, 404);
+  });
+  return calls;
+}
+
+const mutations = (calls: Call[]) =>
+  calls.filter((c) => c.method !== 'GET').map((c) => `${c.method} ${c.path}`);
+
+describe('Grant access adapter', () => {
+  beforeEach(() => localStorage.setItem('accessToken', 'test'));
+  afterEach(() => {
+    sinon.restore();
+    localStorage.removeItem('accessToken');
+  });
+
+  it('binds a new agent at creation and limits its credential before showing it', async () => {
+    const calls = stubApi();
+    const draft = { ...emptyDraft('agent', 'set-1'), newAgentName: 'Helper' };
+    const result = await applyGrant(draft, SET);
+    expect(result.error).to.equal(undefined);
+    expect(result.token).to.equal(SECRET);
+    expect(mutations(calls)).to.deep.equal([
+      'POST /agents',
+      'POST /agents/a-new/credentials',
+      'PUT /tool-sets/keys/k-1',
+    ]);
+    expect(calls[0].body).to.deep.include({ tool_set_id: 'set-1' });
+  });
+
+  it('revokes the credential and withholds the token when it cannot be limited, then retries safely', async () => {
+    let calls = stubApi({ 'PUT /tool-sets/keys/k-1': 500 });
+    const draft = { ...emptyDraft('agent', 'set-1'), agentId: 'a-1' };
+    const failed = await applyGrant(draft, SET);
+    expect(failed.token).to.equal(undefined);
+    expect(failed.error).to.contain('revoked');
+    expect(mutations(calls)).to.deep.equal([
+      'PUT /tool-sets/principals/agents/a-1',
+      'POST /agents/a-1/credentials',
+      'PUT /tool-sets/keys/k-1',
+      'DELETE /agents/a-1/credentials/c-1',
+    ]);
+    sinon.restore();
+    calls = stubApi();
+    const retried = await applyGrant(draft, SET, failed.progress);
+    expect(retried.token).to.equal(SECRET);
+    // The binding already landed, so the retry does not repeat it.
+    expect(mutations(calls)).to.deep.equal([
+      'POST /agents/a-1/credentials',
+      'PUT /tool-sets/keys/k-1',
+    ]);
+  });
+
+  it('restricts an existing member before adding the role, and revoke never unbinds', async () => {
+    const calls = stubApi();
+    const draft = {
+      ...emptyDraft('person', 'set-1'),
+      memberId: 'u-1',
+      roleId: 'r-dev',
+    };
+    const result = await applyGrant(draft, SET);
+    expect(mutations(calls)).to.deep.equal([
+      'PUT /tool-sets/principals/users/u-1',
+      'POST /users/u-1/roles',
+    ]);
+    calls.length = 0;
+    expect(await revokeGrant(result.progress)).to.deep.equal([]);
+    expect(mutations(calls)).to.deep.equal(['DELETE /users/u-1/roles/r-dev']);
+  });
+
+  it('stops before the role when the restricting binding is forbidden', async () => {
+    const calls = stubApi({ 'PUT /tool-sets/principals/users/u-1': 403 });
+    const draft = {
+      ...emptyDraft('person', 'set-1'),
+      memberId: 'u-1',
+      roleId: 'r-dev',
+    };
+    const result = await applyGrant(draft, SET);
+    expect(result.error).to.equal('Synthetic failure');
+    expect(mutations(calls)).to.deep.equal([
+      'PUT /tool-sets/principals/users/u-1',
+    ]);
+  });
+
+  it('creates a new scope with no assignment and invites without binding a pending person', async () => {
+    const calls = stubApi();
+    const draft = {
+      ...emptyDraft('person'),
+      newScope: { ...SET, name: 'Triage', slug: 'triage' },
+      inviteEmail: 'jane.doe@example.com',
+      roleId: 'r-dev',
+    };
+    const result = await applyGrant(draft, null);
+    expect(mutations(calls)).to.deep.equal([
+      'POST /tool-sets',
+      'POST /invitations',
+    ]);
+    expect(calls.find((c) => c.path === '/invitations')!.body).to.deep.equal({
+      email: 'jane.doe@example.com',
+      role_ids: ['r-dev'],
+      team_ids: [],
+    });
+    expect(result.progress.invitationId).to.equal('inv-1');
+  });
+
+  it('requires an explicit role, a tool and confirmed connections', () => {
+    expect(validate(emptyDraft('person', 'set-1'), [])).to.include(
+      'Choose a role explicitly.'
+    );
+    const empty = {
+      ...emptyDraft('person'),
+      newScope: { ...SET, members: [] },
+    };
+    expect(validate(empty, [])).to.include(
+      'Select at least one tool for the new tool set.'
+    );
+    const agent = { ...emptyDraft('agent', 'set-1'), agentId: 'a-1' };
+    expect(validate(agent, ['Desk'])[0]).to.contain('Desk');
+    expect(
+      validate({ ...agent, confirmedConnections: ['Desk'] }, ['Desk'])
+    ).to.deep.equal([]);
+  });
+
+  it('distinguishes strict read-only from reads allowed with approval for changes', () => {
+    const strict = scopeDecisions(
+      withReadMode(SET, 'strict_read_only', TOOLS),
+      TOOLS
+    );
+    expect(strict.find((d) => d.tool === 'desk_reply')).to.deep.include({
+      included: false,
+      source: 'Strict read-only excludes writes',
+    });
+    const approve = scopeDecisions(
+      withReadMode(SET, 'approve_changes', TOOLS),
+      TOOLS
+    );
+    expect(approve.find((d) => d.tool === 'desk_reply')).to.deep.include({
+      included: true,
+      restriction: 'require_approval',
+    });
+    expect(approve.find((d) => d.tool === 'desk_read')).to.deep.include({
+      included: true,
+      restriction: 'inherited',
+    });
+    expect(approve.find((d) => d.tool === 'search')).to.deep.include({
+      included: false,
+      source: 'Not selected',
+    });
+  });
+});
+
+describe('Grant access wizard', () => {
+  beforeEach(() => localStorage.setItem('accessToken', 'test'));
+  afterEach(() => {
+    sinon.restore();
+    localStorage.removeItem('accessToken');
+  });
+
+  const mount = () =>
+    fixture<GrantAccessWizard>(
+      html`<grant-access-wizard
+        .tools=${TOOLS}
+        .servers=${[{ id: 'desk', name: 'Desk' }]}
+        .sets=${[SET]}
+        .initialSetId=${'set-1'}
+      ></grant-access-wizard>`
+    );
+  const button = (el: GrantAccessWizard, label: string) =>
+    Array.from(el.shadowRoot!.querySelectorAll<HTMLElement>('sl-button')).find(
+      (b) => b.textContent?.trim() === label
+    );
+  const choose = async (
+    el: GrantAccessWizard,
+    label: string,
+    value: string
+  ) => {
+    const field = el.shadowRoot!.querySelector<
+      HTMLSelectElement | HTMLInputElement
+    >(`[aria-label="${label}"]`)!;
+    field.value = value;
+    field.dispatchEvent(
+      new Event(field instanceof HTMLSelectElement ? 'change' : 'input')
+    );
+    await el.updateComplete;
+  };
+  const loaded = (el: GrantAccessWizard) =>
+    waitUntil(
+      () =>
+        (el as unknown as { roles: unknown[]; callers: unknown[] }).roles
+          .length > 0 &&
+        (el as unknown as { callers: unknown[] }).callers.length > 0
+    );
+  const go = async (el: GrantAccessWizard, label: string) => {
+    button(el, label)!.click();
+    await el.updateComplete;
+  };
+
+  it('walks the agent journey, shows the secret once with a copyable endpoint', async () => {
+    const calls = stubApi();
+    const el = await mount();
+    const root = el.shadowRoot!;
+    await loaded(el);
+    root.querySelectorAll<HTMLInputElement>('input[name="path"]')[1].click();
+    await el.updateComplete;
+    await go(el, 'Next');
+    expect(root.textContent).to.contain('excluded');
+    expect(
+      root.querySelector('[aria-label="Tool decisions"]')!.textContent
+    ).to.contain('search');
+    await go(el, 'Next');
+    expect(root.textContent).to.contain('No model configuration');
+    expect(
+      (button(el, 'Next') as HTMLButtonElement & { disabled: boolean }).disabled
+    ).to.equal(true);
+    await choose(el, 'New agent name', 'Helper');
+    root
+      .querySelector<HTMLInputElement>(
+        'fieldset:last-of-type input[type="checkbox"]'
+      )!
+      .click();
+    await el.updateComplete;
+    await go(el, 'Next');
+    expect(mutations(calls)).to.deep.equal([]);
+    expect(root.querySelector('[aria-label="Plan"]')!.textContent).to.contain(
+      'Register agent Helper'
+    );
+    expect(
+      root.querySelector('[data-preview="unknown"]')!.textContent
+    ).to.contain('unknown');
+    await go(el, 'Apply');
+    await waitUntil(() => !!root.querySelector('[data-secret]'));
+    expect(root.querySelector('[data-secret]')!.textContent).to.equal(SECRET);
+    expect(root.textContent).to.contain('/mcp/v1/sets/support');
+    expect(JSON.stringify({ ...localStorage })).not.to.contain(SECRET);
+    expect(JSON.stringify({ ...sessionStorage })).not.to.contain(SECRET);
+    expect(window.location.href).not.to.contain(SECRET);
+    await go(el, 'Done');
+    expect(root.querySelector('[data-secret]')).to.equal(null);
+  });
+
+  it('shows a pending invitation as not active', async () => {
+    const calls = stubApi();
+    const el = await mount();
+    await loaded(el);
+    await go(el, 'Next');
+    await go(el, 'Next');
+    await choose(el, 'Invite email', 'jane.doe@example.com');
+    await choose(el, 'Role', 'r-dev');
+    expect(el.shadowRoot!.textContent).to.contain('manage own agents');
+    await go(el, 'Next');
+    await go(el, 'Apply');
+    const text = () => el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+    await waitUntil(() => text().includes('Invitation pending'));
+    expect(text()).to.contain('Not active');
+    expect(mutations(calls)).to.deep.equal(['POST /invitations']);
+  });
+
+  it('cancels without changing anything', async () => {
+    const calls = stubApi();
+    const el = await mount();
+    const closed = new Promise<CustomEvent>((resolve) =>
+      el.addEventListener('grant-access-closed', (e) =>
+        resolve(e as CustomEvent)
+      )
+    );
+    await go(el, 'Cancel');
+    expect((await closed).detail).to.deep.equal({ applied: false });
+    expect(mutations(calls)).to.deep.equal([]);
+  });
+
+  it('explains a forbidden caller and offers no way forward', async () => {
+    stubApi({ 'GET /tool-sets/callers': 403 });
+    const el = await mount();
+    await waitUntil(() =>
+      el.shadowRoot!.textContent!.includes('account administrator')
+    );
+    expect(button(el, 'Next')).to.equal(undefined);
+  });
+
+  it('hands the documented contract to a registered effective preview', async () => {
+    const tag = 'effective-access-preview';
+    if (!customElements.get(tag))
+      customElements.define(tag, class extends HTMLElement {});
+    const calls = stubApi();
+    const el = await mount();
+    await loaded(el);
+    await go(el, 'Next');
+    await go(el, 'Next');
+    await choose(el, 'Member', 'u-1');
+    await choose(el, 'Role', 'r-dev');
+    await go(el, 'Next');
+    const preview = el.shadowRoot!.querySelector(tag) as HTMLElement &
+      Record<string, unknown>;
+    expect(preview.subject).to.deep.equal({ kind: 'member', id: 'u-1' });
+    expect(preview.toolSetId).to.equal('set-1');
+    expect(preview.toolId).to.equal('');
+    expect(preview.arguments).to.deep.equal({});
+  });
+
+  it('opens from the tool set panel on ?setup=access', async () => {
+    stubApi();
+    const before = window.location.href;
+    window.history.replaceState(null, '', '?setup=access');
+    try {
+      const el = await fixture<ToolSetsPanel>(
+        html`<tool-sets-panel .tools=${TOOLS}></tool-sets-panel>`
+      );
+      await waitUntil(
+        () => !!el.shadowRoot!.querySelector('grant-access-wizard')
+      );
+    } finally {
+      window.history.replaceState(null, '', before);
+    }
+  });
+});

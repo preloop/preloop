@@ -14,6 +14,7 @@ import { ruleActionLabel } from '../utils/rule-actions';
 import type { ToolSummary } from '../api';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import { confirmDialog } from './confirm-dialog';
+import './grant-access-wizard';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -59,6 +60,7 @@ export class ToolSetsPanel extends LitElement {
   @state() private assigning: ToolSet | null = null;
   @state() private callers: Caller[] = [];
   @state() private callerSearch = '';
+  @state() private granting = false;
 
   static styles = [
     consoleDialogStyles,
@@ -200,6 +202,9 @@ export class ToolSetsPanel extends LitElement {
   ];
   connectedCallback() {
     super.connectedCallback();
+    // `/console/tools?setup=access` lands here with the wizard already open.
+    this.granting =
+      new URLSearchParams(window.location.search).get('setup') === 'access';
     void this.load();
   }
   private async load() {
@@ -393,6 +398,20 @@ export class ToolSetsPanel extends LitElement {
       </table>
       ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
     </sl-dialog>`;
+  }
+
+  private grantDialog() {
+    if (!this.granting || !this.sets) return nothing;
+    return html`<grant-access-wizard
+      .tools=${this.tools}
+      .servers=${this.servers}
+      .sets=${this.sets}
+      .initialSetId=${this.selected?.id ?? ''}
+      @grant-access-closed=${(e: CustomEvent<{ applied: boolean }>) => {
+        this.granting = false;
+        if (e.detail.applied) void this.load();
+      }}
+    ></grant-access-wizard>`;
   }
 
   private toolCount(set: ToolSet): number {
@@ -755,6 +774,13 @@ export class ToolSetsPanel extends LitElement {
           @click=${() => (this.showIntroduction = !this.showIntroduction)}
           >About tool sets</sl-button
         >
+        <sl-button
+          size="small"
+          variant="primary"
+          ?disabled=${!this.sets}
+          @click=${() => (this.granting = true)}
+          >Grant access</sl-button
+        >
         ${
           selected
             ? html`<div class="actions">
@@ -792,6 +818,6 @@ export class ToolSetsPanel extends LitElement {
               </p>`
           : nothing
       }
-      ${this.editor()}${this.assignmentDialog()}`;
+      ${this.editor()}${this.assignmentDialog()}${this.grantDialog()}`;
   }
 }
