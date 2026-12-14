@@ -161,6 +161,11 @@ API integration tests are written using `pytest` and `httpx`. They cover end-to-
 
 #### MCP Integration Tests
 
+Run `scripts/e2e-rig/governed_tools/run.sh` for the opt-in
+[governed tools journey](scripts/e2e-rig/governed_tools/README.md).
+It compares actual upstream calls with audit records across approval,
+tool-set and member sign-in scenarios.
+
 Integration tests for MCP endpoints are part of the tracker synchronization test suite:
 - `tests/integration/test_tracker_sync_github.py`
 - `tests/integration/test_tracker_sync_gitlab.py`
