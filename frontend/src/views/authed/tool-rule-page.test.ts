@@ -262,6 +262,11 @@ describe('Shared rule page', () => {
       checks: [{ label: '4101 cents', outcome_text: 'Denied', ok: true }],
     };
     const page = await mount(url);
+    expect(
+      fetch
+        .getCalls()
+        .some((c) => String(c.args[0]).includes('/policies/export'))
+    ).to.be.false;
     click(page, 'Describe in words');
     await page.updateComplete;
     const root = page.shadowRoot!;

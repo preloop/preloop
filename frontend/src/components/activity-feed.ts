@@ -1,3 +1,4 @@
+import { auditHref } from '../utils/audit-link';
 import { REST_API_PREFIX } from '../api-path';
 import { formatUsd } from '../utils/money';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
@@ -86,6 +87,7 @@ export interface FeedEvent {
   budget?: boolean;
   /** The audit event id, for `/console/audit?event=` and for copying. */
   eventId?: string;
+  auditUserId?: string | null;
   /** The raw event type, humanised in the body. */
   eventType?: string;
   /** Who did it: a person, an agent, a flow run. */
@@ -584,6 +586,7 @@ export function feedEventFromAuditGroup(
     id: event.id,
     at: event.timestamp,
     eventId: event.id,
+    auditUserId: event.user_id,
     eventType: event.action,
   };
   const actor =
@@ -778,7 +781,7 @@ export function feedEventFromAuditGroup(
           field('Address', firstString(details, ['ip_address', 'client_ip'])),
           field('Outcome', humaniseAction(String(outcome || 'success')))
         ),
-        href: '/console/audit?event_type=authentication',
+        href: auditHref({ eventType: event.action, userId: event.user_id }),
         openLabel: 'Open sign-ins',
       };
     case 'configuration_change': {
@@ -807,7 +810,7 @@ export function feedEventFromAuditGroup(
           field('Name', name),
           field('Changed by', actor)
         ),
-        href: '/console/audit?event_type=configuration_change',
+        href: auditHref({ eventType: event.action, userId: event.user_id }),
         openLabel: 'Open changes',
       };
     }
@@ -941,7 +944,7 @@ export function feedEventFromAuditGroup(
             field('User', who),
             field('Outcome', humaniseAction(String(outcome || 'success')))
           ),
-          href: `/console/audit?event_type=${event.action}`,
+          href: auditHref({ eventType: event.action, userId: event.user_id }),
           openLabel: 'Filter audit by this type',
         };
       }
@@ -968,7 +971,7 @@ export function feedEventFromAuditGroup(
             : null,
           field('Outcome', outcome ? humaniseAction(outcome) : null)
         ),
-        href: `/console/audit?event_type=${event.action}`,
+        href: auditHref({ eventType: event.action, userId: event.user_id }),
         // The body already links to this very event, so the type filter has to
         // say that it is the wider list, not repeat "Open in audit".
         openLabel: 'Filter audit by this type',
@@ -1448,6 +1451,10 @@ export class ActivityFeed extends LitElement {
    * standalone behaviour is never lost.
    */
   @property({ type: Boolean }) usersFromHost = false;
+  @property({ attribute: false }) auditWindow?: {
+    since: string;
+    until: string;
+  };
   /**
    * Preview mode, for a host card that owns the frame (the Overview's Fleet
    * activity): when above zero, the feed draws no card of its own, shows at
@@ -1461,8 +1468,8 @@ export class ActivityFeed extends LitElement {
    * The viewer may define outcomes (`manage_budgets`): tool rows then offer
    * "Count this as work", which opens the outcome dialog on that call.
    */
-  @property({ type: Boolean }) canManageTools = false;
   @property({ type: Boolean }) canDefineOutcomes = false;
+  @property({ type: Boolean }) canManageTools = false;
 
   /** The audit event the outcome dialog is open on, if any. */
   @state() private outcomeEventId: string | null = null;
@@ -2342,9 +2349,13 @@ export class ActivityFeed extends LitElement {
 
   private renderRowBody(row: FeedRow, bodyId: string) {
     const event = row.event;
-    const auditHref = event.eventId
-      ? `/console/audit?event=${encodeURIComponent(event.eventId)}`
-      : '/console/audit';
+    const eventHref = auditHref({
+      event: event.eventId,
+      userId: event.auditUserId,
+      since: this.auditWindow?.since,
+      until: this.auditWindow?.until,
+      occurredAt: event.at,
+    });
     return html`
       <div class="row-body" id=${bodyId}>
         ${
@@ -2417,7 +2428,7 @@ export class ActivityFeed extends LitElement {
           ${
             event.budget
               ? nothing
-              : html`<a href=${auditHref}>Open in audit</a>`
+              : html`<a href=${eventHref}>Open in audit</a>`
           }
           ${
             event.eventId

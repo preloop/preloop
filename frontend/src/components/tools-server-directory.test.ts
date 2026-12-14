@@ -70,7 +70,11 @@ describe('Tools server directory', () => {
     const go = sinon.stub(Router, 'go').returns(false);
     try {
       root.querySelector<HTMLElement>('[data-action="add-rule"]')!.click();
-      await waitUntil(() => go.called);
+      await waitUntil(
+        () =>
+          go.called &&
+          !document.documentElement.classList.contains('changing-rule')
+      );
       const url = new URL(String(go.firstCall.args[0]), location.origin);
       expect(url.pathname).to.equal('/console/rule-editor');
       expect(url.searchParams.get('server')).to.equal('server-0');

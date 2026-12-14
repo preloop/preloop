@@ -26,6 +26,7 @@ describe('Scoped rules share the page without changing account rules', () => {
     host
       .querySelector<HTMLElement>('[data-testid=describe-tool-rule]')!
       .click();
+    await customElements.whenDefined('tool-rule-page');
     const page = () => host.querySelector<ToolRulePage>('tool-rule-page');
     await waitUntil(() => !!page()?.shadowRoot!.querySelector('textarea'));
     const root = page()!.shadowRoot!;

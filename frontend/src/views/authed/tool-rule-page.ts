@@ -394,8 +394,6 @@ export class ToolRulePage extends LitElement {
             : [],
         ]);
       if (version !== this.loadVersion) return;
-      if (this.canModels && !ruleId && !approvalId && !activityId)
-        void this.loadClassifiers(version);
       this.storedModel = models.find((m) => m.id === modelId);
       if (modelId && !this.storedModel)
         throw new Error('The model rule is no longer available.');
@@ -516,6 +514,8 @@ export class ToolRulePage extends LitElement {
       )
         saved = undefined;
       this.draft = saved || draft;
+      if (this.draft.target === 'model.request')
+        void this.loadClassifiers(version);
       this.groupPage = 0;
       this.step =
         stepFrom(params) ||
@@ -706,6 +706,11 @@ export class ToolRulePage extends LitElement {
     if (change.keys) this.groupPage = 0;
     if (change.target === 'tool' && !isToolDecision(this.draft.action))
       change.action = 'deny';
+    if (
+      change.target === 'model.request' &&
+      this.draft.target !== change.target
+    )
+      void this.loadClassifiers(this.loadVersion);
     if (change.target === 'model.response') {
       change.detectors = { ...this.draft.detectors, classifier: undefined };
       change.rewrite = false;
@@ -1033,7 +1038,8 @@ export class ToolRulePage extends LitElement {
       this.generatedYaml = result.yaml;
       this.patch({
         warnings: result.warnings,
-        proposed: rule.expression,
+        proposed: rule.expression ?? '',
+        proposedAction: rule.action as Decision,
         proposalScope,
         action: rule.action as Decision,
         workflow: rule.approval_workflow
@@ -1683,6 +1689,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
                       ? html`<p>
                             ${ruleWords(d.proposed)} → ${this.decisionLabel}
                           </p>
+                          ${d.proposedAction && d.proposedAction !== d.action ? html`<p class="warning">The examples and YAML below describe the original ${ruleActionLabel(d.proposedAction)} decision. Check the revised decision before saving.</p>` : nothing}
                           ${d.warnings?.map((w) => html`<p class="warning">${w}</p>`)}
                           ${d.checks?.length ? html`<h3>Checked against</h3>` : nothing}
                           ${
@@ -1691,7 +1698,10 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
                                   <summary>Full generated YAML</summary>
                                   <pre tabindex="0">${this.generatedYaml}</pre>
                                 </details>`
-                              : nothing
+                              : html`<p class="help">
+                                  Draft and check again to view the generated
+                                  YAML after reloading.
+                                </p>`
                           }
                           ${d.checks?.map((c) => html`<p class="help">${c}</p>`)}`
                       : nothing

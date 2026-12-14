@@ -92,8 +92,8 @@ export class FleetActivityCard extends LitElement {
   @property({ attribute: false }) feedContext: FeedContext = {};
   @property({ type: Boolean }) usersFromHost = false;
   /** Forwarded to the feed: tool rows offer "Count this as work". */
-  @property({ type: Boolean }) canManageTools = false;
   @property({ type: Boolean }) canDefineOutcomes = false;
+  @property({ type: Boolean }) canManageTools = false;
 
   @state() private filter: FeedFilter = 'all';
   @state() private open = false;
@@ -281,6 +281,7 @@ export class FleetActivityCard extends LitElement {
           </button>
           <div id="fleet-detail" class="detail ${this.open ? 'open' : ''}">
             <activity-feed
+              .auditWindow=${this.pulse ?? undefined}
               .preview=${rows}
               .filter=${this.filter}
               .parallelHistory=${true}
