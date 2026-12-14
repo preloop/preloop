@@ -677,6 +677,7 @@ class AuditService:
         error_code: Optional[str] = None,
         error_reason: Optional[str] = None,
         grant: Optional[Dict[str, Any]] = None,
+        upstream_identity: dict[str, str] | None = None,
     ) -> None:
         """Log a tool call event.
 
@@ -710,6 +711,8 @@ class AuditService:
                 "tool_args": sanitized_args,
                 "duration_ms": duration_ms,
             }
+            if upstream_identity is not None:
+                details["upstream_identity"] = upstream_identity
             safe_grant = _safe_grant_metadata(grant)
             if safe_grant is not None:
                 details["grant"] = safe_grant
@@ -1731,6 +1734,7 @@ class AuditService:
         error_code: Optional[str] = None,
         error_reason: Optional[str] = None,
         grant: Optional[Dict[str, Any]] = None,
+        upstream_identity: dict[str, str] | None = None,
     ) -> None:
         """Log a tool call event asynchronously (fire-and-forget).
 
@@ -1758,6 +1762,7 @@ class AuditService:
         schedule_audit_write(
             db_factory,
             self.log_tool_call,
+            **({"allow_without_loop": True} if upstream_identity is not None else {}),
             account_id=account_id,
             tool_name=tool_name,
             tool_args=tool_args,
@@ -1777,6 +1782,7 @@ class AuditService:
             error_code=_safe_error_detail(error_code),
             error_reason=_safe_error_detail(error_reason),
             grant=_safe_grant_metadata(grant),
+            upstream_identity=upstream_identity,
         )
 
     def log_policy_decision_async(

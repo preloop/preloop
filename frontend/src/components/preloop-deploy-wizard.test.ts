@@ -916,6 +916,9 @@ describe('PreloopDeployWizard custom agent path', () => {
 
     // Waiting status line renders a spinner.
     expect(el.shadowRoot?.querySelector('.conn-waiting sl-spinner')).to.exist;
+    expect(
+      el.shadowRoot?.querySelector('upstream-connections')
+    ).to.have.property('principalId', 'agent-xyz');
 
     // First poll (after the interval) detects total_requests > 0.
     await waitUntil(
@@ -934,6 +937,9 @@ describe('PreloopDeployWizard custom agent path', () => {
       new URL(reads[0], window.location.origin).searchParams.get('include')
     ).to.equal('aggregate');
     expect(el.shadowRoot?.querySelector('[data-key]')).to.equal(null);
+    expect(
+      el.shadowRoot?.querySelector('upstream-connections')
+    ).to.have.property('principalId', 'agent-xyz');
 
     await waitUntil(
       () => !!el.shadowRoot?.querySelector('a[href*="sessionId"]')

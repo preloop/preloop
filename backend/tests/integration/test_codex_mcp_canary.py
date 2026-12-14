@@ -57,6 +57,8 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 import httpx
 import pytest
 
+from preloop.agents.codex import CODEX_MCP_STARTUP_TIMEOUT_SECONDS
+
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 # ``INIT_TEST_DATA`` imports ``scripts.init_test_data`` from the repo root.
 REPO_ROOT = BACKEND_DIR.parent
@@ -440,6 +442,8 @@ wire_api = "responses"
 [mcp_servers.preloop]
 url = "{env_info.mcp_url}"
 bearer_token_env_var = "PRELOOP_API_TOKEN"
+required = true
+startup_timeout_sec = {CODEX_MCP_STARTUP_TIMEOUT_SECONDS}
 tool_timeout_sec = 60
 """
     )

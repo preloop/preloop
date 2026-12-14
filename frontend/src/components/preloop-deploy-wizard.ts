@@ -3,6 +3,8 @@ import {
   type Caller,
   type ToolSet,
 } from '../services/tool-sets';
+import './upstream-connections';
+import { REST_API_PREFIX } from '../api-path';
 import { gatewayExample, setupUrl } from '../utils/agent-setup';
 import { cliInstallCommand } from '../utils/cli-install';
 import type { Edition } from '../api';
@@ -18,6 +20,7 @@ import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
 import {
+  fetchWithAuth,
   getAIModels,
   getAccountDetails,
   getAccountRuntimeSessionInteractions,
@@ -173,6 +176,8 @@ export class PreloopDeployWizard extends LitElement {
   // Populated after a successful register + mint. The token is shown ONCE.
   @state()
   private customAgentId: string | null = null;
+
+  @state() private deployedDetail?: { agent: ManagedAgentSummary };
 
   @state()
   private customCredentialToken: string | null = null;
@@ -383,13 +388,39 @@ export class PreloopDeployWizard extends LitElement {
     this.requestUpdate();
   }
 
-  private handleAgentDeploySuccess(e: CustomEvent) {
-    e.stopPropagation();
+  private async handleAgentDeploySuccess(
+    event: CustomEvent<{ agent: ManagedAgentSummary }>
+  ): Promise<void> {
+    event.stopPropagation();
+    const detail = event.detail;
+    if (detail?.agent?.id) {
+      try {
+        const response = await fetchWithAuth(
+          REST_API_PREFIX + '/upstream-connections'
+        );
+        if (
+          response.ok &&
+          (await response.json()).some(
+            (row: { can_administer: boolean }) => row.can_administer
+          )
+        ) {
+          this.deployedDetail = detail;
+          return;
+        }
+      } catch {
+        // Deployment succeeded. Assignments are also available on the agent page.
+      }
+    }
+    this.finishDeployment(detail);
+  }
+
+  private finishDeployment(detail: { agent: ManagedAgentSummary }): void {
+    this.deployedDetail = undefined;
     this.dispatchEvent(
       new CustomEvent('deploy-agent-success', {
         bubbles: true,
         composed: true,
-        detail: e.detail,
+        detail,
       })
     );
     // On agent success, we can fire wizard-done to close dialog/view
@@ -1548,6 +1579,13 @@ export class PreloopDeployWizard extends LitElement {
             `
           : nothing
       }
+      ${
+        agentId
+          ? html`<upstream-connections
+              .principalId=${agentId}
+            ></upstream-connections>`
+          : nothing
+      }
       <div class="conn-status">
         ${
           connected
@@ -1642,6 +1680,16 @@ export class PreloopDeployWizard extends LitElement {
   }
 
   private renderDeployPathState() {
+    const detail = this.deployedDetail;
+    if (detail)
+      return html`<upstream-connections
+          .principalId=${detail.agent.id}
+        ></upstream-connections>
+        <sl-button
+          variant="primary"
+          @click=${() => this.finishDeployment(detail)}
+          >Done</sl-button
+        >`;
     if (this.deploySubStep !== 'type' && this.deploySubStep !== 'flow-config') {
       return html`
         <preloop-agent-deployer

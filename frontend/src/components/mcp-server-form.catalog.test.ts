@@ -120,7 +120,7 @@ describe('MCPServerForm catalog', () => {
     expect(root.querySelector('sl-input[name="url"]')).to.exist;
   });
 
-  it('submits the selected variant alongside an existing default endpoint', async () => {
+  it('saves the selected tool layout and member connection mode together', async () => {
     const el = await form();
     (el as any).existingServers = [
       { name: TOKEN_SERVER.name, url: TOKEN_SERVER.url },
@@ -130,6 +130,17 @@ describe('MCPServerForm catalog', () => {
     const select = el.shadowRoot!.querySelector(
       'sl-select[label="Tool layout"]'
     )!;
+    const mode = el.shadowRoot!.querySelector(
+      'sl-select[name="connection_mode"]'
+    )!;
+    const notice = () => el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+    expect(notice()).to.include('Shared with everyone in');
+    expect(notice()).not.to.include('Each member connects separately');
+    mode.value = 'per_member';
+    mode.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    expect(notice()).to.include('Each member connects separately');
+    expect(notice()).not.to.include('Shared with everyone in');
     select.value = TOKEN_SERVER.endpoint_options['Separate tools'];
     select.dispatchEvent(new Event('sl-change'));
     (el as any).bearerToken = 'fixture';
@@ -140,6 +151,7 @@ describe('MCPServerForm catalog', () => {
     expect(saved?.body.url).to.equal(
       TOKEN_SERVER.endpoint_options['Separate tools']
     );
+    expect(saved?.body.connection_mode).to.equal('per_member');
     expect(saved?.body.name).to.equal('Example 2');
   });
 

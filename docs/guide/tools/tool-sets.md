@@ -50,6 +50,8 @@ An administrator can enable the built-in tools **search_audit_log** and **export
 
 ## Who signs in to an upstream server?
 
-A server connection belongs to the account. A second member with access uses
-the saved upstream credential. The server’s connection form shows which
-account shares it. Preloop still evaluates each caller’s permissions, tool sets and approval rules.
+With **Shared connection**, members with access use the account’s saved
+credential. The server form shows which account shares it. With **Each member
+signs in**, the discovery connection lists the tools and members connect
+separately to call them. Both modes enforce each caller’s permissions, tool
+sets and approval rules.
