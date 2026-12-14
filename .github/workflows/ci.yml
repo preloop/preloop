@@ -211,7 +211,6 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.routing-token.outputs.token || github.token }}
           CI_HOSTED_MAX: ${{ vars.CI_HOSTED_MAX }}
-          CI_RUNNER_READ_TOKEN: ${{ secrets.CI_RUNNER_READ_TOKEN }}
           TRUSTED_SOURCE: ${{ github.event_name == 'push' || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]') }}
           CI_BATCH: >-
             {
@@ -224,6 +223,8 @@ jobs:
             }
         run: bash .github/scripts/pick-runners.sh
 
+  # A partial rerun can inherit cached picker outputs. Gate every consumer
+  # on the live attempt so even a failed-jobs-only retry uses hosted Linux.
   pick-runner:
     name: Pick backend and frontend runners
     needs: [changes, backend-plan]
@@ -231,7 +232,7 @@ jobs:
       !cancelled() && needs.changes.result == 'success' &&
       (needs.changes.outputs.backend == 'true' || needs.changes.outputs.frontend == 'true') &&
       (needs.backend-plan.result == 'success' || needs.backend-plan.result == 'skipped')
-    runs-on: ${{ (fromJSON(needs.changes.outputs.routes || '{}').test_picker[0] || 'ubuntu-24.04') }}
+    runs-on: ${{ (fromJSON(github.run_attempt == 1 && needs.changes.outputs.routes || '{}').test_picker[0] || 'ubuntu-24.04') }}
     permissions:
       contents: read
       actions: read
@@ -272,7 +273,6 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.routing-token.outputs.token || github.token }}
           CI_HOSTED_MAX: ${{ vars.CI_HOSTED_MAX }}
-          CI_RUNNER_READ_TOKEN: ${{ secrets.CI_RUNNER_READ_TOKEN }}
           TRUSTED_SOURCE: ${{ github.event_name == 'push' || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]') }}
           CI_BATCH: >-
             {
@@ -288,7 +288,7 @@ jobs:
     permissions:
       contents: read
     name: Requirements Resolve
-    runs-on: ${{ (fromJSON(needs.changes.outputs.routes || '{}').requirements[0] || 'ubuntu-24.04') }}
+    runs-on: ${{ (fromJSON(github.run_attempt == 1 && needs.changes.outputs.routes || '{}').requirements[0] || 'ubuntu-24.04') }}
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.requirements == 'true' }}
     timeout-minutes: 10
@@ -361,7 +361,7 @@ jobs:
     name: Lint & Format
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' }}
-    runs-on: ${{ (fromJSON(needs.changes.outputs.routes || '{}').lint[0] || 'ubuntu-24.04') }}
+    runs-on: ${{ (fromJSON(github.run_attempt == 1 && needs.changes.outputs.routes || '{}').lint[0] || 'ubuntu-24.04') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -426,7 +426,7 @@ jobs:
     name: Backend Fast
     permissions:
       contents: read
-    runs-on: ${{ (fromJSON(needs.changes.outputs.routes || '{}').backend_fast[0] || 'ubuntu-24.04') }}
+    runs-on: ${{ (fromJSON(github.run_attempt == 1 && needs.changes.outputs.routes || '{}').backend_fast[0] || 'ubuntu-24.04') }}
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.backend == 'true' }}
     timeout-minutes: 10
@@ -540,7 +540,7 @@ jobs:
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.cli == 'true' }}
     permissions:
       contents: read
-    runs-on: ${{ (fromJSON(needs.changes.outputs.routes || '{}').cli_fast[0] || 'ubuntu-24.04') }}
+    runs-on: ${{ (fromJSON(github.run_attempt == 1 && needs.changes.outputs.routes || '{}').cli_fast[0] || 'ubuntu-24.04') }}
     timeout-minutes: 10
     # The hosted image exports XDG_*; Go treats an empty value as unset, so
     # os.UserConfigDir/UserCacheDir follow the test's sandboxed HOME.
@@ -568,7 +568,7 @@ jobs:
     if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.cli == 'true') }}
     permissions:
       contents: read
-    runs-on: ${{ (fromJSON(needs.fast.outputs.routes || '{}').test_cli_linux[0] || 'ubuntu-24.04') }}
+    runs-on: ${{ (fromJSON(github.run_attempt == 1 && needs.fast.outputs.routes || '{}').test_cli_linux[0] || 'ubuntu-24.04') }}
     timeout-minutes: 10
     # The hosted image exports XDG_*; Go treats an empty value as unset, so
     # os.UserConfigDir/UserCacheDir follow the test's sandboxed HOME.
@@ -646,7 +646,6 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.routing-token.outputs.token || github.token }}
           CI_HOSTED_MAX: ${{ vars.CI_HOSTED_MAX }}
-          CI_RUNNER_READ_TOKEN: ${{ secrets.CI_RUNNER_READ_TOKEN }}
           TRUSTED_SOURCE: ${{ github.event_name == 'push' || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]') }}
           CI_BATCH: >-
             {
@@ -682,7 +681,7 @@ jobs:
       actions: read
     uses: ./.github/workflows/preloop-flow-trigger.yml
     with:
-      runner: ${{ toJSON((fromJSON(needs.fast.outputs.routes || '{}').review[0] || 'ubuntu-24.04')) }}
+      runner: ${{ toJSON((fromJSON(github.run_attempt == 1 && needs.fast.outputs.routes || '{}').review[0] || 'ubuntu-24.04')) }}
       pr: ${{ github.event.pull_request.number }}
       head: ${{ github.event.pull_request.head.sha }}
       ci_run: ${{ github.run_id }}
@@ -726,7 +725,7 @@ jobs:
     permissions:
       contents: read
     name: Helm Chart Checks
-    runs-on: ${{ (fromJSON(needs.fast.outputs.routes || '{}').helm_lint[0] || 'ubuntu-24.04') }}
+    runs-on: ${{ (fromJSON(github.run_attempt == 1 && needs.fast.outputs.routes || '{}').helm_lint[0] || 'ubuntu-24.04') }}
     timeout-minutes: 10
     needs: [changes, fast]
     if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.helm == 'true') }}
@@ -790,7 +789,7 @@ jobs:
       # Read the previous attempt's conclusion to recognise a tests-only rerun.
       actions: read
     name: Plan backend shards
-    runs-on: ${{ (fromJSON(needs.changes.outputs.routes || '{}').backend_plan[0] || 'ubuntu-24.04') }}
+    runs-on: ${{ (fromJSON(github.run_attempt == 1 && needs.changes.outputs.routes || '{}').backend_plan[0] || 'ubuntu-24.04') }}
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.backend == 'true' }}
     timeout-minutes: 5
@@ -889,7 +888,7 @@ jobs:
     permissions:
       contents: read
     name: Backend Tests (${{ matrix.group }}/${{ needs.backend-plan.outputs.count }})
-    runs-on: ${{ (fromJSON(needs.pick-runner.outputs.routes || '{}').backend[strategy.job-index] || 'ubuntu-24.04') }}
+    runs-on: ${{ (fromJSON(github.run_attempt == 1 && needs.pick-runner.outputs.routes || '{}').backend[strategy.job-index] || 'ubuntu-24.04') }}
     needs: [changes, backend-plan, pick-runner]
     if: ${{ !cancelled() && needs.backend-plan.result == 'success' && needs.pick-runner.result == 'success' && needs.changes.outputs.backend == 'true' && (needs.changes.outputs.evidence_backend == '' || needs.backend-plan.outputs.tests_only == 'true') }}
     # Shards are planned to nine minutes (run_backend_shard.JOB_BUDGET).
@@ -1211,7 +1210,7 @@ jobs:
     permissions:
       contents: read
     name: ${{ matrix.name }}
-    runs-on: ${{ (fromJSON(needs.pick-runner.outputs.routes || '{}').frontend[strategy.job-index] || 'ubuntu-24.04') }}
+    runs-on: ${{ (fromJSON(github.run_attempt == 1 && needs.pick-runner.outputs.routes || '{}').frontend[strategy.job-index] || 'ubuntu-24.04') }}
     needs: [changes, pick-runner]
     # A tests-only approval rerun re-runs this job only because it follows
     # pick-runner; the frontend already passed on this commit.
@@ -1362,7 +1361,7 @@ jobs:
     permissions:
       contents: read
     name: Runtime Plugin Tests
-    runs-on: ${{ (fromJSON(needs.fast.outputs.routes || '{}').test_runtime_plugins[0] || 'ubuntu-24.04') }}
+    runs-on: ${{ (fromJSON(github.run_attempt == 1 && needs.fast.outputs.routes || '{}').test_runtime_plugins[0] || 'ubuntu-24.04') }}
     needs: [changes, fast]
     if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.plugins == 'true') && needs.changes.outputs.evidence_plugins == '' }}
     timeout-minutes: 10
@@ -1525,7 +1524,7 @@ jobs:
     permissions:
       contents: read
     name: Egress Proxy
-    runs-on: ${{ (fromJSON(needs.fast.outputs.routes || '{}').test_egress_proxy[0] || 'ubuntu-24.04') }}
+    runs-on: ${{ (fromJSON(github.run_attempt == 1 && needs.fast.outputs.routes || '{}').test_egress_proxy[0] || 'ubuntu-24.04') }}
     timeout-minutes: 10
     needs: [changes, fast]
     if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.egress == 'true') }}
@@ -1561,7 +1560,7 @@ jobs:
     permissions:
       contents: read
     name: Browser profile
-    runs-on: ${{ (fromJSON(needs.fast.outputs.routes || '{}').test_browser_profile[0] || 'ubuntu-24.04') }}
+    runs-on: ${{ (fromJSON(github.run_attempt == 1 && needs.fast.outputs.routes || '{}').test_browser_profile[0] || 'ubuntu-24.04') }}
     needs: [changes, fast]
     if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.browser == 'true') }}
     timeout-minutes: 10
@@ -1644,7 +1643,7 @@ jobs:
     # cli/go.mod or go.sum changed, or a full run (nightly picks up new
     # advisories without a diff).
     if: ${{ !cancelled() && needs.fast.result == 'success' && needs.changes.outputs.vuln == 'true' }}
-    runs-on: ${{ (fromJSON(needs.fast.outputs.routes || '{}').cli_vuln_scan[0] || 'ubuntu-24.04') }}
+    runs-on: ${{ (fromJSON(github.run_attempt == 1 && needs.fast.outputs.routes || '{}').cli_vuln_scan[0] || 'ubuntu-24.04') }}
     timeout-minutes: 10
     defaults:
       run:
@@ -1682,7 +1681,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/discovery-parity.yml
     with:
-      runner: ${{ toJSON((fromJSON(needs.fast.outputs.routes || '{}').leaf_parity[0] || 'ubuntu-24.04')) }}
+      runner: ${{ toJSON((fromJSON(github.run_attempt == 1 && needs.fast.outputs.routes || '{}').leaf_parity[0] || 'ubuntu-24.04')) }}
       windows: ${{ needs.changes.outputs.windows == 'true' }}
       full: ${{ needs.changes.outputs.full == 'true' }}
       checkout_ref: ${{ github.sha }}
@@ -1695,8 +1694,8 @@ jobs:
       pull-requests: read
     uses: ./.github/workflows/windows-security.yml
     with:
-      runner_routes: ${{ toJSON(fromJSON(needs.fast.outputs.routes || '{}').leaf_windows || fromJSON('[]')) }}
-      runner: ${{ toJSON((fromJSON(needs.fast.outputs.routes || '{}').leaf_windows[0] || 'ubuntu-24.04')) }}
+      runner_routes: ${{ toJSON(fromJSON(github.run_attempt == 1 && needs.fast.outputs.routes || '{}').leaf_windows || fromJSON('[]')) }}
+      runner: ${{ toJSON((fromJSON(github.run_attempt == 1 && needs.fast.outputs.routes || '{}').leaf_windows[0] || 'ubuntu-24.04')) }}
       full: ${{ needs.changes.outputs.full == 'true' }}
       checkout_ref: ${{ github.sha }}
 
@@ -1707,7 +1706,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/docs.yml
     with:
-      runner: ${{ toJSON((fromJSON(needs.fast.outputs.routes || '{}').leaf_docs[0] || 'ubuntu-24.04')) }}
+      runner: ${{ toJSON((fromJSON(github.run_attempt == 1 && needs.fast.outputs.routes || '{}').leaf_docs[0] || 'ubuntu-24.04')) }}
       full: ${{ needs.changes.outputs.full == 'true' }}
       checkout_ref: ${{ github.sha }}
 
@@ -1718,8 +1717,8 @@ jobs:
       contents: read
     uses: ./.github/workflows/fuzz.yml
     with:
-      runner_routes: ${{ toJSON(fromJSON(needs.fast.outputs.routes || '{}').leaf_fuzz || fromJSON('[]')) }}
-      runner: ${{ toJSON((fromJSON(needs.fast.outputs.routes || '{}').leaf_fuzz[0] || 'ubuntu-24.04')) }}
+      runner_routes: ${{ toJSON(fromJSON(github.run_attempt == 1 && needs.fast.outputs.routes || '{}').leaf_fuzz || fromJSON('[]')) }}
+      runner: ${{ toJSON((fromJSON(github.run_attempt == 1 && needs.fast.outputs.routes || '{}').leaf_fuzz[0] || 'ubuntu-24.04')) }}
       full: ${{ needs.changes.outputs.full == 'true' }}
       checkout_ref: ${{ github.sha }}
 
@@ -1730,7 +1729,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/browser-fixture.yml
     with:
-      runner: ${{ toJSON((fromJSON(needs.fast.outputs.routes || '{}').leaf_browser_fixture[0] || 'ubuntu-24.04')) }}
+      runner: ${{ toJSON((fromJSON(github.run_attempt == 1 && needs.fast.outputs.routes || '{}').leaf_browser_fixture[0] || 'ubuntu-24.04')) }}
       full: ${{ needs.changes.outputs.full == 'true' }}
       checkout_ref: ${{ github.sha }}
 
@@ -1741,7 +1740,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/totp-e2e.yml
     with:
-      runner: ${{ toJSON((fromJSON(needs.fast.outputs.routes || '{}').leaf_totp[0] || 'ubuntu-24.04')) }}
+      runner: ${{ toJSON((fromJSON(github.run_attempt == 1 && needs.fast.outputs.routes || '{}').leaf_totp[0] || 'ubuntu-24.04')) }}
       full: ${{ needs.changes.outputs.full == 'true' }}
       checkout_ref: ${{ github.sha }}
 
@@ -1752,7 +1751,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/flow-review-e2e.yml
     with:
-      runner: ${{ toJSON((fromJSON(needs.fast.outputs.routes || '{}').leaf_flow_review[0] || 'ubuntu-24.04')) }}
+      runner: ${{ toJSON((fromJSON(github.run_attempt == 1 && needs.fast.outputs.routes || '{}').leaf_flow_review[0] || 'ubuntu-24.04')) }}
       full: ${{ needs.changes.outputs.full == 'true' }}
       checkout_ref: ${{ github.sha }}
 
@@ -1769,7 +1768,7 @@ jobs:
       security-events: read
     uses: ./.github/workflows/release-validation.yml
     with:
-      runner: ${{ toJSON((fromJSON(needs.fast.outputs.routes || '{}').leaf_release_validation[0] || 'ubuntu-24.04')) }}
+      runner: ${{ toJSON((fromJSON(github.run_attempt == 1 && needs.fast.outputs.routes || '{}').leaf_release_validation[0] || 'ubuntu-24.04')) }}
       full: ${{ needs.changes.outputs.full == 'true' }}
       checkout_ref: ${{ github.sha }}
 
@@ -1780,7 +1779,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/upgrade-acceptance.yml
     with:
-      runner: ${{ toJSON((fromJSON(needs.fast.outputs.routes || '{}').leaf_upgrade[0] || 'ubuntu-24.04')) }}
+      runner: ${{ toJSON((fromJSON(github.run_attempt == 1 && needs.fast.outputs.routes || '{}').leaf_upgrade[0] || 'ubuntu-24.04')) }}
       full: ${{ needs.changes.outputs.full == 'true' }}
       checkout_ref: ${{ github.sha }}
 
@@ -1791,7 +1790,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/claude-code-e2e.yml
     with:
-      runner: ${{ toJSON((fromJSON(needs.fast.outputs.routes || '{}').leaf_claude[0] || 'ubuntu-24.04')) }}
+      runner: ${{ toJSON((fromJSON(github.run_attempt == 1 && needs.fast.outputs.routes || '{}').leaf_claude[0] || 'ubuntu-24.04')) }}
       full: ${{ needs.changes.outputs.full == 'true' }}
       checkout_ref: ${{ github.sha }}
 
@@ -1812,8 +1811,8 @@ jobs:
       security-events: write
     uses: ./.github/workflows/codeql.yml
     with:
-      runner_routes: ${{ toJSON(fromJSON(needs.fast.outputs.routes || '{}').full_codeql || fromJSON('[]')) }}
-      runner: ${{ toJSON((fromJSON(needs.fast.outputs.routes || '{}').full_codeql[0] || 'ubuntu-24.04')) }}
+      runner_routes: ${{ toJSON(fromJSON(github.run_attempt == 1 && needs.fast.outputs.routes || '{}').full_codeql || fromJSON('[]')) }}
+      runner: ${{ toJSON((fromJSON(github.run_attempt == 1 && needs.fast.outputs.routes || '{}').full_codeql[0] || 'ubuntu-24.04')) }}
       checkout_ref: ${{ github.sha }}
       analysis_ref: ${{ github.ref }}
 
@@ -1825,7 +1824,7 @@ jobs:
       security-events: write
     uses: ./.github/workflows/secret-scan.yml
     with:
-      runner: ${{ toJSON((fromJSON(needs.fast.outputs.routes || '{}').full_secret_scan[0] || 'ubuntu-24.04')) }}
+      runner: ${{ toJSON((fromJSON(github.run_attempt == 1 && needs.fast.outputs.routes || '{}').full_secret_scan[0] || 'ubuntu-24.04')) }}
       checkout_ref: ${{ github.sha }}
       analysis_ref: ${{ github.ref }}
 
@@ -1836,7 +1835,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/zizmor.yml
     with:
-      runner: ${{ toJSON((fromJSON(needs.fast.outputs.routes || '{}').full_zizmor[0] || 'ubuntu-24.04')) }}
+      runner: ${{ toJSON((fromJSON(github.run_attempt == 1 && needs.fast.outputs.routes || '{}').full_zizmor[0] || 'ubuntu-24.04')) }}
       checkout_ref: ${{ github.sha }}
 
   cancel-fast-failure:

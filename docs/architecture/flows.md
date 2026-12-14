@@ -244,6 +244,35 @@ The evaluator and CI collector share required-check state classification.
 They write observed state and head changes through the CRUD layer, and the
 collector measures red time only over windows covered by the retained samples.
 
+### Account governor
+
+The governor (#2542) is a stage inside `evaluate_precheck`, so it inherits
+every call site and bypass above. For a flow whose pre-check says
+`governor: obey`, on any trigger kind except `event`, the engine loads the
+account's `flow_governor_policy` row (one per account, through
+`crud_flow_governor_policy`; no row, `enabled` false or no rules means no
+stage and no tracker request) in the same off-loop call that resolves the
+repositories. The rules are `default_branch_ci`, `open_pull_requests` and
+`ci_queue` check models (`schemas/flow_governor.py`) and run through the
+same registry, reader, request budget and cache as the flow's checks, before
+them, against the flow's own repositories. Pull request exclusions are
+switched off for a rule, so a cap counts every open pull request by its
+authors. The first matching rule returns `skip` with reason `held` and a
+`governor` block (`held_by`, `rule_type`, `measured`, `threshold`,
+`repository`, `policy_revision`) before `max_skip_hours` is considered; a
+read error takes the flow's `on_error` path. A stored policy that no longer
+validates fails the tick as `flow_config`. Held skips fold like any other
+skip, so `crud_flow_execution.active_holds` reads a hold as "the newest row
+is a `SKIPPED` row with reason `held`" and its `first_skipped_at` as the
+start of the hold. That feeds `held_since` and `held_by` in the flow
+summary and `active_holds` on `GET /api/v1/flow-governor`; the console
+derives the escalation attention item from it, so nothing about a hold is
+stored apart from the execution row. The policy endpoints are in
+`api/endpoints/flow_governor.py`: `PUT` takes `If-Match` on the policy
+revision, needs `edit_flows` and writes a `flow_governor` audit row;
+`POST /evaluate` runs the engine with `trigger_kind="dry_run"` and
+`governor_only=True` after `_authorize_flow_run`, and records nothing.
+
 ## Configuration revisions and conditional writes
 
 `flow.config_revision` (#2375) increases by one in the same flush as any

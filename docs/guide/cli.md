@@ -142,6 +142,7 @@ preloop agents status <agent> --json     # allowlisted status, no credentials
 preloop agents pause [agent]             # pause CLI approval hooks on this machine
 preloop agents resume [agent]            # end that pause
 preloop agents list                      # managed agents in the account
+preloop agents create --name "nightly-eval" [--kind api|custom] [--no-key]  # register an API/automation agent and print its id and API key once
 preloop agents refresh [agent]           # refresh managed model config from the account catalog
 preloop agents sync-credentials [agent]  # reconcile a local Claude Code or Codex CLI login with Preloop's copy
 preloop agents merge <survivor> <duplicate> [-y]   # merge a duplicate agent record into another
@@ -811,6 +812,8 @@ preloop spawn --alias <name> -- <command> [args...]   # start a worker under the
 preloop herdr enable|disable [--observe] [--prompt]
 preloop herdr status [--json]
 ```
+
+For [an existing custom Codex registration](integrations/agent-control-runtime-adapters.md#an-existing-custom-codex-profile), set `CODEX_HOME` to the profile's absolute path and run `preloop agents control enable "Codex CLI" --agent-id "$AGENT_ID" --credential-file "$CREDENTIAL_FILE"`. Supply the agent UUID and the absolute path to its private approval credential. Only one Codex sidecar service can run per OS user. Set the same `CODEX_HOME` for `sidecar enable` when refreshing the service.
 
 See [Codex CLI](codex-cli.md), [Cursor CLI](cursor-cli.md), [Spawning workers](spawning-workers.md) and [herdr](herdr.md).
 

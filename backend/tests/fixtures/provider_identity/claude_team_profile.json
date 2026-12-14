@@ -1,0 +1,22 @@
+{
+  "account": {
+    "uuid": "00000000-0000-4000-8000-0000000000a1",
+    "email": "jane.doe@example.com",
+    "display_name": "Jane",
+    "full_name": "Jane Doe",
+    "has_claude_max": false,
+    "has_claude_pro": false
+  },
+  "organization": {
+    "uuid": "00000000-0000-4000-8000-0000000000b1",
+    "name": "Example Team",
+    "organization_type": "claude_team",
+    "billing_type": "stripe_subscription",
+    "rate_limit_tier": "default_raven",
+    "seat_tier": "team_standard",
+    "subscription_status": "active",
+    "has_extra_usage_enabled": false
+  },
+  "application": {},
+  "scopes": ["user:inference", "user:profile"]
+}

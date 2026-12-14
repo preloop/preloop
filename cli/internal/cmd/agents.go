@@ -718,6 +718,7 @@ type flowSummaryResponse struct {
 }
 
 type managedAgentSummary struct {
+	AgentKind              string                            `json:"agent_kind,omitempty"`
 	ID                     string                            `json:"id"`
 	DisplayName            string                            `json:"display_name"`
 	SessionSourceType      string                            `json:"session_source_type"`

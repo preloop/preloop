@@ -565,9 +565,11 @@ async def _fire_one(
         reason = "flows_halted"
     except PermissionError:
         reason = "not_authorized"
-    except Exception:
+    except Exception as exc:
         logger.warning(
-            "Chained flow %s could not be started", subscriber.id, exc_info=True
+            "Chained flow %s could not be started (%s)",
+            subscriber.id,
+            type(exc).__name__,
         )
         reason = "start_failed"
     return _record_outcome(
@@ -612,8 +614,11 @@ async def chain_execution_finished(
         if not subscribers:
             return outcomes
         payload = _upstream_payload(execution, flow)
-    except Exception:
-        logger.warning("Chained triggers could not be evaluated", exc_info=True)
+    except Exception as exc:
+        logger.warning(
+            "Chained triggers could not be evaluated (%s)",
+            type(exc).__name__,
+        )
         return outcomes
     for subscriber in subscribers:
         try:
@@ -626,11 +631,11 @@ async def chain_execution_finished(
                 subscriber=subscriber,
                 payload=payload,
             )
-        except Exception:
+        except Exception as exc:
             logger.warning(
-                "Chained flow %s failed before a start",
+                "Chained flow %s failed before a start (%s)",
                 getattr(subscriber, "id", None),
-                exc_info=True,
+                type(exc).__name__,
             )
             try:
                 db.rollback()
