@@ -7,7 +7,24 @@ performance, tests, documentation impact, and whether the PR actually does
 what the issue it references asked for. Azure DevOps and Bitbucket pull
 requests are also handled where noted below.
 
-To create a flow from this preset, see [Create a flow](creating-flows.md).
+## Set up hosted reviews
+
+In **Flows**, choose **Set up PR reviews** or bookmark
+`/console/flows/new?setup=reviews`. Choose a validated GitHub or GitLab
+tracker, one repository, the events to review and a hosted Codex model.
+The server runs the reviewer without a personal agent or local runner.
+Runs consume hosted minutes where metered. Model usage draws on credits
+or incurs separate provider charges.
+
+Before enabling reviews, confirm that the tracker receives webhooks, can
+read code and issues, and can post reviews, update comments and edit request
+descriptions. Return to setup and select **Refresh** to check delivery after
+the first matching request. If a reviewer already exists, open its flow to
+adjust its triggers or enable it.
+
+## Customize the preset
+
+For the full editor, see [Create a flow](creating-flows.md).
 
 The preset ships as `backend/presets/002-pull-request-reviewer.yaml`
 (slug `pull-request-reviewer`).

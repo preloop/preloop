@@ -33,7 +33,11 @@ type Choice = {
   model: string;
   trigger: string;
 };
-type Reviewer = { id: string; is_enabled: boolean };
+type Reviewer = {
+  id: string;
+  is_enabled: boolean;
+  trigger_event_types?: string[] | null;
+};
 type Run = {
   id: string;
   status: string;
@@ -76,10 +80,13 @@ function supportsReviewer(model: AIModel): boolean {
 async function reviewer(
   presetId: string,
   tracker: string,
-  project: Project
+  project: Project,
+  expected: string[]
 ): Promise<Reviewer | undefined> {
   const { flows, truncated } = await getAllFlowSummaries();
   if (truncated) throw new Error('Incomplete flow list');
+  let partial: Reviewer | undefined;
+  let disabled: Reviewer | undefined;
   for (const row of flows) {
     if (
       row.source_preset_id !== presetId ||
@@ -96,9 +103,14 @@ async function reviewer(
     if (
       !flow.trigger_project_ids?.length ||
       flow.trigger_project_ids.includes(project.id)
-    )
-      return flow;
+    ) {
+      if (!expected.every((event) => flow.trigger_event_types?.includes(event)))
+        partial ??= flow;
+      else if (!flow.is_enabled) disabled ??= flow;
+      else return flow;
+    }
   }
+  return disabled ?? partial;
 }
 
 @customElement('review-setup')
@@ -321,7 +333,7 @@ export class ReviewSetup extends LitElement {
     } catch {
       /* Storage is optional. */
     }
-    if (key === 'tracker' || key === 'project') void this.check();
+    if (key !== 'model') void this.check();
   }
   private async check(enable = false): Promise<void> {
     if (enable && (this.busy || this.error || this.blocked)) return;
@@ -340,10 +352,12 @@ export class ReviewSetup extends LitElement {
       const match = await reviewer(
         this.preset.id,
         this.choice.tracker,
-        project
+        project,
+        this.events
       );
       if (generation !== this.generation || !this.isConnected) return;
       this.existing = match;
+      if (match && this.missingEvents.length) return;
       if (!match && enable && this.confirmed && this.model && !this.exhausted) {
         const account = await getAccountOrganization();
         this.minutes = account.hosted_minutes_remaining;
@@ -440,7 +454,19 @@ export class ReviewSetup extends LitElement {
       ${deliveryStatus(run)}
     </p>`;
   }
+  private get missingEvents(): string[] {
+    return this.events.filter(
+      (event) => !this.existing?.trigger_event_types?.includes(event)
+    );
+  }
   private reviewOptions() {
+    if (this.existing && this.missingEvents.length)
+      return html`<p>
+        An existing reviewer does not cover every selected event. Missing events
+        include ${this.missingEvents.join(', ')}.
+        <a href=${'/console/flows/' + this.existing.id}>Open flow</a> to adjust
+        its triggers before enabling another reviewer.
+      </p>`;
     if (this.existing)
       return html`<p>
           Reviewer configured ·
@@ -450,10 +476,6 @@ export class ReviewSetup extends LitElement {
         ${this.first ? this.run('First run', this.first) : nothing}
         ${this.latest && this.latest.id !== this.first?.id ? this.run('Latest run', this.latest) : nothing}`;
     return html`
-      ${this.select('trigger', 'Review pull or merge requests', [
-        ['opened', 'When opened'],
-        ['updates', 'When opened and updated'],
-      ])}
       <h2>Hosted execution</h2>
       <p>
         Preloop runs the reviewer on the server. No personal agent or local
@@ -533,6 +555,10 @@ export class ReviewSetup extends LitElement {
                   p.name,
               ])
             )}
+            ${this.select('trigger', 'Review pull or merge requests', [
+              ['opened', 'When opened'],
+              ['updates', 'When opened and updated'],
+            ])}
             ${this.reviewOptions()}`
       }
     `;

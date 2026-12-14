@@ -101,12 +101,31 @@ describe('Hosted review setup', () => {
     click(root, 'Enable reviews');
   }
 
+  it('links an updates-only reviewer without claiming opened requests are covered', async () => {
+    const flow = {
+      id: 'updates',
+      source_preset_id: 'preset',
+      trigger_event_source: 'tracker',
+      trigger_event_types: ['pull_request_updated'],
+      is_enabled: true,
+    };
+    data['flows/summary'] = [flow];
+    data['flows/updates'] = flow;
+    const root = await setup();
+    expect(root.textContent).to.include('pull_request_opened');
+    expect(root.textContent).not.to.include('Reviewer configured');
+    expect(root.querySelector('a[href="/console/flows/updates"]')).to.exist;
+    expect(root.querySelector('sl-checkbox')).to.be.null;
+    expect(writes).to.be.empty;
+  });
+
   it('rechecks for a concurrent reviewer before enabling', async () => {
     const root = await setup();
     const flow = {
       id: 'review',
       source_preset_id: 'preset',
       trigger_event_source: 'tracker',
+      trigger_event_types: ['pull_request_opened'],
       trigger_project_ids: ['repo'],
       is_enabled: true,
     };
@@ -140,9 +159,9 @@ describe('Hosted review setup', () => {
     expect(writes[0]).to.deep.include({
       source_preset_id: 'preset',
       trigger_event_source: 'tracker',
+      trigger_event_types: ['pull_request_opened'],
       trigger_project_ids: ['repo'],
       trigger_organization_id: 'org',
-      trigger_event_types: ['pull_request_opened'],
       runner_pool: 'server',
       ai_model_id: 'model',
       git_clone_config: preset.git_clone_config,
@@ -177,6 +196,7 @@ describe('Hosted review setup', () => {
       id: 'review',
       source_preset_id: 'preset',
       trigger_event_source: 'tracker',
+      trigger_event_types: ['pull_request_opened'],
       is_enabled: false,
     };
     data['flows/summary'] = [flow];
