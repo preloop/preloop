@@ -37,7 +37,7 @@ import {
   getFlowSummaries,
   onApiCachesInvalidated,
   type FlowSummary,
-  getFlowPresets,
+  getFlowPresetSummaries,
   getFlowExecutions,
   getTrackers,
   deleteFlow,
@@ -956,6 +956,7 @@ export class FlowsView extends LitElement {
     url: true,
   });
 
+  @state() private presetsFailed = false;
   private presetsLoaded = false;
   private unsubscribe?: () => void;
   private hasInitializedPresetVisibility = false;
@@ -1322,11 +1323,13 @@ export class FlowsView extends LitElement {
       return;
     }
     this.presetsLoading = true;
+    this.presetsFailed = false;
     try {
-      const presets = await getFlowPresets();
+      const presets = await getFlowPresetSummaries();
       this.presets = this.sortPresets(presets);
       this.presetsLoaded = true;
     } catch (error) {
+      this.presetsFailed = true;
       console.error('Failed to load flow presets:', error);
     } finally {
       this.presetsLoading = false;
@@ -1858,15 +1861,6 @@ export class FlowsView extends LitElement {
   // --- Rendering ---
 
   render() {
-    if (this.isLoading) {
-      return html`
-        ${this.renderViewHeader()}
-        <div style="display: flex; justify-content: center; padding: 48px;">
-          <sl-spinner style="font-size: 3rem;"></sl-spinner>
-        </div>
-      `;
-    }
-
     // Every run in flight, queued ones included: a run waiting for a worker
     // is the one an operator most often wants to see and stop, and it used
     // to be fetched and then filtered out of this section.
@@ -1924,55 +1918,69 @@ export class FlowsView extends LitElement {
                 `
               : nothing
           }
+          ${this.isLoading || this.flows.length ? this.renderToolbar() : nothing}
           ${
-            this.loadError && this.flows.length === 0
-              ? this.renderLoadError()
-              : this.flows.length > 0
-                ? html`
-                    ${this.renderToolbar()}
-                    ${
-                      this.effectiveView === 'list'
-                        ? this.renderListView()
-                        : this.renderCardsView()
-                    }
-                  `
-                : this.renderEmptyAccount()
+            this.isLoading
+              ? html`<p role="status">
+                  <sl-spinner></sl-spinner> Loading flows…
+                </p>`
+              : this.loadError && !this.flows.length
+                ? this.renderLoadError()
+                : this.flows.length
+                  ? this.effectiveView === 'list'
+                    ? this.renderListView()
+                    : this.renderCardsView()
+                  : this.renderEmptyAccount()
           }
+          ${
+            this.presetsFailed
+              ? html`<sl-alert variant="warning" open>
+                  Could not load presets.
+                  <sl-button
+                    size="small"
+                    variant="text"
+                    @click=${this.ensurePresetsLoaded}
+                    >Try again</sl-button
+                  >
+                </sl-alert>`
+              : nothing
+          }
+          <div ?hidden=${this.isLoading}>
+            <sl-divider></sl-divider>
 
-          <sl-divider></sl-divider>
-
-          <div class="section-header">
-            <h2>Presets</h2>
+            <div class="section-header">
+              <h2>Presets</h2>
+              ${
+                this.flows.length > 0
+                  ? html`
+                      <sl-button size="small" @click=${this.togglePresets}>
+                        <sl-icon
+                          slot="prefix"
+                          name=${this.showPresets ? 'chevron-up' : 'chevron-down'}
+                        ></sl-icon>
+                        ${this.showPresets ? 'Hide presets' : 'Show presets'}
+                      </sl-button>
+                    `
+                  : nothing
+              }
+            </div>
             ${
-              this.flows.length > 0
-                ? html`
-                    <sl-button size="small" @click=${this.togglePresets}>
-                      <sl-icon
-                        slot="prefix"
-                        name=${this.showPresets ? 'chevron-up' : 'chevron-down'}
-                      ></sl-icon>
-                      ${this.showPresets ? 'Hide presets' : 'Show presets'}
-                    </sl-button>
-                  `
-                : nothing
+              this.showPresets
+                ? this.presetsLoading && this.presets.length === 0
+                  ? html`<div class="presets-collapsed">Loading presets…</div>`
+                  : html`
+                      <div class="presets-grid">
+                        ${this.presets.map((preset) =>
+                          this.renderPresetCard(preset)
+                        )}
+                      </div>
+                    `
+                : html`<div class="presets-collapsed">
+                    Presets are hidden. Use "Show presets" to explore starter
+                    workflows.
+                  </div>`
             }
           </div>
-          ${
-            this.showPresets
-              ? this.presetsLoading && this.presets.length === 0
-                ? html`<div class="presets-collapsed">Loading presets…</div>`
-                : html`
-                    <div class="presets-grid">
-                      ${this.presets.map((preset) =>
-                        this.renderPresetCard(preset)
-                      )}
-                    </div>
-                  `
-              : html`<div class="presets-collapsed">
-                  Presets are hidden. Use "Show presets" to explore starter
-                  workflows.
-                </div>`
-          }
         </div>
       </div>
       <sl-dialog
@@ -2120,10 +2128,11 @@ export class FlowsView extends LitElement {
           ]}
           @range-change=${(event: CustomEvent) => {
             this.range = event.detail.value as FlowRange;
-            void this.loadRangeStats();
+            if (this.isLoading) void this.loadData();
+            else void this.loadRangeStats();
           }}
         ></time-range-select>
-        <span slot="count">${this.resultsLabel}</span>
+        <span slot="count">${this.isLoading ? '' : this.resultsLabel}</span>
         ${this.renderBulkBar()}
       </list-toolbar>
     `;
