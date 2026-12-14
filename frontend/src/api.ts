@@ -3142,6 +3142,8 @@ export async function removeAccountAgent(
 }
 
 export interface CreateManagedAgentRequest {
+  owner_user_id?: string;
+  tool_set_id?: string;
   display_name: string;
   description?: string;
 }
@@ -3208,6 +3210,9 @@ export interface ManagedAgentCredentialCreateRequest {
 }
 
 export interface ManagedAgentCredentialSummary {
+  tool_set_name?: string | null;
+  api_key_id?: string;
+  tool_set_id?: string | null;
   id: string;
   name: string;
   scopes: string[];
@@ -7887,6 +7892,7 @@ export async function getCurrentSubscription() {
 
 // Tools API
 export interface ToolSummary {
+  read_only_hint?: boolean;
   free_form_code?: boolean;
   name: string;
   description: string;

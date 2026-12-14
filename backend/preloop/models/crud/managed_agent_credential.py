@@ -68,8 +68,9 @@ class CRUDManagedAgentCredential(CRUDBase[ManagedAgentCredential]):
         self, db: Session, *, account_id: str, agent_id: str
     ) -> list[dict[str, Any]]:
         rows = (
-            db.query(self.model, ApiKey)
+            db.query(self.model, ApiKey, models.ToolSet.name)
             .join(ApiKey, self.model.api_key_id == ApiKey.id)
+            .outerjoin(models.ToolSet, models.ToolSet.id == ApiKey.tool_set_id)
             .filter(
                 self.model.account_id == account_id,
                 self.model.managed_agent_id == agent_id,
@@ -77,7 +78,10 @@ class CRUDManagedAgentCredential(CRUDBase[ManagedAgentCredential]):
             .order_by(self.model.created_at.desc())
             .all()
         )
-        return [self._row_to_summary(row[0], row[1]) for row in rows]
+        return [
+            {**self._row_to_summary(credential, key), "tool_set_name": name}
+            for credential, key, name in rows
+        ]
 
     def count_active_for_agent(
         self, db: Session, *, account_id: str, agent_id: str
@@ -194,6 +198,7 @@ class CRUDManagedAgentCredential(CRUDBase[ManagedAgentCredential]):
         return {
             "id": str(credential.id),
             "api_key_id": str(credential.api_key_id),
+            "tool_set_id": api_key.tool_set_id if api_key else None,
             "created_by_user_id": (
                 str(credential.created_by_user_id)
                 if credential.created_by_user_id

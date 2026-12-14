@@ -63,6 +63,7 @@ from preloop.models.crud import (
     crud_runtime_session_activity,
     crud_runtime_session_artifact,
     crud_user,
+    tool_sets,
 )
 from preloop.models.db.session import get_db_session
 from preloop.models.crud.billing import billing
@@ -2657,12 +2658,25 @@ async def create_account_managed_agent(
     await run_db_off_loop(
         lambda: ensure_permission_in_oss(db, current_user, "manage_own_agents")
     )
+    owner_id = payload.owner_user_id or current_user.id
+    if owner_id != current_user.id or payload.tool_set_id is not None:
+        if not tool_sets.can_manage(db, current_user):
+            raise HTTPException(403, "Account administrator required")
+        owner = crud_user.get(db, id=owner_id, account_id=account.id)
+        if owner is None or not owner.is_active:
+            raise HTTPException(404, "Owner unavailable")
+        if payload.tool_set_id is not None:
+            try:
+                tool_sets.locked_set(db, account.id, payload.tool_set_id)
+            except LookupError as exc:
+                raise HTTPException(404, "Tool set unavailable") from exc
     agent = crud_managed_agent.create_custom_agent(
         db,
         account_id=account.id,
         display_name=payload.display_name,
         description=payload.description,
-        owner_user_id=current_user.id,
+        owner_user_id=owner_id,
+        tool_set_id=payload.tool_set_id,
         agent_kind=payload.agent_kind,
         commit=True,
     )

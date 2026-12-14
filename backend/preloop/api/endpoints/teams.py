@@ -163,6 +163,11 @@ def list_teams(
         if multiuser.access_control() is not None
         else {}
     )
+    from preloop.models.crud import tool_sets
+
+    names = tool_sets.set_names(
+        db, current_user.account_id, {t.tool_set_id for t in teams if t.tool_set_id}
+    )
     team_responses = []
     for team in teams:
         # Build team dict manually to avoid validation issues with roles relationship
@@ -170,6 +175,7 @@ def list_teams(
             "id": team.id,
             "account_id": team.account_id,
             "name": team.name,
+            "tool_set_name": names.get(team.tool_set_id),
             "description": team.description,
             "created_at": team.created_at,
             "updated_at": team.updated_at,

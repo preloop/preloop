@@ -167,15 +167,16 @@ async def test_04_long_argument(stack: Stack) -> None:
     rid, task = await stack.held("echo", {"text": text})
     await stack.decide(rid, False)
     await task
-    await stack.page.goto(URL + "/console/policies?from_approval=" + rid)
-    dialog = stack.page.get_by_test_id("rule-dialog")
-    arg = dialog.locator(".call-argument").filter(has_text="text")
-    await arg.locator("sl-checkbox code").click()
-    await arg.locator("sl-select").click()
-    await arg.locator('sl-option[value="startsWith"]').click()
-    await arg.locator("textarea").fill(prefix)
-    await dialog.locator('sl-button[slot="footer"][variant="primary"]').click()
-    await dialog.wait_for(state="hidden")
+    await stack.page.goto(
+        URL + "/console/rule-editor?from_approval=" + rid + "&step=when"
+    )
+    editor = stack.page.locator("tool-rule-page")
+    await editor.get_by_label("Match text", exact=True).check()
+    await editor.locator(".argument select").select_option("startsWith")
+    await editor.get_by_label("Text to match").fill(prefix)
+    for label in ("Continue", "Ask", "Check rule", "Save rule"):
+        await editor.get_by_role("button", name=label, exact=True).click()
+    await editor.wait_for(state="hidden")
     saved = [r for r in await stack.api(path) if r["id"] != original["id"]]
     assert len(saved) == 1 and "startsWith" in saved[0]["condition_expression"]
     await stack.api("access-rules/" + original["id"], method="DELETE")
@@ -381,6 +382,54 @@ async def test_08_owner_credentials(stack: Stack) -> None:
     path = f"upstream-connections/{sid}/assignments/key/{key['id']}"
     await stack.api(path, {"mode": "owner"}, method="PUT")
     await stack.allowed("u2", "who", {"text": "assigned"}, "Alice", key["key"])
+
+
+async def test_builtin_set_approval(stack: Stack) -> None:
+    """One console decision governs a builtin with its own configured workflow."""
+    await stack.require("tool-sets/callers")
+    name = "export_policy"
+    flow = await stack.api(
+        "approval-workflows",
+        {
+            "name": "Review",
+            "approval_type": "standard",
+            "approver_user_ids": [stack.owner.id],
+            "is_default": True,
+        },
+    )
+    config = await stack.api(
+        "tool-configurations",
+        {
+            "account_id": stack.owner.account,
+            "tool_name": name,
+            "tool_source": "builtin",
+            "is_enabled": True,
+            "approval_workflow_id": flow["id"],
+        },
+    )
+    assert config["approval_workflow_id"] == flow["id"]
+    await stack.api(
+        "tool-sets",
+        {
+            "name": "Reports",
+            "slug": "reports",
+            "include_builtins": False,
+            "members": [{"tool_name": name}],
+            "rules": [{"tool_name": name, "decision": "require_approval"}],
+        },
+    )
+    expected = set()
+    for approve in (True, False):
+        rid, task = await stack.held(name, {}, endpoint="/sets/reports")
+        await stack.decide(rid, approve)
+        result = await asyncio.wait_for(task, timeout=15)
+        assert rid in result
+        assert ("tool_sets:" in result) == approve
+        if not approve:
+            assert "declined" in result
+        expected.add(rid)
+        rows = await stack.api("approval-requests")
+        assert {r["id"] for r in rows if r["tool_name"] == name} == expected
 
 
 async def test_08_members(stack: Stack) -> None:

@@ -3987,20 +3987,20 @@ export class RuntimeSessionsView extends LitElement {
                     </button>`
                 )}
                 ${this.renderEmbeddingSettings()}
-                ${
-                  this.isPremium
-                    ? nothing
-                    : html`
-                        <button
-                          type="button"
-                          class="titles-upsell-hint list-chrome"
-                          @click=${this.openTitlesUpgrade}
-                        >
-                          Unlock AI titles for these sessions
-                        </button>
-                      `
-                }
               </div>
+              ${
+                this.isPremium
+                  ? nothing
+                  : html`
+                      <button
+                        type="button"
+                        class="titles-upsell-hint list-chrome"
+                        @click=${this.openTitlesUpgrade}
+                      >
+                        Unlock AI titles for these sessions
+                      </button>
+                    `
+              }
               ${this.sessionSourceType === 'flow_execution' ? html`<flow-conversation-list class="list-chrome"></flow-conversation-list>` : nothing}
               ${
                 this.error && this.sessions

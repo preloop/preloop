@@ -50,9 +50,9 @@ export class ToolSetBinding extends LitElement {
         ?disabled=${!this.sets || this.pending}
         @change=${this.bind}
       >
-        <option value="" ?selected=${!this.value}>None · all tools</option>
-        ${this.value && !this.sets?.some((set) => set.id === this.value) ? html`<option value=${this.value} selected>Bound set</option>` : nothing}
-        ${this.sets?.map((set) => html`<option value=${set.id} ?selected=${this.value === set.id}>${set.name}</option>`)}</select
+        <option value="" .selected=${!this.value}>No direct assignment</option>
+        ${this.value && !this.sets?.some((set) => set.id === this.value) ? html`<option value=${this.value} selected>Assigned tool set</option>` : nothing}
+        ${this.sets?.map((set) => html`<option value=${set.id} .selected=${this.value === set.id}>${set.name}</option>`)}</select
       >${this.error ? html`<span role="alert">${this.error}</span>` : nothing}`;
   }
 }
