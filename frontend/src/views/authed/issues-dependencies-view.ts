@@ -1,6 +1,6 @@
 import { ConsoleStatus } from '../../controllers/console-status';
 import { tableScrollStyles } from '../../styles/table-scroll';
-import { LitElement, html, css, unsafeCSS } from 'lit';
+import { LitElement, html, css, unsafeCSS, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { when } from 'lit/directives/when.js';
 
@@ -165,6 +165,8 @@ export class IssuesDependenciesView extends LitElement {
   }
 
   private async _expandScanForRow(issueId: string) {
+    this._expandedRowKey = issueId;
+    this._updateUrl();
     this._expandingIssueId = issueId;
     this._loadingDependencies = true;
     this._error = null;
@@ -263,6 +265,7 @@ export class IssuesDependenciesView extends LitElement {
 
   private _handleProjectSelect(e: CustomEvent) {
     const target = e.target as { value?: string } | null;
+    this._expandedRowKey = null;
     this._selectedProjectId = target?.value ?? '';
     this._currentPage = 1;
     this._issues = [];
@@ -278,6 +281,7 @@ export class IssuesDependenciesView extends LitElement {
 
   private _applyFilters(e: CustomEvent) {
     const { status } = e.detail;
+    this._expandedRowKey = null;
     this._selectedStatus = status;
     this._isFilterModalOpen = false;
     this._currentPage = 1; // Reset pagination
@@ -287,12 +291,14 @@ export class IssuesDependenciesView extends LitElement {
 
   /** The shared pager: a 0-based page index, the API pages from 1. */
   private _onPageChange = (event: CustomEvent<{ pageIndex: number }>) => {
+    this._expandedRowKey = null;
     this._currentPage = event.detail.pageIndex + 1;
     void this.fetchIssues();
     this._updateUrl();
   };
 
   private _onPageSizeChange = (event: CustomEvent<{ pageSize: number }>) => {
+    this._expandedRowKey = null;
     this._pageSize = event.detail.pageSize;
     this._currentPage = 1;
     void this.fetchIssues();
@@ -739,7 +745,12 @@ export class IssuesDependenciesView extends LitElement {
           --padding: 0;
           border-spacing: 0;
         }
+        .dependency-anchor {
+          overflow-wrap: anywhere;
+          font-size: var(--sl-font-size-small);
+        }
         .controls {
+          flex-wrap: wrap;
           display: flex;
           gap: var(--sl-spacing-medium);
           align-items: center;
@@ -822,6 +833,9 @@ export class IssuesDependenciesView extends LitElement {
   ];
 
   render() {
+    const anchor = this._issues.find(
+      (issue) => issue.id === this._expandedRowKey
+    );
     return html`
       <project-filter-modal
         .isOpen=${this._isFilterModalOpen}
@@ -856,6 +870,14 @@ export class IssuesDependenciesView extends LitElement {
       <div class="column-layout wide">
         <div class="main-column">
           <div class="container">
+            ${
+              anchor
+                ? html`<div class="dependency-anchor" role="status">
+                    Dependencies for <strong>${anchor.key}</strong> ·
+                    ${anchor.title}
+                  </div>`
+                : nothing
+            }
             ${when(
               this._selectedProjectId,
               () => this._renderIssueTable(),

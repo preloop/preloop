@@ -53,6 +53,7 @@ from preloop.services.flow_approval_policy import (
     resolve_flow_grant,
     tool_call_within_policy,
 )
+from preloop.tools.native_defs import CODEX_EXEC_TOOLS
 
 logger = logging.getLogger(__name__)
 
@@ -498,11 +499,19 @@ SHELL_TOOL_NAMES = frozenset(
         "run_shell_command",
         "run_terminal_cmd",
         "execute_command",
-        "exec_command",
+        *CODEX_EXEC_TOOLS,
         "terminal",
         "local_shell",
     }
 )
+
+
+def _shell_input(payload: "AgentPermissionCheckRequest") -> Any:
+    """Prefer the native command field in both work attribution and denial audits."""
+    inputs = payload.tool_input or {}
+    if payload.tool_name.strip().lower() in CODEX_EXEC_TOOLS:
+        return inputs.get("cmd") or inputs.get("command")
+    return inputs.get("command") or inputs.get("cmd")
 
 
 def _native_work_ref(
@@ -515,8 +524,7 @@ def _native_work_ref(
     """
     if (payload.tool_name or "").strip().lower() not in SHELL_TOOL_NAMES:
         return None
-    tool_input = payload.tool_input or {}
-    command = tool_input.get("command") or tool_input.get("cmd")
+    command = _shell_input(payload)
     if isinstance(command, list):
         command = " ".join(str(part) for part in command)
     from preloop.services.fleet_work_refs import classify_shell_command
@@ -953,16 +961,19 @@ async def agent_permission_check(
             if result.request_id or result.timed_out or result.parked
             else reason_for_detail(result.reason, fallback)
         )
+        tool = payload.tool_name.strip().lower()
+        command = (
+            _shell_input(payload)
+            if tool in {"bash", "shell", *CODEX_EXEC_TOOLS}
+            else None
+        )
         await _audit_permission_denial_safely(
             token,
             payload.tool_name,
             code,
             approval_id=result.request_id,
             rule_message=result.reason if code == "permission_denied" else None,
-            command=(payload.tool_input or {}).get("command")
-            or (payload.tool_input or {}).get("cmd")
-            if payload.tool_name.lower() in {"bash", "shell", "exec_command"}
-            else None,
+            command=command if isinstance(command, str) else None,
         )
     return result
 

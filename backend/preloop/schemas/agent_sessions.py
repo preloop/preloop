@@ -22,6 +22,7 @@ class AgentSessionItem(BaseModel):
     status: AgentSessionStatus
     live: bool
     last_activity_at: Optional[datetime] = None
+    last_exchange_at: Optional[datetime] = None
     latest_seq: int = 0
     queued_prompts: int = 0
     control_online: bool = False

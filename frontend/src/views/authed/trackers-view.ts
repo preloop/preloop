@@ -1,5 +1,5 @@
 import { ConsoleStatus } from '../../controllers/console-status';
-import { LitElement, html, unsafeCSS } from 'lit';
+import { LitElement, css, html, unsafeCSS } from 'lit';
 import { customElement, state, query } from 'lit/decorators.js';
 import { Router } from '../../router';
 import '../../components/tracker-list.ts';
@@ -72,7 +72,25 @@ export class TrackersView extends LitElement {
   @query('tracker-list')
   private trackerListElement: TrackerList | undefined;
 
-  static styles = [unsafeCSS(consoleStyles)];
+  static styles = [
+    unsafeCSS(consoleStyles),
+    css`
+      details {
+        overflow-wrap: anywhere;
+      }
+      summary {
+        cursor: pointer;
+      }
+    `,
+  ];
+
+  private _connectionDetails(message: string) {
+    if (message.length <= 160 && !message.includes('\n')) return message;
+    return html`<details>
+      <summary>Connection diagnostics</summary>
+      ${message}
+    </details>`;
+  }
 
   connectedCallback() {
     super.connectedCallback();
@@ -336,7 +354,7 @@ export class TrackersView extends LitElement {
                   >
                     <sl-icon slot="icon" name="exclamation-octagon"></sl-icon>
                     <strong>GitHub Connection Failed</strong><br />
-                    ${this.githubError}
+                    ${this._connectionDetails(this.githubError)}
                   </sl-alert>
                 `
               : ''
@@ -353,7 +371,7 @@ export class TrackersView extends LitElement {
                   >
                     <sl-icon slot="icon" name="exclamation-octagon"></sl-icon>
                     <strong>Bitbucket Connection Failed</strong><br />
-                    ${this.bitbucketError}
+                    ${this._connectionDetails(this.bitbucketError)}
                   </sl-alert>
                 `
               : ''
@@ -370,7 +388,7 @@ export class TrackersView extends LitElement {
                   >
                     <sl-icon slot="icon" name="exclamation-octagon"></sl-icon>
                     <strong>Jira Connection Failed</strong><br />
-                    ${this.jiraError}
+                    ${this._connectionDetails(this.jiraError)}
                   </sl-alert>
                 `
               : ''

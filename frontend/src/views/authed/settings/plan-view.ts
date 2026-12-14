@@ -121,24 +121,9 @@ export class PlanView extends LitElement {
     void this._reloadOptions();
   };
 
-  /**
-   * Reload the plan state after a change, and say so if the reload fails.
-   *
-   * `_loadOptions` throws on a bad response, so calling it from an event
-   * handler without this would turn a failed refresh into an unhandled
-   * rejection: cards frozen on the plan the account no longer holds, and
-   * nothing on screen admitting it.
-   */
   private async _reloadOptions(): Promise<void> {
-    try {
-      await Promise.all([this._loadOptions(), this._loadSummary()]);
-      this._error = '';
-    } catch (error) {
-      this._error =
-        error instanceof Error
-          ? error.message
-          : 'Could not reload your current plan.';
-    }
+    this._error = '';
+    await this._loadAccount();
   }
 
   async connectedCallback() {
@@ -213,6 +198,9 @@ export class PlanView extends LitElement {
       this._loadOptions(),
       this._loadSummary(),
     ]);
+    // A failed refresh must not keep marking a previous entitlement as current.
+    if (results[0].status === 'rejected') this._options = null;
+    if (results[1].status === 'rejected') this._summary = null;
     const failed = results.find(
       (result): result is PromiseRejectedResult => result.status === 'rejected'
     );
@@ -518,32 +506,32 @@ export class PlanView extends LitElement {
     window.location.assign(url);
   }
 
-  /**
-   * The line a reader needs when the plan they hold has no card above.
-   *
-   * A legacy plan (per seat, no longer sold) is absent from the published
-   * ladder, so without this the page would list four plans, mark none of them
-   * and leave the account guessing what it is on. Accounts whose plan does
-   * have a card get nothing here: that card already says "Your plan".
-   */
   private _renderCurrentPlanLine() {
-    const current = this._options?.current_plan;
-    if (!current || !this._options) return nothing;
-    if (this._currentPlanId() === 'free') return nothing;
-    if (this._plans.some((plan) => plan.id === current.id)) return nothing;
-    const ends = this._options.current_subscription?.cancel_at_period_end;
-    const date = this._periodEnd();
-    const when = date ? ` It ${ends ? 'ends' : 'renews'} on ${date}.` : '';
-    return html`<p class="current-plan" data-testid="current-plan-line">
-      You are on ${current.name}, which is not in the list below. It stays
-      active until you change it.${when}
-    </p>`;
+    const id = this._currentPlanId();
+    const name = id === 'free' ? 'Free' : this._options?.current_plan?.name;
+    const legacy = id !== 'free' && this._options?.current_subscription?.legacy;
+    const date = legacy ? this._periodEnd() : '';
+    const ends = this._options?.current_subscription?.cancel_at_period_end;
+    return html`<div
+      role="status"
+      class="current-plan"
+      data-testid="current-plan-line"
+    >
+      <strong>Current Preloop plan</strong>
+      ${
+        name
+          ? html`${name}${legacy ? ' (legacy)' : ''}${date ? ` · ${ends ? 'ends' : 'renews'} on ${date}` : ''}`
+          : this._accountSettled
+            ? 'Unavailable'
+            : 'Checking your account…'
+      }
+    </div>`;
   }
 
   private _renderCards() {
+    if (this._loading) return html`<p role="status">Loading plan prices…</p>`;
     if (!this._plans.length) return nothing;
     return html`
-      ${this._renderCurrentPlanLine()}
       <div class="period-row">
         <billing-toggle
           .compact=${true}
@@ -564,7 +552,7 @@ export class PlanView extends LitElement {
   }
 
   render() {
-    if (this._loading) {
+    if (this._loading && !this._billingEnabled) {
       return html`
         <view-header headerText="Plan" width="wide"></view-header>
         <div class="column-layout wide">
@@ -581,6 +569,7 @@ export class PlanView extends LitElement {
       <view-header headerText="Plan" width="wide"></view-header>
       <div class="column-layout wide">
         <div class="main-column">
+          ${this._billingEnabled ? this._renderCurrentPlanLine() : nothing}
           ${
             this._error
               ? html`<sl-alert variant="danger" open data-testid="plan-error">
@@ -650,10 +639,12 @@ export class PlanView extends LitElement {
                     ></pricing-plan-comparison>
                   </collapsible-section>
                 `
-              : html`<p data-testid="billing-unavailable">
-                  This deployment does not manage subscriptions. Every feature
-                  of this installation is available without a plan.
-                </p>`
+              : this._error
+                ? nothing
+                : html`<p data-testid="billing-unavailable">
+                    This deployment does not manage subscriptions. Every feature
+                    of this installation is available without a plan.
+                  </p>`
           }
         </div>
       </div>
@@ -676,8 +667,10 @@ export class PlanView extends LitElement {
       }
 
       .current-plan {
-        margin: 0 0 1rem 0;
-        color: var(--sl-color-text-secondary);
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-small);
+        align-items: baseline;
       }
 
       /* The period pill sits above the card row, right aligned on a laptop

@@ -51,6 +51,9 @@ MAX_PULL_REQUEST_PAGES = 4
 MAX_ISSUE_PAGES = 5
 #: Failed workflow runs scanned per branch, before the check's own filters.
 FAILED_RUNS_SCAN = 100
+#: Pages of queued runs ``ci_queue`` reads in full; past that only the newest
+#: and the oldest page are read.
+QUEUED_RUNS_MAX_PAGES = 3
 
 #: Causes a pre-check error can name. Stable strings: they appear in the
 #: execution's error message and in the decision document.
@@ -263,6 +266,18 @@ class FailedRun:
 
 
 @dataclass(frozen=True)
+class QueuedRun:
+    """A workflow run waiting for a runner (#2542)."""
+
+    repository: str
+    id: int
+    url: str
+    workflow: str
+    branch: Optional[str]
+    created_at: Optional[datetime]
+
+
+@dataclass(frozen=True)
 class IssueState:
     """What the pre-check needs to know about one open issue."""
 
@@ -283,10 +298,12 @@ class ReadPage:
 
     items: Tuple[Any, ...]
     truncated: bool = False
+    #: How many items the tracker reported in total, when it says.
+    total: Optional[int] = None
 
 
 class PrecheckTrackerReader(Protocol):
-    """The four read-only questions a pre-check asks a tracker."""
+    """The read-only questions a pre-check asks a tracker."""
 
     async def list_open_pull_requests_with_state(
         self,
@@ -329,6 +346,15 @@ class PrecheckTrackerReader(Protocol):
         unassigned: bool,
     ) -> ReadPage:
         """Open issues, not pull requests, oldest first."""
+        ...
+
+    async def list_queued_ci_runs(self, repository: str) -> ReadPage:
+        """Queued workflow runs, oldest first, with the tracker's total.
+
+        Reads at most ``QUEUED_RUNS_MAX_PAGES`` pages; past that the newest
+        and the oldest page are read, so the oldest run is always present
+        and ``truncated`` is set.
+        """
         ...
 
 
@@ -842,6 +868,69 @@ class GitHubPrecheckReader:
                 default_branch_and_pull_requests,
             ),
             load,
+        )
+        return page
+
+    async def list_queued_ci_runs(self, repository: str) -> ReadPage:
+        """Queued workflow runs of ``repository``, oldest first (#2542).
+
+        GitHub lists runs newest first and has no ascending order, so when
+        the queue is longer than one page the last page (the oldest runs) is
+        read as well: the oldest queued run is always present. Up to
+        ``QUEUED_RUNS_MAX_PAGES`` pages are read in full; past that the
+        middle pages are skipped and ``truncated`` is set. ``total`` carries
+        GitHub's ``total_count``. The workflow filter is applied by the
+        check, so every governed flow on the repository shares this read.
+        """
+        self._split(repository)
+        path = f"/repos/{repository}/actions/runs"
+        what = f"queued workflow runs of {repository}"
+
+        async def read_page(number: int) -> Tuple[List[QueuedRun], Optional[int]]:
+            params: Dict[str, Any] = {"status": "queued", "per_page": FAILED_RUNS_SCAN}
+            if number > 1:
+                params["page"] = number
+            body = await self._get(path, params, what=what)
+            runs = (body or {}).get("workflow_runs") or []
+            total = (body or {}).get("total_count")
+            items = [
+                QueuedRun(
+                    repository=repository,
+                    id=int(run["id"]),
+                    url=str(run.get("html_url") or ""),
+                    workflow=str(run.get("name") or ""),
+                    branch=run.get("head_branch"),
+                    created_at=_parse_time(run.get("created_at")),
+                )
+                for run in runs
+                if isinstance(run, dict) and run.get("id") is not None
+            ]
+            return items, total if isinstance(total, int) else None
+
+        async def load() -> ReadPage:
+            first, total = await read_page(1)
+            found: Dict[int, QueuedRun] = {run.id: run for run in first}
+            pages = -(-(total or 0) // FAILED_RUNS_SCAN)
+            truncated = False
+            if pages > 1:
+                if pages <= QUEUED_RUNS_MAX_PAGES:
+                    numbers = list(range(2, pages + 1))
+                else:
+                    numbers = [pages]
+                    truncated = True
+                for number in numbers:
+                    items, _ = await read_page(number)
+                    found.update((run.id, run) for run in items)
+            ordered = sorted(
+                found.values(),
+                key=lambda run: (
+                    run.created_at or datetime.max.replace(tzinfo=timezone.utc)
+                ),
+            )
+            return ReadPage(items=tuple(ordered), truncated=truncated, total=total)
+
+        page: ReadPage = await self._cached(
+            self._cache_key("queued_runs", repository), load
         )
         return page
 

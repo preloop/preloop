@@ -35,6 +35,8 @@ from preloop.services.trusted_publisher import PublicationError, PublicationLeas
 @pytest.fixture
 def tracker() -> Any:
     return SimpleNamespace(
+        is_active=True,
+        is_deleted=False,
         tracker_type="github",
         auth_type="github_app",
         oauth_installation=SimpleNamespace(external_id="123"),
@@ -328,7 +330,10 @@ def test_readonly_export_script_succeeds_on_unchanged_repo_and_fails_without_git
 
 
 @pytest.mark.asyncio
-async def test_orchestrator_publication_failure_changes_terminal_status() -> None:
+@pytest.mark.parametrize("admitted", [False, True])
+async def test_orchestrator_publication_failure_changes_terminal_status(
+    admitted: bool,
+) -> None:
     orchestrator = object.__new__(FlowExecutionOrchestrator)
     orchestrator.db = MagicMock()
     orchestrator._publication_executor = SimpleNamespace(cleanup=AsyncMock())
@@ -343,8 +348,17 @@ async def test_orchestrator_publication_failure_changes_terminal_status() -> Non
             datetime.now(timezone.utc) + timedelta(minutes=10),
         )
     )
+    if admitted:
+        orchestrator.execution_log = SimpleNamespace(
+            id="execution", monitor_config={"version": 1}
+        )
     result = {"status": "SUCCEEDED", "result": {"status": "success"}}
     with (
+        patch("preloop.services.execution_monitor_config.authorized_hosted_flow"),
+        patch(
+            "preloop.models.crud.crud_flow_execution.claim_external_effect",
+            return_value=True,
+        ),
         patch(
             "preloop.services.publication_hosted_verifier.verify_hosted_publication",
             new=AsyncMock(
@@ -360,7 +374,7 @@ async def test_orchestrator_publication_failure_changes_terminal_status() -> Non
         patch(
             "preloop.services.isolated_publication.finish_isolated_publication",
             new=AsyncMock(side_effect=PublicationError("verification not attested")),
-        ),
+        ) as publish,
         patch(
             "preloop.services.publication_credentials.revoke_repository_lease",
             new=AsyncMock(),
@@ -368,7 +382,11 @@ async def test_orchestrator_publication_failure_changes_terminal_status() -> Non
     ):
         await orchestrator._finish_isolated_publication(result)
     assert result["status"] == "FAILED"
-    assert result["error_message"] == "verification not attested"
+    if admitted:
+        assert result["error_message"] == "verification not attested"
+    else:
+        assert "durable launch admission" in result["error_message"]
+        publish.assert_not_awaited()
     revoke.assert_awaited_once()
 
 
@@ -440,6 +458,41 @@ async def test_prepare_policy_never_resolves_broad_pat(tracker: Any) -> None:
     assert context["git_credentials_map"]["tracker"]["permission"] == "read"
     assert policy.repository_url == "https://github.com/example/project.git"
     assert "write" not in json.dumps(context)
+    from preloop.services.private_publication import (
+        publication_policy_snapshot,
+        restore_monitoring_policy,
+    )
+    from preloop.services.execution_monitor_config import authorized_hosted_flow
+
+    snapshot = publication_policy_snapshot(flow, policy)
+    assert "read-only" not in json.dumps(snapshot)
+    restored = restore_monitoring_policy(snapshot, private=False)
+    assert not restored.read_lease and not restored.read_leases
+    assert restored.targets == policy.targets
+    assert restored.verification_policy == policy.verification_policy
+    assert not restored.private
+    flow.is_enabled = True
+    flow.config_revision = 1
+    flow.git_clone_config = {"publication_mode": "isolated"}
+    snapshot = publication_policy_snapshot(flow, policy)
+    saved = {"revision": 1, "hosted_policy": snapshot}
+    execution = SimpleNamespace(id=policy.execution_id, flow_id=flow.id)
+    with (
+        patch("preloop.models.crud.crud_flow.get", return_value=flow),
+        patch("preloop.services.kill_switch.flows_halted", return_value=False),
+        patch(
+            "preloop.models.crud.crud_tracker.get_by_id_and_account",
+            return_value=SimpleNamespace(is_active=True, is_deleted=False),
+        ),
+    ):
+        assert authorized_hosted_flow(MagicMock(), execution, saved) is flow
+        flow.is_enabled = False
+        with pytest.raises(PublicationError, match="authority changed"):
+            authorized_hosted_flow(MagicMock(), execution, saved)
+        flow.is_enabled = True
+        flow.git_clone_config["target_branch"] = "new-target"
+        with pytest.raises(PublicationError, match="authority changed"):
+            authorized_hosted_flow(MagicMock(), execution, saved)
     assert policy.expected_remote_sha is None
 
 
@@ -1155,6 +1208,28 @@ def _hosted_finish_orchestrator(
     policy: IsolatedPublicationPolicy,
     archive: bytes,
 ) -> FlowExecutionOrchestrator:
+    from dataclasses import replace
+
+    from preloop.services.verification import resolve_verification_policy
+
+    policy = replace(
+        policy,
+        verification_policy=resolve_verification_policy(
+            {"verification": _verification_image()}
+        ),
+    )
+    from preloop.models.crud import crud_flow_execution
+    from preloop.services.private_publication import publication_policy_snapshot
+
+    assert crud_flow_execution.admit_runtime_start(
+        db,
+        execution_id=execution.id,
+        monitor_config={
+            "revision": flow.config_revision,
+            "hosted_policy": publication_policy_snapshot(flow, policy),
+        },
+    )
+    db.refresh(execution)
     orchestrator = object.__new__(FlowExecutionOrchestrator)
     orchestrator.db = db
     orchestrator.flow = flow
@@ -1350,8 +1425,13 @@ async def test_hosted_finish_persists_trusted_receipt_for_resume(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("blocked", ["verification", "approval", None])
 async def test_hosted_partial_finish_persists_receipt_for_resume(
-    tmp_path: Path, db_session: Session, test_user: models.User, tracker: Any
+    tmp_path: Path,
+    db_session: Session,
+    test_user: models.User,
+    tracker: Any,
+    blocked: str | None,
 ) -> None:
     from preloop.services.isolated_publication import prepare_isolated_publication
     from tests.services.test_multi_repo_publication import (
@@ -1370,7 +1450,9 @@ async def test_hosted_partial_finish_persists_receipt_for_resume(
     tracker.id = "tracker"
     _, fw_head, fw_bundle = _init_repo(tmp_path, "firmware", "fw")
     _, app_head, app_bundle = _init_repo(tmp_path, "app", "app")
-    flow, execution = _hosted_flow(db_session, test_user, approval=False)
+    flow, execution = _hosted_flow(
+        db_session, test_user, approval=blocked == "approval"
+    )
     targets = (
         IsolatedPublicationTarget(
             tracker_id="tracker",
@@ -1413,6 +1495,9 @@ async def test_hosted_partial_finish_persists_receipt_for_resume(
     async def fake_verify(
         _executor: Any, _policy: Any, bundle: bytes
     ) -> SimpleNamespace:
+        assert execution.external_effect_claimed_at is None
+        if blocked == "verification":
+            raise PublicationError("verification refused")
         digest = hashlib.sha256(bundle).hexdigest()
         head = {
             hashlib.sha256(fw_bundle).hexdigest(): fw_head,
@@ -1422,8 +1507,13 @@ async def test_hosted_partial_finish_persists_receipt_for_resume(
             verification=VerifiedPublication(str(execution.id), head, digest)
         )
 
+    attempted: list[str] = []
+
     async def fake_publish(**kwargs: Any) -> dict[str, Any]:
+        assert blocked is None
+        assert execution.external_effect_claimed_at is not None
         binding = kwargs["binding"]
+        attempted.append(binding.repository_url)
         if binding.repository_url == APP:
             raise PublicationError("provider unavailable")
         lease = await kwargs["acquire_lease"]()
@@ -1494,6 +1584,14 @@ async def test_hosted_partial_finish_persists_receipt_for_resume(
         await orchestrator._finish_isolated_publication(agent_result)
         await _persist_finished_result(orchestrator, agent_result)
 
+    db_session.refresh(execution)
+    if blocked:
+        assert not attempted
+        assert agent_result["status"] == "FAILED"
+        assert execution.external_effect_claimed_at is None
+        return
+    assert attempted == [FIRMWARE, APP]
+    assert execution.external_effect_claimed_at is not None
     persisted = orchestrator.execution_log.result
     receipt = persisted["trusted_publication"]
     assert agent_result["status"] == "FAILED"

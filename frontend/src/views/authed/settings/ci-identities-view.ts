@@ -4,8 +4,8 @@ import { parseUTCDate } from '../../../utils/date';
 import { confirmDialog } from '../../../components/confirm-dialog';
 import { LitElement, html, nothing, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
-import { getAllFlows, listProjects } from '../../../api';
-import type { Flow, Project } from '../../../types';
+import { getFlowChoices, type FlowChoice, getCiProjects } from '../../../api';
+import type { Project } from '../../../types';
 import {
   CI_ACTIONS,
   ciAdministration,
@@ -26,7 +26,10 @@ export class CiIdentitiesView extends LitElement {
   @state() private capabilities: CiCapabilities | null = null;
   @state() private identities: CiIdentity[] = [];
   @state() private projects: Project[] = [];
-  @state() private flows: Flow[] = [];
+  @state() private flows: FlowChoice[] = [];
+  @state() private creating = false;
+  @state() private loadingChoices = false;
+  @state() private choicesError = false;
   @state() private error = '';
   @state() private name = '';
   @state() private projectId = '';
@@ -75,6 +78,15 @@ export class CiIdentitiesView extends LitElement {
   private async load(): Promise<void> {
     const lifecycle = this.lifecycle;
     this.loading = true;
+    this.capabilities = null;
+    this.creating = false;
+    this.flowId = '';
+    this.projectId = '';
+    this.flows = [];
+    this.projects = [];
+    this.identities = [];
+    this.loadingChoices = false;
+    this.choicesError = false;
     this.preview = null;
     this.error = '';
     try {
@@ -88,15 +100,7 @@ export class CiIdentitiesView extends LitElement {
       const identities = await ciAdministration.list();
       if (lifecycle !== this.lifecycle) return;
       this.identities = identities;
-      if (this.manage) {
-        const [projects, flowList] = await Promise.all([
-          listProjects(),
-          getAllFlows(),
-        ]);
-        if (lifecycle !== this.lifecycle) return;
-        this.projects = projects;
-        this.flows = flowList.flows;
-      }
+      if (this.manage && !identities.length) await this.toggleCreation();
     } catch {
       if (lifecycle === this.lifecycle)
         this.error =
@@ -105,74 +109,31 @@ export class CiIdentitiesView extends LitElement {
       if (lifecycle === this.lifecycle) this.loading = false;
     }
   }
-  /** A flow whose only project and only repository is the selected project. */
-  private dedicatedFlow(flow: Flow): boolean {
-    return (
-      flow.trigger_project_ids?.length === 1 &&
-      flow.trigger_project_ids[0] === this.projectId &&
-      flow.git_clone_config?.repositories?.length === 1 &&
-      flow.git_clone_config.repositories[0].project_id === this.projectId
-    );
-  }
-  /**
-   * A shared read-only review flow whose allowlist admits the selected
-   * project. Mirrors the backend binding: read-only mode, the project among
-   * the trigger projects, and exactly one repository entry for it.
-   */
-  private sharedFlow(flow: Flow): boolean {
-    const config = flow.git_clone_config;
-    return (
-      config?.ci_project_selection === true &&
-      config.publication_mode === 'read_only' &&
-      flow.trigger_project_ids?.includes(this.projectId) === true &&
-      (config.repositories ?? []).filter(
-        (repository) => repository.project_id === this.projectId
-      ).length === 1
-    );
-  }
-  private eligibleFlows(): Flow[] {
-    return this.flows.filter(
-      (flow) =>
-        flow.id &&
-        flow.account_id &&
-        flow.is_enabled === true &&
-        (flow.runner_pool === 'server' || this.privateReadOnlyReview(flow)) &&
-        flow.git_clone_config?.enabled === true &&
-        (this.sharedFlow(flow) || this.dedicatedFlow(flow))
-    );
-  }
-  /**
-   * Read-only review may run on a named private pool with a Codex host
-   * profile. Mirrors the backend admission (validate_read_only_flow): Codex,
-   * no MCP, no persistent execution, harness or authorized directory, and the
-   * same unwrapping of a nested `{"agent_config": {...}}` storage shape.
-   */
-  private privateReadOnlyReview(flow: Flow): boolean {
-    const pool = flow.runner_pool?.trim().toLowerCase();
-    let config = (flow.agent_config ?? {}) as Record<string, unknown>;
-    const inner = config.agent_config;
-    if (
-      Object.keys(config).length === 1 &&
-      inner &&
-      typeof inner === 'object' &&
-      !Array.isArray(inner)
-    ) {
-      config = inner as Record<string, unknown>;
+  private async toggleCreation(): Promise<void> {
+    if (this.loadingChoices) return;
+    this.creating = !this.creating;
+    if (!this.creating || this.projects.length) return;
+    const lifecycle = this.lifecycle;
+    this.loadingChoices = true;
+    this.choicesError = false;
+    try {
+      const [projects, flows] = await Promise.all([
+        getCiProjects(),
+        getFlowChoices('ci'),
+      ]);
+      if (lifecycle !== this.lifecycle || !this.manage) return;
+      this.projects = projects;
+      this.flows = flows;
+    } catch {
+      if (lifecycle === this.lifecycle) this.choicesError = true;
+    } finally {
+      if (lifecycle === this.lifecycle) this.loadingChoices = false;
     }
-    const profile = config.host_exec_profile;
-    return (
-      flow.git_clone_config?.publication_mode === 'read_only' &&
-      flow.agent_type === 'codex' &&
-      !!pool &&
-      pool !== 'server' &&
-      pool !== 'auto' &&
-      typeof profile === 'string' &&
-      profile.trim() !== '' &&
-      config.execution_path !== 'persistent' &&
-      !config.harness &&
-      config.workspace == null &&
-      !flow.allowed_mcp_tools?.length &&
-      !flow.allowed_mcp_servers?.length
+  }
+
+  private eligibleFlows(): FlowChoice[] {
+    return this.flows.filter((flow) =>
+      flow.ci_project_ids?.includes(this.projectId)
     );
   }
   private grant(): CiGrant {
@@ -397,6 +358,85 @@ export class CiIdentitiesView extends LitElement {
       </button>
     </div>`;
   }
+  private renderSetup(): TemplateResult {
+    if (this.loadingChoices)
+      return html`<p role="status">Loading projects and flows…</p>`;
+    if (this.choicesError)
+      return html`<p role="alert">
+        Could not load all projects and flows. Refresh permissions to retry.
+      </p>`;
+    return html`<section class="ci-card" aria-label="Create CI identity">
+      <h2>Create identity</h2>
+      <label
+        >Name<input
+          id="ci-name"
+          maxlength="100"
+          .value=${this.name}
+          @input=${(event: Event) => (this.name = (event.target as HTMLInputElement).value)}
+      /></label>
+      <label
+        >Project<select
+          id="ci-project"
+          .value=${this.projectId}
+          @change=${(event: Event) => {
+            this.projectId = (event.target as HTMLSelectElement).value;
+            this.flowId = '';
+            this.preview = null;
+          }}
+        >
+          <option value="">Select project</option>
+          ${this.projects.map((project) => html`<option value=${project.id}>${project.name}</option>`)}
+        </select></label
+      >
+      <label
+        >Flow (dedicated, or shared read-only review)<select
+          id="ci-flow"
+          .value=${this.flowId}
+          @change=${(event: Event) => {
+            this.flowId = (event.target as HTMLSelectElement).value;
+            this.preview = null;
+          }}
+        >
+          <option value="">Select flow</option>
+          ${this.eligibleFlows().map((flow) => html`<option value=${flow.id!}>${flow.name}${flow.shared ? ' (shared review flow)' : ''}</option>`)}
+        </select></label
+      >
+      ${this.projectId && !this.eligibleFlows().length ? html`<p>Configure an enabled server-hosted flow bound to this project and its single repository first, or admit this project to a shared read-only review flow.</p>` : nothing}
+      ${this.actionChoices(this.actions, CI_ACTIONS, (actions) => {
+        this.actions = actions;
+        this.preview = null;
+      })}
+      <label
+        >New/replacement key expires at (local time; blank means no
+        expiry)<input
+          id="ci-expiry"
+          type="datetime-local"
+          .value=${this.expires}
+          @input=${(event: Event) => (this.expires = (event.target as HTMLInputElement).value)}
+      /></label>
+      <p>
+        CI cannot administer identities, keys, projects, flows, policies or
+        runners. Other principals' executions, logs, artifacts and sessions are
+        denied.
+      </p>
+      <button
+        id="ci-preview"
+        ?disabled=${this.busy || !!this.secret || !this.projectId || !this.flowId || !this.actions.length}
+        @click=${this.previewGrant}
+      >
+        Preview grant
+      </button>
+      ${this.preview ? html`<p id="ci-preview-summary">Validated ${this.preview.tracker_type} repository ${this.preview.repository_slug}; ${this.preview.runner_pool === 'server' ? 'hosted flow' : `flow on private runner pool ${this.preview.runner_pool}:`} ${this.preview.grant.flow_id}.${this.preview.binding_mode === 'shared' ? ' Shared review flow: this identity can start and read reviews of this repository only.' : ''}</p>` : nothing}
+      <button
+        id="ci-create"
+        ?disabled=${this.busy || !!this.secret || !this.name.trim() || !this.preview}
+        @click=${this.createIdentity}
+      >
+        Create identity and key
+      </button>
+    </section>`;
+  }
+
   render(): TemplateResult {
     return html`<style>
         ci-identities-view {
@@ -408,7 +448,11 @@ export class CiIdentitiesView extends LitElement {
           font-size: var(--console-text-card-title, 0.9375rem);
           font-weight: 600;
         }
+        ci-identities-view fieldset {
+          min-inline-size: 0;
+        }
         ci-identities-view .ci-card {
+          overflow-wrap: anywhere;
           border: 1px solid var(--sl-color-neutral-200);
           border-radius: var(--sl-border-radius-medium);
           padding: 1.25rem;
@@ -423,6 +467,7 @@ export class CiIdentitiesView extends LitElement {
         ci-identities-view select {
           display: block;
           padding: 0.5rem;
+          box-sizing: border-box;
           width: 100%;
           max-width: 32rem;
           border: 1px solid var(--sl-color-neutral-300);
@@ -496,8 +541,22 @@ export class CiIdentitiesView extends LitElement {
       ${this.loading ? html`<p data-loading role="status">Loading restricted CI setup…</p>` : nothing}
       ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
       ${!this.loading && !this.ready ? html`<p role="status">Restricted CI setup is unavailable or you do not have permission to view it.</p>` : nothing}
+      ${
+        this.manage && !this.loading
+          ? html`<button
+              id="ci-toggle"
+              aria-expanded=${String(this.creating)}
+              aria-controls="ci-setup"
+              aria-disabled=${String(this.loadingChoices)}
+              ?disabled=${this.busy || !!this.secret}
+              @click=${this.toggleCreation}
+            >
+              ${this.creating ? 'Hide setup' : 'Create identity'}
+            </button>`
+          : nothing
+      }
       <button
-        ?disabled=${this.busy || !!this.secret}
+        ?disabled=${this.busy || !!this.secret || this.loading || this.loadingChoices}
         @click=${() => void this.load()}
       >
         Refresh permissions
@@ -510,84 +569,9 @@ export class CiIdentitiesView extends LitElement {
                     View only. Ask an account administrator to manage identities
                     and credentials.
                   </p>`
-                : html`<section class="ci-card" aria-label="Create CI identity">
-                    <h2>Create identity</h2>
-                    <label
-                      >Name<input
-                        id="ci-name"
-                        maxlength="100"
-                        .value=${this.name}
-                        @input=${(event: Event) => (this.name = (event.target as HTMLInputElement).value)}
-                    /></label>
-                    <label
-                      >Project<select
-                        id="ci-project"
-                        .value=${this.projectId}
-                        @change=${(event: Event) => {
-                          this.projectId = (
-                            event.target as HTMLSelectElement
-                          ).value;
-                          this.flowId = '';
-                          this.preview = null;
-                        }}
-                      >
-                        <option value="">Select project</option>
-                        ${this.projects.map((project) => html`<option value=${project.id}>${project.name}</option>`)}
-                      </select></label
-                    >
-                    <label
-                      >Flow (dedicated, or shared read-only review)<select
-                        id="ci-flow"
-                        .value=${this.flowId}
-                        @change=${(event: Event) => {
-                          this.flowId = (
-                            event.target as HTMLSelectElement
-                          ).value;
-                          this.preview = null;
-                        }}
-                      >
-                        <option value="">Select flow</option>
-                        ${this.eligibleFlows().map((flow) => html`<option value=${flow.id!}>${flow.name}${this.sharedFlow(flow) ? ' (shared review flow)' : ''}</option>`)}
-                      </select></label
-                    >
-                    ${this.projectId && !this.eligibleFlows().length ? html`<p>Configure an enabled server-hosted flow bound to this project and its single repository first, or admit this project to a shared read-only review flow.</p>` : nothing}
-                    ${this.actionChoices(
-                      this.actions,
-                      CI_ACTIONS,
-                      (actions) => {
-                        this.actions = actions;
-                        this.preview = null;
-                      }
-                    )}
-                    <label
-                      >New/replacement key expires at (local time; blank means
-                      no expiry)<input
-                        id="ci-expiry"
-                        type="datetime-local"
-                        .value=${this.expires}
-                        @input=${(event: Event) => (this.expires = (event.target as HTMLInputElement).value)}
-                    /></label>
-                    <p>
-                      CI cannot administer identities, keys, projects, flows,
-                      policies or runners. Other principals' executions, logs,
-                      artifacts and sessions are denied.
-                    </p>
-                    <button
-                      id="ci-preview"
-                      ?disabled=${this.busy || !!this.secret || !this.projectId || !this.flowId || !this.actions.length}
-                      @click=${this.previewGrant}
-                    >
-                      Preview grant
-                    </button>
-                    ${this.preview ? html`<p id="ci-preview-summary">Validated ${this.preview.tracker_type} repository ${this.preview.repository_slug}; ${this.preview.runner_pool === 'server' ? 'hosted flow' : `flow on private runner pool ${this.preview.runner_pool}:`} ${this.preview.grant.flow_id}.${this.preview.binding_mode === 'shared' ? ' Shared review flow: this identity can start and read reviews of this repository only.' : ''}</p>` : nothing}
-                    <button
-                      id="ci-create"
-                      ?disabled=${this.busy || !!this.secret || !this.name.trim() || !this.preview}
-                      @click=${this.createIdentity}
-                    >
-                      Create identity and key
-                    </button>
-                  </section>`
+                : html`<div id="ci-setup" ?hidden=${!this.creating}>
+                    ${this.creating ? this.renderSetup() : nothing}
+                  </div>`
             }
             ${
               this.identities.length

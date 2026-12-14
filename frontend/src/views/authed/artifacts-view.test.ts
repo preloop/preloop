@@ -441,6 +441,34 @@ describe('artifacts-view', () => {
 });
 
 describe('artifacts-view helpers', () => {
+  it('retains the original turn and filters without copying private search text or a different session', () => {
+    const params = new URLSearchParams({
+      sessionId: 'session-1',
+      position: '?sessionId=session-1&turn=3&range=last-7&q=private',
+    });
+    const filters = filtersFromSearch('?' + params);
+    const next = filtersFromSearch(
+      filtersToSearch({ ...filters, layout: 'gallery' })
+    );
+    expect(next.position).to.equal('turn=3&range=last-7&sessionId=session-1');
+    expect(searchParamsFor(next).has('position')).to.be.false;
+    params.set('sessionId', 'session-2');
+    expect(filtersFromSearch('?' + params).position).to.be.undefined;
+  });
+
+  it('keeps session scope through layout and kind changes', () => {
+    const initial = filtersFromSearch('?sessionId=session-1&kind=document');
+    const gallery = filtersFromSearch(
+      filtersToSearch({ ...initial, layout: 'gallery', kinds: ['screenshot'] })
+    );
+    expect(searchParamsFor(gallery).get('runtime_session_id')).to.equal(
+      'session-1'
+    );
+    expect(filtersToSearch({ ...gallery, layout: 'list' })).to.include(
+      'sessionId=session-1'
+    );
+  });
+
   it('round-trips filters through the URL', () => {
     const filters = {
       ...EMPTY_FILTERS,

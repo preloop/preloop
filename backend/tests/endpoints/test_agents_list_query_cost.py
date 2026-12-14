@@ -1,12 +1,8 @@
 """The agents list ranks a page without aggregating every agent's usage (#1694).
 
-``GET /agents?status=all&limit=100`` took 3.0 to 3.6 s on prod for the
-Attention page. The list statement joined ``api_usage`` for every agent of
-the account and grouped the result on twenty-odd columns (a JSONB one among
-them) before it applied the LIMIT, so the cost followed the account's whole
-gateway history rather than the page. Ranking now reads one index-bounded
-``max(timestamp)`` per agent and the page's request counts come from one
-grouped statement over the page's sessions only.
+Ranking reads one index-bounded latest timestamp per agent. That timestamp
+also establishes traffic presence. The page's principal aggregates supply
+the displayed counts, so the bound sessions need no separate count.
 """
 
 from __future__ import annotations
@@ -128,6 +124,7 @@ def test_page_ranks_by_last_request_then_activity(
         str(quiet_old.id),
     ]
     assert result["total"] == 4
+    assert [item["total_requests"] for item in result["items"]] == [3, 0, 2, 0]
 
     page = crud_managed_agent.list_for_account(
         db_session,
@@ -169,13 +166,11 @@ def test_list_statement_does_not_group_the_account_usage(
         if "FROM managed_agent" in sql and "GROUP BY managed_agent.id" in sql
     ]
     assert joined == [], joined
-    usage_by_session = [
-        sql
+    assert not any(
+        "GROUP BY api_usage.runtime_session_id" in sql
+        or "GROUP BY agent_usage_total.session_id" in sql
         for sql in statements
-        if "FROM api_usage" in sql
-        and "GROUP BY api_usage.runtime_session_id" in sql
-        and "api_usage.runtime_session_id IN" in sql
-    ]
+    ), statements
     if ready:
         # The only usage read is a primary-key lookup of each listed agent's
         # newest row (is it one of Preloop's own calls?), bounded by the page.
@@ -188,7 +183,7 @@ def test_list_statement_does_not_group_the_account_usage(
         assert len(usage_reads) <= 1, statements
         assert any("agent_usage_total" in sql for sql in statements), statements
     else:
-        assert len(usage_by_session) == 1, statements
+        assert any("principal_usage_totals" in sql for sql in statements), statements
 
 
 def test_principal_usage_is_read_per_principal(

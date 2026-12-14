@@ -249,6 +249,7 @@ export class CostView extends AuthedElement {
   @state() private summary: CostAnalyticsSummaryResponse | null = null;
   // Accounting findings shown on this page (#1401); other checks stay in
   // GET /cost/health for operators and alerting.
+  private pendingHealth?: ReturnType<typeof getCostHealth>;
   @state() private accountingFindings: CostHealthCheck[] = [];
   @state() private previousRangeSummary: CostAnalyticsSummaryResponse | null =
     null;
@@ -786,6 +787,10 @@ export class CostView extends AuthedElement {
           color: var(--sl-color-neutral-600);
         }
 
+        .results > sl-card .loading-state {
+          min-height: var(--sl-spacing-x-large);
+        }
+
         /* The previous range's answers, on their way out: readable, clearly not
          current, and in exactly the place the new ones will appear. Only the
          answers dim and go inert. The side column (budgets, pricing
@@ -800,7 +805,7 @@ export class CostView extends AuthedElement {
         }
 
         .results.is-updating > *:not(.column-layout, .refresh-status),
-        .results.is-updating .main-column {
+        .results.is-updating .main-column > :not(.analytics-card) {
           opacity: 0.6;
           pointer-events: none;
         }
@@ -933,6 +938,7 @@ export class CostView extends AuthedElement {
     );
     this.readUrlPeriod();
     this.unsubscribeSnapshotReset = onApiCachesInvalidated(() => {
+      // Token refresh also fires this hook. Only invalidate saved totals here.
       if (!this.usingSnapshot) return;
       this.usingSnapshot = false;
       this.summary = null;
@@ -1012,6 +1018,7 @@ export class CostView extends AuthedElement {
 
   disconnectedCallback() {
     ++this.loadGeneration;
+    this.pendingHealth = undefined;
     this.unsubscribeSnapshotReset?.();
     this.unsubscribeSnapshotReset = undefined;
     window.removeEventListener('popstate', this.restoreUrlPeriod);
@@ -1223,6 +1230,7 @@ export class CostView extends AuthedElement {
     this.error = null;
     this.previousRangeSummary = null;
     this.currentPeriod = null;
+    this.accountingFindings = [];
     if (
       this.usingSnapshot ||
       this.digestPeriod ||
@@ -1240,6 +1248,8 @@ export class CostView extends AuthedElement {
       this.digestBlocked || this.digestAccountId || this.digestPeriod
         ? null
         : { ...period };
+    // Never carry an in-flight check through a digest account boundary.
+    if (!this.requestedPeriod) this.pendingHealth = undefined;
     this.loadedTabs = new Set();
     this.sectionStates = {};
     this.sectionErrors = {};
@@ -1307,6 +1317,9 @@ export class CostView extends AuthedElement {
         projection: 'headline',
         includeBreakdown: false,
       });
+      // Health covers the last 24 hours independently of the page window.
+      // Start after the digest account check, alongside the headline.
+      void this.loadAccountingFindings();
       const summary = await headline;
       settled = true;
       if (generation !== this.loadGeneration) return;
@@ -1344,7 +1357,6 @@ export class CostView extends AuthedElement {
       void this.loadTab('subscription', generation);
       if (summary.unpriced_requests) void this.loadTab('pricing', generation);
       void this.loadContext(generation);
-      void this.loadAccountingFindings(generation);
       if (previousPeriod)
         void this.loadPreviousRange(previousPeriod, generation);
     } catch (error) {
@@ -1393,10 +1405,14 @@ export class CostView extends AuthedElement {
     'subscription_billing_coverage',
   ]);
 
-  private async loadAccountingFindings(generation = this.loadGeneration) {
+  private async loadAccountingFindings(): Promise<void> {
+    // Range changes can share this account-wide read until it settles.
+    if (this.pendingHealth) return;
+    const request = getCostHealth();
+    this.pendingHealth = request;
     try {
-      const health = await getCostHealth();
-      if (generation !== this.loadGeneration) return;
+      const health = await request;
+      if (request !== this.pendingHealth) return;
       this.accountingFindings = (health.checks ?? []).filter(
         (check) =>
           CostView.SHOWN_HEALTH_CHECKS.has(check.key) &&
@@ -1405,7 +1421,8 @@ export class CostView extends AuthedElement {
     } catch (error) {
       // Decoration only: the cost numbers stand without it.
       console.warn('Could not load accounting health:', error);
-      if (generation === this.loadGeneration) this.accountingFindings = [];
+    } finally {
+      if (request === this.pendingHealth) this.pendingHealth = undefined;
     }
   }
 
@@ -4739,6 +4756,7 @@ export class CostView extends AuthedElement {
     // with aria-busy until the new ones arrive.
     const hasAnswer = this.summary !== null;
     const updating = this.loading && hasAnswer;
+    const showDetails = hasAnswer && !this.usingSnapshot;
     return html`
       <div class="page">
         <view-header
@@ -4799,7 +4817,7 @@ export class CostView extends AuthedElement {
                     hasAnswer
                       ? html`${this.renderMetrics()}
                         ${this.renderUnpricedNotice()}
-                        ${this.renderAccountingFindings()}`
+                        ${this.currentPeriod ? this.renderAccountingFindings() : nothing}`
                       : html`<sl-card>
                           <div
                             class="loading-state"
@@ -4823,7 +4841,7 @@ export class CostView extends AuthedElement {
                       : nothing
                   }
                   ${
-                    hasAnswer && !this.usingSnapshot
+                    showDetails
                       ? html`
                           ${['subscription', 'pricing', 'imported'].map(
                             (section) =>
@@ -4834,19 +4852,27 @@ export class CostView extends AuthedElement {
                           )}
                           ${this.renderSubscriptionUsage()}
                           ${this.renderCatalogInfo()}
-                          <div class="column-layout dashboard extra-wide">
-                            <div
-                              class="main-column ${this.mainExpanded ? 'expanded' : ''}"
-                            >
-                              ${this.renderBreakdown()}
-                              ${this.renderImportedUsage()}
-                            </div>
-                            <div class="side-column">
-                              <hosted-allowance compact></hosted-allowance>
-                              ${this.renderControls()}
-                            </div>
-                          </div>
                         `
+                      : nothing
+                  }
+                  ${
+                    showDetails || (this.loading && this.requestedPeriod)
+                      ? html`<div class="column-layout dashboard extra-wide">
+                          <div
+                            class="main-column ${this.mainExpanded ? 'expanded' : ''}"
+                          >
+                            ${this.renderBreakdown()}
+                            ${showDetails ? this.renderImportedUsage() : nothing}
+                          </div>
+                          ${
+                            showDetails
+                              ? html`<div class="side-column">
+                                  <hosted-allowance compact></hosted-allowance>
+                                  ${this.renderControls()}
+                                </div>`
+                              : nothing
+                          }
+                        </div>`
                       : nothing
                   }
                 </div>

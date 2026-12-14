@@ -739,6 +739,51 @@ describe('Compliance view', () => {
     }
   });
 
+  it('restores list controls and exposes changed hashes beside verdicts', async () => {
+    // protects=review context; fails_when=filter state or hash evidence is lost; no_claim=content reads.
+    history.replaceState(
+      { complianceQuery: 'sample' },
+      '',
+      '?kind=skill&sort=name'
+    );
+    const el = await render(
+      deps({
+        extensions: async (state: string) => ({
+          items:
+            state === 'content_changed'
+              ? [
+                  AGG('sample', state, 2, {
+                    content_hashes: [
+                      {
+                        content_hash: 'sha256:current',
+                        device_count: 2,
+                        pinned: false,
+                      },
+                    ],
+                  }),
+                ]
+              : [],
+          next_cursor: null,
+        }),
+      })
+    );
+    const root = el.shadowRoot!;
+    expect(
+      root.querySelector('[data-testid="inventory"] tbody')!.textContent
+    ).to.contain('current');
+    expect(root.querySelector('.item-link')!.getAttribute('href')).to.contain(
+      '?kind=skill&sort=name'
+    );
+    const search = root.querySelector<HTMLInputElement>(
+      '[data-testid="search"]'
+    )!;
+    expect(search.value).to.equal('sample');
+    search.value = '';
+    search.dispatchEvent(new Event('sl-input'));
+    expect(location.search).to.equal('?kind=skill&sort=name');
+    expect(history.state.complianceQuery).to.equal(undefined);
+  });
+
   it('lists one row per item, undecided first, with counts and a page limit', async () => {
     // protects=the owner's complaint (one row per device); fails_when=items
     // repeat per device, undecided extensions are hidden or the table draws

@@ -22,6 +22,7 @@ import {
   type GrantLevel,
   type Subaccount,
 } from '../../../hierarchy-api';
+import { grantScopePreview, grantScopeStyles } from './grant-scope-preview';
 import { GRANT_LEVELS } from './grant-levels';
 
 /**
@@ -53,6 +54,7 @@ export interface GrantSubject {
 @customElement('subaccount-access-dialog')
 export class SubaccountAccessDialog extends LitElement {
   static styles = [
+    grantScopeStyles,
     unsafeCSS(consoleStyles),
     consoleDialogStyles,
     css`
@@ -280,6 +282,12 @@ export class SubaccountAccessDialog extends LitElement {
               )
             : nothing
         }
+        ${grantScopePreview(
+          this.subject?.label,
+          this.level,
+          this.subaccounts,
+          this.target === 'all' ? null : this.selected
+        )}
         <div>
           <sl-button
             size="small"

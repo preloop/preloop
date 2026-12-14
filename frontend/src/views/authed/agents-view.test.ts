@@ -318,6 +318,17 @@ describe('AgentsView', () => {
     fetchStub.callsFake(defaultFetch);
   });
 
+  it('starts the fleet page before the user directory', async () => {
+    const el = await fixture<AgentsView>(html`<agents-view></agents-view>`);
+    await waitForAgents(el);
+    const paths = fetchStub
+      .getCalls()
+      .map((call) => new URL(String(call.args[0]), location.origin).pathname);
+    const page = paths.indexOf('/api/v1/agents');
+    expect(page).to.be.at.least(0);
+    expect(paths.indexOf('/api/v1/users')).to.be.greaterThan(page);
+  });
+
   it('paints scoped saved agents while the first page revalidates', async () => {
     invalidateApiCaches();
     localStorage.setItem('preloop.agents.view_mode', 'list');
@@ -1348,6 +1359,7 @@ describe('AgentsView', () => {
         'devin',
         'desktop_agent',
         'custom',
+        'api',
         'windsurf',
         'vscode',
         'copilot_cli',

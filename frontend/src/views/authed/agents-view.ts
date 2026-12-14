@@ -1,4 +1,5 @@
 import { confirmAgentOffboard } from '../../components/agent-offboard-dialog';
+import { getConsoleAuthIdentity } from '../../utils/console-auth-identity';
 import { claimedBadge, claimedName } from '../../utils/claimed-identity';
 import {
   getConsoleSnapshotScope,
@@ -1269,22 +1270,6 @@ export class AgentsView extends LitElement {
   private extensionCountGeneration = 0;
   private extensionSessionIdentity: string | null = null;
 
-  /** Compare login identity for UI retention only; the API authorizes every read. */
-  private currentExtensionSession(): string | null {
-    const token = localStorage.getItem('accessToken');
-    if (!token) return null;
-    try {
-      const payload = JSON.parse(
-        atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))
-      );
-      if (typeof payload.sub === 'string')
-        return JSON.stringify([payload.sub, payload.account_id ?? null]);
-    } catch {
-      // Opaque test or legacy credentials are retained only while unchanged.
-    }
-    return token;
-  }
-
   private async loadExtensionCount(): Promise<void> {
     const generation = ++this.extensionCountGeneration;
     this.extensionCount = null;
@@ -1307,7 +1292,7 @@ export class AgentsView extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
-    this.extensionSessionIdentity = this.currentExtensionSession();
+    this.extensionSessionIdentity = getConsoleAuthIdentity();
     void this.loadExtensionCount();
     if (
       new URLSearchParams(window.location.search).get('section') ===
@@ -1315,7 +1300,7 @@ export class AgentsView extends LitElement {
     )
       this.openExtensions();
     this.unsubscribeCacheReset = onApiCachesInvalidated(() => {
-      const identity = this.currentExtensionSession();
+      const identity = getConsoleAuthIdentity();
       if (identity !== this.extensionSessionIdentity) {
         this.extensionsMounted = false;
         this.extensionsOpen = false;
@@ -1803,6 +1788,10 @@ export class AgentsView extends LitElement {
         offset: 0,
         items: [],
       };
+      this.lastAgentListParams = skipAgentsFetch ? null : { ...params };
+      const firstPage = skipAgentsFetch
+        ? Promise.resolve(emptyAgentsData)
+        : getAccountAgents(params);
       void getAIModels()
         .then((models) => {
           if (generation === this.agentsLoadGeneration) this.aiModels = models;
@@ -1822,12 +1811,8 @@ export class AgentsView extends LitElement {
             this.availableUsers = users;
         })
         .catch(() => undefined);
-      this.lastAgentListParams = skipAgentsFetch ? null : { ...params };
       const [agentsData, flowsData] = await Promise.all([
-        (skipAgentsFetch
-          ? Promise.resolve(emptyAgentsData)
-          : getAccountAgents(params)
-        ).then((page) => {
+        firstPage.then((page) => {
           // A page without items (an older server, a partial stub) is an
           // empty page. Every count below reads items.length, and one
           // missing array used to crash the whole render.

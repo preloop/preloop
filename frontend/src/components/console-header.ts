@@ -111,6 +111,7 @@ export class ConsoleHeader extends LitElement {
   private runnerNoticesEnabled = false;
   private runnerNoticeGeneration = 0;
   private async refreshRunnerNotices(): Promise<void> {
+    if (document.visibilityState === 'hidden') return;
     if (!this.runnerNoticesEnabled || !this.isConnected) return;
     const generation = this.runnerNoticeGeneration;
     try {
@@ -240,6 +241,7 @@ export class ConsoleHeader extends LitElement {
   private handleVisibilityChange = (): void => {
     if (document.visibilityState === 'visible') {
       this.refreshLiveCounts();
+      void this.refreshRunnerNotices();
     }
   };
 
@@ -268,6 +270,10 @@ export class ConsoleHeader extends LitElement {
   static styles = css`
     :host {
       display: block;
+    }
+    /* Overview owns the primary link, including while its inputs load. */
+    :host([overview]) a[href='/console/attention'] {
+      display: none;
     }
     .header-container {
       display: flex;

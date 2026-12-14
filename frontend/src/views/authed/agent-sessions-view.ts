@@ -22,7 +22,7 @@ import {
   listAgentSessions,
 } from '../../agent-sessions-api';
 import consoleStyles from '../../styles/console-styles.css?inline';
-import { formatRelativeTime, parseUTCDate } from '../../utils/date';
+import { parseUTCDate } from '../../utils/date';
 import { offlineReasonText } from '../../utils/talk-control';
 import { talkRoutePath } from '../../utils/talk-window';
 
@@ -77,6 +77,8 @@ export class AgentSessionsView extends LitElement {
         white-space: nowrap;
       }
       .meta {
+        grid-column: 1 / -1;
+        overflow-wrap: anywhere;
         font-size: var(--console-text-meta);
         color: var(--console-meta-color);
       }
@@ -85,6 +87,29 @@ export class AgentSessionsView extends LitElement {
         gap: var(--sl-spacing-x-small);
         align-items: center;
         justify-self: end;
+      }
+      .agent {
+        color: var(--sl-color-neutral-900);
+        font-weight: 600;
+      }
+      .exchange::before {
+        content: ' · ';
+      }
+      @media (max-width: 540px) {
+        .exchange {
+          display: block;
+        }
+        .exchange::before {
+          content: none;
+        }
+        .row {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .chips {
+          grid-row: 3;
+          justify-self: start;
+          flex-wrap: wrap;
+        }
       }
       .more {
         margin-top: var(--sl-spacing-medium);
@@ -116,7 +141,8 @@ export class AgentSessionsView extends LitElement {
   }
 
   private renderRow(item: AgentSessionItem) {
-    const when = item.last_activity_at;
+    const when = item.last_exchange_at ?? item.last_activity_at;
+    const date = when ? parseUTCDate(when) : null;
     const offline = item.control_online
       ? null
       : offlineReasonText(item.control_offline_reason);
@@ -141,12 +167,17 @@ export class AgentSessionsView extends LitElement {
         }
       </span>
       <span class="meta">
-        ${item.agent_name || item.agent_kind}${
-          when
-            ? html` ·
-                <span title=${parseUTCDate(when).toLocaleString()}
-                  >${formatRelativeTime(when)}</span
-                >`
+        <span class="agent">${item.agent_name || item.agent_kind}</span>${
+          date && Number.isFinite(date.getTime())
+            ? html`<span class="exchange">
+                ${item.last_exchange_at ? 'Last exchange' : 'Last activity'}
+                <time datetime=${date.toISOString()}>
+                  ${date.toLocaleString(undefined, {
+                    dateStyle: 'medium',
+                    timeStyle: 'short',
+                  })}
+                </time>
+              </span>`
             : nothing
         }${offline ? html` · ${offline}` : nothing}
       </span>
