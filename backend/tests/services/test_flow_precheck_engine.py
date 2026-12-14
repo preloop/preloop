@@ -79,8 +79,12 @@ class FakeReader:
         issues: Sequence[IssueState] = (),
         error: Optional[PrecheckError] = None,
         delay: float = 0.0,
+        queued: Sequence[Any] = (),
+        queued_truncated: bool = False,
     ) -> None:
         self.prs, self.branch, self.runs, self.issues = prs, branch, runs, issues
+        self.queued, self.queued_truncated = queued, queued_truncated
+        self.queued_total: Optional[int] = None
         self.fixes = fixes
         self.error, self.delay = error, delay
         self.calls: List[Dict[str, Any]] = []
@@ -131,6 +135,14 @@ class FakeReader:
     ) -> ReadPage:
         return await self._answer(ReadPage(items=tuple(self.issues)), kind="issues")
 
+    async def list_queued_ci_runs(self, repository: str) -> ReadPage:
+        page = ReadPage(
+            items=tuple(self.queued),
+            truncated=self.queued_truncated,
+            total=self.queued_total,
+        )
+        return await self._answer(page, kind="queued")
+
 
 def green_branch() -> BranchCheckState:
     return BranchCheckState(
@@ -180,6 +192,15 @@ def facts(monkeypatch: pytest.MonkeyPatch) -> Dict[str, Any]:
             last_real_digest=state["last_real_digest"],
         ),
     )
+
+    state["policy"] = None
+    state["policy_loads"] = 0
+
+    def load_policy(db: Any, account_id: Any) -> Any:
+        state["policy_loads"] += 1
+        return state["policy"]
+
+    monkeypatch.setattr(engine, "_load_governor_policy", load_policy)
 
     async def inline(operation: Any) -> Any:
         return operation()

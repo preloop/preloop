@@ -26,7 +26,8 @@ import type {
   AttentionInputs,
   AttentionPriceOverride,
 } from './attention';
-import { loadClassifierStatus, loadPolicyNotices } from './attention-policy';
+import { getFlowGovernor } from '../flow-governor-api';
+import { loadClassifierStatus, loadPolicyNoticeData } from './attention-policy';
 import { parseUTCDate } from './date';
 import {
   getSpendOutliers,
@@ -149,9 +150,12 @@ export async function loadAttentionInputs(
     now.getTime() - ATTENTION_QUERY.usageWindowDays * DAY_MS
   ).toISOString();
   const prefetched = options.prefetched || {};
-  // Started alongside the others; never rejects (see loadPolicyNotices).
-  const policyNotices = loadPolicyNotices();
+  // Started alongside the others; never rejects (see loadPolicyNoticeData).
+  const policyNoticeData = loadPolicyNoticeData();
   const classifierStatus = loadClassifierStatus();
+  // The governor's active holds (#2542). Fails soft: an older server, or an
+  // operator without view_flows, simply has no hold items.
+  const flowGovernor = getFlowGovernor({ passive: true }).catch(() => null);
   const pendingRequest = (
     prefetched.approvals
       ? Promise.resolve(prefetched.approvals)
@@ -322,8 +326,10 @@ export async function loadAttentionInputs(
       answeredItems.status === 'fulfilled' && Array.isArray(answeredItems.value)
         ? (answeredItems.value as AttentionApproval[])
         : [],
-    policyNotices: await policyNotices,
+    policyNotices: (await policyNoticeData).notices,
     classifierStatus: await classifierStatus,
+    policyBlocks: (await policyNoticeData).blocks,
+    flowGovernor: await flowGovernor,
     dismissals: dismissalList,
     dismissalsSupported:
       dismissals.status === 'fulfilled' &&

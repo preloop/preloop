@@ -315,6 +315,7 @@ async def publish_one_isolated_target(
     verification: Any,
     client: httpx.AsyncClient,
     flow: Any = None,
+    claim_publication: Callable[[], Any] | None = None,
 ) -> dict[str, Any]:
     """Verify and publish one authorized repository using existing machinery."""
     account_id = str(policy.account_id)
@@ -360,6 +361,8 @@ async def publish_one_isolated_target(
         execution_id=str(policy.execution_id),
         candidates=[binding],
     )
+    if claim_publication is not None:
+        claim_publication()
     write_lease: PublicationLease | None = None
 
     async def acquire() -> PublicationLease:
@@ -403,6 +406,7 @@ async def finish_multi_repo_isolated_publication(
     archive: bytes | None,
     verify: Callable[[Any, bytes], Awaitable[Any]],
     flow: Any = None,
+    claim_publication: Callable[[], Any] | None = None,
 ) -> dict[str, Any]:
     """Publish every authorized repo. Stop marking complete on the first gap.
 
@@ -410,6 +414,16 @@ async def finish_multi_repo_isolated_publication(
     (expected-head match). Failed remotes stay failed; successful remotes keep
     their receipts so a retry can complete the remainder.
     """
+    # The entire batch has one reservation. Take it only when the first
+    # authorized target is about to publish, never during verification.
+    claimed = False
+
+    def claim_once() -> None:
+        nonlocal claimed
+        if not claimed and claim_publication is not None:
+            claim_publication()
+            claimed = True
+
     targets = policy_targets(policy)
     if not targets:
         raise PublicationError("Isolated publication has no authorized repositories")
@@ -426,6 +440,7 @@ async def finish_multi_repo_isolated_publication(
                 verification=getattr(hosted, "verification", hosted),
                 client=client,
                 flow=flow,
+                claim_publication=claim_once,
             )
         return result
 
@@ -481,6 +496,7 @@ async def finish_multi_repo_isolated_publication(
                     verification=verification,
                     client=client,
                     flow=flow,
+                    claim_publication=claim_once,
                 )
                 receipts.append(published_receipt(target, result))
             except PublicationError as exc:

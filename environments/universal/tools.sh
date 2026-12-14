@@ -21,5 +21,8 @@ UNIVERSAL_TOOLS=(
     perlver
     perlcritic
     prove
+    pdfinfo
+    pdftotext
+    pdftoppm
     shellcheck
 )

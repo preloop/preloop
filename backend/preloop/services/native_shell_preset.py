@@ -14,8 +14,9 @@ from preloop.models.crud import (
 )
 from preloop.models.crud.tool_configuration import get_or_create_tool_configuration_sync
 from preloop.services.mcp_catalog import CatalogStarterRule
+from preloop.tools.native_defs import CODEX_EXEC_TOOLS
 
-SHELL_TOOLS = ("Bash", "shell", "Shell", "exec_command")
+SHELL_TOOLS = ("Bash", "shell", "Shell", *CODEX_EXEC_TOOLS)
 
 # Start at a shell command boundary and accept simple quoted words and sudo.
 # This intentionally uses text matching. Shell strings and expansions cannot
@@ -152,6 +153,14 @@ DESTRUCTIVE_SHELL_PRESET = NativeShellPreset(
 )
 
 
+def _codex_condition(condition: str) -> str:
+    """Check both spellings when present. Missing both remains an evaluation error."""
+    cmd = condition.replace("args.command", "args.cmd")
+    return (
+        f"(has(args.cmd) ? {cmd} : {condition}) || (has(args.command) && {condition})"
+    )
+
+
 def install_destructive_shell_rules(
     db: Session, *, account_id: str, workflow_id: UUID
 ) -> dict[str, int]:
@@ -173,11 +182,16 @@ def install_destructive_shell_rules(
                 "is_enabled": True,
             },
         )
+        conditions = {
+            rule.condition: _codex_condition(rule.condition)
+            for rule in DESTRUCTIVE_SHELL_PRESET.rules
+            if tool_name in CODEX_EXEC_TOOLS
+        }
         rules: list[dict[str, Any]] = [
             {
                 "description": rule.label,
                 "action": rule.action,
-                "condition_expression": rule.condition,
+                "condition_expression": conditions.get(rule.condition, rule.condition),
                 "condition_type": "cel",
                 "approval_workflow_id": workflow.id,
                 "is_enabled": True,
@@ -185,7 +199,11 @@ def install_destructive_shell_rules(
             for rule in DESTRUCTIVE_SHELL_PRESET.rules
         ]
         added, rebound = crud_tool_access_rule.stage_starter_rules(
-            db, config_id=config.id, account_id=account_id, rules=rules
+            db,
+            config_id=config.id,
+            account_id=account_id,
+            rules=rules,
+            previous_conditions={new: old for old, new in conditions.items()},
         )
         created += added
         updated += rebound

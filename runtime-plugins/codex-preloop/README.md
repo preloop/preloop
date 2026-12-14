@@ -56,7 +56,12 @@ initialize, the sidecar uses the SDK.
   0.163.0 starts it unless run with `--no-daemon`; `preloop codex sidecar
   enable --app-server-daemon` starts it explicitly) can be talked to live.
   Every 5 s the sidecar lists the daemon's loaded, non-ephemeral threads and
-  reports them in `reachable_session_ids`. A `send_message` for one of them
+  reports them in `reachable_session_ids`. It also advertises verified live
+  terminal targets separately in `daemon_thread_ids` for the current connection.
+  Commands marked with `metadata.daemon_thread_id` must match that exact live
+  thread. The plugin checks membership again before delivery and rejects
+  unavailable targets without launching or resuming an SDK session.
+  A `send_message` for one of them
   becomes `turn/start` when the thread is idle, or `turn/steer` when a turn
   is running, so the terminal shows the line and the reply as if typed.
   `interrupt` becomes `turn/interrupt`. While subscribed, command starts and

@@ -7,6 +7,7 @@
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/15223/badge)](https://www.bestpractices.dev/projects/15223)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/preloop/preloop/badge)](https://scorecard.dev/viewer/?uri=github.com/preloop/preloop)
+[![Preloop MCP connector](https://glama.ai/mcp/connectors/io.github.preloop/preloop/badges/score.svg)](https://glama.ai/mcp/connectors/io.github.preloop/preloop)
 
 **The open-source AI agent control plane and software factory.**
 

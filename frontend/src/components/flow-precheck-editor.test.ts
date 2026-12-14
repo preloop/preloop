@@ -9,7 +9,7 @@ import sinon from 'sinon';
 
 import './flow-precheck-editor';
 import type { FlowPrecheckEditor } from './flow-precheck-editor';
-import type { FlowPrecheck } from '../utils/flow-precheck';
+import { precheckDraftError, type FlowPrecheck } from '../utils/flow-precheck';
 
 const stored = (): FlowPrecheck => ({
   version: 1,
@@ -225,6 +225,96 @@ describe('flow-precheck-editor', () => {
     ).to.equal(true);
     expect(el.shadowRoot!.textContent).to.contain(
       'Save the flow to evaluate it.'
+    );
+  });
+
+  it('maps "Obey the account governor" to precheck.governor', async () => {
+    const { el, changes } = await mount(stored());
+    const toggle = q<HTMLInputElement>(el, 'sl-switch[data-field="governor"]');
+    expect(toggle.checked).to.equal(false);
+    expect(q(el, '[data-governor-note]').textContent).to.contain(
+      'repair flows'
+    );
+    // One check and exempt: the last check cannot be removed.
+    expect(q<HTMLButtonElement>(el, '[data-remove-check]').disabled).to.be.true;
+
+    toggle.checked = true;
+    toggle.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    expect(changes[changes.length - 1]!.governor).to.equal('obey');
+
+    // Obeying, a pre-check may hold no checks at all.
+    expect(q<HTMLButtonElement>(el, '[data-remove-check]').disabled).to.be
+      .false;
+    q(el, '[data-remove-check]').click();
+    await el.updateComplete;
+    const last = changes[changes.length - 1]!;
+    expect(last.checks).to.eql([]);
+    expect(last.governor).to.equal('obey');
+
+    const again = q<HTMLInputElement>(el, 'sl-switch[data-field="governor"]');
+    again.checked = false;
+    again.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    expect(changes[changes.length - 1]!.governor).to.equal('exempt');
+  });
+
+  it('edits a ci_queue check without min_count', async () => {
+    const { el, changes } = await mount({
+      ...stored(),
+      checks: [{ id: 'queue', type: 'open_pull_requests', min_count: 3 }],
+    });
+    const type = q<HTMLSelectElement>(el, 'sl-select[data-field="type"]');
+    type.value = 'ci_queue';
+    type.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    let last = changes[changes.length - 1]!;
+    expect(last.checks[0]).to.deep.equal({
+      id: 'queue',
+      type: 'ci_queue',
+      max_queued: 20,
+      max_oldest_minutes: 30,
+    });
+    expect(q(el, 'sl-input[data-field="min_count"]')).to.equal(null);
+    expect(q(el, 'sl-input[data-field="workflows"]')).to.exist;
+
+    const queued = q<HTMLInputElement>(el, 'sl-input[data-field="max_queued"]');
+    queued.value = '';
+    queued.dispatchEvent(new Event('sl-change'));
+    const workflows = q<HTMLInputElement>(
+      el,
+      'sl-input[data-field="workflows"]'
+    );
+    workflows.value = 'ci, e2e';
+    workflows.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    last = changes[changes.length - 1]!;
+    expect(last.checks[0]).to.deep.equal({
+      id: 'queue',
+      type: 'ci_queue',
+      max_oldest_minutes: 30,
+      workflows: ['ci', 'e2e'],
+    });
+    expect(precheckDraftError(last)).to.equal(null);
+  });
+
+  it('refuses a ci_queue check without limits, out of range, or with min_count', () => {
+    const draft = (check: Record<string, unknown>): FlowPrecheck => ({
+      ...stored(),
+      checks: [{ id: 'queue', type: 'ci_queue', ...check }],
+    });
+    expect(precheckDraftError(draft({}))).to.contain('set a queued run limit');
+    expect(precheckDraftError(draft({ max_queued: 101 }))).to.contain(
+      '1 to 100'
+    );
+    expect(precheckDraftError(draft({ max_oldest_minutes: 10081 }))).to.contain(
+      '1 to 10080'
+    );
+    expect(
+      precheckDraftError(draft({ max_queued: 5, min_count: 2 }))
+    ).to.contain('no minimum count');
+    expect(precheckDraftError(draft({ max_oldest_minutes: 10080 }))).to.equal(
+      null
     );
   });
 });
