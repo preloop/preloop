@@ -261,6 +261,48 @@ def assignment_sources(
     return sources
 
 
+def member_assignment_sources(
+    db: Session, account_id: UUID, user_ids: set[UUID]
+) -> dict[UUID, list[AssignmentSource]]:
+    """Member and team sources for many members in two queries.
+
+    Args:
+        db: Database session, read only.
+        account_id: Account that owns every returned row.
+        user_ids: Members to look up.
+
+    Returns:
+        Sources per member, in the order ``assignment_sources`` uses.
+    """
+    found: dict[UUID, list[AssignmentSource]] = {user: [] for user in user_ids}
+    if not user_ids:
+        return found
+    user = models.User
+    for user_id, name, set_id in db.execute(
+        select(user.id, user.username, user.tool_set_id).where(
+            user.account_id == account_id,
+            user.id.in_(user_ids),
+            user.tool_set_id.is_not(None),
+        )
+    ):
+        found[user_id].append(AssignmentSource("member", name, set_id))
+    team = models.Team
+    membership = models.TeamMembership
+    for user_id, name, set_id in db.execute(
+        select(membership.user_id, team.name, team.tool_set_id)
+        .join(membership, membership.team_id == team.id)
+        .where(
+            team.account_id == account_id,
+            membership.user_id.in_(user_ids),
+            team.tool_set_id.is_not(None),
+        )
+        .order_by(team.name, team.id)
+    ):
+        if set_id:
+            found[user_id].append(AssignmentSource("team", name, set_id))
+    return found
+
+
 def get_set(db: Session, account_id: UUID, set_id: UUID) -> models.ToolSet | None:
     """Read one set without locking, only within the given account."""
     return db.scalar(

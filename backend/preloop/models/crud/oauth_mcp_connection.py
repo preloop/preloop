@@ -44,6 +44,35 @@ def observe(
     db.commit()
 
 
+def has_usable_grant(
+    db: Session, *, account_id: UUID, user_id: UUID, client_id: str
+) -> bool:
+    """Whether the client can still call tools, not merely whether it is listed.
+
+    A bound client stays listed after revocation; this requires a non-revoked,
+    unexpired access or refresh token at the member's current auth generation,
+    held by an active member.
+    """
+    now = int(time.time())
+    for token in (models.OAuthMCPAccessToken, models.OAuthMCPRefreshToken):
+        if db.scalar(
+            select(token.id)
+            .join(models.User, models.User.id == token.user_id)
+            .where(
+                token.account_id == account_id,
+                token.user_id == user_id,
+                token.client_id == client_id,
+                token.is_revoked.is_(False),
+                token.auth_generation >= models.User.auth_generation,
+                models.User.is_active.is_(True),
+                or_(token.expires_at.is_(None), token.expires_at > now),
+            )
+            .limit(1)
+        ):
+            return True
+    return False
+
+
 def list_connections(
     db: Session, *, account_id: UUID, user_id: UUID | None
 ) -> list[dict[str, Any]]:

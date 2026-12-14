@@ -571,3 +571,169 @@ def test_choices_and_permissions(
             ).status_code
             == 403
         )
+
+
+def test_agent_inherits_owner_assignments(
+    admin_client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """The owner's member set also limits the agent, as at runtime."""
+    server = _server(db_session, test_user.account_id)
+    agent = _agent(db_session, test_user.account_id, test_user.id)
+    lookup_only = tool_sets.save(
+        db_session,
+        test_user.account_id,
+        test_user.id,
+        None,
+        name="Lookup only",
+        slug="lookup-only",
+        description="",
+        enabled=True,
+        include_builtins=False,
+        members={(server.id, "lookup")},
+    )
+    tool_sets.bind_principal(
+        db_session, test_user.account_id, "users", test_user.id, lookup_only.id
+    )
+    result = _preview(
+        admin_client,
+        subject={"kind": "agent", "id": str(agent.id)},
+        tool_id=f"{server.id}/refund",
+        arguments={"amount_minor": 1, "currency": "GBP"},
+    )
+    runtime = tool_sets.resolve(
+        db_session,
+        test_user.account_id,
+        None,
+        None,
+        user_id=test_user.id,
+        agent_id=agent.id,
+    )
+    assert runtime is not None and not runtime.allows(server.id, "refund")
+    assert result["outcome"] == "blocked"
+    assert result["controlling"]["key"] == "tool_set"
+    assert result["assignments"][0]["inherited"] is True
+
+
+def test_revoked_bound_client_is_blocked(
+    admin_client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A bound client stays listed after revocation but cannot call tools."""
+    server = _server(db_session, test_user.account_id)
+    saved = tool_sets.save(
+        db_session,
+        test_user.account_id,
+        test_user.id,
+        None,
+        name="Desk",
+        slug="desk",
+        description="",
+        enabled=True,
+        include_builtins=False,
+        members={(server.id, None)},
+    )
+    crud_oauth_mcp_access_token.create(
+        db_session,
+        token=str(uuid4()),
+        client_id="desk",
+        user_id=test_user.id,
+        account_id=test_user.account_id,
+        scopes=[],
+    )
+    db_session.commit()
+    tool_sets.bind_client(
+        db_session, test_user.account_id, test_user.id, "desk", saved.id
+    )
+    subject = {"kind": "client", "id": f"{test_user.id}:desk"}
+    body = dict(subject=subject, tool_id=f"{server.id}/lookup", arguments={})
+    assert _preview(admin_client, **body)["outcome"] == "allowed"
+    assert (
+        admin_client.delete(
+            f"/api/v1/connected-mcp-clients/{test_user.id}/desk"
+        ).status_code
+        == 204
+    )
+    result = _preview(admin_client, **body)
+    assert result["outcome"] == "blocked"
+    assert result["controlling"]["key"] == "membership"
+
+
+def _sensitive(db: Session, account_id: UUID, block: dict[str, Any]) -> None:
+    """Store a sensitive-data block for the account."""
+    from preloop.services.sensitive_data.policy_store import (
+        parse_sensitive_data_config,
+        replace_sensitive_data_config,
+    )
+
+    replace_sensitive_data_config(
+        db, account_id, parse_sensitive_data_config(block, strict=True)
+    )
+    db.commit()
+
+
+def test_builtin_sensitive_rule_uses_runtime_server_name(
+    admin_client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Built-in calls run under preloop-mcp, so rules scoped to it apply."""
+    _sensitive(
+        db_session,
+        test_user.account_id,
+        {
+            "rules": [
+                {
+                    "id": "hold-builtins",
+                    "on": ["tool.args"],
+                    "condition": "true",
+                    "scope": {"servers": ["preloop-mcp"]},
+                    "action": "require_approval",
+                }
+            ]
+        },
+    )
+    result = _preview(
+        admin_client,
+        subject={"kind": "member", "id": str(test_user.id)},
+        tool_id="builtin/get_issue",
+        arguments={"issue": "EX-1"},
+    )
+    assert result["outcome"] == "approval_required"
+    assert result["controlling"]["key"] == "sensitive_data"
+
+
+def test_classifier_rule_is_indeterminate(
+    admin_client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """The preview runs no classifier, so its rule cannot be decided."""
+    _sensitive(
+        db_session,
+        test_user.account_id,
+        {
+            "detectors": {
+                "classifiers": [
+                    {
+                        "name": "program_secrets",
+                        "model": "local-classifier",
+                        "policy": "Flag internal programs.",
+                        "categories": [
+                            {"name": "program_name", "description": "A program"}
+                        ],
+                    }
+                ]
+            },
+            "rules": [
+                {
+                    "id": "hold-program-secrets",
+                    "on": ["tool.args"],
+                    "classifiers": ["program_secrets"],
+                    "action": "require_approval",
+                }
+            ],
+        },
+    )
+    result = _preview(
+        admin_client,
+        subject={"kind": "member", "id": str(test_user.id)},
+        tool_id="builtin/get_issue",
+        arguments={"issue": "EX-1"},
+    )
+    assert result["outcome"] == "indeterminate"
+    assert any("Classifier" in item for item in result["unknowns"])

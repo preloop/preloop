@@ -60,12 +60,9 @@ def list_clients(
     rows = oauth_mcp_connection.list_connections(
         db, account_id=current_user.account_id, user_id=own_id
     )
-    sources = {
-        user_id: tool_sets.assignment_sources(
-            db, current_user.account_id, user_id=user_id
-        )
-        for user_id in {row["user_id"] for row in rows}
-    }
+    sources = tool_sets.member_assignment_sources(
+        db, current_user.account_id, {row["user_id"] for row in rows}
+    )
     names = tool_sets.set_names(
         db,
         current_user.account_id,

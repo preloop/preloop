@@ -187,25 +187,23 @@ def _resolve_subject(
                 f"Agent is {agent.lifecycle_state}",
             )
         )
-        return caller, stage, None, agent.id, None
+        # Runtime resolves an agent call with its owner's id too, so the
+        # owner's member and team sets also limit the agent.
+        return caller, stage, agent.owner_user_id, agent.id, None
     user_id, client_id = parse_client_id(subject_id)
     owner = crud_user.get(db, id=user_id)
     if owner is None or owner.account_id != account_id:
         raise PreviewNotFoundError("Client not found")
-    listed = [
-        row
-        for row in oauth_mcp_connection.list_connections(
-            db, account_id=account_id, user_id=user_id
-        )
-        if row["client_id"] == client_id
-    ]
+    signed_in = oauth_mcp_connection.has_usable_grant(
+        db, account_id=account_id, user_id=user_id, client_id=client_id
+    )
     caller = _Caller(account, str(user_id), oauth_client_id=client_id)
     bound = tool_sets.client_binding(db, account_id, user_id, client_id)
     if not owner.is_active:
         stage = Stage(
             "membership", "Membership", "block", "Membership revoked or inactive"
         )
-    elif not listed:
+    elif not signed_in:
         stage = Stage(
             "membership", "Client", "block", "Client sign-in revoked or expired"
         )
@@ -351,7 +349,7 @@ def preview_access(
         PreviewNotFoundError: A reference is not in this account.
         ValueError: An identifier is malformed.
     """
-    from preloop.services.dynamic_fastmcp import BUILTIN_TOOLS
+    from preloop.services.dynamic_fastmcp import BUILTIN_SERVER_NAME, BUILTIN_TOOLS
     from preloop.services.dynamic_mcp_server import UserContext
     from preloop.services.mcp_tool_collisions import exposed_tool_name
     from preloop.services.policy_evaluator import evaluate_policy
@@ -519,7 +517,7 @@ def preview_access(
         target="tool.args",
         payload=arguments,
         tool_name=exposed,
-        server_name=server.name if server else "builtin",
+        server_name=server.name if server else BUILTIN_SERVER_NAME,
         managed_agent_id=caller.managed_agent_id,
         record=False,
     )
@@ -533,7 +531,7 @@ def preview_access(
         tool_args=arguments,
         account_id=account_id,
         user_id=UUID(caller.user_id) if caller.user_id else None,
-        server_name=server.name if server else None,
+        server_name=server.name if server else BUILTIN_SERVER_NAME,
         tool_source="mcp" if server else "builtin",
         mcp_server_id=server.id if server else None,
         upstream_name=tool_name if server else None,
@@ -544,7 +542,22 @@ def preview_access(
     )
     errors = [r for r in trace if r.get("error")]
     approval_workflow = decision.approval_workflow_id
-    if sensitive.action in {"deny", "require_approval"}:
+    classifier_gap = (
+        sensitive.summary is not None
+        and sensitive.summary.classifier_unavailable is not None
+    )
+    if classifier_gap:
+        # The endpoint prepares a classifier; the preview does not run one.
+        stages.append(
+            Stage(
+                "sensitive_data",
+                "Sensitive data",
+                "unknown",
+                "A classifier rule decides this call when it runs",
+            )
+        )
+        unknowns.append("Classifier-backed sensitive-data rules are not previewed.")
+    elif sensitive.action in {"deny", "require_approval"}:
         stages.append(
             Stage(
                 "sensitive_data",
