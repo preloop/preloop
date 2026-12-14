@@ -220,13 +220,33 @@ def test_shard_needs_reports_go_per_group(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
     plan = tmp_path / "plan.json"
-    plan.write_text(json.dumps({"shards": [{"go": False}, {"go": True}, {}]}))
+    plan.write_text(
+        json.dumps(
+            {
+                "shards": [
+                    {
+                        "go": False,
+                        "files": ["backend/tests/sync/test_jetstream_rollout.py"],
+                    },
+                    {"go": True},
+                    {},
+                ]
+            }
+        )
+    )
     output = tmp_path / "out"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     for group in (1, 2, 3):
         args = argparse.Namespace(plan=plan, group=group)
         assert sharding.command_shard_needs(args) == 0
-    assert output.read_text().splitlines() == ["go=false", "go=true", "go=true"]
+    assert output.read_text().splitlines() == [
+        "go=false",
+        "nats=true",
+        "go=true",
+        "nats=false",
+        "go=true",
+        "nats=false",
+    ]
 
 
 # --- schema template -----------------------------------------------------
@@ -654,3 +674,23 @@ def test_same_inputs_accepts_the_pr_head_workflow_file(
     for executed, ok in ((head, True), (MERGE, True), ("5" * 40, False)):
         monkeypatch.setattr(api, "executed_commit", lambda r, e=executed: e)
         assert api.same_inputs(run, MERGE, TREE) is ok
+
+
+def test_rollover_broker_in_fast_and_sharded_jobs() -> None:
+    jobs = workflow("ci.yml")["jobs"]
+    for job, invocation in (
+        ("backend-fast", "ci_select.py --run-fast"),
+        ("test-backend", "run_backend_shard.py run"),
+    ):
+        steps = jobs[job]["steps"]
+        setup = next(
+            i
+            for i, step in enumerate(steps)
+            if "install-ci-nats.sh" in step.get("run", "")
+        )
+        assert any(invocation in step.get("run", "") for step in steps[setup + 1 :])
+        if job == "backend-fast":
+            assert "fast_tests" in steps[setup]["run"]
+            assert "test_jetstream_rollout.py" in steps[setup]["run"]
+        else:
+            assert steps[setup]["if"] == "steps.needs.outputs.nats == 'true'"

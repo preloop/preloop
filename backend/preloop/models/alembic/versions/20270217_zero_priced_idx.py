@@ -28,7 +28,7 @@ from alembic import op
 from preloop.models.concurrent_index_ddl import concurrent_index_ddl
 
 revision: str = "20270217_zero_priced_idx"
-down_revision: Union[str, None] = "20270216_tool_sets"
+down_revision: Union[str, None] = "20270217_login_identity_reason"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

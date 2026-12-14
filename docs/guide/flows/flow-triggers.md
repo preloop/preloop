@@ -251,6 +251,7 @@ Set `precheck` on the flow (API: `POST /api/v1/flows` or `PUT
 | `default_branch_ci` | The head of `branch` (the default branch when empty) is in `state` (`failing` or `passing`). With `required_only` (default) only the checks branch protection requires count. |
 | `failed_ci_runs` | Workflow runs or pipelines failed since `since`: `last_run` (the newest run of this flow that was not skipped), `previous_tick`, or `{"hours": N}`. Filter by `branches` or use `scope: default_branch_and_pull_requests`. `workflows` filters by workflow or pipeline name. |
 | `issues` | Open issues match `labels` (`any`, `all`, `none`), `milestone` and `unassigned`, ordered by `order_by_labels`. |
+| `ci_queue` | At least `max_queued` workflow runs are queued, or the oldest queued run has waited `max_oldest_minutes` (set one or both). `workflows` filters by workflow name. Reads up to 300 queued runs per repository, and always the oldest one; on a longer queue with a `workflows` filter both thresholds only see the runs read (best effort, `truncated` is set). GitHub only. |
 
 Every check takes `repositories` (default: the repositories of the flow's
 projects, from `trigger_project_ids` and `git_clone_config.repositories`;
@@ -263,9 +264,10 @@ false. A branch without a pipeline has no check state. The GitLab reader
 uses bounded REST pages and marks a capped merge-request or issue scan
 as truncated in the decision document.
 
-- `governor`: `obey` or `exempt` (the default). Use `checks: []` only with
-  `obey`. The API and `preloop flow precheck` show the saved setting.
-  Governor enforcement is not available yet.
+- `governor`: `obey` or `exempt` (the default). A flow that obeys is held
+  while the account governor holds work back (see
+  [The account governor](#the-account-governor-hold-forward-flows-while-the-repository-is-busy)).
+  Use `checks: []` only with `obey`, for a flow that has no checks of its own.
 - `run_if`: `any` runs when one check matches, `all` only when every one does.
 - `skip_if_own_fix_open`: on a failing `default_branch_ci` check with the
   default branch selected, skip the tick with reason `open_default_branch_fix`
@@ -391,6 +393,86 @@ check on the same repository share one fetch. The reader only sends `GET`
 requests and GraphQL queries, and stops when fewer than 200 requests of the
 credential's rate limit remain. `PRELOOP_FLOW_PRECHECK_ENABLED=false` ignores
 every stored pre-check, so every tick runs as before.
+
+### The account governor: hold forward flows while the repository is busy
+
+Flows that create new work (implementers, roadmap and spec flows) add review
+load and CI pressure. When the default branch is red, many agent-opened pull
+requests are already waiting, or CI is backed up, starting another one does
+not get anything merged sooner. The **governor** is one rule set per account
+that the pre-check evaluates before a flow's own checks, for every flow whose
+pre-check says `governor: obey`. Flows that reduce work in progress (pull
+request shepherd, CI health, pull request review) stay `exempt` and keep
+running while the forward flows wait.
+
+```json
+{
+  "enabled": true,
+  "escalate_after_hours": 6,
+  "rules": [
+    {"id": "main_red", "type": "default_branch_ci", "state": "failing",
+     "required_only": true},
+    {"id": "bot_pr_cap", "type": "open_pull_requests",
+     "authors": {"include": ["preloop[bot]"]}, "include_drafts": true,
+     "min_count": 6},
+    {"id": "ci_backlog", "type": "ci_queue", "max_queued": 20,
+     "max_oldest_minutes": 30}
+  ]
+}
+```
+
+- A rule is a pre-check check of type `default_branch_ci`,
+  `open_pull_requests` or `ci_queue`, with the same fields. It **holds** when
+  it matches. Rules are read in order and the first match holds; at most 8.
+- A rule reads the governed flow's own repositories, so it may not set
+  `repositories`. A pull request cap counts every open pull request by the
+  listed authors: `needs_any`, `idle_hours` and `exclude` are refused, and
+  approved or owned pull requests count too. `min_count` is at most 50.
+- A held tick is recorded as a `SKIPPED` execution with reason `held` and a
+  `governor` block naming the rule (`held_by`), its `rule_type`, the
+  `measured` value, the `threshold` and the `repository`, for example "Held
+  by bot_pr_cap: 8 open pull requests, cap 6". No agent starts. Consecutive
+  held ticks fold into one row; the next tick after the rule clears runs (or
+  is skipped by the flow's own checks), which starts a new row.
+- `max_skip_hours` never forces a run while a flow is held. A hold longer
+  than `escalate_after_hours` (default 6, `null` turns it off) raises one
+  attention item in the console per hold; it goes away when the hold ends.
+- A tracker error while reading a rule follows the flow's `on_error`.
+- Event-triggered runs, manual runs with `skip_precheck`, retries,
+  continuations and delegated child runs are never held. The governor only
+  reads: it never stops a running execution, cancels CI or writes to the
+  tracker.
+- No policy, or `enabled: false`, holds nothing and reads nothing.
+
+API:
+
+- `GET /api/v1/flow-governor` returns the policy, its `revision` (also the
+  `ETag`; `0` before the first save) and `active_holds`
+  (`flow_id`, `flow_name`, `held_by`, `held_since`).
+- `PUT /api/v1/flow-governor` replaces it. Send `If-Match` with the revision
+  to refuse a concurrent change (412). It needs the `edit_flows` permission
+  and is recorded in the audit log.
+- `POST /api/v1/flow-governor/evaluate` is a dry run of the rules for one
+  flow (`{"flow_id": "..."}`) or for every governed flow you may run (up to
+  100; `truncated` is set when there are more), against the saved policy or
+  a draft (`{"policy": {...}}`). Nothing is recorded. `active_holds` is empty
+  while the policy is off.
+
+`GET /api/v1/flows/summary?include_stats=true` adds `held_since` and
+`held_by` to a held flow's `execution_stats`. `preloop flow precheck` prints
+the hold ("Governor: held by bot_pr_cap (8, threshold 6) on acme/app") and
+each rule's result, and `preloop flow trigger` names the rule when a manual
+run is held.
+
+In the console, **Settings > Flows** has a **Governor** card: the on/off
+switch, up to eight rules (pick the type, then its fields; a pull request
+cap is pre-filled with `preloop[bot]` and 6), **Raise on Attention after
+(hours)**, and **Evaluate now**, which tries the unsaved rules against every
+governed flow and lists the ones they would hold. The card also lists the
+flows held now. Editing it needs `edit_flows`. On a flow, the **Pre-check**
+section has **Obey the account governor**; keep repair flows exempt. A held
+execution reads "Held by bot_pr_cap since 09:10 (8 open pull requests, cap
+6)", and the flow page shows the same line while the hold lasts.
 
 ---
 

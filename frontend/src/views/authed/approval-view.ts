@@ -69,6 +69,7 @@ import '../../components/repository-chip';
 import '../../components/args-diff';
 import {
   approvalQuestion,
+  classifierTiming,
   approvalTarget,
 } from '../../utils/approval-question';
 import '../../components/approval-request-content';
@@ -1857,6 +1858,14 @@ export class ApprovalView extends AuthedElement {
                         : `${requester}'s request for approval`
           }
         </p>
+        ${
+          classifierTiming(request)
+            ? html`<p class="classifier-timing" data-testid="classifier-timing">
+                <sl-icon name="stopwatch"></sl-icon>
+                ${classifierTiming(request)}
+              </p>`
+            : ''
+        }
       </div>
 
       ${

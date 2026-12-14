@@ -27,12 +27,13 @@ jobs:
   recover:
     permissions:
       contents: read
+      checks: read
       actions: write
       pull-requests: read
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'repository_dispatch' && github.event.client_payload.run_id && github.event.client_payload.job_id) ||
-      (github.event.workflow_run.conclusion == 'failure' &&
+      (contains(fromJSON('["failure","cancelled","timed_out"]'), github.event.workflow_run.conclusion) &&
       github.event.workflow_run.run_attempt == 1 &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.actor.login != 'dependabot[bot]' &&

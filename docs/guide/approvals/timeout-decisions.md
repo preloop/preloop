@@ -95,6 +95,13 @@ force-pushing, deleting branches or tags, recursive force-removal using absolute
 or parent paths or broad globs, database object removal, Kubernetes deletion,
 Terraform destruction, and disk or permission sweeps.
 
+Codex CLI can report either `exec_command` or `functions.exec_command`. The
+preset checks both `cmd` and `command` on these tools. If you installed the
+older preset, select the intended workflow and choose **Add rules** again to
+update the original rules and add missing ones. This can re-enable disabled
+preset rules and rebind them to the selected workflow. Review custom rules
+separately, including their order. A server upgrade alone leaves policies unchanged.
+
 Treat these patterns as a safety net. They cannot enforce a security boundary.
 They inspect the text sent by the harness. Shell expansions, scripts, aliases,
 and indirect command construction can change what runs. Absolute paths are

@@ -1078,3 +1078,17 @@ def test_workflow_without_url_persists_endpoint_deactivation(
         assert delivery.send_webhook_notice(db_session, hit) is False
 
     commit.assert_called_once()
+
+
+def test_classifier_fields_leave_cache_unknown_without_a_flagged_verdict() -> None:
+    """A block the classifier did not flag must not claim a cached verdict."""
+    from preloop.services.classifier_detector.runtime import ClassifierOutcome
+    from preloop.services.policy_notices import classifier_notice_fields
+
+    fields = classifier_notice_fields(
+        ClassifierOutcome(name="program_secrets", cache_hits=3, latency_ms=7.0)
+    )
+    assert fields["classifier_cache_hit"] is None
+    assert fields["classifier_category"] is None
+    assert fields["classifier_latency_ms"] == 7
+    assert classifier_notice_fields(None) == {}
