@@ -647,6 +647,9 @@ export class ToolsView extends LitElement {
     }
     this.activeTab = name;
     this._rememberTab(name);
+    this.dispatchEvent(
+      new CustomEvent('tools-tab-changed', { bubbles: true, composed: true })
+    );
   }
 
   private toolsLoadGeneration = 0;

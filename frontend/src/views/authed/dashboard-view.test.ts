@@ -4466,6 +4466,49 @@ describe('DashboardView', () => {
       ].find((b: HTMLElement) => b.textContent?.includes(text)) as HTMLElement;
     }
 
+    it('suggests the area used by this member, ignoring other members’ sessions', async () => {
+      agentsResponse.items[0].owner_user_id = 'overview-user';
+      runtimeSessionsResponse.items[0].agent_id = agentsResponse.items[0].id;
+      runtimeSessionsResponse.items.push({
+        ...runtimeSessionsResponse.items[0],
+        id: 'other',
+        agent_id: 'another-agent',
+        flow_id: 'other-flow',
+      });
+      const suggestions: string[] = [];
+      const onSuggestion = (event: Event) =>
+        suggestions.push((event as CustomEvent<string>).detail);
+      document.addEventListener('console-area-inferred', onSuggestion);
+      try {
+        await mountSettled();
+        expect(suggestions).to.deep.equal(['models']);
+      } finally {
+        document.removeEventListener('console-area-inferred', onSuggestion);
+      }
+    });
+
+    for (const [label, area] of [
+      ['Govern Existing Agents', 'tools'],
+      ['Deploy New Agents', 'factory'],
+      ['Model gateway', 'models'],
+      ['Look around first', 'everything'],
+    ]) {
+      it(`sets the sidebar to ${area} from the first sign-in choice`, async () => {
+        const { element, wizard } = await mountTakeover();
+        const choices: string[] = [];
+        element.addEventListener('console-area-choice', (event) =>
+          choices.push((event as CustomEvent<string>).detail)
+        );
+        const button = () =>
+          area === 'everything'
+            ? wizard.shadowRoot.querySelector('.wizard-explore')
+            : wizardOption(wizard, label);
+        await waitUntil(button);
+        button().click();
+        expect(choices).to.deep.equal([area]);
+      });
+    }
+
     // Protects AC 16: the card waits for its own read. Rejects a card drawn
     // from defaults while the server may still say it is hidden.
     it('draws no card while the guide read is in flight', async () => {

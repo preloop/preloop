@@ -1,3 +1,4 @@
+import { inferArea } from '../../utils/console-areas';
 import { isHistoryUnavailable } from '../../utils/history-window';
 import { clearOnboardingStep } from '../../utils/cli-install';
 import {
@@ -2329,12 +2330,35 @@ export class DashboardView extends AuthedElement {
     });
   }
 
+  private areaSuggested = false;
+
   protected updated(changed: Map<PropertyKey, unknown>): void {
     super.updated?.(changed);
     if (this.shadowRoot?.querySelector('next-steps-card')) {
       this.scheduleNextStepsPaint();
     }
     this.maybeMigrateLegacyDismissals();
+    if (
+      !this.areaSuggested &&
+      this.profileUserId &&
+      this.guideResolved &&
+      this.onboardingResolved &&
+      !this.showWelcomeCard
+    ) {
+      this.areaSuggested = true;
+      this.dispatchEvent(
+        new CustomEvent('console-area-inferred', {
+          bubbles: true,
+          composed: true,
+          detail: inferArea(
+            this.profileUserId,
+            this.managedAgents,
+            this.runtimeSessions,
+            this.guidePreference?.intent
+          ),
+        })
+      );
+    }
   }
 
   /**

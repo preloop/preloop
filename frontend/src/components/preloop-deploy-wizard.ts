@@ -39,6 +39,7 @@ import {
 import { Router } from '../router';
 import type { ManagedAgentModelBindingSyncItem } from '../api';
 import type { AIModel, ManagedAgentSummary } from '../types';
+import type { Area } from '../utils/console-areas';
 import type { GuideIntent } from '../utils/guide-steps';
 import './preloop-flow-form';
 import './preloop-agent-deployer';
@@ -203,6 +204,7 @@ export class PreloopDeployWizard extends LitElement {
   @state() private checkFailed = false;
   @state() private canViewSessions = false;
   @state() private canManageBudgets = false;
+  @state() private canViewModels = false;
   @state() private canManageTools = false;
   @state() private call: {
     href: string;
@@ -255,6 +257,7 @@ export class PreloopDeployWizard extends LitElement {
           user.permissions,
           'manage_budgets'
         );
+        this.canViewModels = hasPermission(user.permissions, 'view_ai_models');
         this.canManageTools = hasPermission(user.permissions, 'manage_tools');
         this.canConnectClaudeOrg = hasPermission(
           user.permissions,
@@ -1104,20 +1107,36 @@ export class PreloopDeployWizard extends LitElement {
     `;
   }
 
+  /** Only the first-sign-in wizard sets the sidebar, never the deploy dialog. */
+  private chooseArea(area: Area): void {
+    if (this.showExplore)
+      this.dispatchEvent(
+        new CustomEvent('console-area-choice', {
+          bubbles: true,
+          composed: true,
+          detail: area,
+        })
+      );
+  }
+
   private renderChoosePathState() {
     return html`
       <div class="wizard-shell">
         ${this.renderStepHeader(
           'Choose how to start',
-          `Preloop is the open source control plane for AI agents. Connect the
-           agents you already run, or deploy a new one.`
+          this.showExplore
+            ? 'Your choice sets the sidebar. You can switch areas at any time.'
+            : `Preloop is the open source control plane for AI agents. Connect the agents you already run, or deploy a new one.`
         )}
         <div class="wizard-card-grid">
           ${this.renderOptionCard(
             'shield-check',
             'Govern Existing Agents',
-            'Connect agents you already run, via CLI autodiscovery or by onboarding a custom agent.',
+            this.showExplore
+              ? 'Govern tools, manage connected clients and approve requests.'
+              : 'Connect agents you already run, via CLI autodiscovery or by onboarding a custom agent.',
             () => {
+              this.chooseArea('tools');
               this.emitIntent('govern');
               this.onboardingPath = 'govern';
               this.requestUpdate();
@@ -1126,13 +1145,35 @@ export class PreloopDeployWizard extends LitElement {
           ${this.renderOptionCard(
             'cloud-arrow-up',
             'Deploy New Agents',
-            'Spin up a new persistent agent or an event-driven flow.',
+            this.showExplore
+              ? 'Use Factory to deploy agents, run flows and review proposals.'
+              : 'Spin up a new persistent agent or an event-driven flow.',
             () => {
+              this.chooseArea('factory');
               this.onboardingPath = 'deploy';
               this.deploySubStep = 'type';
               this.requestUpdate();
             }
           )}
+          ${
+            this.showExplore && this.canViewModels
+              ? this.renderOptionCard(
+                  'cpu',
+                  'Model gateway',
+                  'Connect a model provider and monitor traffic and spend.',
+                  () => {
+                    this.chooseArea('models');
+                    this.dispatchEvent(
+                      new CustomEvent('deploy-wizard-done', {
+                        bubbles: true,
+                        composed: true,
+                      })
+                    );
+                    Router.go('/console/ai-models');
+                  }
+                )
+              : nothing
+          }
         </div>
         ${
           this.showExplore
@@ -1142,6 +1183,7 @@ export class PreloopDeployWizard extends LitElement {
                   variant="text"
                   size="small"
                   @click=${() => {
+                    this.chooseArea('everything');
                     this.emitIntent('explore');
                     this.dispatchEvent(
                       new CustomEvent('deploy-wizard-done', {
