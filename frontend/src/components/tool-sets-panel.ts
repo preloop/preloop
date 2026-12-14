@@ -177,15 +177,21 @@ export class ToolSetsPanel extends LitElement {
       [role='alert'] {
         color: var(--sl-color-danger-600);
       }
-      .about-tool-sets {
+      .about-tool-sets,
+      .grant-access-inline {
         display: none;
       }
       @media (max-width: 640px) {
         header {
           padding-block: 0.25rem;
         }
-        .about-tool-sets {
+        .about-tool-sets,
+        .grant-access-inline {
           display: inline-block;
+        }
+        /* Keep the phone header on one row; the action moves into About. */
+        .grant-access {
+          display: none;
         }
         .introduction:not(.expanded) {
           display: none;
@@ -775,6 +781,7 @@ export class ToolSetsPanel extends LitElement {
           >About tool sets</sl-button
         >
         <sl-button
+          class="grant-access"
           size="small"
           variant="primary"
           ?disabled=${!this.sets}
@@ -806,6 +813,14 @@ export class ToolSetsPanel extends LitElement {
           tool set can read issues and search other servers while blocking
           writes. Only an assignment is a hard limit.
         </p>
+        <sl-button
+          class="grant-access-inline"
+          size="small"
+          variant="primary"
+          ?disabled=${!this.sets}
+          @click=${() => (this.granting = true)}
+          >Grant access</sl-button
+        >
         ${!this.sets?.length && this.sets ? html`<p>All tools connects to your account endpoint. Choose <strong>+ New tool set</strong> to give a group its own tools and rules.</p>` : nothing}
       </div>
       ${this.error && !this.draft && !this.assigning ? html`<p role="alert">${this.error}</p>` : nothing}
