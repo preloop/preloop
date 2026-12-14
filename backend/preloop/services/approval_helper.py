@@ -866,12 +866,14 @@ async def require_approval(
                 == "restricted_runtime"
             )
             if restricted:
-                # A hidden/disabled poller cannot finish a handed-off call.
+                # Registry requests predate this dispatch and lack a resource
+                # binding. Keep them inline, just like a hidden poller.
                 from preloop.services.dynamic_fastmcp import _grant_dispatch_var
 
                 catalogue = tool_set_caller.mcp_tools_cache or []
                 if (
                     tool_source != "mcp"
+                    or (rule_context or {}).get("registry_approval_request_id")
                     or _grant_dispatch_var.get() is None
                     or not any(t.name == "get_approval_status" for t in catalogue)
                     or "get_approval_status"
@@ -1089,7 +1091,7 @@ async def require_approval(
                     """Describe how the caller can retrieve the decision and result."""
                     # Build approver display names
                     approver_display = []
-                    if workflow_approver_user_ids:
+                    if workflow_approver_user_ids and not restricted:
                         # Try to resolve user emails
                         try:
                             from preloop.models.crud import crud_user

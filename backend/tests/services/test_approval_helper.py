@@ -206,7 +206,8 @@ class TestRequireApprovalSuccess:
     """Test cases for successful approval flow."""
 
     @pytest.mark.parametrize(
-        "hold", ["none", "sensitive", "gateway", "read_only", "async", "hidden"]
+        "hold",
+        ["none", "sensitive", "gateway", "read_only", "async", "hidden", "registry"],
     )
     async def test_approval_granted_returns_true(
         self,
@@ -235,10 +236,14 @@ class TestRequireApprovalSuccess:
                 "Investigate",
                 read_only_tools=frozenset() if hold == "read_only" else None,
             )
-        if hold in {"async", "hidden"}:
+        approval_request.account_id = "account_123"
+        approval_workflow.approver_user_ids = [str(uuid4())]
+        if hold in {"async", "hidden", "registry"}:
             caller.credential_type = "restricted_runtime"
             caller.mcp_tools_cache = (
-                [SimpleNamespace(name="get_approval_status")] if hold == "async" else []
+                [SimpleNamespace(name="get_approval_status")]
+                if hold != "hidden"
+                else []
             )
         approval_workflow.async_approval_enabled = hold != "none"
         snapshot = GrantDispatchSnapshot(
@@ -274,6 +279,8 @@ class TestRequireApprovalSuccess:
             mock_workflow_result,  # Third: get approval workflow
             mock_approval_result,  # Fourth: check approval status
         ]
+        if hold == "registry":
+            execute_calls.append(mock_approval_result)
         mock_db.execute = AsyncMock(side_effect=execute_calls)
 
         # Mock approval service
@@ -319,11 +326,17 @@ class TestRequireApprovalSuccess:
                 rule_context=(
                     {"source": "sensitive_data_rule", "target": "tool.args"}
                     if hold == "sensitive"
+                    else {"registry_approval_request_id": approval_request.id}
+                    if hold == "registry"
                     else None
                 ),
             )
 
         park.assert_not_awaited()
+        if hold == "registry":
+            mock_approval_service.create_and_notify.assert_not_awaited()
+            assert approved and not error
+            return
         context = mock_approval_service.create_and_notify.call_args.kwargs[
             "rule_context"
         ]
@@ -334,6 +347,9 @@ class TestRequireApprovalSuccess:
             assert payload["status"] == "pending_approval"
             assert payload["request_id"] == str(approval_request.id)
             assert "get_approval_status" in payload["message"]
+            assert "approvers" not in payload
+            assert "configured approvers" in payload["message"]
+            assert approval_workflow.approver_user_ids[0] not in error
             assert payload["poll_interval_seconds"] > 0
             assert context["mcp_execution"] == "poll"
             assert context["poll_resource"] == {"server_id": "server", "tool": "read"}
