@@ -1,14 +1,14 @@
 """Record Codex managed extension scope and policy load state.
 
 Revision ID: 20270217_codex_managed_scope
-Revises: 20270218_notice_hit_classifier
+Revises: 20270217_flow_governor_policy
 """
 
 import sqlalchemy as sa
 from alembic import op
 
 revision = "20270217_codex_managed_scope"
-down_revision = "20270218_notice_hit_classifier"
+down_revision = "20270217_flow_governor_policy"
 branch_labels = None
 depends_on = None
 

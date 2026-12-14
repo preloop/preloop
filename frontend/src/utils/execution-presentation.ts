@@ -588,14 +588,23 @@ export function executionEffortSent(
  * 08:00: nothing to do", then the pre-check's summary. Meta ink on the row's
  * own surface: a skip is a state, not an outcome, so nothing about it is
  * coloured. Nothing for a row that ran.
+ *
+ * A run the account governor held (#2542) reads "Held by bot_pr_cap since
+ * 09:10 (8 open pull requests, cap 6)"; that line already says what the summary says, so
+ * the summary is not repeated.
  */
 export function renderPrecheckSkipLine(
   row: PrecheckListRow
 ): TemplateResult | typeof nothing {
   const line = precheckSkipLine(row);
   if (!line) return nothing;
-  const summary = (row.precheck_summary || '').trim();
-  return html`<div class="precheck-skip-line" data-precheck-skip>
+  const held = (row.precheck_reason || '').trim() === 'held';
+  const summary = held ? '' : (row.precheck_summary || '').trim();
+  return html`<div
+    class="precheck-skip-line"
+    data-precheck-skip
+    ?data-precheck-held=${held}
+  >
     <span>${line}</span>
     ${
       summary

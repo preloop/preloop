@@ -2443,6 +2443,71 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             .first()
         )
 
+    def active_holds(
+        self, db: Session, *, flow_ids: Any, account_id: Any = None
+    ) -> Dict[str, Dict[str, Any]]:
+        """Flows the account governor is holding right now (#2542).
+
+        A flow is held when its newest execution is a ``SKIPPED`` row whose
+        pre-check reason is ``held``. Consecutive holds fold into that row,
+        so its ``first_skipped_at`` is when the hold began; a run, a failure
+        or another skip reason starts a new row and ends the hold.
+
+        Args:
+            db: Database session.
+            flow_ids: Flows to read.
+            account_id: When given, nothing is held unless this account's
+                governor policy is enabled: switching the policy off ends
+                every hold at once, not at each flow's next tick.
+
+        Returns:
+            ``{flow_id: {"held_by", "held_since", "governor"}}`` for the held
+            flows only; ``held_since`` is an ISO 8601 string.
+        """
+        ids = list(flow_ids)
+        if not ids:
+            return {}
+        if account_id is not None:
+            from preloop.models.crud.flow_governor_policy import (
+                crud_flow_governor_policy,
+            )
+
+            policy = crud_flow_governor_policy.get_for_account(
+                db, account_id=account_id
+            )
+            if policy is None or not policy.enabled:
+                return {}
+        rows = (
+            db.query(
+                FlowExecution.flow_id,
+                FlowExecution.status,
+                FlowExecution.start_time,
+                FlowExecution.trigger_event_details["payload"]["precheck"].label(
+                    "precheck"
+                ),
+            )
+            .filter(FlowExecution.flow_id.in_(ids))
+            .distinct(FlowExecution.flow_id)
+            .order_by(FlowExecution.flow_id, FlowExecution.start_time.desc())
+            .all()
+        )
+        holds: Dict[str, Dict[str, Any]] = {}
+        for row in rows:
+            document = row.precheck if isinstance(row.precheck, dict) else {}
+            if row.status != self.STATUS_SKIPPED or document.get("reason") != "held":
+                continue
+            governor = document.get("governor")
+            governor = governor if isinstance(governor, dict) else {}
+            since = document.get("first_skipped_at") or (
+                row.start_time.isoformat() if row.start_time else None
+            )
+            holds[str(row.flow_id)] = {
+                "held_by": governor.get("held_by"),
+                "held_since": since,
+                "governor": governor,
+            }
+        return holds
+
     def record_precheck_skip(
         self,
         db: Session,
