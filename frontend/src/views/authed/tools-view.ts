@@ -45,6 +45,7 @@ import '../../components/server-rule-suggestions';
 import '../../components/code-rule-presets';
 import '../../components/tools-editor-component';
 import '../../components/mcp-setup-dialog';
+import '../../components/connected-mcp-clients';
 import '../../components/tool-sets-panel';
 import '../../components/approval-workflow-dialog';
 import '../../components/list-toolbar';
@@ -112,7 +113,7 @@ import type {
   ToolsEditorAgent,
 } from '../../components/tools-editor-component';
 
-type ToolsTab = 'mcp' | 'native' | 'workflows';
+type ToolsTab = 'clients' | 'mcp' | 'native' | 'workflows';
 
 interface ToolsFilters {
   query: string;
@@ -190,7 +191,12 @@ const EMPTY_NATIVE_FILTERS: NativeFilters = {
 };
 
 function isToolsTab(value: string | null | undefined): value is ToolsTab {
-  return value === 'mcp' || value === 'native' || value === 'workflows';
+  return (
+    value === 'clients' ||
+    value === 'mcp' ||
+    value === 'native' ||
+    value === 'workflows'
+  );
 }
 
 function selectValue(event: Event): string {
@@ -3249,6 +3255,12 @@ export class ToolsView extends LitElement {
         <sl-tab slot="nav" panel="mcp" ?active=${this.activeTab === 'mcp'}
           >MCP tools ${count(this._mcpTools().length)}</sl-tab
         >
+        <sl-tab
+          slot="nav"
+          panel="clients"
+          ?active=${this.activeTab === 'clients'}
+          >Connected clients</sl-tab
+        >
         <sl-tab slot="nav" panel="native" ?active=${this.activeTab === 'native'}
           >Native tools ${count(this._nativeTools().length)}</sl-tab
         >
@@ -3258,6 +3270,9 @@ export class ToolsView extends LitElement {
           ?active=${this.activeTab === 'workflows'}
           >Approval workflows</sl-tab
         >
+        <sl-tab-panel name="clients" ?active=${this.activeTab === 'clients'}>
+          ${this.activeTab === 'clients' ? html`<connected-mcp-clients></connected-mcp-clients>` : nothing}
+        </sl-tab-panel>
         <sl-tab-panel
           name="workflows"
           ?active=${this.activeTab === 'workflows'}

@@ -152,6 +152,9 @@ export class MCPServerForm extends LitElement {
         font-size: var(--console-text-body, 14px);
         margin: 0.75rem 0 0;
       }
+      .catalog-note + sl-select {
+        margin-top: var(--sl-spacing-medium);
+      }
       .catalog-connect {
         font-size: var(--console-text-body, 14px);
         margin: 1rem 0;
@@ -273,6 +276,31 @@ export class MCPServerForm extends LitElement {
                                 >Setup guide</a
                               >
                             </p>`
+                          : ''
+                      }
+                      ${
+                        entry &&
+                        !this.server &&
+                        Object.keys(entry.endpoint_options || {}).length
+                          ? html`<sl-select
+                              label="Tool layout"
+                              .value=${this.serverUrl}
+                              @sl-change=${(event: Event) => {
+                                this.serverUrl = (
+                                  event.target as HTMLSelectElement
+                                ).value;
+                              }}
+                            >
+                              <sl-option value=${entry.url}>Default</sl-option>
+                              ${Object.entries(
+                                entry.endpoint_options || {}
+                              ).map(
+                                ([label, url]) =>
+                                  html`<sl-option value=${url}
+                                    >${label}</sl-option
+                                  >`
+                              )}
+                            </sl-select>`
                           : ''
                       }
                       ${this._renderCredential()}
@@ -677,7 +705,12 @@ export class MCPServerForm extends LitElement {
       );
       if (
         usedNames.has(entry.name.toLowerCase()) ||
-        this.existingServers.some((server) => server.url === entry.url)
+        this.existingServers.some(
+          (server) =>
+            server.url === entry.url ||
+            Object.values(entry.endpoint_options || {}).includes(server.url)
+        ) ||
+        (this.toolPrefix && usedPrefixes.has(this.toolPrefix))
       ) {
         let suffix = 2;
         do {

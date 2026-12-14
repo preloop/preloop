@@ -412,7 +412,12 @@ async def _discover(
             well_known(resource, "oauth-protected-resource"), http
         )
     if protected is not None:
-        if protected.get("resource") != resource:
+        # A queried transport can challenge with metadata for its query-free
+        # resource. Honor that audience only when the endpoint advertised it.
+        advertised = protected.get("resource")
+        if match and advertised == resource.partition("?")[0]:
+            resource = advertised
+        if advertised != resource:
             raise OAuthError(
                 "OAuth resource metadata does not match the configured resource."
             )
@@ -498,40 +503,7 @@ async def _register_client(
     method: str,
     http: OAuthHTTP,
 ) -> dict[str, Any]:
-    """Try advertised registration before checking a public metadata document."""
-    error: OAuthError = OAuthError(
-        "Dynamic client registration is unavailable. Configure a client_id explicitly."
-    )
-    endpoint = metadata.get("registration_endpoint")
-    if endpoint:
-        requested_method = next(
-            (
-                candidate
-                for candidate in ("none", "client_secret_basic", "client_secret_post")
-                if _supports(
-                    metadata, "token_endpoint_auth_methods_supported", candidate
-                )
-            ),
-            None,
-        )
-        if requested_method is None:
-            raise OAuthError(
-                "OAuth registration has no supported token_endpoint_auth_method."
-            )
-        try:
-            return await http.post(
-                endpoint,
-                body={
-                    "redirect_uris": [redirect_uri],
-                    "grant_types": ["authorization_code", "refresh_token"],
-                    "response_types": ["code"],
-                    "token_endpoint_auth_method": requested_method,
-                    "client_name": "Preloop MCP Proxy",
-                },
-            )
-        except OAuthRedirectRejectedError as rejected:
-            error = rejected
-
+    """Prefer an advertised public client document, then dynamic registration."""
     if (
         not config.get("client_secret")
         and method == "none"
@@ -549,7 +521,36 @@ async def _register_client(
             and "client_secret" not in document
         ):
             return document
-    raise error
+
+    endpoint = metadata.get("registration_endpoint")
+    if endpoint:
+        requested_method = next(
+            (
+                candidate
+                for candidate in ("none", "client_secret_basic", "client_secret_post")
+                if _supports(
+                    metadata, "token_endpoint_auth_methods_supported", candidate
+                )
+            ),
+            None,
+        )
+        if requested_method is None:
+            raise OAuthError(
+                "OAuth registration has no supported token_endpoint_auth_method."
+            )
+        return await http.post(
+            endpoint,
+            body={
+                "redirect_uris": [redirect_uri],
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+                "token_endpoint_auth_method": requested_method,
+                "client_name": "Preloop MCP Proxy",
+            },
+        )
+    raise OAuthError(
+        "Dynamic client registration is unavailable. Configure a client_id explicitly."
+    )
 
 
 async def configure_client(
