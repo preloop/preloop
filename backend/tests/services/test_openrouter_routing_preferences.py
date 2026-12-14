@@ -493,6 +493,14 @@ def test_serving_provider_and_generation_are_persisted_and_exported(
         upstream_response={"id": "resp-client"},
     )
     row = crud_api_usage.get(db_session, id=gateway.last_usage_id)
+    from preloop.services.model_route import credential_reference
+
+    assert row.meta_data["route_snapshot"] == {
+        "host": "openrouter.ai",
+        "credential_ref": credential_reference(configured.credentials_secret_id),
+        "managed": False,
+        "strict": False,
+    }
     assert row.upstream_request_id == "gen-persisted"
     assert row.meta_data["upstream_provider"] == "Host A"
     assert row.meta_data["upstream_parameters"]["provider"] == {"only": ["host-a"]}

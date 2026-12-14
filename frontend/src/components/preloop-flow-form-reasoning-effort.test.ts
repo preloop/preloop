@@ -157,4 +157,41 @@ describe('PreloopFlowForm flow reasoning effort', () => {
     expect(config.reasoning_effort).to.equal('low');
     expect(config.model_by_label).to.deep.equal(rules);
   });
+
+  it('pins hosted native results when strict privacy is enabled', async () => {
+    const element = await mount({
+      native_result: true,
+      reasoning_effort: 'high',
+    });
+    const field = element.shadowRoot!.querySelector(
+      '[data-field="require-zdr"]'
+    ) as HTMLInputElement;
+    expect(field.checked).to.equal(false);
+    field.checked = true;
+    field.dispatchEvent(new Event('sl-change'));
+    await element.updateComplete;
+    expect((element as any).flow.runner_pool).to.equal('server');
+    expect(element.shadowRoot!.textContent).to.contain('Safety Retention');
+    expect(await submit(element)).to.include({
+      require_zdr: true,
+      native_result: true,
+      reasoning_effort: 'high',
+    });
+  });
+
+  it('only sends explicit route reapproval when the user selects it', async () => {
+    const element = await mount({
+      native_result: true,
+      require_zdr: true,
+      zdr_route: 'snapshot',
+    });
+    const approval = element.shadowRoot!.querySelector(
+      '[data-field="approve-zdr-route"]'
+    ) as HTMLInputElement;
+    expect(approval.checked).to.equal(false);
+    approval.checked = true;
+    approval.dispatchEvent(new Event('sl-change'));
+    await element.updateComplete;
+    expect((await submit(element)).approve_zdr_route).to.equal(true);
+  });
 });

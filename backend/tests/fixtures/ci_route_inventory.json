@@ -265,6 +265,7 @@
   "GET /api/v1/flows/executions/{execution_id}/outcome/configurations/{revision}": "deny",
   "GET /api/v1/flows/executions/{execution_id}/result": "execution:result:read",
   "GET /api/v1/flows/executions/{execution_id}/result-export/{grant_id}": "execution:result-export:read",
+  "GET /api/v1/flows/executions/{execution_id}/routing-receipt": "deny",
   "GET /api/v1/flows/executions/{execution_id}/tool-evidence": "execution:evidence:read",
   "GET /api/v1/flows/executions/{execution_id}/tree": "deny",
   "GET /api/v1/flows/executions/{execution_id}/workspace": "deny",

@@ -948,6 +948,12 @@ def prepare_execution_routing(
         authorized_matrix=authorized_matrix,
         pin_kind=pin_kind,
     )
+    from preloop.services.flow_review_privacy import pin_review_route
+
+    try:
+        pin_review_route(db, flow, details, source_execution)
+    except ValueError as exc:
+        raise ModelRoutingError(str(exc)) from exc
     # Controller-authorized continuations keep doing already-admitted work.
     # Retry creates new work and must still test a previously rejected key.
     continuation = source_execution is not None and pin_kind == "continuation"

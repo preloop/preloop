@@ -165,17 +165,19 @@ def end_flow_execution_runtime_session(
 
 
 def execution_model_id(
-    db: Session, *, flow: Any, execution_id: Optional[UUID], ai_model_id: Any
+    db: Session,
+    *,
+    flow: Any,
+    execution_id: Optional[UUID],
+    ai_model_id: Any,
+    trigger_details: Any = None,
 ) -> Optional[str]:
     """The model this execution runs: explicit, routed, else the flow default."""
     if ai_model_id:
         return str(ai_model_id)
     flow_model_id = getattr(flow, "ai_model_id", None)
-    trigger_details = (
-        crud_flow_execution.get_trigger_details(db, id=execution_id)
-        if execution_id is not None
-        else None
-    )
+    if trigger_details is None and execution_id is not None:
+        trigger_details = crud_flow_execution.get_trigger_details(db, id=execution_id)
     if trigger_details is not None:
         _agent_type, routed = resolve_execution_agent_selection(
             trigger_details,
@@ -250,6 +252,21 @@ def create_flow_runtime_token(
         flow_id = getattr(flow, "id", None)
         flow_name = getattr(flow, "name", None) or str(flow_id)
         execution_id_value = str(execution_id) if execution_id is not None else None
+        from preloop.services.flow_review_privacy import execution_zdr_route
+
+        trigger_details = (
+            crud_flow_execution.get_trigger_details(db, id=execution_id)
+            if execution_id is not None
+            else None
+        )
+        strict_route = execution_zdr_route(trigger_details)
+        config = getattr(flow, "agent_config", None)
+        if (
+            isinstance(config, dict)
+            and config.get("require_zdr")
+            and (not strict_route or strict_route != config.get("zdr_route"))
+        ):
+            raise ValueError("Missing or changed strict review privacy route.")
         context_data = {
             "flow_execution_id": execution_id_value,
             "runtime_session_id": (
@@ -258,7 +275,11 @@ def create_flow_runtime_token(
             "flow_id": str(flow_id),
             # The gateway prefers this row when an alias matches several.
             "ai_model_id": execution_model_id(
-                db, flow=flow, execution_id=execution_id, ai_model_id=ai_model_id
+                db,
+                flow=flow,
+                execution_id=execution_id,
+                ai_model_id=ai_model_id,
+                trigger_details=trigger_details or {},
             ),
             "allowed_mcp_tools": getattr(flow, "allowed_mcp_tools", None) or [],
             "allowed_mcp_servers": getattr(flow, "allowed_mcp_servers", None) or [],
@@ -270,6 +291,8 @@ def create_flow_runtime_token(
                 "username": principal_user.username,
             },
         }
+        if strict_route:
+            context_data["zdr_route"] = strict_route
         if attempt_id is not None:
             context_data["runtime_attempt_id"] = str(attempt_id)
         from preloop.services.read_only_review import (

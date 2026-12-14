@@ -586,6 +586,10 @@ export class AIModelDetailView extends LitElement {
         gap: var(--sl-spacing-small);
       }
 
+      [data-model-route] {
+        overflow-wrap: anywhere;
+      }
+
       .validation-toolbar {
         display: flex;
         gap: var(--sl-spacing-small);
@@ -3551,6 +3555,7 @@ export class AIModelDetailView extends LitElement {
                                 : ''
                             }
                           </div>
+                          ${this.renderModelRoute()}
                         </div>
                       `
                     : html`
@@ -3604,6 +3609,64 @@ export class AIModelDetailView extends LitElement {
         >
       </sl-dialog>
     `;
+  }
+
+  private renderModelRoute() {
+    const route = this.model?.route;
+    if (!route) return nothing;
+    const source = {
+      managed: 'Managed by Preloop',
+      account: 'Your account',
+      ambient: 'Provider environment',
+      missing: 'Missing',
+    }[route.credential_source];
+    const preferences = route.openrouter_preferences;
+    return html`<div class="metadata-stack" data-model-route>
+      <strong>Configured route</strong>
+      <div class="model-metadata">
+        <span>Requested model <code>${route.requested_model}</code></span>
+        ${
+          route.endpoint_host
+            ? html`<span>Endpoint <code>${route.endpoint_host}</code></span>`
+            : nothing
+        }
+        <span>
+          Credential · ${source}
+          ${
+            route.credential_reference
+              ? html`<code>${route.credential_reference}</code>`
+              : nothing
+          }
+        </span>
+      </div>
+      ${
+        route.openrouter
+          ? html`
+              <strong>Saved OpenRouter preferences</strong>
+              <div class="model-metadata">
+                ${
+                  preferences == null
+                    ? 'Unavailable'
+                    : Object.keys(preferences).length === 0
+                      ? 'None saved'
+                      : Object.entries(preferences).map(
+                          ([name, value]) => html`
+                            <span>
+                              ${name.replace(/_/g, ' ')}
+                              <code>${JSON.stringify(value)}</code>
+                            </span>
+                          `
+                        )
+                }
+              </div>
+              <div class="meta-line">
+                Preloop cannot see your OpenRouter account policy. The upstream
+                provider may vary by request.
+              </div>
+            `
+          : nothing
+      }
+    </div>`;
   }
 
   /** When the stored login expires and when Preloop last wrote it. */

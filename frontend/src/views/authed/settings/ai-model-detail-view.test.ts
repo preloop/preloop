@@ -543,6 +543,44 @@ describe('AIModelDetailView', () => {
     );
   });
 
+  it('shows the saved route separately from OpenRouter account policy', async () => {
+    Object.assign(modelPayload, {
+      provider_name: 'openrouter',
+      api_endpoint: 'https://private@openrouter.ai/api?token=private',
+      credentials_secret_id: 'private-id',
+      route: {
+        requested_model: 'vendor/model',
+        credential_source: 'account',
+        credential_reference: 'cred-0123456789abcdef0123',
+        endpoint_host: 'openrouter.ai',
+        openrouter: true,
+        openrouter_preferences: {
+          only: ['provider-a'],
+          allow_fallbacks: false,
+        },
+      },
+    });
+    const element = await fixture(
+      html`<ai-model-detail-view .modelId=${'model-1'}></ai-model-detail-view>`
+    );
+    const route = () => element.shadowRoot!.querySelector('[data-model-route]');
+    await waitUntil(route);
+    const text = route()!.textContent!;
+    for (const value of [
+      'vendor/model',
+      'openrouter.ai',
+      'Your account',
+      'cred-0123456789abcdef0123',
+      'provider-a',
+      'allow fallbacks',
+      'false',
+      'cannot see your OpenRouter account policy',
+    ]) {
+      expect(text).to.contain(value);
+    }
+    expect(text).not.to.contain('private');
+  });
+
   it('does not suggest a preference when pinned or not on OpenRouter', async () => {
     for (const payload of [
       {

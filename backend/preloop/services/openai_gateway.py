@@ -100,6 +100,8 @@ from preloop.models import models
 from preloop.models.models.managed_agent_ai_model_binding import (
     AUTOREGISTER_CONFIG_KEY_PREFIX,
 )
+from preloop.services import review_privacy
+from preloop.services.model_route import credential_reference, route_host
 from preloop.services.gateway_execution import (
     GatewayModelSnapshot,
     GatewayModel,
@@ -2872,6 +2874,8 @@ class OpenAIGatewayService:
         from the catalog. Embeddings have no stream and no tools, so the
         request is a single upstream call with no streaming counterpart.
         """
+        if review_privacy.strict_context(self.auth_context) is not None:
+            raise review_privacy.blocked()
         self._begin_request_accounting()
         if payload.get("stream"):
             raise ModelGatewayAPIError(
@@ -4813,7 +4817,13 @@ class OpenAIGatewayService:
         self, requested_model: Optional[str], *, provider: GatewayProvider
     ) -> GatewayModel:
         """Resolve authorization and copy only immutable execution values."""
+        if (
+            review_privacy.strict_context(self.auth_context) is not None
+            and provider != "openai"
+        ):
+            raise review_privacy.blocked()
         model = self._resolve_requested_model_row(requested_model, provider=provider)
+        review_privacy.enforce_route(self.auth_context, model)
         if provider == "anthropic" and self._seat_oauth_token() is not None:
             if model.provider_name.strip().lower() != "anthropic":
                 raise ModelGatewayAPIError(
@@ -9073,6 +9083,8 @@ class OpenAIGatewayService:
         self._last_alibaba_cache_mode = None
         if self._owns_db_session:
             ai_model = self._model_for_credentials(ai_model)
+        # The credential read may see a newer model than authorization did.
+        review_privacy.enforce_route(self.auth_context, ai_model)
         try:
             resolved_credentials = get_secret_service().resolve_ai_model_credentials(
                 ai_model,
@@ -9103,6 +9115,12 @@ class OpenAIGatewayService:
             and resolved_credentials.credential_type == "api_key"
             and bool(resolved_credentials.value)
         )
+        if review_privacy.strict_context(self.auth_context) is not None and (
+            not supports_api_key
+            or str(resolved_credentials.secret_reference_id)
+            != str(ai_model.credentials_secret_id)
+        ):
+            raise review_privacy.blocked()
         if not (
             supports_api_key or supports_oauth or supports_ambient or supports_entra
         ):
@@ -9609,6 +9627,15 @@ class OpenAIGatewayService:
         retry_transient: bool = True,
         purpose: _GatewayCallPurpose = "gateway",
     ):
+        strict = review_privacy.strict_context(self.auth_context) is not None
+        if strict:
+            if (
+                purpose != "gateway"
+                or provider != "openai"
+                or not isinstance(self.upstream_backend, LiteLLMModelGatewayBackend)
+            ):
+                raise review_privacy.blocked()
+            review_privacy.enforce_route(self.auth_context, ai_model)
         # Capture the ORIGINAL tools before optimization strips any of them so
         # per-tool attribution covers the request as the client sent it.
         original_tools = payload.get("tools")
@@ -9711,6 +9738,13 @@ class OpenAIGatewayService:
             call_kwargs = dict(kwargs)
             if isinstance(self.upstream_backend, LiteLLMModelGatewayBackend):
                 call_kwargs["logger_fn"] = self._observe_litellm_call
+            if strict:
+                return review_privacy.checked_completion(
+                    self.upstream_backend.completion,
+                    ai_model,
+                    call_kwargs,
+                    self._observe_openrouter_stream,
+                )
             return self.upstream_backend.completion(**call_kwargs)
 
         def _invoke() -> Any:
@@ -12621,6 +12655,15 @@ class OpenAIGatewayService:
                 # Codex upstream transport (#1454): "http" or "ws", and on ws
                 # whether the frame was "incremental" or a "full" resend.
                 **(getattr(self, "_codex_transport_meta", None) or {}),
+                "route_snapshot": {
+                    "host": route_host(ai_model),
+                    "credential_ref": credential_reference(
+                        getattr(ai_model, "credentials_secret_id", None)
+                    ),
+                    "managed": getattr(ai_model, "account_id", None) is None,
+                    "strict": review_privacy.strict_context(self.auth_context)
+                    is not None,
+                },
             },
             gateway_subject_id=(
                 gateway_subject.id if gateway_subject is not None else None
@@ -12817,7 +12860,10 @@ class OpenAIGatewayService:
             # request. Log the exception TYPE only; the payload that triggered
             # this can contain customer content.
             self._rollback_activity_recording(exc, context="gateway activity event")
-        if not ingest_degraded:
+        if (
+            not ingest_degraded
+            and review_privacy.strict_context(self.auth_context) is None
+        ):
             try:
                 # Build the bounded document here, write it elsewhere. Building
                 # reads the payloads once and keeps none of them, so the bodies
@@ -12967,6 +13013,9 @@ class OpenAIGatewayService:
         service instances as well as successful refreshes. Concurrent records
         may observe the same boundary; this is cadence, not an in-flight lock.
         """
+        # The account default is independent of the approved reviewer.
+        if review_privacy.strict_context(self.auth_context) is not None:
+            return
         status_code = getattr(usage, "status_code", None)
         if not isinstance(status_code, int) or not 200 <= status_code < 300:
             return

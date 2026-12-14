@@ -3191,6 +3191,7 @@ class ApprovalService:
                     # surface: generate it from the stored (redacted) arguments.
                     generated = await generate_approval_summary(
                         sync_db,
+                        api_key_id=api_key_id,
                         account_id=account_id,
                         tool_name=tool_name,
                         tool_args=approval_request.tool_args or {},

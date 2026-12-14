@@ -783,15 +783,19 @@ def get_ai_model(
         return shared
     model = _get_readable_ai_model(db=db, model_id=model_id, current_user=current_user)
     from preloop.services.model_executor_eligibility import model_executor_eligibility
+    from preloop.services.model_route import model_route
 
     model.executor_eligibility = model_executor_eligibility(db, model, current_user)
     if model.account_id is None:
-        return public_built_in_model(
+        public = public_built_in_model(
             model,
             account_has_default=crud_ai_model.account_default_model_exists(
                 db, account_id=current_user.account_id, model_kind=model.model_kind
             ),
         )
+        public.route = model_route(model)
+        return public
+    model.route = model_route(model)
     if not _can_see_credential_lifetime(db, current_user):
         return model
     expires_at, setup_token = _credential_lifetime(db, model)

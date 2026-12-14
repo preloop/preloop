@@ -49,6 +49,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from preloop.models.crud import crud_account, crud_approval_workflow
+from preloop.services import review_privacy
 from preloop.services.audit.async_writer import outbox_enabled
 from preloop.services.approval_attribution import CallerAttribution
 from preloop.services.approval_rule_context import (
@@ -2170,6 +2171,17 @@ def _load_gateway_policy_rules(
                     rules,
                     compile_model_io_rules(sensitive, managed_agent_id=agent_id),
                 )
+            # Never bypass a required detector or disclose review context
+            # to a separately configured classifier or remote moderator.
+            if review_privacy.strict_context(gateway.auth_context) is not None and any(
+                rule.enabled
+                and (
+                    rule.classifier_name()
+                    or _moderation_backend_for_rule(rule) != "local"
+                )
+                for rule in rules
+            ):
+                raise review_privacy.blocked()
             gateway._sensitive_detector_config = (
                 detector_config_from(sensitive) if rules and sensitive else None
             )

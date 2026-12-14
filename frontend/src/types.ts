@@ -234,6 +234,14 @@ export interface ExecutorEligibility {
 }
 
 export interface AIModel {
+  route?: {
+    requested_model: string;
+    credential_source: 'managed' | 'account' | 'ambient' | 'missing';
+    credential_reference?: string | null;
+    endpoint_host?: string | null;
+    openrouter: boolean;
+    openrouter_preferences?: Record<string, unknown> | null;
+  } | null;
   executor_eligibility?: Record<string, ExecutorEligibility>;
   model_parameters?: Record<string, unknown> | null;
   /** Recipient projections are owned and edited by the sharing account. */
