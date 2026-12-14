@@ -300,6 +300,27 @@ describe('ToolsView (approvals + conditions)', () => {
     });
   }
 
+  for (const [reason, text] of [
+    ['dns', 'could not resolve the server hostname'],
+    ['token_endpoint', 'missing token_endpoint'],
+    ['issuer_path', '/{path}/.well-known/openid-configuration'],
+    ['no_metadata', '/.well-known/oauth-protected-resource'],
+    ['untrusted', 'could not read the provider'],
+  ]) {
+    it(`explains discovery failure ${reason} using only fixed messages`, async () => {
+      history.replaceState(
+        {},
+        '',
+        `#setup_mcp=error&stage=discovery&reason=${reason}`
+      );
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      const alert = el.shadowRoot!.querySelector('sl-alert[variant="danger"]');
+      expect(alert?.textContent).to.contain(text);
+      expect(alert?.textContent).not.to.contain('untrusted');
+      expect(location.hash).to.equal('');
+    });
+  }
+
   it('keeps the notice of saved suggested rules until dismissed', async () => {
     const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     const created = (el as any)._reportSavedRules([

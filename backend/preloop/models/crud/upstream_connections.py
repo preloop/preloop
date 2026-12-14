@@ -18,6 +18,14 @@ class ConnectionUnavailableError(ValueError):
     """The requested server, principal or connection is unavailable."""
 
 
+class UnassignedKeyError(ConnectionUnavailableError):
+    """An ordinary API key needs an explicit connection assignment."""
+
+    def __init__(self, key_id: UUID) -> None:
+        super().__init__("No upstream connection assigned.")
+        self.key_id = key_id
+
+
 def record_use(db: Session, row: models.UpstreamConnection) -> None:
     """Record the last dispatch through this credential."""
     row.last_used_at = datetime.now(timezone.utc)
@@ -170,6 +178,8 @@ def resolve(
             .one_or_none()
         )
         if assignment is None:
+            if "api_key_id" in selector:
+                raise UnassignedKeyError(selector["api_key_id"])
             raise ConnectionUnavailableError("No upstream connection assigned.")
         row = (
             db.query(models.UpstreamConnection)

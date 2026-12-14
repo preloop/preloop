@@ -875,3 +875,179 @@ def test_auth_probe_requires_create_permission(client: TestClient) -> None:
         response = client.post("/api/v1/mcp-servers/probe-auth", json={"url": RESOURCE})
     assert response.status_code == 403
     discover_metadata.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_catalog_discovery_reaches_authorization_redirect() -> None:
+    """Replay public GET responses captured on 2026-12-14 without provider I/O."""
+    import json
+    from pathlib import Path
+    from urllib.parse import parse_qs, urlsplit
+
+    from preloop.services.upstream_mcp_oauth import (
+        authorization_url,
+        client_metadata_url,
+        configure_client,
+    )
+
+    fixture = Path(__file__).parent / "fixtures" / "inngest_mcp_discovery.json"
+    responses = json.loads(fixture.read_text())
+    origin = "https://api.inngest.com"
+    resource = origin + "/mcp"
+    client_id = client_metadata_url(CALLBACK)
+    seen: list[str] = []
+
+    async def resolve(host: str, port: int) -> list[str]:
+        return ["93.184.216.34"]
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET" and "authorization" not in request.headers
+        url = str(request.url.copy_with(host=request.headers["host"]))
+        seen.append(url)
+        if url == client_id:
+            return httpx.Response(
+                200,
+                json={
+                    "client_id": client_id,
+                    "client_name": "Example",
+                    "token_endpoint_auth_method": "none",
+                    "redirect_uris": [CALLBACK],
+                },
+            )
+        r = responses[url]
+        return httpx.Response(r["status"], headers=r["headers"], content=r["body"])
+
+    http = OAuthHTTP(transport=httpx.MockTransport(handle), resolver=resolve)
+    metadata = await discover(resource, {}, http)
+    config = await configure_client({}, metadata, CALLBACK, http)
+    redirect = urlsplit(authorization_url(config, "state", "verifier"))
+    assert redirect._replace(query="").geturl() == origin + "/oauth/authorize"
+    assert parse_qs(redirect.query)["resource"] == [resource]
+    assert seen == [
+        resource,
+        origin + "/.well-known/oauth-protected-resource/mcp",
+        origin + "/.well-known/oauth-authorization-server",
+        client_id,
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("appended", [False, True])
+async def test_openid_fallback_order(
+    provider: tuple[OAuthHTTP, dict, list], appended: bool
+) -> None:
+    """Try path insertion before path appending on the selected issuer host."""
+    http, routes, requests = provider
+    base = "https://identity.example.com/.well-known/"
+    oauth = base + "oauth-authorization-server/tenant"
+    inserted = base + "openid-configuration/tenant"
+    suffix = ISSUER + "/.well-known/openid-configuration"
+    routes[suffix if appended else inserted] = routes.pop(oauth)
+    assert (await discover(RESOURCE, {}, http))["issuer"] == ISSUER
+    assert [str(r.url.copy_with(host=r.headers["host"])) for r in requests[2:]] == [
+        oauth,
+        inserted,
+        *([suffix] if appended else []),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_no_metadata_lists_all_locations(
+    provider: tuple[OAuthHTTP, dict, list],
+) -> None:
+    """Differentiate absent issuer metadata from an issuer mismatch."""
+    http, routes, _ = provider
+    routes.pop(
+        "https://identity.example.com/.well-known/oauth-authorization-server/tenant"
+    )
+    with pytest.raises(OAuthError, match="No authorization server metadata") as exc:
+        await discover(RESOURCE, {}, http)
+    for path in [
+        "/.well-known/oauth-authorization-server/{path}",
+        "/.well-known/openid-configuration/{path}",
+        "/{path}/.well-known/openid-configuration",
+    ]:
+        assert path in str(exc.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "field",
+    [
+        "resource",
+        "authorization_servers",
+        "issuer",
+        "authorization_endpoint",
+        "token_endpoint",
+    ],
+)
+async def test_discovery_names_missing_field(
+    provider: tuple[OAuthHTTP, dict, list], field: str
+) -> None:
+    """Do not show a generic URL error for missing metadata fields."""
+    http, routes, _ = provider
+    for _, body, _ in routes.values():
+        body.pop(field, None)
+    with pytest.raises(OAuthError, match="missing " + field):
+        await discover(RESOURCE, {}, http)
+
+
+@pytest.mark.asyncio
+async def test_dns_failure_does_not_disclose_the_transport_url() -> None:
+    """An unresolvable custom hostname never returns an HTTP challenge."""
+    import socket
+
+    async def unresolved(host: str, port: int) -> list[str]:
+        raise socket.gaierror(socket.EAI_NONAME, host)
+
+    with pytest.raises(OAuthError, match="resolve") as exc:
+        await discover(RESOURCE + "?value=private", {}, OAuthHTTP(resolver=unresolved))
+    assert "private" not in str(exc.value) and "example.com" not in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_root_issuer_falls_back_to_openid_once(
+    provider: tuple[OAuthHTTP, dict, list],
+) -> None:
+    """A separate origin issuer has only two distinct discovery locations."""
+    http, routes, requests = provider
+    issuer = "https://login.example.com"
+    routes["https://resource.example.com/metadata"][1]["authorization_servers"] = [
+        issuer
+    ]
+    routes[issuer + "/.well-known/openid-configuration"] = (
+        200,
+        {
+            "issuer": issuer,
+            "authorization_endpoint": issuer + "/authorize",
+            "token_endpoint": issuer + "/token",
+        },
+        {},
+    )
+    assert (await discover(RESOURCE, {}, http))["issuer"] == issuer
+    assert [r.url.path for r in requests[2:]] == [
+        "/.well-known/oauth-authorization-server",
+        "/.well-known/openid-configuration",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_absent_metadata_uses_only_query_free_locations(
+    provider: tuple[OAuthHTTP, dict, list],
+) -> None:
+    """Probe the exact transport once and keep query values out of diagnostics."""
+    http, routes, requests = provider
+    routes.clear()
+    with pytest.raises(OAuthError, match="No metadata found") as exc:
+        await discover(RESOURCE + "?value=private", {}, http)
+    assert "private" not in str(exc.value)
+    assert all(not r.url.query for r in requests[1:])
+    assert [r.url.path for r in requests[1:]] == [
+        "/.well-known/oauth-protected-resource/mcp",
+        "/.well-known/oauth-protected-resource",
+        "/.well-known/oauth-authorization-server/mcp",
+        "/.well-known/oauth-authorization-server",
+        "/.well-known/openid-configuration/mcp",
+        "/mcp/.well-known/openid-configuration",
+        "/.well-known/openid-configuration",
+    ]

@@ -562,8 +562,59 @@ export class ToolsView extends LitElement {
           setup:
             'Preloop could not open this saved connection. Refresh Tools and try again.',
         };
+        const discovery = new Map([
+          [
+            'dns',
+            'Preloop could not resolve the server hostname. Check the spelling of the server URL.',
+          ],
+          [
+            'metadata_dns',
+            'The server responded, but a hostname in its sign-in settings could not be resolved.',
+          ],
+          [
+            'advertised',
+            'The server advertised protected resource metadata, but Preloop could not retrieve it.',
+          ],
+          [
+            'resource_mismatch',
+            'The resource in the provider’s metadata does not match the server URL.',
+          ],
+          [
+            'issuer_mismatch',
+            'The authorization server returned a different issuer than expected.',
+          ],
+          [
+            'issuer_root',
+            'No authorization server metadata found at /.well-known/oauth-authorization-server or /.well-known/openid-configuration.',
+          ],
+          [
+            'issuer_path',
+            'No authorization server metadata found at /.well-known/oauth-authorization-server/{path}, /.well-known/openid-configuration/{path} or /{path}/.well-known/openid-configuration on the issuer.',
+          ],
+          [
+            'no_metadata',
+            'No sign-in metadata found at the server path or root. Preloop checked /.well-known/oauth-protected-resource, /.well-known/oauth-authorization-server and /.well-known/openid-configuration. Check that the server supports OAuth.',
+          ],
+          ['resource', 'The protected resource metadata is missing resource.'],
+          [
+            'authorization_servers',
+            'The protected resource metadata is missing authorization_servers or lists an invalid server.',
+          ],
+          ['issuer', 'The authorization server metadata is missing issuer.'],
+          [
+            'authorization_endpoint',
+            'The authorization server metadata is missing authorization_endpoint.',
+          ],
+          [
+            'token_endpoint',
+            'The authorization server metadata is missing token_endpoint.',
+          ],
+        ]);
         this.oauthFailure =
-          messages[stage || ''] || 'Start sign-in again from the server.';
+          (stage === 'discovery' &&
+            discovery.get(hashParams.get('reason') || '')) ||
+          messages[stage || ''] ||
+          'Start sign-in again from the server.';
         const id = hashParams.get('server');
         if (id && /^[0-9a-f-]{36}$/i.test(id)) {
           this.oauthRecovery = {

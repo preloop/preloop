@@ -78,4 +78,34 @@ describe('Your connections', () => {
     );
     expect(panel.shadowRoot!.querySelector('sl-button')).to.equal(null);
   });
+
+  it('identifies an unassigned key even when the member is connected', async () => {
+    localStorage.setItem('accessToken', 'example-session');
+    sinon.stub(window, 'fetch').callsFake(async (url) => {
+      if (String(url).includes('/assignments/'))
+        return Response.json({ mode: 'unassigned' });
+      if (String(url).endsWith('/members')) return Response.json([]);
+      return Response.json([
+        {
+          server_id: 'example',
+          name: 'Example provider',
+          auth_type: 'oauth',
+          state: 'connected',
+          can_administer: true,
+          assignments: [],
+        },
+      ]);
+    });
+    const panel = await fixture<UpstreamConnections>(
+      html`<upstream-connections
+        principalId="example-key"
+        kind="key"
+      ></upstream-connections>`
+    );
+    await waitUntil(() => !!panel.shadowRoot!.querySelector('sl-button'));
+    expect(panel.shadowRoot!.textContent).to.contain(
+      'No connection assigned to this key'
+    );
+    expect(panel.shadowRoot!.textContent).to.contain('Assign connection');
+  });
 });

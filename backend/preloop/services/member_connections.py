@@ -13,13 +13,26 @@ from preloop.models.crud import upstream_connections as connections
 class SignInRequiredError(Exception):
     """Client-safe recovery information for an unavailable connection."""
 
-    def __init__(self, server_id: str, server_name: str) -> None:
+    def __init__(
+        self, server_id: str, server_name: str, *, key_id: UUID | None = None
+    ) -> None:
         self.server_id = server_id
-        self.link = (
-            os.getenv("PRELOOP_URL", "http://localhost:8000").rstrip("/")
-            + "/console/tools?connect="
-            + server_id
-        )
+        base = os.getenv("PRELOOP_URL", "http://localhost:8000").rstrip("/")
+        self.identity = {"mode": "per_member", "state": "sign_in_required"}
+        if key_id is not None:
+            self.link = f"{base}/console/settings/api-keys/{key_id}?assign={server_id}"
+            self.identity["state"] = "assignment_required"
+            self.details = {
+                "code": "upstream_assignment_required",
+                "server_id": server_id,
+                "assignment_url": self.link,
+            }
+            super().__init__(
+                f"This key has no connection assigned for {server_name}. "
+                f"An administrator can assign one at {self.link}"
+            )
+            return
+        self.link = f"{base}/console/tools?connect={server_id}"
         self.details = {
             "code": "upstream_sign_in_required",
             "server_id": server_id,
@@ -34,6 +47,10 @@ def select_connection(
     """Build the outbound configuration from just this principal's grant."""
     try:
         row = connections.resolve(db, server, caller)
+    except connections.UnassignedKeyError as exc:
+        raise SignInRequiredError(
+            str(server.id), server.name, key_id=exc.key_id
+        ) from None
     except connections.ConnectionUnavailableError:
         raise SignInRequiredError(str(server.id), server.name) from None
     auth = connections.credentials(row)

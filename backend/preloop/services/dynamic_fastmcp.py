@@ -2687,7 +2687,7 @@ async def proxied_tool_wrapper({params_str}):
             else:
                 snapshot, grant = await _prepare_grant_dispatch(account_id, tool_name, caller=user_context)
         except SignInRequiredError as error:
-            await asyncio.to_thread(self._record_attributed_refusal, tool_name, arguments, str(error), upstream_identity={{"mode":"per_member","state":"sign_in_required"}})
+            await asyncio.to_thread(self._record_attributed_refusal, tool_name, arguments, str(error), upstream_identity=error.identity)
             result = _wrapper_tool_error(str(error), status="refused")
             result.structured_content = error.details
             return result
@@ -3343,9 +3343,7 @@ async def proxied_tool_wrapper({params_str}):
                         f"is being called."
                     )
             except SignInRequiredError as error:
-                result = await _refuse(
-                    str(error), {"mode": "per_member", "state": "sign_in_required"}
-                )
+                result = await _refuse(str(error), error.identity)
                 result.structured_content = error.details
                 return result
             except Exception as e:
@@ -3405,9 +3403,7 @@ async def proxied_tool_wrapper({params_str}):
                         user_context.account_id, name, caller=user_context
                     )
             except SignInRequiredError as error:
-                result = await _refuse(
-                    str(error), {"mode": "per_member", "state": "sign_in_required"}
-                )
+                result = await _refuse(str(error), error.identity)
                 result.structured_content = error.details
                 return result
             except Exception:
@@ -5387,10 +5383,7 @@ async def proxied_tool_wrapper({params_str}):
                     name,
                     arguments,
                     str(error),
-                    upstream_identity={
-                        "mode": "per_member",
-                        "state": "sign_in_required",
-                    },
+                    upstream_identity=error.identity,
                 )
                 result = _tool_error_result(str(error))
                 result.structured_content = error.details
