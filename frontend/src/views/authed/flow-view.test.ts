@@ -2060,3 +2060,20 @@ describe('FlowView conversation start', () => {
     expect(navigate.called).to.equal(false);
   });
 });
+
+describe('Review setup route', () => {
+  it('only takes over new flows without an explicit preset', () => {
+    const view = document.createElement('flow-view') as FlowView;
+    for (const [search, flowId, setup] of [
+      ['?setup=reviews', undefined, true],
+      ['?setup=reviews&preset_id=preset', undefined, false],
+      ['?setup=reviews', 'existing', false],
+      ['', undefined, false],
+    ] as const) {
+      view.onBeforeEnter({ params: { flowId }, search });
+      expect(
+        view.render().strings.join('').includes('<review-setup>')
+      ).to.equal(setup);
+    }
+  });
+});

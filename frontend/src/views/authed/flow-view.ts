@@ -1,3 +1,4 @@
+import '../../components/review-setup';
 import '../../components/flow-review-grant';
 import '../../components/flow-conversation-list';
 import '../../components/flow-ci-health-card';
@@ -570,6 +571,15 @@ export class FlowView extends LitElement {
   private readonly loadEditorFlows = () =>
     (this.editorFlows ??= getAllFlowSummaries());
 
+  private get reviewSetup(): boolean {
+    const params = new URLSearchParams(this._routeSearch);
+    return (
+      !this.flowId &&
+      params.get('setup') === 'reviews' &&
+      !params.has('preset_id')
+    );
+  }
+
   private async loadFlowData() {
     this.editorFlows = undefined;
     const generation = ++this.flowLoadGeneration;
@@ -586,6 +596,10 @@ export class FlowView extends LitElement {
     this.projects = [];
     this.organizations = [];
     this.recentExecutions = [];
+    if (this.reviewSetup) {
+      this.requestUpdate();
+      return;
+    }
 
     if (this.flowId) {
       this.isNew = false;
@@ -929,6 +943,7 @@ export class FlowView extends LitElement {
   }
 
   render() {
+    if (this.reviewSetup) return html`<review-setup></review-setup>`;
     if (!this.flowReady) {
       return html`
         <div
