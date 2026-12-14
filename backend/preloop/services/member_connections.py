@@ -23,11 +23,11 @@ _RECOVERY = {
         "Your {name} sign-in was rejected, expired or revoked. Reconnect at {link}"
     ),
     "retry_later": (
-        "{name} is temporarily refusing to refresh this sign-in. Try again later; "
+        "A {name} sign-in refresh is already in progress. Try again shortly; "
         "reconnecting is not needed."
     ),
     "consent_required": (
-        "This key is assigned to a member's {name} connection, but that member "
+        "This caller is assigned to a member's {name} connection, but that member "
         "has not consented to the assignment yet."
     ),
     "member_unavailable": (

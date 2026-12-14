@@ -217,6 +217,9 @@ def resolve(
             .filter_by(id=assignment.connection_id, server_id=server.id)
             .one_or_none()
         )
+        if row is not None and row.user_id:
+            # Removal wins over consent: a removed member can never consent.
+            member(db, server, row.user_id)
         if (
             row is not None
             and assignment.mode == "member"

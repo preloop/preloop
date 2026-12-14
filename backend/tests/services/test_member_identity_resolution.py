@@ -6,6 +6,7 @@ are synthetic and nothing leaves the process.
 """
 
 import json
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
@@ -319,3 +320,42 @@ def test_dispatch_refresh_failures_map_to_recovery(
     error = SignInRequiredError(str(UUID(int=1)), "Example", reason=reason)
     assert error.details["code"] == code
     assert ("connect_url" in error.details) is link
+
+
+@pytest.mark.parametrize("principal", ["key", "agent"])
+def test_removed_member_wins_over_pending_consent(
+    fixture: SimpleNamespace, principal: str
+) -> None:
+    """A removed owner can never consent, so the caller is told to reassign."""
+    f = fixture
+    if principal == "agent":
+        ref = f"agent-{uuid4()}"
+        agent = models.ManagedAgent(
+            account_id=f.server.account_id,
+            agent_kind="custom",
+            session_source_type="custom",
+            session_source_id=ref,
+            session_reference=ref,
+            enrolled_via="runtime_session_token",
+            last_seen_at=datetime.now(timezone.utc),
+            lifecycle_updated_at=datetime.now(timezone.utc),
+            owner_user_id=f.b.id,
+            display_name="Example agent",
+        )
+        f.db.add(agent)
+        f.db.flush()
+        ids: dict[str, Any] = {"agent_id": agent.id, "key_id": None}
+        who = caller(
+            f.b, runtime_principal_type="managed_agent", runtime_principal_id=agent.id
+        )
+    else:
+        ids = {"agent_id": None, "key_id": f.scoped.id}
+        who = caller(f.b, api_key_id=f.scoped.id)
+    connections.assign(f.db, f.server, mode="member", user_id=f.b.id, token=None, **ids)
+    f.db.flush()
+    pending = refusal(f, who)
+    assert pending.reason == "consent_required"
+    assert "This caller" in str(pending)
+    f.b.is_active = False
+    f.db.flush()
+    assert refusal(f, who).details["code"] == "upstream_member_unavailable"

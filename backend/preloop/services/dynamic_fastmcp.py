@@ -801,8 +801,9 @@ async def _prepare_grant_dispatch(
                 connection_id=uuid.UUID(snapshot.identity["connection_id"]),
             )
         except ValueError as error:
-            # A failed member refresh leaves the grant reconnect_required, but a
-            # concurrent refresh or provider backoff only needs a retry.
+            # A failed member refresh, including a provider rate limit, leaves
+            # the grant reconnect_required. Only a refresh still in progress in
+            # another request is reported as retry_later.
             raise SignInRequiredError(
                 snapshot.client_config["server_id"],
                 snapshot.server_name,

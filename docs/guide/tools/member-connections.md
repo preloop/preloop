@@ -24,7 +24,7 @@ A refused call returns a `code` that names the one thing to fix:
 | `upstream_sign_in_required` | You have no grant for this server. | Open the `connect_url` and sign in. |
 | `upstream_authorization_incomplete` | Sign-in started but the provider never finished authorizing it. | Open the `connect_url` and complete or restart sign-in. |
 | `upstream_reconnect_required` | The provider rejected, expired or revoked your grant. | Open the `connect_url` and reconnect. |
-| `upstream_retry_later` | The provider is rate limiting token refresh, or a refresh is in progress. | Retry later. Reconnecting does not help. |
+| `upstream_retry_later` | Another request is still refreshing your grant. | Retry shortly. Reconnecting is not needed. |
 | `upstream_assignment_required` | The caller is an agent or an ordinary API key with no explicit assignment. | An administrator assigns a connection (`assignment_url` for keys). |
 | `upstream_consent_required` | An agent or key is assigned to a member's connection that the member has not approved. | That member chooses **Allow connection**. |
 | `upstream_member_unavailable` | The selected grant belongs to someone who is no longer an active member. | An administrator reassigns the agent or key. |

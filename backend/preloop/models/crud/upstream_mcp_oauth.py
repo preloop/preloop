@@ -39,8 +39,9 @@ class OAuthContextError(ValueError):
     """Expired, stale or mismatched upstream authorization context.
 
     Attributes:
-        reason: Recovery hint for member dispatch (``authorization_incomplete``,
-            ``reconnect_required`` or ``retry_later``), or None when unknown.
+        reason: Recovery hint for member dispatch (``sign_in_required``,
+            ``authorization_incomplete``, ``reconnect_required`` or
+            ``retry_later``), or None when unknown.
     """
 
     def __init__(self, message: str, reason: str | None = None) -> None:
