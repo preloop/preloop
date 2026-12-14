@@ -69,7 +69,8 @@ assignment. A proposed result is labelled **Proposed change, not saved**.
 
 The preview cannot know what the upstream service will allow. Upstream
 permissions, OAuth scopes and grant introspection are checked only when a call
-runs. Servers shared from another account, and their owner's rules, are not
+runs. Sensitive-data rules that need a classifier show **Cannot tell yet**,
+because the preview does not run the classifier. Servers shared from another account, and their owner's rules, are not
 previewed.
 
 ## Change or retire a tool set

@@ -177,16 +177,24 @@ def choices(
         Choice(kind="builtin", id=f"builtin/{t['name']}", name=t["name"])
         for t in sorted(BUILTIN_TOOLS, key=lambda t: t["name"])
     ]
-    for server in crud_mcp_server.get_multi_by_account(
-        db, account_id=str(user.account_id), limit=1000
+    servers = {
+        server.id: server.name
+        for server in crud_mcp_server.get_multi_by_account(
+            db, account_id=str(user.account_id), limit=None
+        )
+    }
+    for tool in sorted(
+        crud_mcp_tool.get_by_servers_for_account(
+            db, account_id=str(user.account_id), server_ids=list(servers)
+        ),
+        key=lambda t: (servers[t.mcp_server_id], t.name),
     ):
-        for tool in crud_mcp_tool.get_by_server(db, server_id=server.id):
-            tools.append(
-                Choice(
-                    kind="mcp",
-                    id=f"{server.id}/{tool.name}",
-                    name=tool.name,
-                    detail=server.name,
-                )
+        tools.append(
+            Choice(
+                kind="mcp",
+                id=f"{tool.mcp_server_id}/{tool.name}",
+                name=tool.name,
+                detail=servers[tool.mcp_server_id],
             )
+        )
     return Choices(subjects=subjects, tools=tools)
