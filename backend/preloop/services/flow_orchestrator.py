@@ -11383,6 +11383,18 @@ class FlowExecutionOrchestrator:
             self._emit_execution_finished_webhook(
                 status, getattr(self.execution_log, "failure_category", None)
             )
+            # Flows chained on this flow's result (#1417). Never raises and
+            # never touches the status or result that were just stored.
+            try:
+                from preloop.services.flow_chain_trigger import (
+                    chain_execution_finished,
+                )
+
+                await chain_execution_finished(
+                    self.db, self.execution_log, self.flow, status
+                )
+            except Exception:
+                logger.error("Chained flow triggers could not be evaluated")
             try:
                 from preloop.services.issue_lifecycle_runtime import (
                     lifecycle_execution_finished,
