@@ -113,9 +113,17 @@ func writePrecheckResult(out io.Writer, result flowPrecheckResult) {
 	} else if result.Summary != "" {
 		fmt.Fprintf(out, "Summary: %s\n", result.Summary)
 	}
-	if governor, _ := result.Document["governor"].(string); governor != "" {
-		fmt.Fprintf(out, "Governor: %s\n", governor)
+	// "governor" is the flow's mode (obey, exempt), or on a held skip the
+	// hold itself: which account governor rule matched and what it measured.
+	switch governor := result.Document["governor"].(type) {
+	case string:
+		if governor != "" {
+			fmt.Fprintf(out, "Governor: %s\n", governor)
+		}
+	case map[string]any:
+		fmt.Fprintf(out, "Governor: held by %s\n", holdText(governor))
 	}
+	writeGovernorRules(out, result.Document["governor_rules"])
 	if disabled, _ := result.Document["disabled"].(bool); disabled {
 		fmt.Fprintln(out, "Note: pre-checks are switched off on this server; every tick runs.")
 	}
@@ -186,10 +194,59 @@ func skippedLine(executionID string, precheck map[string]any) string {
 		reason = "nothing_to_do"
 	}
 	line := fmt.Sprintf("Execution %s was skipped by the pre-check (%s); no agent ran.", executionID, reason)
+	if hold, ok := precheck["governor"].(map[string]any); ok && reason == "held" {
+		line = fmt.Sprintf("Execution %s was held by the account governor rule %s; no agent ran.", executionID, holdText(hold))
+		if count := intValue(precheck["skip_count"]); count > 1 {
+			line += fmt.Sprintf(" Held %d ticks in a row.", count)
+		}
+		return line
+	}
 	if count := intValue(precheck["skip_count"]); count > 1 {
 		line += fmt.Sprintf(" Skipped %d times in a row.", count)
 	}
 	return line
+}
+
+// holdText renders a governor hold (#2542), for example
+// "bot_pr_cap (8, threshold 6) on acme/app".
+func holdText(hold map[string]any) string {
+	text, _ := hold["held_by"].(string)
+	if text == "" {
+		text = "(unnamed)"
+	}
+	var detail []string
+	if measured, ok := hold["measured"]; ok && measured != nil {
+		detail = append(detail, fmt.Sprint(measured))
+	}
+	if threshold, ok := hold["threshold"]; ok && threshold != nil {
+		detail = append(detail, fmt.Sprintf("threshold %v", threshold))
+	}
+	if len(detail) > 0 {
+		text += " (" + strings.Join(detail, ", ") + ")"
+	}
+	if repository, _ := hold["repository"].(string); repository != "" {
+		text += " on " + repository
+	}
+	return text
+}
+
+// writeGovernorRules prints one line per account governor rule that was read,
+// in id order: "Governor rule main_red (no match, 0 found)".
+func writeGovernorRules(out io.Writer, raw any) {
+	rules, _ := raw.(map[string]any)
+	ids := make([]string, 0, len(rules))
+	for id := range rules {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		entry, _ := rules[id].(map[string]any)
+		mark := "no match"
+		if matched, _ := entry["matched"].(bool); matched {
+			mark = "matched"
+		}
+		fmt.Fprintf(out, "Governor rule %s (%s, %d found)\n", id, mark, intValue(entry["count"]))
+	}
 }
 
 func intValue(value any) int {
