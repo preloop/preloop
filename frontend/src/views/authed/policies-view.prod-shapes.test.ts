@@ -117,12 +117,6 @@ function stubFetch(calls: Call[]) {
     });
 }
 
-function ruleDialog(element: PoliciesView) {
-  return element.shadowRoot!.querySelector(
-    '[data-testid="rule-dialog"]'
-  ) as any;
-}
-
 function dialogByLabel(element: PoliciesView, label: string) {
   return Array.from(element.shadowRoot!.querySelectorAll('sl-dialog')).find(
     (dialog) => dialog.getAttribute('label') === label
@@ -169,7 +163,7 @@ describe('Policies page against real API shapes', () => {
     resetConfirmDialogForTests();
   });
 
-  it('P1 opens the rule dialog after the versions payload arrives', async () => {
+  it('P1 keeps the rule action available after the versions payload arrives', async () => {
     const m = await mount();
     stub = m.stub;
 
@@ -178,11 +172,9 @@ describe('Policies page against real API shapes', () => {
       .to.be.an('array')
       .with.lengthOf(1);
 
-    (m.element as any).openModelIODialog();
-    await m.element.updateComplete;
-
-    expect(ruleDialog(m.element), 'rule dialog missing').to.exist;
-    expect(ruleDialog(m.element).open, 'rule dialog did not open').to.be.true;
+    expect(
+      m.element.shadowRoot!.querySelector('view-header')?.textContent
+    ).to.contain('Add rule');
     expect(toastTexts().join(' ')).to.not.contain('could not finish drawing');
   });
 
@@ -375,9 +367,7 @@ describe('Policies page against real API shapes', () => {
     delete (m.element as any).renderVersionsSection;
     m.element.requestUpdate();
     await m.element.updateComplete;
-    (m.element as any).openModelIODialog();
-    await m.element.updateComplete;
-    expect(ruleDialog(m.element).open).to.be.true;
+    expect(m.element.shadowRoot!.querySelector('.version-header')).to.exist;
   });
 
   it('P9 reports the same fault again after the page recovers', async () => {

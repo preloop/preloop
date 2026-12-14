@@ -1,3 +1,5 @@
+import sinon from 'sinon';
+import { Router } from '../router';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { emulateMedia, sendKeys, setViewport } from '@web/test-runner-commands';
 import shoelaceLight from '@shoelace-style/shoelace/dist/themes/light.css?inline';
@@ -62,6 +64,21 @@ describe('Tools server directory', () => {
     );
     return root;
   }
+
+  it('opens the shared scope picker filtered by server ID', async () => {
+    const root = await directory();
+    const go = sinon.stub(Router, 'go').returns(false);
+    try {
+      root.querySelector<HTMLElement>('[data-action="add-rule"]')!.click();
+      await waitUntil(() => go.called);
+      const url = new URL(String(go.firstCall.args[0]), location.origin);
+      expect(url.pathname).to.equal('/console/rule-editor');
+      expect(url.searchParams.get('server')).to.equal('server-0');
+      expect(url.searchParams.get('step')).to.equal('scope');
+    } finally {
+      go.restore();
+    }
+  });
 
   it('hit-tests the open menu above the following row’s action button', async () => {
     const root = await directory();
@@ -171,6 +188,45 @@ describe('Tools server directory', () => {
     expect(cards[3].getBoundingClientRect().y).to.equal(before[3].y);
     expect(toggle.getAttribute('aria-expanded')).to.equal('false');
   });
+
+  for (const width of [1000, 1440]) {
+    it(`stacks three open panels in card order at ${width}px`, async () => {
+      const root = await directory();
+      await setViewport({ width, height: 900 });
+      const cards = [...root.querySelectorAll('.server-card')].slice(0, 3);
+      let bottom = cards[0].getBoundingClientRect().bottom;
+      for (const card of cards) {
+        const toggle = card.querySelector(
+          'button.section-toggle'
+        ) as HTMLButtonElement;
+        toggle.click();
+        await waitUntil(() => card.hasAttribute('data-expanded'));
+        const panel = root.getElementById(
+          toggle.getAttribute('aria-controls')!
+        )!;
+        await Promise.allSettled(panel.getAnimations().map((a) => a.finished));
+        expect(panel.getBoundingClientRect().top).to.be.at.least(bottom);
+        expect(panel.querySelector('h3')!.textContent).to.include(
+          card.getAttribute('aria-label')
+        );
+        const inset = (element: Element) =>
+          parseFloat(getComputedStyle(element).paddingInlineStart);
+        const row = panel.querySelector('tool-list-item')!.shadowRoot!;
+        expect(inset(card)).to.equal(16);
+        expect(inset(toggle)).to.equal(inset(card));
+        expect(inset(panel.querySelector('h3')!)).to.equal(inset(card));
+        expect(inset(row.querySelector('.tool-header')!)).to.equal(inset(card));
+        expect(toggle.getBoundingClientRect().left).to.be.closeTo(
+          card.getBoundingClientRect().left,
+          1
+        );
+        bottom = panel.getBoundingClientRect().bottom;
+      }
+      expect(
+        root.querySelectorAll('.server-card[data-expanded]').length
+      ).to.equal(3);
+    });
+  }
 
   it('keeps the active panel through a rapid reversal and a change of column count', async () => {
     const root = await directory();

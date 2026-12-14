@@ -104,17 +104,20 @@ export async function transitionRules(
 export function openRuleEditor(
   origin: HTMLElement,
   tool?: { name: string; source: string; source_id: string | null },
-  rule?: string
+  rule?: string,
+  options: { server?: string; model?: string; back?: string } = {}
 ): void {
   const params = new URLSearchParams({
     draft: crypto.randomUUID(),
-    step: tool ? 'when' : 'scope',
-    back: location.pathname + location.search,
+    step: tool || options.model ? 'when' : 'scope',
+    back: options.back || location.pathname + location.search + location.hash,
   });
   if (tool) {
     params.set('source', tool.source_id || tool.source);
     params.set('tool', tool.name);
   }
+  if (options.server) params.set('server', options.server);
+  if (options.model) params.set('model', options.model);
   if (rule) params.set('rule', rule);
   void transitionRules(
     { page: origin },

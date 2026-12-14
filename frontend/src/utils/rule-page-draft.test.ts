@@ -1,79 +1,11 @@
 import { expect } from '@open-wc/testing';
 import {
-  draftThreshold,
   expressionFor,
   parseConditions,
+  ruleReturnHref,
 } from './rule-page-draft';
-import { schemaPaths } from './rule-words';
-
 describe('the rule page argument builder', () => {
-  const paths = schemaPaths({
-    properties: {
-      amount: { type: 'number', description: 'Refund amount in USD' },
-      context: { type: 'object', properties: { region: { type: 'string' } } },
-    },
-  });
-
-  it('drafts a grounded currency threshold into editable, typed rows', () => {
-    const draft = draftThreshold(
-      'Refunds over 50 dollars need approval',
-      'issue_refund',
-      paths,
-      [],
-      []
-    );
-    expect(draft?.action).to.equal('require_approval');
-    expect(draft?.rows.map(expressionFor)).to.deep.equal(['args.amount > 50']);
-    expect(parseConditions('args.amount > 50', paths)?.rows).to.deep.equal(
-      draft?.rows
-    );
-    expect(
-      draftThreshold(
-        'Orders under 5 dollars are denied',
-        'issue_refund',
-        paths,
-        [],
-        []
-      )
-    ).to.be.null;
-    expect(
-      draftThreshold(
-        'Refunds over 50 dollars need approval',
-        'issue_refund',
-        [],
-        [],
-        []
-      )
-    ).to.be.null;
-  });
-
-  it('converts an explicit USD minor-unit amount and preserves nested string literals', () => {
-    const cents = schemaPaths({
-      properties: {
-        amount: { type: 'integer', description: 'Amount in USD cents' },
-      },
-    });
-    const prompt = 'Refunds at least 3.75 dollars are denied';
-    expect(
-      draftThreshold(prompt, 'refund', cents, [], [])?.rows[0].value
-    ).to.equal('375');
-    const draft = draftThreshold(
-      prompt,
-      'refund',
-      cents,
-      [],
-      [
-        {
-          tool: 'refund',
-          argument: 'amount',
-          minor_units: 100,
-          units_label: 'cents',
-        },
-      ]
-    );
-    expect(draft?.rows.map(expressionFor)).to.deep.equal([
-      'args.amount >= 375',
-    ]);
+  it('preserves nested string literals', () => {
     const value = 'North "A"';
     expect(
       expressionFor({
@@ -109,5 +41,53 @@ describe('reopening a saved argument condition', () => {
       .be.null;
     expect(parseConditions('args.label.contains("unterminated)', [])).to.be
       .null;
+  });
+});
+describe('pattern conditions', () => {
+  it('anchors path globs and reopens them as editable regular expressions', () => {
+    const expression = expressionFor({
+      field: 'path',
+      operator: 'glob',
+      value: 'docs/**/*.md',
+      type: 'string',
+    });
+    const row = parseConditions(expression, [])!.rows[0];
+    expect(row.operator).to.equal('matches');
+    const matches = new RegExp(row.value);
+    expect(matches.test('docs/guide.md')).to.be.true;
+    expect(matches.test('docs/files/guide.md')).to.be.true;
+    expect(matches.test('otherdocs/guide.md')).to.be.false;
+    expect(expressionFor(row)).to.equal(expression);
+  });
+  it('preserves escaped regular expressions and rejects invalid ones', () => {
+    const row = {
+      field: 'text',
+      operator: 'matches',
+      type: 'string',
+      value: '"\\d+"',
+    };
+    expect(parseConditions(expressionFor(row), [])!.rows[0]).to.deep.equal(row);
+    expect(() => expressionFor({ ...row, value: '(' })).to.throw('regex');
+  });
+});
+
+describe('rule editor return links', () => {
+  const href = (back: string) => ruleReturnHref(new URLSearchParams({ back }));
+  it('returns to Fleet and filtered console lists', () => {
+    for (const path of [
+      '/console',
+      '/console?view=activity#feed',
+      '/console/policies?q=read',
+    ])
+      expect(href(path)).to.equal(path);
+  });
+  it('rejects external destinations and paths outside the console', () => {
+    for (const path of [
+      '//example.com',
+      'https://example.com/console',
+      '/console/../admin',
+      '/console-extra',
+    ])
+      expect(href(path)).to.equal('/console/tools');
   });
 });

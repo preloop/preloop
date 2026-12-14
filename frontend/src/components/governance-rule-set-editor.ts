@@ -4,10 +4,11 @@ import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/icon-button/icon-button.js';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
-import './tool-rule-editor';
+import type { ToolRulePage } from '../views/authed/tool-rule-page';
+import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import type { ApprovalWorkflow } from './tool-card';
 import type { AccessRule } from '../api';
-import type { RuleFormData } from './tool-rule-editor';
+type RuleFormData = Omit<AccessRuleSummary, 'priority' | 'id'>;
 import { ruleActionMeta } from '../utils/rule-actions';
 
 export interface AccessRuleSummary {
@@ -28,7 +29,6 @@ export class GovernanceRuleSetEditor extends LitElement {
   @property({ type: String }) serverName = '';
   @property({ type: Boolean }) builtin = false;
   @property({ type: String }) serverId = '';
-  @property({ type: Boolean }) globalPresets = false;
   @property({ type: Boolean }) readOnly = false;
   @property({ type: Boolean }) freeFormCode = false;
   @property({ type: Object }) toolSchema: Record<string, unknown> | null = null;
@@ -37,11 +37,10 @@ export class GovernanceRuleSetEditor extends LitElement {
   @property({ type: Object }) features: { [key: string]: boolean | string[] } =
     {};
   @property({ type: String }) emptyMessage = 'No scoped rules configured yet.';
-  // One label for the same act everywhere: the policies page, this editor
-  // and the tool rule dialog all say "Add rule", in sentence case.
   @property({ type: String }) addButtonLabel = 'Add rule';
 
   @state() private _showRuleEditor = false;
+  private describe = false;
   @state() private _editingRule: AccessRule | null = null;
   @state() private _dragIndex: number | null = null;
   @state() private _dragOverIndex: number | null = null;
@@ -51,6 +50,14 @@ export class GovernanceRuleSetEditor extends LitElement {
       display: block;
     }
 
+    sl-dialog::part(panel) {
+      width: 100vw;
+      max-width: none;
+      height: 100dvh;
+      max-height: none;
+      border-radius: 0;
+      background: var(--console-page);
+    }
     .rules-list {
       display: flex;
       flex-direction: column;
@@ -215,10 +222,38 @@ export class GovernanceRuleSetEditor extends LitElement {
     }
   `;
 
-  private _openRuleEditor(rule: AccessRuleSummary | null = null) {
+  private async _openRuleEditor(
+    rule: AccessRuleSummary | null = null,
+    describe = false
+  ): Promise<void> {
     if (this.readOnly) return;
+    await import('../views/authed/tool-rule-page');
+    if (!this.isConnected || this.readOnly) return;
     this._editingRule = rule as AccessRule | null;
+    this.describe = describe;
     this._showRuleEditor = true;
+    await this.updateComplete;
+    const editor =
+      this.renderRoot.querySelector<ToolRulePage>('tool-rule-page');
+    editor?.openScoped(
+      {
+        name: this.toolName,
+        source: this.serverName ? 'mcp' : this.builtin ? 'builtin' : 'agent',
+        source_name: this.serverName,
+        source_id: this.serverId || null,
+        description: '',
+        schema: this.toolSchema || {},
+        is_enabled: true,
+        approval_workflow_id: null,
+        has_approval_condition: false,
+        config_id: null,
+        free_form_code: this.freeFormCode,
+        access_rules: this.rules as AccessRule[],
+      },
+      this.workflows,
+      this._editingRule || undefined,
+      this.describe
+    );
   }
 
   private _closeRuleEditor() {
@@ -508,23 +543,12 @@ export class GovernanceRuleSetEditor extends LitElement {
           ${this.addButtonLabel}
         </sl-button>
         ${
-          this.serverName && !this.readOnly
+          this.serverName && !this.readOnly && !this.freeFormCode
             ? html`<sl-button
                 size="small"
                 variant="text"
                 data-testid="describe-tool-rule"
-                @click=${() =>
-                  this.dispatchEvent(
-                    new CustomEvent('describe-rule', {
-                      detail: {
-                        serverName: this.serverName,
-                        toolName: this.toolName,
-                        freeFormCode: this.freeFormCode,
-                      },
-                      bubbles: true,
-                      composed: true,
-                    })
-                  )}
+                @click=${() => this._openRuleEditor(null, true)}
               >
                 <sl-icon slot="prefix" name="chat-left-text"></sl-icon>
                 Write a rule for this tool
@@ -533,21 +557,29 @@ export class GovernanceRuleSetEditor extends LitElement {
         }
       </div>
 
-      <tool-rule-editor
-        ?open=${this._showRuleEditor}
-        .globalPresets=${this.globalPresets}
-        .rule=${this._editingRule}
-        .toolName=${this.toolName}
-        .serverName=${this.serverName}
-        .serverId=${this.serverId}
-        .workflows=${this.workflows}
-        .features=${this.features}
-        .toolSchema=${this.toolSchema}
-        .freeFormCode=${this.freeFormCode}
-        @save-rule=${this._handleSaveRule}
-        @workflow-created=${this._handleWorkflowCreated}
-        @close=${this._closeRuleEditor}
-      ></tool-rule-editor>
+      ${
+        this._showRuleEditor
+          ? html` <sl-dialog
+              open
+              label="Scoped tool rule"
+              no-header
+              @sl-request-close=${(e: CustomEvent) => {
+                if (e.target !== e.currentTarget) return;
+                e.preventDefault();
+                if (e.detail.source === 'keyboard')
+                  void this.renderRoot
+                    .querySelector<ToolRulePage>('tool-rule-page')
+                    ?.cancelScoped();
+              }}
+            >
+              <tool-rule-page
+                @save-rule=${this._handleSaveRule}
+                @workflow-created=${this._handleWorkflowCreated}
+                @close=${this._closeRuleEditor}
+              ></tool-rule-page
+            ></sl-dialog>`
+          : ''
+      }
     `;
   }
 }

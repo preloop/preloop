@@ -103,6 +103,7 @@ The console form has these fields:
 
 - **Server Name**: a descriptive name (e.g., "Deployment Server")
 - **Server URL**: the MCP server endpoint
+- **Tool layout** appears when a catalog server offers multiple endpoints. For PostHog, choose **Separate read and write tools** to save the endpoint URL with `?split_writes=true`.
 - **Transport**: HTTP Streaming (fixed in the console; the API field `transport` defaults to `http-streaming`)
 - **Authentication Type**: None, Bearer Token or OAuth 2.0
 
@@ -324,16 +325,14 @@ Once tools are discovered, you control access using **access rules**. Each rule 
 
 1. Find the tool on the **Tools** page
 2. Click the tool to expand it
-3. Click **Add rule** to create an access rule
-4. Configure the rule:
-   - **Action**: Deny, Require approval, or Allow
-   - **Condition**: build it with the condition builder, or write a **CEL Expression** (e.g., `args.amount > 500`)
-   - **Approval workflow** (for Require approval): select an existing workflow or create a new one
-     - **Human approval**: designated approvers review and decide
-     - **AI-driven approval**: an AI model evaluates the request against guidelines (offered in the Cloud and Enterprise console)
-   - **Description**: explain what this rule does
-5. Drag rules to reorder priority
-6. Click **Save**
+3. Choose **Add a rule** in the decision ladder.
+4. Choose **Conditions** to build a condition or **Expression** to enter
+   an expression such as `args.amount > 500`.
+5. Choose whether to allow, deny or require approval. For approval, select
+   a workflow or create one with human approvers or an AI reviewer where available.
+6. Select **Check rule**, add a description and choose **Save rule**.
+7. To change rule priority, drag the reorder handle or focus it and press
+   **Alt + Up** or **Alt + Down**.
 
 
 ### Option 2: Via Policy-as-Code (YAML)
@@ -805,7 +804,7 @@ For self-hosted callback, network, and migration settings, see the
 
 ## Review signed-in clients
 
-Open **Tools → Connect an agent → Connected clients** to see inbound MCP
+Open **Tools → Connected clients** to see inbound MCP
 sign-ins, the associated users, first and last observed use, and tool-call
 counts. Usage starts when the instance begins recording it. Existing grants
 may show no observed use yet. **Revoke** ends that client's authorization for

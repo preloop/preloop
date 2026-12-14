@@ -1,9 +1,6 @@
 import { Router } from '../../router';
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
-import shoelaceLight from '@shoelace-style/shoelace/dist/themes/light.css?inline';
-import shoelaceDark from '@shoelace-style/shoelace/dist/themes/dark.css?inline';
-
 import { answerConfirmDialog } from '../../utils/test-confirm-dialog';
 
 import { invalidateApiCaches } from '../../api';
@@ -251,21 +248,8 @@ describe('PoliciesView', () => {
     expect(
       (card.querySelector('approval-readiness') as any).workflowId
     ).to.equal('wf-1');
-    expect(root.querySelector('.rule-dialog[open]')).to.equal(null);
     const href = '/console/tools?tab=workflows&edit_workflow=wf-1';
     expect(card.querySelector('a')?.href).to.include(href);
-    (card.querySelector('.access-rule-name') as HTMLElement).click();
-    await waitUntil(() => !!root.querySelector('.rule-dialog[open]'));
-    expect(
-      root.querySelector('.rule-dialog sl-button[href]')?.getAttribute('href')
-    ).to.equal(href);
-    const select = root.querySelector(
-      'sl-select[aria-label="Approval workflow"]'
-    ) as HTMLSelectElement;
-    expect(select.value).to.equal('wf-1');
-    expect(
-      select.querySelector('sl-option[value="wf-1"]')?.textContent?.trim()
-    ).to.equal('Standard Approval');
   });
 
   it('keeps a retired tool rule visible with its server identity', async () => {
@@ -317,11 +301,14 @@ describe('PoliciesView', () => {
     expect((element as any)._toolAccessRules[1].toolValue).to.equal(
       JSON.stringify(['retired', 'config-2'])
     );
-    row.click();
-    await element.updateComplete;
-    expect((element as any)._modelIOForm.toolName).to.equal(
-      JSON.stringify(['retired', 'config-1'])
-    );
+    const go = sinon.stub(Router, 'go').returns(false);
+    try {
+      row.click();
+      await waitUntil(() => go.called);
+      expect(String(go.firstCall.args[0])).to.include('rule=rule-1');
+    } finally {
+      go.restore();
+    }
   });
 
   it('fetches nothing when the viewer lacks view_policies', async () => {
@@ -391,7 +378,7 @@ describe('PoliciesView', () => {
     ).find((b) => b.textContent?.includes('Add rule'))!;
     expect(add.hasAttribute('disabled')).to.be.true;
     add.click();
-    expect((element as any)._showModelIODialog).to.be.false;
+    expect(element.shadowRoot!.querySelector('tool-rule-page')).to.be.null;
     expect(element.shadowRoot?.querySelector('sl-tab-group')).to.exist;
   });
 
@@ -715,19 +702,6 @@ describe('PoliciesView', () => {
         async () =>
           new Response('version: "1.0"\ndefaults:\n  unknown_tools: deny\n')
       );
-    const create = fetchStub
-      .withArgs(
-        sinon.match((url: unknown) =>
-          String(url).endsWith('/tool-configurations/cfg-1/access-rules')
-        ),
-        sinon.match.has('method', 'POST')
-      )
-      .callsFake(async (_url: unknown, init: RequestInit) => {
-        const rule = { ...JSON.parse(String(init.body)), id: 'explicit-rule' };
-        mcp.access_rules = [rule];
-        return json(rule);
-      });
-
     const element = await fixture<PoliciesView>(
       html`<policies-view></policies-view>`
     );
@@ -761,16 +735,10 @@ describe('PoliciesView', () => {
       ).to.equal('No matching rules');
     }
 
-    view.openModelIODialog();
-    view._chooseTarget('tool');
-    view._chooseScope('every');
-    view._patchModelIOForm({
-      ruleType: 'tool',
-      toolName: JSON.stringify(['records', 'read_record']),
-      action: 'allow',
-    });
-    await view.saveToolRuleFromForm();
-    expect(create.calledOnce).to.be.true;
+    mcp.access_rules = [
+      { id: 'explicit-rule', action: 'allow', is_enabled: true },
+    ];
+    await view.loadData();
     view._ruleDecision = 'allow';
     await element.updateComplete;
     expect(
@@ -1094,6 +1062,7 @@ describe('PoliciesView', () => {
 
   it('opens the editor for an existing rule by id across same-name tools', async () => {
     const old = location.href;
+    const go = sinon.stub(Router, 'go').returns(false);
     history.replaceState(null, '', '?rule=second');
     try {
       fetchStub = createFetchStub({
@@ -1118,86 +1087,17 @@ describe('PoliciesView', () => {
         html`<policies-view></policies-view>`
       );
       await waitUntil(() => !(element as any)._loading);
-      expect((element as any)._editingAccessRule?.id).to.equal('second');
-      await element.updateComplete;
-      const picker = element.shadowRoot!.querySelector<any>(
-        'sl-select[aria-label="Approval workflow"]'
-      );
-      await waitUntil(
-        () =>
-          picker.selectedOptions[0]?.textContent.trim() === sampleWorkflow.name
-      );
-      (element as any).onAfterEnter({
-        searchParams: new URLSearchParams('rule=first'),
-      });
-      expect((element as any)._editingAccessRule?.id).to.equal('first');
-      expect((element as any)._showModelIODialog).to.be.true;
+      await waitUntil(() => go.called);
+      const params = new URL(String(go.firstCall.args[0]), location.origin)
+        .searchParams;
+      expect(params.get('rule')).to.equal('second');
+      expect(params.get('source')).to.equal('second');
+      expect(params.get('back')).not.to.contain('rule=');
     } finally {
+      go.restore();
       history.replaceState(null, '', old);
     }
   });
-
-  for (const expression of [
-    '  record_id == "example.contains(value)"  ',
-    ' TRUE ',
-  ]) {
-    it(`keeps the original expression and evaluator on action-only Policies edits (${expression.trim()})`, async () => {
-      const rule = {
-        id: 'stored-rule',
-        action: 'deny',
-        is_enabled: true,
-        condition_expression: expression,
-        condition_type: 'simple',
-      };
-      fetchStub = createFetchStub({
-        tools: [
-          { ...sampleTool, config_id: 'configured', access_rules: [rule] },
-        ],
-      });
-      fetchStub
-        .withArgs(
-          sinon.match((url: unknown) =>
-            String(url).endsWith('/access-rules/stored-rule')
-          )
-        )
-        .callsFake(async () => json(rule));
-      const element = await fixture<PoliciesView>(
-        html`<policies-view></policies-view>`
-      );
-      const root = element.shadowRoot!;
-      await waitUntil(() =>
-        root.querySelector('[data-rule-id="search_issues"]')
-      );
-      root
-        .querySelector<HTMLElement>('[data-rule-id="search_issues"]')!
-        .click();
-      await element.updateComplete;
-      const dialog = root.querySelector<HTMLElement>(
-        '[data-testid="rule-dialog"][open]'
-      )!;
-      const action = dialog.querySelector<any>('[aria-label="Policy action"]')!;
-      action.value = 'allow';
-      action.dispatchEvent(new CustomEvent('sl-change'));
-      await element.updateComplete;
-      dialog
-        .querySelector<HTMLElement>('sl-button[slot=footer][variant=primary]')!
-        .click();
-      const request = () =>
-        fetchStub
-          .getCalls()
-          .find(
-            (call) =>
-              String(call.args[0]).endsWith('/access-rules/stored-rule') &&
-              call.args[1]?.method === 'PUT'
-          );
-      await waitUntil(request);
-      expect(JSON.parse(request()!.args[1].body)).to.include({
-        action: 'allow',
-        condition_expression: expression,
-        condition_type: 'simple',
-      });
-    });
-  }
 
   it('loads approval workflows into state', async () => {
     fetchStub = createFetchStub({ workflows: [sampleWorkflow] });
@@ -1231,78 +1131,6 @@ describe('PoliciesView', () => {
     expect((element as any)._error).to.be.a('string');
     expect(element.shadowRoot?.querySelector('sl-alert[variant="danger"]')).to
       .exist;
-  });
-
-  it('saves a model.request deny rule from the form and reloads it', async () => {
-    const stored: unknown[] = [];
-    fetchStub = sinon
-      .stub(window, 'fetch')
-      .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = typeof input === 'string' ? input : input.toString();
-        const method = (init?.method || 'GET').toUpperCase();
-        if (url.endsWith('/auth/users/me')) return json({ permissions: null });
-        if (url.endsWith('/api/v1/tools/rules') && method === 'GET') {
-          return json([]);
-        }
-        if (url.endsWith('/api/v1/approval-workflows') && method === 'GET') {
-          return json([sampleWorkflow]);
-        }
-        if (url.includes('/api/v1/features')) {
-          return json({ plugins: [], features: {} });
-        }
-        if (url.includes('/api/v1/policies/versions')) {
-          return json([]);
-        }
-        if (url.includes('/api/v1/policies/export')) {
-          return new Response('version: "1.0"\n', { status: 200 });
-        }
-        if (
-          url.includes('/api/v1/policies/model-io-rules') &&
-          method === 'GET'
-        ) {
-          return json({ rules: stored });
-        }
-        if (
-          url.endsWith('/api/v1/policies/model-io-rules') &&
-          method === 'POST'
-        ) {
-          const body = init?.body ? JSON.parse(String(init.body)) : {};
-          stored.splice(0, stored.length, body);
-          return json(body);
-        }
-        return json({ detail: `Unhandled: ${method} ${url}` }, 500);
-      });
-
-    const element = (await fixture(
-      html`<policies-view></policies-view>`
-    )) as PoliciesView;
-    await waitUntil(() => !(element as any)._loading, 'still loading');
-
-    (element as any).openModelIODialog();
-    (element as any)._chooseTarget('model.request');
-    (element as any)._applyPreset('block-pii-prompts');
-    (element as any)._modelIOForm = {
-      ...(element as any)._modelIOForm,
-      id: 'deny-pii',
-      ruleType: 'model',
-      target: 'model.request',
-      action: 'deny',
-      expression: 'pii.found == true',
-      detectPii: true,
-    };
-    await (element as any).saveModelIORule();
-    await waitUntil(
-      () => (element as any)._modelIORules?.length === 1,
-      'rule did not reload'
-    );
-    await element.updateComplete;
-
-    expect((element as any)._modelIORules[0].id).to.equal('deny-pii');
-    expect((element as any)._modelIORules[0].target).to.equal('model.request');
-    expect((element as any)._modelIORules[0].conditions[0].action).to.equal(
-      'deny'
-    );
-    expect(element.shadowRoot?.textContent).to.contain('deny-pii');
   });
 
   it('shows a YAML-imported model.response require_approval rule in the list', async () => {
@@ -1998,564 +1826,6 @@ describe('PoliciesView', () => {
           .querySelector('[data-testid="policy-yaml-save"]')
           ?.hasAttribute('disabled')
       ).to.be.false;
-    });
-  });
-
-  describe('Add rule dialog', () => {
-    async function mountWithDialog() {
-      fetchStub = createFetchStub({ tools: [sampleTool] });
-      const element = (await fixture(
-        html`<policies-view></policies-view>`
-      )) as PoliciesView;
-      await waitUntil(() => !(element as any)._loading, 'still loading');
-      (element as any).openModelIODialog();
-      (element as any)._chooseTarget('model.request');
-      (element as any)._applyPreset('block-pii-prompts');
-      await element.updateComplete;
-      return element;
-    }
-
-    it('keeps selected preset text readable against its background in both themes', async () => {
-      const style = document.createElement('style');
-      style.textContent = shoelaceLight + shoelaceDark;
-      document.head.append(style);
-      try {
-        const element = await mountWithDialog();
-        const card = element.shadowRoot!.querySelector(
-          '[data-preset=block-pii-prompts]'
-        )!;
-        expect(card.getAttribute('aria-pressed')).to.equal('true');
-        const luminance = (rgb: string) => {
-          const [r, g, b] = rgb
-            .match(/[\d.]+/g)!
-            .map((n) => Number(n) / 255)
-            .map((v) =>
-              v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
-            );
-          return r * 0.2126 + g * 0.7152 + b * 0.0722;
-        };
-        for (const theme of ['light', 'dark']) {
-          element.className = 'sl-theme-' + theme;
-          const bg = luminance(getComputedStyle(card).backgroundColor);
-          const text = getComputedStyle(card.querySelector('.preset-summary')!);
-          const fg = luminance(text.color);
-          expect(parseFloat(text.fontSize)).to.be.at.least(15);
-          expect(
-            (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05),
-            theme
-          ).to.be.at.least(4.5);
-        }
-      } finally {
-        style.remove();
-      }
-    });
-
-    it('prefills the exact server and tool, retaining the current filter when dismissed', async () => {
-      const original = location.href;
-      history.replaceState(null, '', '?server=s-1&tool=search_issues');
-      try {
-        fetchStub = createFetchStub({
-          tools: ['s-1', 's-2'].map((source_id) => ({
-            ...sampleTool,
-            source: 'mcp',
-            source_id,
-            source_name: source_id,
-          })),
-        });
-        const el = await fixture<PoliciesView>(
-          html`<policies-view></policies-view>`
-        );
-        const view = el as any;
-        await waitUntil(() => view._showModelIODialog);
-        expect(view._selectedTool.source_id).to.equal('s-1');
-        expect(view._scope).to.equal('');
-        view._ruleQuery = 'read';
-        view._ruleDecision = 'allow';
-        view.closeModelIODialog();
-        expect(view._ruleQuery).to.equal('read');
-        expect(view._ruleDecision).to.equal('allow');
-        expect(location.search).to.equal('?server=s-1');
-      } finally {
-        history.replaceState(null, '', original);
-      }
-    });
-
-    it('encodes tool option values so names with spaces stay intact', async () => {
-      const element = await mountWithDialog();
-      (element as any)._patchModelIOForm({ ruleType: 'tool' });
-      await element.updateComplete;
-      const option = element.shadowRoot?.querySelector(
-        '[data-testid="rule-dialog"] sl-option'
-      );
-      expect(option?.getAttribute('value')).to.equal(
-        encodeURIComponent('search_issues')
-      );
-    });
-
-    it('shows Manage workflows when the action is require_approval', async () => {
-      const element = await mountWithDialog();
-      (element as any)._patchModelIOForm({ action: 'require_approval' });
-      await element.updateComplete;
-
-      expect(element.shadowRoot?.textContent).to.contain('Manage workflows');
-    });
-
-    it('stays open when an inner select hides', async () => {
-      const element = await mountWithDialog();
-
-      const dialog = element.shadowRoot?.querySelector(
-        '[data-testid="rule-dialog"]'
-      ) as HTMLElement;
-      expect(dialog).to.exist;
-      expect((element as any)._showModelIODialog).to.be.true;
-
-      // Regression: the dialog used to listen for sl-hide, which every inner
-      // sl-select emits when its dropdown closes.
-      const select = element.shadowRoot?.querySelector('sl-select');
-      expect(select).to.exist;
-      select?.dispatchEvent(
-        new CustomEvent('sl-hide', { bubbles: true, composed: true })
-      );
-      await element.updateComplete;
-
-      expect((element as any)._showModelIODialog).to.be.true;
-    });
-
-    it('ignores an overlay dismissal but honours Cancel', async () => {
-      const element = await mountWithDialog();
-
-      const overlayClose = new CustomEvent('sl-request-close', {
-        detail: { source: 'overlay' },
-        cancelable: true,
-      });
-      (element as any)._handleModelIORequestClose(overlayClose);
-      expect(overlayClose.defaultPrevented).to.be.true;
-      expect((element as any)._showModelIODialog).to.be.true;
-
-      (element as any)._handleModelIORequestClose(
-        new CustomEvent('sl-request-close', {
-          detail: { source: 'close-button' },
-          cancelable: true,
-        })
-      );
-      expect((element as any)._showModelIODialog).to.be.false;
-    });
-
-    it('clears incompatible fields on a target change and never broadens an empty match', async () => {
-      const element = await mountWithDialog();
-      const view = element as any;
-      view._patchModelIOForm({
-        detectClassifier: true,
-        classifierName: 'sensitive',
-        redactUpstream: true,
-        approvalWorkflow: 'Review',
-      });
-      const root = element.shadowRoot!;
-      const choose = async (selector: string, value: string) => {
-        const field = root.querySelector<any>(selector)!;
-        field.value = value;
-        field.dispatchEvent(new CustomEvent('sl-change'));
-        await element.updateComplete;
-      };
-      await choose('[data-testid=rule-type]', 'tool');
-      expect(view._modelIOForm.approvalWorkflow).to.equal('');
-      expect(view._modelIOForm.redactUpstream).to.equal(false);
-      expect(view._modelIOForm.detectClassifier).to.equal(false);
-      expect(root.textContent).to.contain('Target changed');
-      const save = () =>
-        root.querySelector<any>(
-          '.rule-dialog sl-button[variant=primary][slot=footer]'
-        )!;
-      expect(save().disabled).to.be.true;
-      expect(root.querySelector('.rule-review')?.textContent).to.include(
-        'Choose a tool'
-      );
-      await choose('[aria-label="Policy tool"]', 'search_issues');
-      expect(save().disabled).to.be.true;
-      await choose('[data-testid=rule-scope]', 'matching');
-      view._updateComparison({ field: 'title', value: 'a"b' });
-      await element.updateComplete;
-      expect(view._modelIOForm.toolExpression).to.equal(
-        'args["title"] == ' + JSON.stringify('a"b')
-      );
-      expect(save().disabled).to.be.false;
-      view._updateComparison({ value: '' });
-      await element.updateComplete;
-      expect(save().disabled).to.be.true;
-      await view.saveModelIORule();
-      expect(view._ruleDialogError).to.include('needs a condition');
-      await choose('[data-testid=rule-scope]', 'every');
-      expect(save().disabled).to.be.false;
-      expect(root.querySelector('.rule-review')?.textContent).to.include(
-        'Deny every call to search_issues on Built-in'
-      );
-      await choose('[aria-label="Policy action"]', 'allow');
-      expect(root.querySelector('.rule-review')?.textContent).to.include(
-        'Allow every call'
-      );
-      await choose('[aria-label="Policy action"]', 'require_approval');
-      expect(save().disabled).to.be.true;
-      await choose('[data-testid=rule-type]', 'model.response');
-      expect(view._modelIOForm.toolName).to.equal('');
-      expect(view._scope).to.equal('');
-      expect(root.querySelector('[data-preset=block-pii-prompts]')).to.equal(
-        null
-      );
-    });
-
-    it('protects stored IDs, invalid expressions and the upstream redaction choice', async () => {
-      const element = await mountWithDialog();
-      const v = element as any;
-      v._modelIORules = [
-        { ...v.buildModelIORuleFromForm(), id: 'block-pii-prompts' },
-      ];
-      expect(v._ruleProblem()).to.include('already exists');
-      v._applyPreset('block-pii-prompts');
-      expect(v._modelIOForm.id).to.equal('block-pii-prompts-2');
-      v._patchModelIOForm({ action: 'redact', expression: 'pii.found ==' });
-      expect(v._ruleProblem()).to.include('operator');
-      v._patchModelIOForm({ expression: 'pii.found == true' });
-      expect(v._reviewRule()).to.include('stored copies only');
-      v._patchModelIOForm({ redactUpstream: true });
-      expect(v._reviewRule()).to.include('Rewrite');
-      expect(v.buildModelIORuleFromForm().redact_upstream).to.equal(true);
-      v._chooseTarget('model.response');
-      v._chooseScope('every');
-      expect(v.buildModelIORuleFromForm().redact_upstream).to.equal(false);
-      expect(v.buildModelIORuleFromForm().conditions[0].expression).to.equal(
-        'true'
-      );
-    });
-
-    it('explains what each detector produces', async () => {
-      const element = await mountWithDialog();
-
-      const text = element.shadowRoot?.textContent ?? '';
-      expect(text).to.contain('Detectors scan the text and produce facts');
-      expect(text).to.contain('pii.types_found');
-      expect(text).to.contain('injection.matched_patterns');
-      expect(text).to.contain('moderation.categories');
-    });
-
-    it('warns when the condition reads a detector that is switched off', async () => {
-      const element = await mountWithDialog();
-
-      (element as any)._patchModelIOForm({
-        conditionMode: 'custom',
-        expression: 'injection.score > 0.7',
-        detectInjection: false,
-      });
-      await element.updateComplete;
-
-      const warnings = element.shadowRoot?.querySelector(
-        '[data-testid="rule-warnings"]'
-      );
-      expect(warnings?.textContent).to.contain('injection.*');
-    });
-
-    it('maps a preset to its detector, condition, and action', async () => {
-      const element = await mountWithDialog();
-
-      (element as any)._applyPreset('flag-injection');
-      await element.updateComplete;
-
-      const rule = (element as any).buildModelIORuleFromForm();
-      expect(rule.id).to.equal('flag-injection');
-      expect(rule.target).to.equal('model.request');
-      expect(rule.detectors.injection).to.equal(true);
-      expect(rule.detectors.pii).to.be.undefined;
-      expect(rule.conditions[0].expression).to.equal('injection.score > 0.7');
-      expect(rule.conditions[0].action).to.equal('require_approval');
-
-      (element as any)._applyPreset('block-flagged-completions');
-      await element.updateComplete;
-      const responseRule = (element as any).buildModelIORuleFromForm();
-      expect(responseRule.target).to.equal('model.response');
-      expect(responseRule.detectors.moderation).to.equal(true);
-      expect(responseRule.conditions[0].expression).to.equal(
-        'moderation.flagged == true'
-      );
-      expect(responseRule.conditions[0].action).to.equal('deny');
-    });
-
-    it('re-applies the selected preset when switching back from a custom expression', async () => {
-      const element = await mountWithDialog();
-
-      (element as any)._applyPreset('flag-injection');
-      await element.updateComplete;
-      (element as any)._patchModelIOForm({
-        conditionMode: 'custom',
-        expression: 'injection.score > 0.99',
-        detectPii: true,
-        detectInjection: false,
-      });
-      await element.updateComplete;
-
-      expect((element as any)._modelIOForm.presetId).to.equal('flag-injection');
-      expect((element as any)._modelIOForm.expression).to.equal(
-        'injection.score > 0.99'
-      );
-
-      (element as any)._setConditionMode('preset');
-      await element.updateComplete;
-
-      const form = (element as any)._modelIOForm;
-      expect(form.conditionMode).to.equal('preset');
-      expect(form.presetId).to.equal('flag-injection');
-      expect(form.expression).to.equal('injection.score > 0.7');
-      expect(form.action).to.equal('require_approval');
-      expect(form.target).to.equal('model.request');
-      expect(form.detectInjection).to.be.true;
-      expect(form.detectPii).to.be.false;
-      expect(form.detectModeration).to.be.false;
-    });
-
-    it('sends condition_type for a model rule with a CEL expression', async () => {
-      const element = await mountWithDialog();
-
-      (element as any)._patchModelIOForm({
-        id: 'deny-cel',
-        conditionMode: 'custom',
-        action: 'deny',
-        expression: "'credit_card' in pii.types_found",
-      });
-      await element.updateComplete;
-      const rule = (element as any).buildModelIORuleFromForm();
-      expect(rule.conditions[0].condition_type).to.equal('cel');
-
-      (element as any)._patchModelIOForm({ expression: 'pii.found == true' });
-      await element.updateComplete;
-      expect(
-        (element as any).buildModelIORuleFromForm().conditions[0].condition_type
-      ).to.equal('simple');
-    });
-
-    it('posts the model rule condition_type on save', async () => {
-      const element = await mountWithDialog();
-
-      (element as any)._patchModelIOForm({
-        id: 'deny-cel',
-        conditionMode: 'custom',
-        action: 'deny',
-        expression: "'credit_card' in pii.types_found",
-      });
-      await element.updateComplete;
-      await (element as any).saveModelIORule();
-
-      const post = fetchStub
-        .getCalls()
-        .find(
-          (c) =>
-            String(c.args[0]).endsWith('/api/v1/policies/model-io-rules') &&
-            (c.args[1] as RequestInit | undefined)?.method === 'POST'
-        );
-      expect(post, 'model rule POST').to.exist;
-      const body = JSON.parse(
-        String((post!.args[1] as RequestInit | undefined)?.body)
-      );
-      expect(body.conditions[0].condition_type).to.equal('cel');
-    });
-
-    it('keeps PII types, descriptions, timeout and extra conditions when editing', async () => {
-      const stored = {
-        id: 'pii-strict',
-        target: 'model.request',
-        enabled: true,
-        description: 'Narrow PII scan',
-        detector_timeout_ms: 30000,
-        detectors: { pii: { types: ['email'] } },
-        conditions: [
-          {
-            expression: 'pii.found == true',
-            action: 'deny',
-            condition_type: 'simple',
-            description: 'Any PII at all',
-          },
-          {
-            expression: 'pii.types_found.contains("ssn")',
-            action: 'require_approval',
-          },
-        ],
-      };
-      fetchStub = createFetchStub({
-        tools: [sampleTool],
-        modelIORules: [stored],
-      });
-      const element = (await fixture(
-        html`<policies-view></policies-view>`
-      )) as PoliciesView;
-      await waitUntil(() => !(element as any)._loading, 'still loading');
-
-      (element as any).openModelIODialog(stored);
-      await element.updateComplete;
-      await (element as any).saveModelIORule();
-
-      const put = fetchStub
-        .getCalls()
-        .find(
-          (c) =>
-            String(c.args[0]).includes(
-              '/api/v1/policies/model-io-rules/pii-strict'
-            ) && (c.args[1] as RequestInit | undefined)?.method === 'PUT'
-        );
-      expect(put, 'model rule PUT').to.exist;
-      const body = JSON.parse(
-        String((put!.args[1] as RequestInit | undefined)?.body)
-      );
-      expect(body.detectors.pii.types).to.deep.equal(['email']);
-      expect(body.description).to.equal('Narrow PII scan');
-      expect(body.detector_timeout_ms).to.equal(30000);
-      expect(body.conditions).to.have.length(2);
-      expect(body.conditions[0].condition_type).to.equal('simple');
-      expect(body.conditions[0].description).to.equal('Any PII at all');
-      expect(body.conditions[1].expression).to.equal(
-        'pii.types_found.contains("ssn")'
-      );
-      expect(body.conditions[1].condition_type).to.equal('cel');
-    });
-
-    it('heals a legacy simple rule whose expression needs CEL on save', async () => {
-      // Before the backend guard existed, a CEL expression could be stored
-      // with condition_type 'simple'. Opening and saving the rule untouched
-      // must not 422: the selector defaults to auto and the save sends cel.
-      const stored = {
-        id: 'legacy-cel',
-        target: 'model.request',
-        enabled: true,
-        detectors: { pii: { types: ['email'] } },
-        conditions: [
-          {
-            expression: "'credit_card' in pii.types_found",
-            action: 'deny',
-            condition_type: 'simple',
-          },
-        ],
-      };
-      fetchStub = createFetchStub({
-        tools: [sampleTool],
-        modelIORules: [stored],
-      });
-      const element = (await fixture(
-        html`<policies-view></policies-view>`
-      )) as PoliciesView;
-      await waitUntil(() => !(element as any)._loading, 'still loading');
-
-      (element as any).openModelIODialog(stored);
-      await element.updateComplete;
-
-      expect((element as any)._modelIOForm.conditionType).to.equal('auto');
-      await (element as any).saveModelIORule();
-
-      const put = fetchStub
-        .getCalls()
-        .find(
-          (c) =>
-            String(c.args[0]).includes(
-              '/api/v1/policies/model-io-rules/legacy-cel'
-            ) && (c.args[1] as RequestInit | undefined)?.method === 'PUT'
-        );
-      expect(put, 'model rule PUT').to.exist;
-      const body = JSON.parse(
-        String((put!.args[1] as RequestInit | undefined)?.body)
-      );
-      expect(body.conditions[0].condition_type).to.equal('cel');
-      expect(body.detectors.pii.types).to.deep.equal(['email']);
-    });
-
-    it('heals a legacy simple extra condition whose expression needs CEL', async () => {
-      // The form edits only the first condition, so a CEL-shaped second
-      // condition stored as `simple` has no selector to correct it. Saving
-      // the untouched rule must still send `cel` for it, or the backend
-      // rejects the whole-rule PUT with 422.
-      const stored = {
-        id: 'legacy-multi',
-        target: 'model.request',
-        enabled: true,
-        detectors: { pii: true },
-        conditions: [
-          {
-            expression: 'pii.found == true',
-            action: 'deny',
-            condition_type: 'simple',
-          },
-          {
-            expression: "'ssn' in pii.types_found",
-            action: 'require_approval',
-            condition_type: 'simple',
-          },
-        ],
-      };
-      fetchStub = createFetchStub({
-        tools: [sampleTool],
-        modelIORules: [stored],
-      });
-      const element = (await fixture(
-        html`<policies-view></policies-view>`
-      )) as PoliciesView;
-      await waitUntil(() => !(element as any)._loading, 'still loading');
-
-      (element as any).openModelIODialog(stored);
-      await element.updateComplete;
-      await (element as any).saveModelIORule();
-
-      const put = fetchStub
-        .getCalls()
-        .find(
-          (c) =>
-            String(c.args[0]).includes(
-              '/api/v1/policies/model-io-rules/legacy-multi'
-            ) && (c.args[1] as RequestInit | undefined)?.method === 'PUT'
-        );
-      expect(put, 'model rule PUT').to.exist;
-      const body = JSON.parse(
-        String((put!.args[1] as RequestInit | undefined)?.body)
-      );
-      expect(body.conditions[1].condition_type).to.equal('cel');
-    });
-
-    it('lets the author force CEL when automatic detection would pick simple', async () => {
-      const element = await mountWithDialog();
-
-      // The backend simple parser rejects parentheses, while the frontend
-      // heuristic would call this simple; the override must send CEL.
-      (element as any)._patchModelIOForm({
-        id: 'deny-paren',
-        conditionMode: 'custom',
-        action: 'deny',
-        expression: '(pii.found == true)',
-        conditionType: 'cel',
-      });
-      await element.updateComplete;
-
-      const select = element.shadowRoot?.querySelector(
-        '[data-testid="condition-type"]'
-      );
-      expect(select, 'condition language override').to.exist;
-      expect(
-        (element as any).buildModelIORuleFromForm().conditions[0].condition_type
-      ).to.equal('cel');
-    });
-
-    it('refuses to save a deny rule with no condition', async () => {
-      const element = await mountWithDialog();
-
-      (element as any)._patchModelIOForm({
-        id: 'deny-everything',
-        action: 'deny',
-        expression: '   ',
-      });
-      await (element as any).saveModelIORule();
-
-      expect((element as any)._ruleDialogError).to.contain('needs a condition');
-      expect((element as any)._showModelIODialog).to.be.true;
-      const posted = fetchStub
-        .getCalls()
-        .filter(
-          (c) =>
-            String(c.args[0]).endsWith('/api/v1/policies/model-io-rules') &&
-            (c.args[1] as RequestInit | undefined)?.method === 'POST'
-        );
-      expect(posted).to.have.length(0);
     });
   });
 

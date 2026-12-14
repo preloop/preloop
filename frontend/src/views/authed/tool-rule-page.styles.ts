@@ -235,7 +235,9 @@ export const rulePageStyles = css`
   .argument {
     align-items: flex-start;
   }
-  .argument span {
+  .argument > div {
+    min-width: 0;
+    overflow-wrap: anywhere;
     flex: 1;
   }
   .skip:not(:focus) {

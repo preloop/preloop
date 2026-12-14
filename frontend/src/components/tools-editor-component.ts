@@ -1,3 +1,4 @@
+import { openRuleEditor } from '../utils/rule-motion';
 import { LitElement, html, css, nothing } from 'lit';
 import { ruleActionMeta } from '../utils/rule-actions';
 import { formatAbsoluteTime } from '../utils/date';
@@ -13,7 +14,6 @@ import { repeat } from 'lit/directives/repeat.js';
 import type { MCPServer } from './mcp-server-card';
 import type { Tool, ApprovalWorkflow } from './tool-card';
 import type { AccessRuleSummary } from './governance-rule-set-editor';
-import type { RuleFormData } from './tool-rule-editor';
 import type { GatewayUsageByTool, McpDefault } from '../types';
 import './tool-list-item';
 import '../table/table-pagination';
@@ -313,11 +313,16 @@ export class ToolsEditorComponent extends LitElement {
       grid-template-rows: subgrid;
       min-width: 0;
       margin-top: var(--sl-spacing-medium, 16px);
-      padding: 0 var(--sl-spacing-medium, 16px);
+      --card-inset: var(--sl-spacing-medium, 16px);
+      padding: 0 var(--card-inset);
       background: var(--console-surface);
       border: var(--console-card-border);
       border-radius: var(--console-card-radius);
       box-shadow: var(--console-card-shadow);
+    }
+    .server-card[data-expanded] .section-toggle {
+      color: var(--console-link-color);
+      font-weight: 600;
     }
     .card-heading,
     .card-meta,
@@ -408,9 +413,14 @@ export class ToolsEditorComponent extends LitElement {
       border-top: 1px solid var(--console-hairline);
       justify-content: space-between;
       min-height: 44px;
-      width: 100%;
+      margin-inline: calc(-1 * var(--card-inset));
+      padding: var(--sl-spacing-small) var(--card-inset);
+      border-radius: 0 0 var(--console-card-radius) var(--console-card-radius);
       color: var(--console-body-color);
       font-size: var(--sl-font-size-small);
+    }
+    .server-card .section-toggle:hover {
+      background: var(--console-hover-tint);
     }
     .server-panel {
       order: calc(var(--row) * 2 + 1);
@@ -439,9 +449,17 @@ export class ToolsEditorComponent extends LitElement {
       overflow: hidden;
       min-height: 0;
     }
+    .server-panel .panel-clip {
+      margin-top: var(--sl-spacing-small);
+      background: var(--console-surface);
+      border: var(--console-card-border);
+      border-radius: var(--console-card-radius);
+    }
     .panel-title {
       margin: 0;
-      padding: 1rem 0 0.6rem;
+      padding: var(--sl-spacing-small) var(--sl-spacing-medium);
+      overflow-wrap: anywhere;
+      box-shadow: inset 3px 0 var(--sl-color-primary-600);
       font-size: var(--sl-font-size-small);
       color: var(--console-body-color);
     }
@@ -1279,6 +1297,11 @@ export class ToolsEditorComponent extends LitElement {
                     @click=${() => this.dispatchEvent(new CustomEvent('edit-server', { detail: server }))}
                     >Edit server</sl-menu-item
                   >
+                  <sl-menu-item
+                    data-action="add-rule"
+                    @click=${(e: Event) => openRuleEditor(e.currentTarget as HTMLElement, undefined, undefined, { server: server.id })}
+                    >Add a rule</sl-menu-item
+                  >
                   <sl-divider></sl-divider>
                   <sl-menu-item
                     data-action="delete"
@@ -1509,7 +1532,12 @@ export class ToolsEditorComponent extends LitElement {
         : `${counts.total} ${counts.total === 1 ? 'tool' : 'tools'}`;
     const action = `${group.collapsed ? 'Show' : 'Hide'} ${subject}`;
     return html`
-      <article class="server-card" style=${placement} aria-label=${group.name}>
+      <article
+        class="server-card"
+        ?data-expanded=${!group.collapsed}
+        style=${placement}
+        aria-label=${group.name}
+      >
         <div class="card-heading">
           ${
             server

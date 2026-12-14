@@ -2,9 +2,12 @@ import { LitElement, html, nothing, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
 import { repeat } from 'lit/directives/repeat.js';
-import { Router, type RouterLocation } from '../../router';
+import { Router, type RouterCommands, type RouterLocation } from '../../router';
 import {
   createAccessRule,
+  getFeatures,
+  getMcpServerCatalogEntry,
+  type CatalogServer,
   createToolConfiguration,
   updateAccessRule,
   createModelIORule,
@@ -19,7 +22,11 @@ import {
   getAccountGovernanceDefaults,
   listModelIORules,
   generatePolicy,
-  evaluatePolicy,
+  updateModelIORule,
+  deleteModelIORule,
+  deleteAccessRule,
+  fetchWithAuth,
+  DuplicateAccessRuleError,
   type AccessRule,
   type RecentToolCall,
   type ModelIORule,
@@ -32,10 +39,8 @@ import {
   isUnmatchedHookCall,
 } from '../../utils/approval-question';
 import { withoutApprovalMetadata } from '../../utils/approval-identity';
-import { CODE_RULE_GUIDANCE } from '../../utils/rule-words';
+import { CODE_RULE_GUIDANCE, describeCondition } from '../../utils/rule-words';
 import {
-  draftThreshold,
-  expressionFor,
   operatorWords,
   operatorsFor,
   ruleReturnHref,
@@ -48,7 +53,15 @@ import {
   joinWords,
 } from '../../utils/approval-destinations';
 import { formatCallDuration } from '../../utils/duration';
-import { showToast } from '../../components/confirm-dialog';
+import { REST_API_PREFIX } from '../../api-path';
+import {
+  blockToForm,
+  readSensitiveData,
+} from '../../utils/sensitive-data-policy';
+import { expressionError } from '../../utils/rule-review';
+import { activityCall, journeyId } from '../../utils/rule-source';
+import { confirmDialog, showToast } from '../../components/confirm-dialog';
+import '../../components/approval-workflow-dialog';
 import '../../components/code-rule-presets';
 import '../../components/policy-simulator';
 import '../../components/rule-call-preview';
@@ -56,11 +69,16 @@ import { ruleWords } from '../../components/tool-rule-ladder';
 import { transitionRules } from '../../utils/rule-motion';
 import {
   MODEL_IO_PRESETS,
+  detectorFacts,
+  buildModelRule,
+  loadModelDraft,
   conditionTypeFor,
 } from '../../utils/model-rule-options';
 import {
   steps,
   initialDraft,
+  defaultFields,
+  longArgument,
   toolKey,
   sharedPaths,
   classSelection,
@@ -120,7 +138,80 @@ export class ToolRulePage extends LitElement {
   @state() private groupPage = 0;
   private inventory: Tool[] = [];
   private byKey = new Map<string, Tool>();
-  private workflows: ApprovalWorkflow[] = [];
+  @state() private workflows: ApprovalWorkflow[] = [];
+  @state() private createWorkflow = false;
+  @state() private features: Record<string, boolean | string[]> = {};
+  @state() private catalog = new Map<string, CatalogServer | null>();
+  private scoped = false;
+
+  /** Overrides are owned by their parent. Never post them as account rules. */
+  openScoped(
+    tool: Tool,
+    workflows: ApprovalWorkflow[],
+    rule?: AccessRule,
+    describe = false
+  ): void {
+    this.scoped = true;
+    this.canTools = true;
+    this.inventory = [tool];
+    this.byKey = new Map([[toolKey(tool), tool]]);
+    this.workflows = workflows;
+    this.editing = rule;
+    this.draft = initialDraft(tool, rule);
+    this.draft.workflow ||= workflows.find((w) => w.is_default)?.id || '';
+    if (describe) this.draft.mode = 'words';
+    this.baseline = this.contents(this.draft);
+    this.step = 'when';
+    this.ready = true;
+    this.fetchCalls();
+    void this.updateComplete.then(() => this.focusStep());
+  }
+
+  async cancelScoped(): Promise<void> {
+    if (this.saving || !(await this.canDiscard())) return;
+    this.clearDraft();
+    this.dispatchEvent(new CustomEvent('close'));
+  }
+
+  private async canDiscard(): Promise<boolean> {
+    return (
+      !this.dirty ||
+      confirmDialog({
+        title: 'Discard changes?',
+        message: 'Your changes to this rule have not been saved.',
+        confirmLabel: 'Discard changes',
+        variant: 'danger',
+      })
+    );
+  }
+
+  private async openWorkflow(): Promise<void> {
+    const result = await getFeatures().catch(() => null);
+    this.features = result?.features || {};
+    this.createWorkflow = true;
+  }
+
+  private workflowCreated(
+    event: CustomEvent<{ workflow: ApprovalWorkflow }>
+  ): void {
+    this.createWorkflow = false;
+    const workflow = event.detail.workflow;
+    if (!workflow) return;
+    this.workflows = [
+      ...this.workflows.filter((w) => w.id !== workflow.id),
+      workflow,
+    ];
+    this.patch({ workflow: workflow.id });
+    this.dispatchEvent(new CustomEvent('workflow-created'));
+  }
+
+  private get entry(): CatalogServer | null {
+    const [tool] = this.tools;
+    return tool?.source_id && this.tools.length === 1
+      ? this.catalog.get(tool.source_id) || null
+      : null;
+  }
+
   private models: ModelIORule[] = [];
   private canTools = false;
   private canModels = false;
@@ -135,17 +226,100 @@ export class ToolRulePage extends LitElement {
   private loadVersion = 0;
   private proposalVersion = 0;
   private session = '';
+  private storedModel?: ModelIORule;
+  private baseline = '';
+  private duplicate?: DuplicateAccessRuleError;
+  @state() private classifiers: string[] = [];
+  @state() private generatedYaml = '';
+
+  private beforeUnload = (event: BeforeUnloadEvent): void => {
+    event.preventDefault();
+    event.returnValue = true;
+  };
+
+  private get dirty(): boolean {
+    return (
+      this.ready &&
+      !!this.baseline &&
+      this.baseline !== this.contents(this.draft)
+    );
+  }
+
+  private contents(draft: RuleDraft): string {
+    return JSON.stringify({ ...draft, reached: 0 });
+  }
+
+  async onBeforeLeave(location: RouterLocation, commands: RouterCommands) {
+    if (this.saving) return commands.prevent();
+    if (
+      location.pathname === '/console/rule-editor' &&
+      journeyId(location.searchParams) === this.session
+    )
+      return;
+    if (!(await this.canDiscard())) return commands.prevent();
+    this.clearDraft();
+  }
+
+  private clearDraft(): void {
+    this.baseline = '';
+    window.removeEventListener('beforeunload', this.beforeUnload);
+    if (this.scoped) return;
+    try {
+      sessionStorage.removeItem(this.storageKey);
+    } catch {
+      /* Storage is optional. */
+    }
+  }
+
+  private finish(message: string): void {
+    this.clearDraft();
+    this.saving = false;
+    showToast(message, 'success');
+    Router.go(this.back);
+  }
+
+  private async removeRule(): Promise<void> {
+    const id = this.editing?.id || this.storedModel?.id;
+    if (
+      !id ||
+      this.saving ||
+      !(await confirmDialog({
+        title: 'Delete rule',
+        message: 'Delete this rule? This cannot be undone.',
+        confirmLabel: 'Delete rule',
+        variant: 'danger',
+      }))
+    )
+      return;
+    this.saving = true;
+    try {
+      if (this.editing) await deleteAccessRule(id);
+      else await deleteModelIORule(id);
+      this.finish('Rule deleted.');
+    } catch (error) {
+      this.error = (error as Error).message;
+    } finally {
+      this.saving = false;
+    }
+  }
+
   private storageKey = '';
   private storageWarning = '';
   private params = new URLSearchParams();
 
   onAfterEnter(location: RouterLocation): void {
     this.params = location.searchParams;
-    const session =
-      this.params.get('draft') || this.params.get('from_approval') || '';
+    const session = journeyId(this.params);
     const step = stepFrom(this.params);
     if (this.ready && this.session === session) {
-      void this.changeStep(step || (this.pinned ? 'decision' : 'scope'));
+      void this.changeStep(
+        step ||
+          (this.pinned
+            ? this.draft.fields.length
+              ? 'decision'
+              : 'when'
+            : 'scope')
+      );
       return;
     }
     this.session = session;
@@ -153,6 +327,7 @@ export class ToolRulePage extends LitElement {
   }
 
   disconnectedCallback(): void {
+    window.removeEventListener('beforeunload', this.beforeUnload);
     this.loadVersion++;
     this.proposalVersion++;
     super.disconnectedCallback();
@@ -161,6 +336,16 @@ export class ToolRulePage extends LitElement {
   private async load(): Promise<void> {
     const version = ++this.loadVersion;
     this.ready = false;
+    this.proposalVersion++;
+    this.busy = false;
+    this.baseline = '';
+    this.storedModel = undefined;
+    this.generatedYaml = '';
+    this.duplicate = undefined;
+    this.search = '';
+    this.server = this.params.get('server') || '';
+    this.storageWarning = '';
+    this.classifiers = [];
     this.error = '';
     this.pinned = undefined;
     this.anchor = undefined;
@@ -171,6 +356,8 @@ export class ToolRulePage extends LitElement {
     const params = this.params;
     const approvalId = params.get('from_approval');
     const name = params.get('tool');
+    const activityId = params.get('from_activity');
+    const modelId = params.get('model');
     const ruleId = params.get('rule');
     this.back = approvalId ? '/console/approvals' : ruleReturnHref(params);
     try {
@@ -180,20 +367,38 @@ export class ToolRulePage extends LitElement {
       this.canModels =
         hasPermission(profile.permissions, 'manage_policies') &&
         hasPermission(profile.permissions, 'view_policies');
-      if (!this.canTools && (name || approvalId || !this.canModels))
+      if (
+        [approvalId, activityId, modelId, name].filter(Boolean).length > 1 ||
+        (ruleId && !name)
+      )
+        throw new Error('Invalid rule link.');
+      if (
+        (modelId && !this.canModels) ||
+        (!this.canTools &&
+          (name || approvalId || activityId || !this.canModels))
+      )
         throw new Error('You do not have permission to edit these rules.');
       const [tools, servers, flows, defaults, request, models] =
         await Promise.all([
-          this.canTools ? (getTools() as Promise<Tool[]>) : [],
-          this.canTools ? getMCPServers() : [],
+          this.canTools && !modelId ? (getTools() as Promise<Tool[]>) : [],
+          this.canTools && !modelId ? getMCPServers() : [],
           getApprovalWorkflows(),
           this.canTools
             ? getAccountGovernanceDefaults().catch(() => null)
             : null,
-          approvalId ? getApprovalRequest(approvalId) : null,
-          this.canModels && !ruleId && !approvalId ? listModelIORules() : [],
+          approvalId
+            ? getApprovalRequest(encodeURIComponent(approvalId))
+            : null,
+          this.canModels && !ruleId && !approvalId && !activityId
+            ? listModelIORules()
+            : [],
         ]);
       if (version !== this.loadVersion) return;
+      if (this.canModels && !ruleId && !approvalId && !activityId)
+        void this.loadClassifiers(version);
+      this.storedModel = models.find((m) => m.id === modelId);
+      if (modelId && !this.storedModel)
+        throw new Error('The model rule is no longer available.');
       this.workflows = flows;
       this.models = models;
       this.mcpDefault = defaults?.mcp_default ?? null;
@@ -213,9 +418,9 @@ export class ToolRulePage extends LitElement {
       );
       this.inventory = tools.filter(
         (t) =>
-          !t.missing_tool &&
-          !t.shadowed &&
-          t.is_supported !== false &&
+          (ruleId
+            ? t.access_rules?.some((r) => r.id === ruleId)
+            : !t.missing_tool && !t.shadowed && t.is_supported !== false) &&
           (t.source !== 'mcp' || writable.has(t.source_id))
       );
       this.byKey = new Map(this.inventory.map((t) => [toolKey(t), t]));
@@ -229,7 +434,12 @@ export class ToolRulePage extends LitElement {
           : t.name === name &&
             (t.source_id || t.source) === params.get('source')
       );
-      const tool = matches.length === 1 ? matches[0] : undefined;
+      const activity = activityId
+        ? await activityCall(activityId, this.inventory)
+        : undefined;
+      if (version !== this.loadVersion) return;
+      const tool =
+        activity?.tool || (matches.length === 1 ? matches[0] : undefined);
       if ((name || approvalId || ruleId) && !tool)
         throw new Error('The original tool is unavailable or read-only.');
       this.editing = tool?.access_rules?.find((r) => r.id === ruleId);
@@ -237,6 +447,14 @@ export class ToolRulePage extends LitElement {
         throw new Error('The rule is no longer available.');
       const draft = initialDraft(tool, this.editing);
       if (!this.canTools) draft.target = 'model.request';
+      if (this.storedModel) {
+        const flow = flows.find(
+          (w) => w.name === this.storedModel?.approval_workflow
+        );
+        Object.assign(draft, loadModelDraft(this.storedModel, flow?.id || ''));
+      }
+      if (activity)
+        this.pinned = { arguments: activity.args, event_id: activityId };
       if (request) {
         if (!approvalRuleHref(request))
           throw new Error('The original arguments are unavailable.');
@@ -259,15 +477,20 @@ export class ToolRulePage extends LitElement {
           arguments: withoutApprovalMetadata(request.tool_args),
           event_id: 'approval',
         };
-        draft.callId = 'approval';
-        draft.fields = Object.keys(this.pinned.arguments);
-        draft.mode = draft.fields.length ? 'call' : 'every';
         draft.workflow = request.approval_workflow_id || draft.workflow;
+      }
+      if (this.pinned) {
+        draft.callId = this.pinned.event_id!;
+        draft.fields = defaultFields(this.pinned.arguments);
+        draft.mode = Object.keys(this.pinned.arguments).length
+          ? 'call'
+          : 'every';
         draft.reached = 2;
       }
-      draft.workflow ||= flows.find((w) => w.is_default)?.id || '';
+      if (!this.storedModel?.approval_workflow)
+        draft.workflow ||= flows.find((w) => w.is_default)?.id || '';
       this.storageKey = [
-        'preloop.rule',
+        'preloop.rule.v2',
         profile.account_id,
         profile.id,
         this.session,
@@ -281,12 +504,34 @@ export class ToolRulePage extends LitElement {
       } catch {
         this.storageWarning = 'Draft recovery is unavailable in this tab.';
       }
+      this.baseline = this.contents(draft);
+      if (
+        saved &&
+        (saved.target === 'tool'
+          ? !this.canTools || modelId
+          : !this.canModels ||
+            ruleId ||
+            this.pinned ||
+            (modelId && saved.modelId !== modelId))
+      )
+        saved = undefined;
       this.draft = saved || draft;
       this.groupPage = 0;
       this.step =
-        stepFrom(params) || (request ? 'decision' : tool ? 'when' : 'scope');
+        stepFrom(params) ||
+        (this.pinned
+          ? draft.mode === 'call' && !draft.fields.length
+            ? 'when'
+            : 'decision'
+          : tool || modelId
+            ? 'when'
+            : 'scope');
+      this.draft.reached = Math.max(
+        this.draft.reached,
+        steps.indexOf(this.step)
+      );
       this.ready = true;
-      this.persist();
+      if (saved) this.persist();
       this.fetchCalls();
       await this.updateComplete;
       this.focusStep();
@@ -299,6 +544,22 @@ export class ToolRulePage extends LitElement {
       if (version === this.loadVersion) this.error = (error as Error).message;
     }
   }
+  private async loadClassifiers(version: number): Promise<void> {
+    try {
+      const res = await fetchWithAuth(
+        REST_API_PREFIX + '/policies/export?format=yaml'
+      );
+      if (!res.ok) return;
+      const yaml = await res.text();
+      if (version === this.loadVersion)
+        this.classifiers = blockToForm(readSensitiveData(yaml))
+          .classifiers.map((c) => c.name)
+          .filter(Boolean);
+    } catch {
+      /* Classifiers are optional. Retain any stored selection. */
+    }
+  }
+
   private async loadDirectory(
     permissions: string[] | null | undefined,
     version: number
@@ -370,7 +631,12 @@ export class ToolRulePage extends LitElement {
   }
   private samples(tool: Tool): RecentToolCall[] {
     const calls = this.calls.get(toolKey(tool)) || [];
-    return this.pinned ? [this.pinned, ...calls] : calls;
+    return this.pinned
+      ? [
+          this.pinned,
+          ...calls.filter((c) => c.event_id !== this.pinned?.event_id),
+        ]
+      : calls;
   }
   private get call(): RecentToolCall | undefined {
     const tool = this.tools[0];
@@ -383,8 +649,20 @@ export class ToolRulePage extends LitElement {
     const version = this.loadVersion;
     for (const tool of this.groups) {
       const key = toolKey(tool);
+      const server = tool.source_id;
+      if (tool.source === 'mcp' && server && !this.catalog.has(server)) {
+        this.catalog.set(server, null);
+        void getMcpServerCatalogEntry(server)
+          .then((entry) => {
+            if (this.loadVersion === version)
+              this.catalog = new Map(this.catalog).set(server, entry);
+          })
+          .catch(() => {
+            /* Hints are optional. */
+          });
+      }
       if (this.calls.has(key) || this.loadingCalls.has(key)) continue;
-      if (this.duplicateNames.has(tool.name)) {
+      if (tool.missing_tool || this.duplicateNames.has(tool.name)) {
         this.callErrors = new Map(this.callErrors).set(
           key,
           'Recorded calls cannot distinguish tools with this name.'
@@ -405,7 +683,14 @@ export class ToolRulePage extends LitElement {
     }
   }
   private persist(): void {
+    if (this.dirty) window.addEventListener('beforeunload', this.beforeUnload);
+    else window.removeEventListener('beforeunload', this.beforeUnload);
+    if (this.scoped) return;
     try {
+      if (!this.dirty) {
+        sessionStorage.removeItem(this.storageKey);
+        return;
+      }
       sessionStorage.setItem(this.storageKey, JSON.stringify(this.draft));
     } catch {
       this.storageWarning =
@@ -417,12 +702,30 @@ export class ToolRulePage extends LitElement {
     this.error = '';
     this.proposalVersion++;
     this.busy = false;
+    this.duplicate = undefined;
     if (change.keys) this.groupPage = 0;
+    if (change.target === 'tool' && !isToolDecision(this.draft.action))
+      change.action = 'deny';
+    if (change.target === 'model.response') {
+      change.detectors = { ...this.draft.detectors, classifier: undefined };
+      change.rewrite = false;
+    }
     this.draft = { ...this.draft, ...change };
     this.persist();
   }
   private get expression(): string | null {
-    return expressionForDraft(this.draft, this.tools, this.call);
+    const d = this.draft;
+    if (this.editing && !this.model) {
+      const base = initialDraft(this.tools[0], this.editing);
+      if (
+        base.mode === d.mode &&
+        base.join === d.join &&
+        base.expression === d.expression &&
+        JSON.stringify(base.rows) === JSON.stringify(d.rows)
+      )
+        return this.editing.condition_expression;
+    }
+    return expressionForDraft(d, this.tools, this.call);
   }
   private problem(step: Step): string {
     const d = this.draft;
@@ -436,8 +739,27 @@ export class ToolRulePage extends LitElement {
         return 'A selected tool is unavailable. Clear the selection and choose again.';
     }
     if (step === 'when') {
+      if (this.model && d.detectors.classifier && !d.detectors.classifier.name)
+        return 'Pick a classifier or turn off the classifier detector.';
+      if (
+        this.model &&
+        d.modelMode === 'conditions' &&
+        d.language === 'simple' &&
+        conditionTypeFor(d.modelExpression) === 'cel'
+      )
+        return 'Choose CEL or automatic detection for this expression.';
       if (this.model && d.modelMode === 'conditions') {
-        const missing = (['pii', 'injection', 'moderation'] as const).find(
+        const issue = expressionError(d.modelExpression);
+        if (issue) return issue;
+      }
+      if (!this.model && d.mode === 'expression') {
+        const issue = expressionError(d.expression);
+        if (issue) return issue;
+      }
+      if (this.model && d.modelMode === 'conditions') {
+        const missing = (
+          ['pii', 'injection', 'moderation', 'classifier'] as const
+        ).find(
           (name) => d.modelExpression.includes(name + '.') && !d.detectors[name]
         );
         if (missing)
@@ -453,6 +775,7 @@ export class ToolRulePage extends LitElement {
         !this.model &&
         this.tools.some((t) => t.free_form_code) &&
         !this.editing &&
+        !this.scoped &&
         !['every', 'call'].includes(d.mode)
       )
         return 'Use a code inspection preset or choose Every call.';
@@ -469,14 +792,29 @@ export class ToolRulePage extends LitElement {
       if (d.action === 'require_approval' && !this.workflow)
         return 'Choose an approval workflow.';
       if (
-        d.action === 'redact' &&
-        (d.modelMode === 'every' || !d.detectors.pii)
+        this.model &&
+        d.detectors.classifier &&
+        !d.rewrite &&
+        (d.action === 'redact' ||
+          this.storedModel?.conditions
+            .slice(1)
+            .some((c) => c.action === 'redact'))
       )
-        return 'Redaction requires a personal data condition.';
+        return 'Classifier redaction requires rewriting flagged segments upstream.';
+      if (
+        this.model &&
+        d.action === 'redact' &&
+        !d.detectors.classifier &&
+        !d.detectors.pii
+      )
+        return 'Redaction requires a personal data or classifier detector.';
     }
     if (step === 'check' && this.model) {
       if (!d.modelId.trim()) return 'Enter a rule ID.';
-      if (this.models.some((m) => m.id === d.modelId.trim()))
+      if (
+        !this.storedModel &&
+        this.models.some((m) => m.id === d.modelId.trim())
+      )
         return 'This rule ID is already in use.';
     }
     return '';
@@ -486,6 +824,10 @@ export class ToolRulePage extends LitElement {
   }
   private navigate(step: Step): void {
     if (this.step === step || this.saving) return;
+    if (this.scoped) {
+      void this.changeStep(step);
+      return;
+    }
     const params = new URLSearchParams(this.params);
     params.set('step', step);
     Router.go('/console/rule-editor?' + params);
@@ -542,7 +884,8 @@ export class ToolRulePage extends LitElement {
         {
           field: path?.path || '',
           operator: '==',
-          type: path?.type || 'string',
+          type: path?.freeForm ? 'string' : path?.type || 'string',
+          key: path?.freeForm ? '' : undefined,
           value: '',
         },
       ],
@@ -555,7 +898,8 @@ export class ToolRulePage extends LitElement {
       const path = this.paths.find((p) => p.path === value);
       this.changeRow(i, {
         field: value,
-        type: path?.type || 'string',
+        type: path?.freeForm ? 'string' : path?.type || 'string',
+        key: path?.freeForm ? '' : undefined,
         operator: '==',
         value: '',
       });
@@ -579,6 +923,8 @@ export class ToolRulePage extends LitElement {
               />`
         }</label
       >
+      ${field?.freeForm ? html`<label>Key in ${field.path}<input .value=${live(row.key || '')} @input=${(e: Event) => this.changeRow(i, { key: valueOf(e) })} /></label>` : nothing}
+      ${row.operator === 'glob' ? html`<p class="help">Path patterns are saved as anchored regular expressions.</p>` : nothing}
       ${field?.description ? html`<p class="help">${field.description}</p>` : nothing}
       <div class="row-fields">
         <label
@@ -656,51 +1002,7 @@ export class ToolRulePage extends LitElement {
     this.busy = true;
     this.error = '';
     try {
-      const threshold = draftThreshold(d.words, tool.name, this.paths, [], []);
       const proposalScope = JSON.stringify(d.keys);
-      if (threshold) {
-        const proposed = threshold.rows.map(expressionFor).join(' && ');
-        const field = threshold.rows[threshold.rows.length - 1];
-        const amount = Number(field.value);
-        const checks = await Promise.all(
-          [
-            amount,
-            amount + (['<', '>='].includes(field.operator) ? -1 : 1),
-          ].map(async (value) => {
-            const args = field.field
-              .split('.')
-              .reduceRight<unknown>((leaf, key) => ({ [key]: leaf }), value);
-            const result = await evaluatePolicy({
-              name: tool.name,
-              server: apiServer(tool),
-              args,
-              draft_rule: {
-                action: threshold.action,
-                condition_expression: proposed,
-                condition_type: 'auto',
-              },
-            });
-            const rule = result.checked_rules.find((r) => r.id === 'draft-1');
-            if (!rule || rule.error)
-              throw new Error('The example condition could not be evaluated.');
-            return (
-              field.field +
-              ' ' +
-              value +
-              ' · ' +
-              (rule.matched ? 'matches' : 'does not match')
-            );
-          })
-        );
-        if (version === this.proposalVersion)
-          this.patch({
-            proposed,
-            proposalScope,
-            checks,
-            action: threshold.action,
-          });
-        return;
-      }
       if (tool.source !== 'mcp' || this.tools.length > 1)
         throw new Error('Use the condition builder for this scope.');
       const result = await generatePolicy({
@@ -728,7 +1030,9 @@ export class ToolRulePage extends LitElement {
             'Describe a single additional rule for this tool.'
         );
       const rule = first.rule;
+      this.generatedYaml = result.yaml;
       this.patch({
+        warnings: result.warnings,
         proposed: rule.expression,
         proposalScope,
         action: rule.action as Decision,
@@ -750,41 +1054,36 @@ export class ToolRulePage extends LitElement {
   }
 
   private get modelRule(): ModelIORule {
-    const d = this.draft;
-    if (d.target === 'tool') throw new Error('Choose a model target.');
-    const expression = this.expression!;
-    return {
-      id: d.modelId.trim() || 'draft',
-      target: d.target,
-      enabled: d.enabled,
-      description: d.description.trim() || null,
-      approval_workflow:
-        d.action === 'require_approval' ? this.workflow?.name : null,
-      detectors: d.modelMode === 'every' ? {} : d.detectors,
-      conditions: [
-        {
-          action: d.action,
-          expression,
-          condition_type: conditionTypeFor(expression),
-        },
-      ],
-    };
+    return buildModelRule(
+      this.draft,
+      this.expression!,
+      this.workflow?.name,
+      this.storedModel
+    );
   }
   private async save(): Promise<void> {
     if (this.saving || this.invalid) return;
     const d = this.draft;
     const expression = this.expression;
     const workflow = d.action === 'require_approval' ? this.workflow : null;
-    const description = d.description.trim() || null;
+    const patterns =
+      !this.model && d.mode === 'conditions'
+        ? d.rows
+            .filter((r) => r.operator === 'glob')
+            .map((r) => 'Path pattern: ' + r.value)
+        : [];
+    const description = d.description.trim() || patterns.join(', ') || null;
     const completed = new Set<string>();
     this.saving = true;
     this.error = '';
     try {
       if (d.target !== 'tool') {
-        await createModelIORule(this.modelRule);
+        if (this.storedModel)
+          await updateModelIORule(this.storedModel.id, this.modelRule);
+        else await createModelIORule(this.modelRule);
       } else if (isToolDecision(d.action)) {
         for (const tool of this.tools) {
-          if (!tool.config_id) {
+          if (!tool.config_id && !this.scoped) {
             const config = await createToolConfiguration({
               tool_name: tool.name,
               upstream_name: tool.upstream_name,
@@ -796,10 +1095,31 @@ export class ToolRulePage extends LitElement {
           const payload = {
             action: d.action,
             condition_expression: expression,
+            condition_type:
+              this.editing && this.editing.condition_expression === expression
+                ? this.editing.condition_type
+                : conditionTypeFor(expression || ''),
             description,
             is_enabled: d.enabled,
             approval_workflow_id: workflow?.id || null,
           };
+          if (this.scoped) {
+            await new Promise<void>((resolve, reject) =>
+              this.dispatchEvent(
+                new CustomEvent('save-rule', {
+                  detail: {
+                    rule: this.editing || null,
+                    formData: payload,
+                    resolve,
+                    reject,
+                  },
+                })
+              )
+            );
+            this.clearDraft();
+            this.dispatchEvent(new CustomEvent('close'));
+            return;
+          }
           if (this.editing) await updateAccessRule(this.editing.id, payload);
           else
             await createAccessRule(tool.config_id!, {
@@ -815,26 +1135,20 @@ export class ToolRulePage extends LitElement {
           completed.add(toolKey(tool));
         }
       }
-      try {
-        sessionStorage.removeItem(this.storageKey);
-      } catch {
-        /* Storage is optional. */
-      }
-      showToast(
-        completed.size > 1 ? completed.size + ' rules saved.' : 'Rule saved.',
-        'success'
+      this.finish(
+        completed.size > 1 ? completed.size + ' rules saved.' : 'Rule saved.'
       );
-      Router.go(this.back);
     } catch (error) {
       this.saving = false;
       if (completed.size) {
         this.patch({ keys: d.keys.filter((k) => !completed.has(k)) });
         this.fetchCalls();
       }
+      if (error instanceof DuplicateAccessRuleError) this.duplicate = error;
       this.error =
         (completed.size
           ? completed.size + ' saved. Only the remaining tools are selected. '
-          : '') + (error as Error).message;
+          : '') + (error instanceof Error ? error.message : String(error));
     } finally {
       this.saving = false;
     }
@@ -854,6 +1168,18 @@ export class ToolRulePage extends LitElement {
         ? 'Every call'
         : this.draft.modelExpression;
     if (this.draft.mode === 'call') return 'From a past call';
+    const name = this.tools[0]?.name;
+    if (this.entry && this.draft.mode === 'conditions') {
+      const hints = this.entry.hints?.filter((h) => h.tool === name);
+      const amounts = this.entry.amounts?.filter((a) => a.tool === name);
+      return this.draft.rows
+        .map(
+          (row) =>
+            describeCondition(row, hints, amounts).replace(/^when /, '') ||
+            'is empty'
+        )
+        .join(this.draft.join === 'AND' ? ' and ' : ' or ');
+    }
     return this.expression && this.expression !== 'true'
       ? ruleWords(this.expression).replace(/^If /, '')
       : 'Every call';
@@ -897,12 +1223,16 @@ export class ToolRulePage extends LitElement {
 
   private scope(): TemplateResult {
     const d = this.draft;
-    if (this.editing || this.pinned)
+    if (this.storedModel)
+      return html`<p>${this.scopeLabel} · ${this.storedModel.id}</p>`;
+    if (this.scoped || this.editing || this.pinned)
       return html`<p>
           ${serverName(this.tools[0])} · <b>${this.scopeLabel}</b>
         </p>
         <p class="help">
-          This ${this.editing ? 'saved rule' : 'approval'} belongs to one tool.
+          This
+          ${this.scoped ? 'override' : this.editing ? 'saved rule' : 'call'}
+          belongs to one tool.
         </p>`;
     const servers = new Map(
       this.inventory
@@ -1036,7 +1366,15 @@ export class ToolRulePage extends LitElement {
                             ...(p.detectInjection ? { injection: true } : {}),
                             ...(p.detectModeration ? { moderation: true } : {}),
                           },
-                          modelId: d.modelId || p.id,
+                          language: 'auto',
+                          modelId:
+                            this.storedModel ||
+                            (d.modelId &&
+                              !MODEL_IO_PRESETS.some(
+                                (preset) => preset.id === d.modelId
+                              ))
+                              ? d.modelId
+                              : p.id,
                           action: p.action,
                         })}
                     >
@@ -1050,10 +1388,136 @@ export class ToolRulePage extends LitElement {
                   @input=${(e: Event) => this.patch({ modelExpression: valueOf(e) })}
                 ></textarea>
               </label>
-              ${(['pii', 'injection', 'moderation'] as const).map((name) => html`<label class="choice"><input type="checkbox" .checked=${!!d.detectors[name]} @change=${() => this.patch({ detectors: { ...d.detectors, [name]: !d.detectors[name] } })} />${name === 'pii' ? 'Personal data' : name === 'injection' ? 'Prompt injection' : 'Moderation'}</label>`)}
+              <label
+                >Condition language<select
+                  .value=${live(d.language)}
+                  @change=${(e: Event) => this.patch({ language: valueOf(e) as RuleDraft['language'] })}
+                >
+                  <option value="auto">Detect automatically</option>
+                  <option value="simple">Simple comparison</option>
+                  <option value="cel">CEL expression</option>
+                </select></label
+              >
+              <p class="help">
+                Use model.id for the Preloop model UUID and model.name for the
+                provider model identifier.
+              </p>
             `
           : nothing
-      }`;
+      }
+      <h3>Detectors</h3>
+      ${(Object.keys(detectorFacts) as (keyof typeof detectorFacts)[])
+        .filter((key) => key !== 'classifier' || d.target === 'model.request')
+        .map(
+          (key) =>
+            html` <label class="choice"
+                ><input
+                  type="checkbox"
+                  data-detector=${key}
+                  .checked=${!!d.detectors[key]}
+                  @change=${() => this.patch({ detectors: { ...d.detectors, [key]: d.detectors[key] ? undefined : key === 'classifier' ? { name: '' } : true } })}
+                />
+                ${detectorFacts[key][0]}</label
+              >
+              <p class="help">${detectorFacts[key][1]}</p>`
+        )}
+      ${
+        d.detectors.classifier
+          ? html`
+              <label
+                >Classifier<select
+                  @change=${(e: Event) => this.patch({ detectors: { ...d.detectors, classifier: { name: valueOf(e) } } })}
+                >
+                  <option value="">Pick a classifier</option>
+                  ${this.classifiers.map((name) => html`<option value=${name} ?selected=${d.detectors.classifier?.name === name}>${name}</option>`)}
+                </select></label
+              >
+              ${!this.classifiers.length ? html`<p>No classifier available. Configure one in Sensitive data.</p>` : nothing}
+              ${d.detectors.classifier.name && !this.classifiers.includes(d.detectors.classifier.name) ? html`<p class="warning">Stored classifier ${d.detectors.classifier.name} is unavailable. This rule fails closed.</p>` : nothing}
+            `
+          : nothing
+      }
+      <label
+        >On detector timeout<select
+          @change=${(e: Event) => this.patch({ timeout: valueOf(e) as RuleDraft['timeout'] })}
+        >
+          <option value="deny">Deny</option>
+          <option value="allow" ?selected=${d.timeout === 'allow'}>
+            Allow
+          </option>
+        </select></label
+      >
+      ${(this.storedModel?.conditions.length || 0) > 1 ? html`<p class="help">Only the first condition is edited. Additional conditions keep their actions.</p>` : nothing} `;
+  }
+
+  private renderArgument(field: string, value: unknown): TemplateResult {
+    const d = this.draft;
+    const selected = d.fields.includes(field);
+    const long = longArgument(value);
+    const match =
+      d.matches && Object.prototype.hasOwnProperty.call(d.matches, field)
+        ? d.matches[field]
+        : undefined;
+    const literal = JSON.stringify(value);
+    return html`<div class="argument">
+      <input
+        type="checkbox"
+        aria-label=${'Match ' + field}
+        .checked=${selected}
+        @change=${() => this.patch({ fields: toggle(d.fields, field) })}
+      />
+      <div>
+        <b>${field}</b>
+        ${
+          long
+            ? html`<details>
+                <summary>${shortValue(literal, 96)} Full value</summary>
+                <pre tabindex="0">
+${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
+              </details>`
+            : html`<pre>${literal}</pre>`
+        }
+        ${
+          long && selected && typeof value === 'string'
+            ? html` <label
+                  >Match<select
+                    @change=${(event: Event) => {
+                      const matches = { ...d.matches };
+                      const op = valueOf(event);
+                      if (op === 'equals') delete matches[field];
+                      else
+                        this.patch({
+                          matches: {
+                            ...matches,
+                            [field]: {
+                              operator: op as 'startsWith' | 'contains',
+                              text: match?.text,
+                            },
+                          },
+                        });
+                      if (op === 'equals') this.patch({ matches });
+                    }}
+                  >
+                    <option value="equals">Equals</option>
+                    <option
+                      value="startsWith"
+                      ?selected=${match?.operator === 'startsWith'}
+                    >
+                      Starts with
+                    </option>
+                    <option
+                      value="contains"
+                      ?selected=${match?.operator === 'contains'}
+                    >
+                      Contains
+                    </option>
+                  </select></label
+                >
+                ${match ? html`<label>Text to match<textarea rows="2" .value=${live(match.text ?? value.slice(0, 32))} @input=${(event: Event) => this.patch({ matches: { ...d.matches, [field]: { ...match, text: valueOf(event) } } })}></textarea></label>` : nothing}`
+            : nothing
+        }
+      </div>
+    </div>`;
   }
   private past(): TemplateResult {
     const tool = this.tools[0];
@@ -1071,32 +1535,19 @@ export class ToolRulePage extends LitElement {
             const call = calls.find((c) => c.event_id === valueOf(e));
             this.patch({
               callId: call?.event_id || undefined,
-              fields: Object.keys(call?.arguments || {}),
+              fields: defaultFields(call?.arguments || {}),
+              matches: {},
             });
           }}
         >
           <option value="">Choose a call</option>
-          ${calls.map((call, i) => html`<option value=${call.event_id || ''} ?selected=${call === this.call}>${call === this.pinned ? 'Approval call' : i + 1 + ' · ' + (call.called_at ? new Date(call.called_at).toLocaleString() : 'Recorded call') + ' · ' + shortValue(JSON.stringify(call.arguments), 48)}</option>`)}
+          ${calls.map((call, i) => html`<option value=${call.event_id || ''} ?selected=${call === this.call}>${call === this.pinned ? (this.params.has('from_activity') ? 'Activity call' : 'Approval call') : i + 1 + ' · ' + (call.called_at ? new Date(call.called_at).toLocaleString() : 'Recorded call') + ' · ' + shortValue(JSON.stringify(call.arguments), 48)}</option>`)}
         </select></label
       >
       ${
         this.call
-          ? html`<p>Match these arguments exactly</p>
-              ${Object.entries(this.call.arguments).map(
-                ([field, value]) =>
-                  html`<label class="argument"
-                    ><input
-                      type="checkbox"
-                      .checked=${d.fields.includes(field)}
-                      @change=${() => this.patch({ fields: toggle(d.fields, field) })}
-                    />
-                    <span
-                      ><b>${field}</b>
-                      ${typeof value === 'string' ? html`<small>${value.length.toLocaleString()} characters</small>` : nothing}
-                      <pre tabindex="0">${JSON.stringify(value, null, 2)}</pre>
-                    </span></label
-                  >`
-              )}`
+          ? html`<p>Choose arguments to match. Long values start unchecked.</p>
+              ${Object.entries(this.call.arguments).map(([field, value]) => this.renderArgument(field, value))}`
           : nothing
       }`;
   }
@@ -1105,13 +1556,20 @@ export class ToolRulePage extends LitElement {
     if (this.model) return this.modelWhen();
     const d = this.draft;
     const code = this.tools.find((t) => t.free_form_code);
-    const available = (Object.keys(modes) as Mode[]).filter(
-      (mode) =>
-        !code ||
-        this.editing ||
-        mode === 'every' ||
-        (mode === 'call' && this.pinned)
-    );
+    const available = (Object.keys(modes) as Mode[])
+      .filter(
+        (mode) =>
+          mode !== 'words' ||
+          (this.tools.length === 1 && this.tools[0]?.source === 'mcp')
+      )
+      .filter(
+        (mode) =>
+          !code ||
+          this.scoped ||
+          this.editing ||
+          mode === 'every' ||
+          (mode === 'call' && this.pinned)
+      );
     return html`<div class="options">
         ${available.map(
           (mode) =>
@@ -1131,12 +1589,15 @@ export class ToolRulePage extends LitElement {
         code
           ? html`<p class="help">${CODE_RULE_GUIDANCE}</p>
               ${
-                code.source_id && !this.editing && this.tools.length === 1
+                code.source_id &&
+                !this.editing &&
+                !this.scoped &&
+                this.tools.length === 1
                   ? html`<h3>Code inspection presets</h3>
                       <code-rule-presets
                         .serverId=${code.source_id}
                         .toolName=${code.name}
-                        @code-rules-added=${() => Router.go(this.back)}
+                        @code-rules-added=${() => this.finish('Code rules added.')}
                       ></code-rule-presets>`
                   : nothing
               }`
@@ -1159,6 +1620,39 @@ export class ToolRulePage extends LitElement {
                     >`
                   : nothing
               }
+              ${this.entry?.hints
+                ?.filter((h) => h.tool === this.tools[0]?.name)
+                .map(
+                  (hint) =>
+                    html` <button
+                      class="chip"
+                      @click=${() => {
+                        const type =
+                          this.paths.find((p) => p.path === hint.argument)
+                            ?.type || 'string';
+                        if (hint.values || hint.equals !== undefined) {
+                          this.patch({
+                            rows: [
+                              {
+                                field: hint.argument,
+                                operator: hint.values ? 'in' : '==',
+                                type,
+                                value: hint.values
+                                  ? hint.values.join(', ')
+                                  : String(hint.equals),
+                              },
+                            ],
+                          });
+                        } else if (hint.condition)
+                          this.patch({
+                            mode: 'expression',
+                            expression: hint.condition,
+                          });
+                      }}
+                    >
+                      ${hint.label}
+                    </button>`
+                )}
               ${d.rows.map((r, i) => this.row(r, i))}
               <button class="link" @click=${() => this.addRow()}>
                 + Add condition
@@ -1174,7 +1668,7 @@ export class ToolRulePage extends LitElement {
                       rows="3"
                       placeholder="What should happen, and when?"
                       .value=${live(d.words)}
-                      @input=${(e: Event) => this.patch({ words: valueOf(e), proposed: undefined, checks: [] })}
+                      @input=${(e: Event) => this.patch({ words: valueOf(e), proposed: undefined, checks: [], warnings: [] })}
                     ></textarea>
                   </label>
                   <button
@@ -1184,10 +1678,21 @@ export class ToolRulePage extends LitElement {
                     ${this.busy ? 'Checking…' : 'Draft and check'}
                   </button>
                   ${
-                    d.proposed !== undefined
+                    d.proposed !== undefined &&
+                    d.proposalScope === JSON.stringify(d.keys)
                       ? html`<p>
                             ${ruleWords(d.proposed)} → ${this.decisionLabel}
                           </p>
+                          ${d.warnings?.map((w) => html`<p class="warning">${w}</p>`)}
+                          ${d.checks?.length ? html`<h3>Checked against</h3>` : nothing}
+                          ${
+                            this.generatedYaml
+                              ? html`<details>
+                                  <summary>Full generated YAML</summary>
+                                  <pre tabindex="0">${this.generatedYaml}</pre>
+                                </details>`
+                              : nothing
+                          }
                           ${d.checks?.map((c) => html`<p class="help">${c}</p>`)}`
                       : nothing
                   }
@@ -1225,6 +1730,19 @@ export class ToolRulePage extends LitElement {
       </div>
       <p>${ruleActionMeta(d.action).description}</p>
       ${
+        d.target === 'model.request' &&
+        (d.action === 'redact' || d.rewrite || d.detectors.classifier)
+          ? html` <label class="choice"
+                ><input
+                  type="checkbox"
+                  .checked=${d.rewrite}
+                  @change=${() => this.patch({ rewrite: !d.rewrite })}
+                />Rewrite flagged segments before sending upstream</label
+              >
+              ${d.detectors.classifier ? html`<p class="help">Classifier redaction requires rewriting flagged segments upstream.</p>` : nothing}`
+          : nothing
+      }
+      ${
         d.action === 'require_approval'
           ? html`<label
                 >Who decides?<select
@@ -1234,7 +1752,16 @@ export class ToolRulePage extends LitElement {
                   ${this.workflows.map((w) => html`<option value=${w.id} ?selected=${w.id === d.workflow}>${w.name}</option>`)}
                 </select></label
               >
-              ${facts ? html`<p class="help">${facts.people} · ${facts.channel} · ${facts.limit}</p>` : html`<a href="/console/tools?tab=workflows" target="_blank" rel="noopener">Manage workflows ↗</a>`}`
+              ${facts ? html`<p class="help">${facts.people} · ${facts.channel} · ${facts.limit}</p>` : nothing}
+              <button class="link" @click=${this.openWorkflow}>
+                Create workflow
+              </button>
+              <a
+                href=${'/console/tools?tab=workflows' + (this.workflow ? '&edit_workflow=' + encodeURIComponent(this.workflow.id) : '')}
+                target="_blank"
+                rel="noopener"
+                >Manage workflows ↗</a
+              >`
           : nothing
       }`;
   }
@@ -1255,6 +1782,7 @@ export class ToolRulePage extends LitElement {
         this.model
           ? html`<label
               >Rule ID<input
+                ?readonly=${!!this.storedModel}
                 .value=${live(d.modelId)}
                 @input=${(e: Event) => this.patch({ modelId: valueOf(e) })}
             /></label>`
@@ -1280,7 +1808,7 @@ export class ToolRulePage extends LitElement {
           : nothing
       }
       <label
-        >Description (optional)<textarea
+        >${!this.model && d.action === 'deny' ? 'Denial message returned to the agent (optional)' : 'Description (optional)'}<textarea
           rows="2"
           .value=${live(d.description)}
           @input=${(e: Event) => this.patch({ description: valueOf(e) })}
@@ -1325,6 +1853,21 @@ export class ToolRulePage extends LitElement {
     ].map((r, priority) => ({ ...r, priority }));
     const key = toolKey(tool);
     const samples = this.samples(tool);
+    const simulator = html`<details>
+      <summary>Test with sample arguments</summary>
+      <policy-simulator
+        .draftRule=${rule}
+        .draftRuleId=${this.scoped ? undefined : this.editing?.id}
+        .toolName=${tool.name}
+        .server=${apiServer(tool)}
+        .toolSchema=${tool.schema}
+        .sampleContext=${{ context: { tool_source: tool.source }, ...(!this.scoped && tool.config_id ? { tool_configuration_id: tool.config_id } : {}), ...(this.anchor ? { draft_before_rule_id: this.anchor.id } : {}) }}
+        .recentCalls=${samples}
+      ></policy-simulator>
+    </details>`;
+    if (this.scoped)
+      return html`<p>Scoped override for ${tool.name}</p>
+        ${simulator}`;
     return html`<section class="effect">
       ${this.tools.length > 1 ? html`<h3>${serverName(tool)} · ${tool.name}</h3>` : nothing}
       <rule-call-preview
@@ -1349,6 +1892,7 @@ export class ToolRulePage extends LitElement {
           .nativeDefault=${this.nativeDefault}
         ></tool-rule-ladder
       ></rule-call-preview>
+      ${simulator}
       ${order.some((r, i) => i < (index < 0 ? order.length : index) && r.is_enabled && (!r.condition_expression || r.condition_expression === 'true')) ? html`<p class="warning">An earlier rule already matches every call.</p>` : nothing}
     </section>`;
   }
@@ -1431,10 +1975,12 @@ export class ToolRulePage extends LitElement {
     const showPreview =
       active === 'decision' || active === 'check' || d.reached === 3;
     const invalid = this.invalid;
-    const back = html`<a class="back" href=${this.back}
-      ><sl-icon name="arrow-left"></sl-icon
-      >${this.back.startsWith('/console/policies') ? 'Policies' : this.pinned ? 'Approvals' : 'Tools'}</a
-    >`;
+    const back = this.scoped
+      ? html`<b>Scoped override</b>`
+      : html`<a class="back" href=${this.back}
+          ><sl-icon name="arrow-left"></sl-icon
+          >${this.back.startsWith('/console/policies') ? 'Policies' : this.params.has('from_activity') ? 'Activity' : this.params.has('from_approval') ? 'Approvals' : 'Tools'}</a
+        >`;
     if (!this.ready)
       return html`<main>
         ${back}
@@ -1443,7 +1989,7 @@ export class ToolRulePage extends LitElement {
     return html`<main data-motion="page" class=${showPreview ? 'wide' : ''}>
       <header>
         ${back}<small
-          >${this.editing ? 'Edit rule' : 'New rule'} ·
+          >${this.editing || this.storedModel ? 'Edit rule' : 'New rule'} ·
           ${steps.indexOf(active) + 1} of 4</small
         >
       </header>
@@ -1455,13 +2001,14 @@ export class ToolRulePage extends LitElement {
             ${active === 'scope' ? this.scope() : active === 'when' ? this.when() : active === 'decision' ? this.decision() : this.check()}
           </fieldset>
           ${this.storageWarning ? html`<p role="status">${this.storageWarning}</p>` : nothing}
-          ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
+          ${this.error ? html`<p role="alert">${this.error} ${this.duplicate ? html`<a href=${this.duplicate.href}>Open existing rule</a>` : nothing}</p>` : nothing}
           ${invalid && steps.indexOf(invalid) < steps.indexOf(active) ? html`<button class="link" @click=${() => this.navigate(invalid)}>${this.problem(invalid)} Review ${invalid}</button>` : nothing}
+          ${!this.scoped && (this.editing || this.storedModel) ? html`<button class="link deny" ?disabled=${this.saving} @click=${this.removeRule}>Delete rule</button>` : nothing}
           <footer>
             <button
               class="link"
               ?disabled=${this.saving}
-              @click=${() => Router.go(this.back)}
+              @click=${() => (this.scoped ? this.cancelScoped() : Router.go(this.back))}
             >
               Cancel
             </button>
@@ -1476,6 +2023,20 @@ export class ToolRulePage extends LitElement {
           </footer>
         </section>
         ${showPreview ? this.preview() : nothing}
+        ${
+          this.createWorkflow
+            ? html`<approval-workflow-dialog
+                open
+                .existingPolicies=${this.workflows}
+                .features=${this.features}
+                @saved=${this.workflowCreated}
+                @close=${(event: Event) => {
+                  event.stopPropagation();
+                  this.createWorkflow = false;
+                }}
+              ></approval-workflow-dialog>`
+            : nothing
+        }
       </div>
     </main>`;
   }

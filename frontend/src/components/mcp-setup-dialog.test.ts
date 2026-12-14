@@ -53,52 +53,17 @@ describe('Connect an agent', () => {
     ).to.include('Register automatically');
   });
 
-  it('lists signed-in clients and their usage when expanded', async () => {
-    sinon.stub(window, 'fetch').callsFake(
-      async () =>
-        new Response(
-          JSON.stringify([
-            {
-              client_name: 'Records client',
-              user_name: 'Test member',
-              first_use: null,
-              last_use: null,
-              tool_calls: 0,
-            },
-          ])
-        )
-    );
+  it('links to client management without loading client records', async () => {
+    const fetch = sinon.stub(window, 'fetch');
     const el = await fixture<MCPSetupDialog>(
       html`<mcp-setup-dialog open></mcp-setup-dialog>`
     );
-    const details = el.shadowRoot!.querySelector(
-      'sl-details[summary="Connected clients"]'
-    )!;
-    details.dispatchEvent(new Event('sl-show'));
-    await waitUntil(() => details.textContent?.includes('Records client'));
-    expect(details.textContent).to.include('Test member');
-    expect(details.textContent).to.include('Tool calls: 0');
-    expect(details.textContent).to.include('Revoke');
-  });
-
-  it('refreshes an expanded client list on reopen', async () => {
-    let calls = 0;
-    sinon.stub(window, 'fetch').callsFake(async (url) => {
-      if (String(url).endsWith('/connected-mcp-clients')) calls++;
-      return new Response(JSON.stringify([]));
-    });
-    const el = await fixture<MCPSetupDialog>(
-      html`<mcp-setup-dialog open></mcp-setup-dialog>`
-    );
-    const details = el.shadowRoot!.querySelector(
-      'sl-details[summary="Connected clients"]'
-    ) as any;
-    details.open = true;
-    await waitUntil(() => calls === 1);
-    el.open = false;
-    await el.updateComplete;
-    el.open = true;
-    await waitUntil(() => calls === 2);
+    expect(
+      el.shadowRoot!.querySelector('a[href="/console/tools?tab=clients"]')
+        ?.textContent
+    ).to.include('Manage connected clients');
+    expect(fetch.calledWithMatch(sinon.match(/connected-mcp-clients$/))).to.be
+      .false;
   });
 
   it('starts on project sign-in and lets Claude Code users choose user scope', async () => {

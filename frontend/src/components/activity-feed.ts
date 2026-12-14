@@ -1461,6 +1461,7 @@ export class ActivityFeed extends LitElement {
    * The viewer may define outcomes (`manage_budgets`): tool rows then offer
    * "Count this as work", which opens the outcome dialog on that call.
    */
+  @property({ type: Boolean }) canManageTools = false;
   @property({ type: Boolean }) canDefineOutcomes = false;
 
   /** The audit event the outcome dialog is open on, if any. */
@@ -2392,6 +2393,14 @@ export class ActivityFeed extends LitElement {
                     >${event.openLabel || 'Open details'}</a
                   >`
                 : nothing
+          }
+          ${
+            event.kind === 'tool' && event.eventId && this.canManageTools
+              ? html`<a
+                  href=${'/console/rule-editor?' + new URLSearchParams({ from_activity: event.eventId, back: location.pathname + location.search })}
+                  >Create a rule from this call</a
+                >`
+              : nothing
           }
           ${
             event.kind === 'tool' && event.eventId && this.canDefineOutcomes

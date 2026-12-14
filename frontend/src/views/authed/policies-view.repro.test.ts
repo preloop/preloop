@@ -130,18 +130,6 @@ function headerButton(element: PoliciesView, label: string) {
   return buttons.find((b) => b.textContent?.includes(label)) as HTMLElement;
 }
 
-function ruleDialog(element: PoliciesView) {
-  return element.shadowRoot!.querySelector(
-    '[data-testid="rule-dialog"]'
-  ) as any;
-}
-
-function dialogSave(element: PoliciesView) {
-  return ruleDialog(element).querySelector(
-    'sl-button[slot="footer"][variant="primary"]'
-  ) as HTMLElement;
-}
-
 async function mount(opts: Partial<StubOpts> = {}) {
   const calls: StubOpts['calls'] = [];
   const stub = stubFetch({ ...opts, calls });
@@ -183,76 +171,6 @@ describe('Policies page repro', () => {
     }
   });
 
-  it('R2 Save with the default form shows the error inside the dialog', async () => {
-    const m = await mount();
-    stub = m.stub;
-    (m.element as any).openModelIODialog();
-    await m.element.updateComplete;
-    // A fresh form requires a deliberate target. Calling
-    // save still writes the message into the dialog, not the page overlay.
-    const save = dialogSave(m.element) as HTMLButtonElement;
-    expect(save.disabled, 'Save stays off until a target is selected').to.be
-      .true;
-    await (m.element as any).saveModelIORule();
-    await m.element.updateComplete;
-
-    const posted = m.calls.filter(
-      (c) => c.url.endsWith('/policies/model-io-rules') && c.method === 'POST'
-    );
-    expect(posted).to.have.length(0);
-    expect((m.element as any)._ruleDialogError).to.contain(
-      'Choose a tool call'
-    );
-    expect(ruleDialog(m.element).open, 'dialog stays open').to.be.true;
-    expect(ruleDialog(m.element).textContent).to.contain('Choose a tool call');
-  });
-
-  it('R3 API 403 on Save shows the error inside the dialog', async () => {
-    const m = await mount({ createStatus: 403 });
-    stub = m.stub;
-    (m.element as any).openModelIODialog();
-    await m.element.updateComplete;
-    (m.element as any)._chooseTarget('model.request');
-    (m.element as any)._applyPreset('block-pii-prompts');
-    await m.element.updateComplete;
-    const idInput = ruleDialog(m.element).querySelector('sl-input') as any;
-    idInput.value = 'deny-pii';
-    idInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
-    await m.element.updateComplete;
-
-    dialogSave(m.element).click();
-    await waitUntil(
-      () => Boolean((m.element as any)._ruleDialogError),
-      'no error set'
-    );
-    await m.element.updateComplete;
-
-    expect((m.element as any)._ruleDialogError).to.contain('Permission denied');
-    expect(ruleDialog(m.element).open).to.be.true;
-    expect(ruleDialog(m.element).textContent).to.contain('Permission denied');
-  });
-
-  it('R4 picking a second preset updates the id to match', async () => {
-    const m = await mount();
-    stub = m.stub;
-    (m.element as any).openModelIODialog();
-    await m.element.updateComplete;
-    (m.element as any)._chooseTarget('model.request');
-    (m.element as any)._applyPreset('block-pii-prompts');
-    await m.element.updateComplete;
-    const card = (id: string) =>
-      ruleDialog(m.element).querySelector(
-        `[data-preset="${id}"]`
-      ) as HTMLElement;
-    card('block-pii-prompts').click();
-    await m.element.updateComplete;
-    card('flag-injection').click();
-    await m.element.updateComplete;
-    const form = (m.element as any)._modelIOForm;
-    expect(form.presetId).to.equal('flag-injection');
-    expect(form.id).to.equal('flag-injection');
-  });
-
   it('R5 a saved tool access rule is shown as deny with its condition', async () => {
     const m = await mount({ tools: [toolWithDenyRule] });
     stub = m.stub;
@@ -273,86 +191,23 @@ describe('Policies page repro', () => {
     const card = m.element.shadowRoot!.querySelector(
       '[data-rule-id="shell"] .access-rule-header'
     ) as HTMLElement;
-    card.click();
-    await m.element.updateComplete;
-    expect(ruleDialog(m.element).open).to.be.true;
-    expect(ruleDialog(m.element).getAttribute('label')).to.equal('Edit rule');
-    const form = (m.element as any)._modelIOForm;
-    expect(form.ruleType).to.equal('tool');
-    expect(form.toolName).to.equal('shell');
-    expect((m.element as any)._editingAccessRule?.id).to.equal('ar-1');
+    const go = sinon.stub(Router, 'go').returns(false);
+    try {
+      card.click();
+      await waitUntil(() => go.called);
+      const params = new URL(String(go.firstCall.args[0]), location.origin)
+        .searchParams;
+      expect(params.get('tool')).to.equal('shell');
+      expect(params.get('rule')).to.equal('ar-1');
+    } finally {
+      go.restore();
+    }
     const cardEl = m.element.shadowRoot!.querySelector(
       '[data-rule-id="shell"]'
     ) as HTMLElement;
     // B-P2: the card's Enable/Disable and Delete now live in one row menu.
     expect(cardEl.querySelectorAll('sl-dropdown')).to.have.length(1);
     expect(cardEl.querySelectorAll('sl-menu-item')).to.have.length(3);
-
-    const expression = toolWithDenyRule.access_rules[0].condition_expression;
-    const conditionInput = ruleDialog(m.element).querySelector(
-      'sl-textarea[aria-label="Policy expression"]'
-    );
-    expect(conditionInput.value).to.equal(expression);
-    dialogSave(m.element).click();
-    const update = () =>
-      m.calls.find(
-        (call) =>
-          call.method === 'PUT' && call.url.endsWith('/access-rules/ar-1')
-      );
-    await waitUntil(() => Boolean(update()), 'no access rule update');
-    expect(update()!.body.condition_expression).to.equal(expression);
-  });
-
-  it('R7 tool rule Save posts condition_type cel for a CEL expression', async () => {
-    const m = await mount({
-      tools: [{ ...toolWithDenyRule, config_id: null, access_rules: [] }],
-    });
-    stub = m.stub;
-    (m.element as any).openModelIODialog();
-    await m.element.updateComplete;
-    (m.element as any)._chooseTarget('tool');
-    (m.element as any)._chooseScope('matching');
-    (m.element as any)._patchModelIOForm({
-      ruleType: 'tool',
-      toolName: 'shell',
-      action: 'deny',
-      toolExpression: 'args.command.contains("rm")',
-    });
-    await m.element.updateComplete;
-    dialogSave(m.element).click();
-    await waitUntil(
-      () => m.calls.some((c) => c.url.includes('/access-rules')),
-      'no access rule POST'
-    );
-    const post = m.calls.find((c) => c.url.includes('/access-rules'))!;
-    expect(post.url).to.contain(
-      '/api/v1/tool-configurations/cfg-new/access-rules'
-    );
-    expect(post.body.condition_type).to.equal('cel');
-    expect(post.body.condition_expression).to.contain('contains(');
-  });
-
-  it('R8 editing a rule then choosing Start from a preset selects one', async () => {
-    const rule = {
-      id: 'r1',
-      target: 'model.request',
-      enabled: true,
-      detectors: { pii: true },
-      conditions: [{ expression: 'pii.found == true', action: 'deny' }],
-    };
-    const m = await mount({ modelIORules: [rule] });
-    stub = m.stub;
-    const card = m.element.shadowRoot!.querySelector(
-      '[data-rule-id="r1"] .access-rule-header'
-    ) as HTMLElement;
-    card.click();
-    await m.element.updateComplete;
-    expect(ruleDialog(m.element).getAttribute('label')).to.equal('Edit rule');
-    (m.element as any)._setConditionMode('preset');
-    await m.element.updateComplete;
-    expect((m.element as any)._modelIOForm.conditionMode).to.equal('preset');
-    expect(ruleDialog(m.element).querySelector('.preset-card.selected')).to
-      .exist;
   });
 
   it('R9 header Describe a change opens the generate dialog', async () => {

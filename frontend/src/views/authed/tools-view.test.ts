@@ -225,6 +225,57 @@ describe('ToolsView (approvals + conditions)', () => {
     invalidateApiCaches();
   });
 
+  it('loads client activity and tool set bindings when the clients tab opens', async () => {
+    const origin = location.href;
+    try {
+      fetchStub.withArgs(sinon.match(/connected-mcp-clients$/)).callsFake(
+        async () =>
+          new Response(
+            JSON.stringify([
+              {
+                client_name: 'Sample client',
+                user_name: 'Test member',
+                client_id: 'sample client',
+                user_id: 'member',
+                tool_calls: 3,
+                tool_set_id: 'set-1',
+              },
+            ])
+          )
+      );
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(() =>
+        el.shadowRoot!.querySelector('sl-tab[panel="clients"]')
+      );
+      (
+        el.shadowRoot!.querySelector('sl-tab[panel="clients"]') as HTMLElement
+      ).click();
+      await waitUntil(() =>
+        el
+          .shadowRoot!.querySelector('connected-mcp-clients')
+          ?.shadowRoot?.querySelector('tbody tr')
+      );
+      const panel = el.shadowRoot!.querySelector(
+        'connected-mcp-clients'
+      )!.shadowRoot!;
+      expect(location.search).to.include('tab=clients');
+      expect(panel.querySelector('tbody tr')!.textContent).to.include(
+        'Sample client'
+      );
+      expect(panel.querySelector('tool-set-binding')).to.have.property(
+        'value',
+        'set-1'
+      );
+      expect(panel.querySelector('tool-set-binding')).to.have.property(
+        'path',
+        '/clients/member/sample%20client'
+      );
+      expect(panel.querySelector('.count')!.textContent).to.equal('3');
+    } finally {
+      history.replaceState(null, '', origin);
+    }
+  });
+
   for (const [stage, message] of [
     [
       'token_exchange',
@@ -666,41 +717,6 @@ describe('ToolsView (approvals + conditions)', () => {
       current: { type: 'string' },
     });
     expect(schemas.callCount).to.equal(2);
-  });
-
-  it('does not save a rule if full tool schemas cannot be loaded', async () => {
-    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
-    await waitUntil(() => !(el as any).toolsContextLoading);
-    const reject = sinon.spy();
-    const previous = (el as any).tools;
-    fetchStub
-      .withArgs('/api/v1/tools')
-      .resolves(new Response('{}', { status: 500 }));
-    fetchStub.resetHistory();
-    await (el as any)._handleSaveRule(
-      new CustomEvent('save-rule', {
-        detail: {
-          reject,
-          tool: previous[0],
-          existingRule: null,
-          formData: {
-            action: 'allow',
-            condition_expression: '',
-            description: '',
-            is_enabled: true,
-          },
-        },
-      })
-    );
-    expect((el as any).tools).to.equal(previous);
-    expect(
-      fetchStub
-        .getCalls()
-        .filter((call) => (call.args[1]?.method || 'GET') !== 'GET')
-    ).to.have.length(0);
-    expect((el as any).error).to.include('Could not load tool schemas');
-    expect(reject.calledOnce).to.equal(true);
-    expect(reject.firstCall.args[0]).to.include('Could not load tool schemas');
   });
 
   it('renders the summary strip counts and the unavailable count', async () => {
@@ -1164,20 +1180,14 @@ describe('ToolsView (approvals + conditions)', () => {
       source: 'mcp',
       source_id: 'shared-server',
     };
-    const reject = sinon.spy();
     fetchStub.resetHistory();
     await view._handleToggleEnabled(
       new CustomEvent('toggle-enabled', { detail: { tool, isEnabled: false } })
     );
-    await view._handleSaveRule(
-      new CustomEvent('save-rule', { detail: { tool, reject } })
-    );
-    expect(reject.calledOnce).to.equal(true);
-    expect(reject.firstCall.args[0]).to.include('read-only');
     expect(fetchStub.called).to.equal(false);
   });
 
-  it('does not create tool configuration twice when adding a rule immediately after toggling enabled', async () => {
+  it('updates the tool identity after toggling enabled', async () => {
     const element = (await fixture(
       html`<tools-view></tools-view>`
     )) as ToolsView;
@@ -1220,29 +1230,6 @@ describe('ToolsView (approvals + conditions)', () => {
     const updatedTool = (element as any).tools[0];
     expect(updatedTool.config_id).to.equal('cfg-1');
 
-    // Step 2: immediately save a rule - must NOT try to create config again
-    toolItem.dispatchEvent(
-      new CustomEvent('save-rule', {
-        detail: {
-          tool: updatedTool,
-          existingRule: null,
-          formData: {
-            action: 'require_approval',
-            condition_expression: null,
-            condition_type: 'cel',
-            description: null,
-            is_enabled: true,
-            approval_workflow_id: 'policy-1',
-          },
-        },
-        bubbles: true,
-        composed: true,
-      })
-    );
-
-    await new Promise((r) => setTimeout(r, 0));
-    await element.updateComplete;
-
     const toolConfigCreateCalls = fetchStub.getCalls().filter((c) => {
       const url = String(c.args[0]);
       const method = String(
@@ -1253,46 +1240,6 @@ describe('ToolsView (approvals + conditions)', () => {
 
     expect(toolConfigCreateCalls.length).to.equal(1);
     expect((element as any).error).to.equal(null);
-  });
-  it('settles successful saves with a toast and surfaces server failures to the dialog', async () => {
-    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
-    await waitUntil(() => !(el as any).toolsContextLoading);
-    const view = el as any;
-    view.toolsSchemasReady = true;
-    const tool = { ...view.tools[0], config_id: 'cfg-1' };
-    const resolve = sinon.spy();
-    const reject = sinon.spy();
-    const toast = sinon.spy();
-    el.addEventListener('show-toast', toast);
-    const detail = {
-      tool,
-      existingRule: null,
-      resolve,
-      reject,
-      formData: {
-        action: 'deny',
-        condition_expression: null,
-        condition_type: 'simple',
-        description: '',
-        is_enabled: true,
-      },
-    };
-    await view._handleSaveRule(new CustomEvent('save-rule', { detail }));
-    expect(resolve.calledOnce).to.equal(true);
-    expect(reject.called).to.equal(false);
-    expect(toast.firstCall.args[0].detail.message).to.equal('Rule saved.');
-    fetchStub
-      .withArgs('/api/v1/tool-configurations/cfg-1/access-rules')
-      .resolves(
-        new Response(JSON.stringify({ detail: 'Invalid CEL condition' }), {
-          status: 422,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      );
-    await view._handleSaveRule(new CustomEvent('save-rule', { detail }));
-    expect(resolve.calledOnce).to.equal(true);
-    expect(reject.calledOnce).to.equal(true);
-    expect(reject.firstCall.args[0]).to.include('Invalid CEL condition');
   });
 });
 
@@ -2379,78 +2326,6 @@ describe('ToolsView – tabs and toolbar', () => {
     expect(await nativeNoRulesText(el)).to.equal('No rules');
     expect(await nativeNoRulesText(el)).to.not.include('allowed');
     expect(await nativeNoRulesText(el)).to.not.include('asks a human');
-  });
-
-  it('saving a native rule creates an agent-source configuration without a server id', async () => {
-    tools = [makeTool(), makeNativeTool()];
-    window.history.replaceState(
-      {},
-      '',
-      `${window.location.pathname}?tab=native`
-    );
-
-    const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
-    await waitUntil(
-      () => (el as any).tools?.length === 2,
-      'Tools did not load'
-    );
-    await el.updateComplete;
-
-    const nativeEditor = el.shadowRoot?.querySelector(
-      'sl-tab-panel[name="native"] tools-editor-component'
-    ) as LitElement;
-    const bashItem = [
-      ...(nativeEditor.shadowRoot?.querySelectorAll('tool-list-item') || []),
-    ].find(
-      (item) =>
-        (item as LitElement & { tool?: { name: string } }).tool?.name === 'Bash'
-    ) as LitElement;
-    expect(bashItem).to.exist;
-
-    bashItem.dispatchEvent(
-      new CustomEvent('save-rule', {
-        detail: {
-          tool: (el as any).tools.find(
-            (tool: { name: string }) => tool.name === 'Bash'
-          ),
-          existingRule: null,
-          formData: {
-            action: 'require_approval',
-            condition_expression: 'args.command.matches("rm -rf")',
-            condition_type: 'simple',
-            description: 'Block recursive deletes',
-            is_enabled: true,
-            approval_workflow_id: 'policy-1',
-          },
-        },
-        bubbles: true,
-        composed: true,
-      })
-    );
-
-    await waitUntil(() => {
-      return fetchStub.getCalls().some((call) => {
-        const url = String(call.args[0]);
-        const method = String(
-          (call.args[1] as RequestInit | undefined)?.method || 'GET'
-        ).toUpperCase();
-        return url.endsWith('/api/v1/tool-configurations') && method === 'POST';
-      });
-    }, 'Native tool configuration was not created');
-
-    const createCall = fetchStub.getCalls().find((call) => {
-      const url = String(call.args[0]);
-      const method = String(
-        (call.args[1] as RequestInit | undefined)?.method || 'GET'
-      ).toUpperCase();
-      return url.endsWith('/api/v1/tool-configurations') && method === 'POST';
-    });
-    const body = JSON.parse(
-      String((createCall?.args[1] as RequestInit | undefined)?.body || '{}')
-    );
-    expect(body.tool_source).to.equal('agent');
-    expect(body.mcp_server_id).to.equal(null);
-    expect(body.tool_name).to.equal('Bash');
   });
 
   it('blocked switch sends is_enabled=false', async () => {

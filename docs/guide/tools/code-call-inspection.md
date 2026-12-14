@@ -9,7 +9,7 @@ covers every request in the snippet, including branches that might never run.
 ## Add a rule
 
 Open **API Catalog**, open the server's actions menu and choose **Write
-rules for multiple tools**. You can also choose **Add rule** on the execute tool. Expand **Example
+rules for multiple tools**. You can also choose **Add a rule** in the execute tool’s decision ladder on **Tools**. Under **Code inspection presets**, expand **Example
 calls** under a preset to see how reads, updates, deletes and an indirect call
 would be decided. Existing higher-priority rules match first.
 

@@ -29,6 +29,14 @@ export interface RuleDraft {
   proposed?: string;
   proposalScope?: string;
   checks?: string[];
+  warnings?: string[];
+  language: 'auto' | 'simple' | 'cel';
+  rewrite: boolean;
+  timeout: 'allow' | 'deny';
+  matches?: Record<
+    string,
+    { operator: 'startsWith' | 'contains'; text?: string }
+  >;
   callId?: string;
   fields: string[];
   action: Decision;
@@ -69,7 +77,11 @@ export function initialDraft(tool?: Tool, rule?: AccessRule): RuleDraft {
   const paths = tool ? pathsFor(tool) : [];
   const candidate = parseConditions(expression, paths);
   const parsed = candidate?.rows.every((row) =>
-    paths.some((p) => p.path === row.field && (p.type || 'string') === row.type)
+    paths.some(
+      (p) =>
+        p.path === row.field &&
+        (row.key !== undefined ? p.freeForm : (p.type || 'string') === row.type)
+    )
   )
     ? candidate
     : null;
@@ -77,7 +89,7 @@ export function initialDraft(tool?: Tool, rule?: AccessRule): RuleDraft {
     target: 'tool',
     keys: tool ? [toolKey(tool)] : [],
     mode:
-      !expression || expression === 'true'
+      !expression || expression.trim().toLowerCase() === 'true'
         ? 'every'
         : parsed
           ? 'conditions'
@@ -91,6 +103,9 @@ export function initialDraft(tool?: Tool, rule?: AccessRule): RuleDraft {
     workflow: rule?.approval_workflow_id || tool?.approval_workflow_id || '',
     enabled: rule?.is_enabled ?? true,
     description: rule?.description || '',
+    language: 'auto',
+    rewrite: false,
+    timeout: 'deny',
     modelId: '',
     modelMode: 'every',
     modelExpression: '',
@@ -131,6 +146,25 @@ export function expressionForDraft(
       .map((key) => {
         if (!Object.prototype.hasOwnProperty.call(call.arguments, key))
           throw new Error('The selected argument is unavailable.');
+        const match = d.matches?.[key];
+        if (
+          match &&
+          typeof call.arguments[key] === 'string' &&
+          Object.prototype.hasOwnProperty.call(d.matches!, key)
+        ) {
+          const text = match.text ?? call.arguments[key].slice(0, 32);
+          if (!text)
+            throw new Error('Enter text for each selected string match.');
+          return (
+            'args[' +
+            JSON.stringify(key) +
+            '].' +
+            match.operator +
+            '(' +
+            JSON.stringify(text) +
+            ')'
+          );
+        }
         return (
           'args[' +
           JSON.stringify(key) +
@@ -154,12 +188,28 @@ export function expressionForDraft(
   return d.rows
     .map((row) => {
       if (
+        (paths.length || tools.length !== 1) &&
         !paths.some(
-          (p) => p.path === row.field && (p.type || 'string') === row.type
+          (p) =>
+            p.path === row.field &&
+            (row.key !== undefined
+              ? p.freeForm
+              : (p.type || 'string') === row.type)
         )
       )
         throw new Error('Choose an argument shared by all selected tools.');
       return expressionFor(row);
     })
     .join(d.join === 'AND' ? ' && ' : ' || ');
+}
+
+export function longArgument(value: unknown): boolean {
+  return (
+    JSON.stringify(value).length > 96 ||
+    (typeof value === 'string' && value.includes('\n'))
+  );
+}
+
+export function defaultFields(args: Record<string, unknown>): string[] {
+  return Object.keys(args).filter((key) => !longArgument(args[key]));
 }

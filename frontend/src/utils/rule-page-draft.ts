@@ -1,16 +1,11 @@
-import type { RuleAction } from '../api';
-import {
-  describeCondition,
-  type SchemaPath,
-  type RuleHint,
-  type RuleAmount,
-} from './rule-words';
+import { describeCondition, type SchemaPath } from './rule-words';
 
 export type ArgumentCondition = {
   field: string;
   operator: string;
   value: string;
   type: string;
+  key?: string;
 };
 export const operatorWords: Record<string, string> = {
   empty: 'is empty',
@@ -24,13 +19,25 @@ export const operatorWords: Record<string, string> = {
   contains: 'contains',
   endsWith: 'ends with',
   in: 'is one of',
+  matches: 'matches regex',
+  glob: 'matches path pattern',
 };
 
 export function operatorsFor(type: string): string[] {
   if (['integer', 'number'].includes(type))
     return ['==', '!=', '>', '>=', '<', '<='];
   if (type === 'string')
-    return ['==', '!=', 'startsWith', 'contains', 'endsWith', 'in', 'empty'];
+    return [
+      '==',
+      '!=',
+      'startsWith',
+      'contains',
+      'endsWith',
+      'matches',
+      'glob',
+      'in',
+      'empty',
+    ];
   return ['==', '!='];
 }
 
@@ -42,6 +49,9 @@ export function conditionWords(condition: ArgumentCondition): string {
   if (condition.operator === 'empty') return condition.field + ' is empty';
   const part = describeCondition({
     ...condition,
+    field: condition.key
+      ? condition.field + '.' + condition.key
+      : condition.field,
     operator:
       { startsWith: 'starts_with', endsWith: 'ends_with' }[
         condition.operator
@@ -56,16 +66,22 @@ export function expressionFor(c: ArgumentCondition): string {
   if (!c.field) throw new Error('Choose an argument.');
   // JSON escapes require the CEL string parser. Bracket access selects CEL
   // for these comparisons while ordinary numeric comparisons keep their normal semantics.
-  const escaped = c.type === 'string' && JSON.stringify(c.value).includes('\\');
-  const field = c.field
-    .split('.')
-    .reduce(
-      (path, key) =>
-        /^[A-Za-z_]\w*$/.test(key) && !escaped
-          ? path + '.' + key
-          : path + '[' + JSON.stringify(key) + ']',
-      'args'
-    );
+  const escaped =
+    c.type === 'string' &&
+    !['matches', 'glob'].includes(c.operator) &&
+    JSON.stringify(c.value).includes('\\');
+  const field =
+    c.field
+      .split('.')
+      .reduce(
+        (path, key) =>
+          /^[A-Za-z_]\w*$/.test(key) && !escaped
+            ? path + '.' + key
+            : path + '[' + JSON.stringify(key) + ']',
+        'args'
+      ) + (c.key ? '[' + JSON.stringify(c.key) + ']' : '');
+  if (c.key !== undefined && !c.key.trim())
+    throw new Error('Enter a key for ' + c.field + '.');
   if (c.operator === 'empty' && c.type === 'string') return field + ' == ""';
   if (!c.value) throw new Error('Enter a value for ' + c.field + '.');
   let value: unknown = c.value;
@@ -94,6 +110,16 @@ export function expressionFor(c: ArgumentCondition): string {
   }
   if (!operatorsFor(c.type).includes(c.operator))
     throw new Error('Choose a supported operator.');
+  if (c.operator === 'glob' || c.operator === 'matches') {
+    const pattern =
+      c.operator === 'glob' ? globToAnchoredRegex(c.value) : c.value;
+    try {
+      new RegExp(pattern);
+    } catch {
+      throw new Error('That regex does not compile.');
+    }
+    return field + '.matches(' + JSON.stringify(pattern) + ')';
+  }
   const literal = JSON.stringify(value);
   return ['startsWith', 'contains', 'endsWith'].includes(c.operator)
     ? field + '.' + c.operator + '(' + literal + ')'
@@ -121,7 +147,7 @@ export function parseConditions(
   const rows: ArgumentCondition[] = [];
   for (const part of parts) {
     const comparison =
-      /^args((?:\.[A-Za-z_]\w*|\["(?:[^"\\]|\\.)*"\])+?)\s*(?:(==|!=|>=|<=|>|<|\bin\b)\s*(.+)|\.(startsWith|contains|endsWith)\((.+)\))$/s.exec(
+      /^args((?:\.[A-Za-z_]\w*|\["(?:[^"\\]|\\.)*"\])+?)\s*(?:(==|!=|>=|<=|>|<|\bin\b)\s*(.+)|\.(startsWith|contains|endsWith|matches)\((.+)\))$/s.exec(
         part.trim()
       );
     if (!comparison) return null;
@@ -179,89 +205,54 @@ export function parseConditions(
   return { rows, join: join || 'AND' };
 }
 
-/** Recognise simple money thresholds only when both the intent and units are known. */
-export function draftThreshold(
-  prompt: string,
-  tool: string,
-  paths: SchemaPath[],
-  hints: RuleHint[],
-  amounts: RuleAmount[]
-): { rows: ArgumentCondition[]; action: RuleAction } | null {
-  const match =
-    /^([\w ]+?)\s+(over|under|at least|at most)\s+(?:\$\s*)?(\d+(?:\.\d{1,2})?)\s*(?:dollars?|usd)?\s+(need(?:s)? approval|require(?:s)? approval|are allowed|are denied)[.!]?$/i.exec(
-      prompt.trim()
-    );
-  if (!match) return null;
-  const subject = match[1].trim().toLowerCase().replace(/s$/, '');
-  const concernsTool = tool
-    .toLowerCase()
-    .split(/[^a-z]+/)
-    .some((s) => s.replace(/s$/, '') === subject);
-  const hint = hints.find(
-    (h) =>
-      h.tool === tool &&
-      (h.intent.toLowerCase() === subject ||
-        h.label.replace(/^(a|an) /, '').toLowerCase() === subject)
-  );
-  if (!concernsTool && !hint) return null;
-  const candidates = paths.filter(
-    (p) =>
-      ['number', 'integer'].includes(p.type || '') &&
-      (amounts.some((a) => a.tool === tool && a.argument === p.path) ||
-        /\b(?:USD|dollars?)\b/i.test(p.description || ''))
-  );
-  if (candidates.length !== 1) return null;
-  const field = candidates[0];
-  const amount = Number(match[3]);
-  if (!Number.isSafeInteger(Math.round(amount * 100))) return null;
-  const unit = amounts.find(
-    (a) => a.tool === tool && a.argument === field.path
-  );
-  // A currency-specific instruction cannot safely constrain a multi-currency field.
-  if (!/\b(?:USD|US dollars?)\b/i.test(field.description || '')) return null;
-  const cents = /\bcents?\b/i.test(field.description || '');
-  if (
-    !unit &&
-    !cents &&
-    /\b(?:minor|smallest)\b/i.test(field.description || '')
-  )
-    return null;
-  const operator = { over: '>', under: '<', 'at least': '>=', 'at most': '<=' }[
-    match[2].toLowerCase()
-  ]!;
-  const rows: ArgumentCondition[] = [];
-  if (!concernsTool && hint) {
-    const parsed = parseConditions(hint.condition, paths);
-    if (!parsed || parsed.join !== 'AND') return null;
-    rows.push(...parsed.rows);
-  }
-  const value =
-    (Math.round(amount * 100) * (unit?.minor_units || (cents ? 100 : 1))) / 100;
-  if (field.type === 'integer' && !Number.isSafeInteger(value)) return null;
-  rows.push({
-    field: field.path,
-    type: field.type!,
-    operator,
-    value: String(value),
-  });
-  const decision = match[4].toLowerCase();
-  return {
-    rows,
-    action:
-      decision === 'are allowed'
-        ? 'allow'
-        : decision === 'are denied'
-          ? 'deny'
-          : 'require_approval',
-  };
-}
-
 export function ruleReturnHref(query: URLSearchParams): string {
   const back = query.get('back');
-  if (back?.startsWith('/console/')) {
+  if (back?.startsWith('/console')) {
     const url = new URL(back, location.origin);
-    if (url.origin === location.origin && url.pathname.startsWith('/console/'))
+    if (
+      url.origin === location.origin &&
+      (url.pathname === '/console' || url.pathname.startsWith('/console/'))
+    )
       return url.pathname + url.search + url.hash;
   }
   return '/console/tools';
+}
+
+/**
+ * Translate a glob path pattern to an anchored regex.
+ *
+ * A double-star followed by a slash becomes a non-capturing optional
+ * prefix that matches zero or more directories. A trailing double-star
+ * becomes ".*". A single star becomes "[^/]*". A question mark becomes
+ * "[^/]". Other regex metacharacters are escaped. The result is wrapped
+ * with "(^|/)" and "$" so ".github/**" matches a path segment, not a
+ * substring.
+ */
+export function globToAnchoredRegex(glob: string): string {
+  let out = '';
+  let i = 0;
+  while (i < glob.length) {
+    if (glob.startsWith('**', i)) {
+      if (glob[i + 2] === '/') {
+        out += '(?:.*/)?';
+        i += 3;
+      } else {
+        out += '.*';
+        i += 2;
+      }
+      continue;
+    }
+    const ch = glob[i];
+    if (ch === '*') {
+      out += '[^/]*';
+    } else if (ch === '?') {
+      out += '[^/]';
+    } else if (/[.+^${}()|[\]\\]/.test(ch)) {
+      out += '\\' + ch;
+    } else {
+      out += ch;
+    }
+    i += 1;
+  }
+  return `(^|/)${out}$`;
 }
