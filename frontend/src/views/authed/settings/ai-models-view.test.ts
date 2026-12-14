@@ -1070,8 +1070,8 @@ describe('AIModelsView attention dismissals', () => {
       html`<ai-models-view></ai-models-view>`
     )) as AIModelsView;
     await waitUntil(
-      () => !(element as any).isLoading,
-      'AI models view did not finish loading'
+      () => !(element as any).refreshing,
+      'AI models view did not finish loading usage and dismissals'
     );
     await element.updateComplete;
     return element;

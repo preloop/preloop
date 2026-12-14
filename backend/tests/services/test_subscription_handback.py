@@ -692,40 +692,40 @@ def test_claude_long_turn_crosses_expiry_with_slow_native_renewal(
         state_dir.mkdir(parents=True)
         name = hashlib.sha1(f"claude code\0{settings}".encode()).hexdigest()[:16]
         after_tool = event != "PreToolUse"
-        expires = int(time.time() * 1000) + (250 if after_tool else 3_000)
-        store.write_text(
-            json.dumps(
-                {
-                    "claudeAiOauth": {
-                        "accessToken": pair["access_token"],
-                        "refreshToken": pair["refresh_token"],
-                        "expiresAt": expires,
-                    }
-                }
-            )
-        )
-        (state_dir / f"{name}.json").write_text(
-            json.dumps(
-                {
-                    "agent_name": "Claude Code",
-                    "config_path": str(settings),
-                    "runtime_principal_id": principal,
-                    "managed_server_url": url + "/mcp/v1",
-                    "managed_config": route,
-                    "claude_oauth_credential_source": "file",
-                    "claude_oauth_synced_local_expires_ms": expires,
-                    "claude_oauth_synced_server_expires_ms": expires,
-                    "claude_oauth_sync_model_ids": [model_id],
-                }
-            )
-        )
+        expires = int(time.time() * 1000) + 60_000
         thread = Thread(target=server.serve_forever)
         thread.start()
         try:
             assert httpx.get(url + "/model", trust_env=False).status_code == 200
-            if after_tool:
-                # The only tool in this turn took the local login past expiry.
-                time.sleep(max(0, expires / 1000 - time.time() + 0.05))
+            # Start after-tool hooks with an expired login to represent a tool
+            # that finished after expiry. PreToolUse still starts before expiry.
+            expires = int(time.time() * 1000) + (-1 if after_tool else 3_000)
+            store.write_text(
+                json.dumps(
+                    {
+                        "claudeAiOauth": {
+                            "accessToken": pair["access_token"],
+                            "refreshToken": pair["refresh_token"],
+                            "expiresAt": expires,
+                        }
+                    }
+                )
+            )
+            (state_dir / f"{name}.json").write_text(
+                json.dumps(
+                    {
+                        "agent_name": "Claude Code",
+                        "config_path": str(settings),
+                        "runtime_principal_id": principal,
+                        "managed_server_url": url + "/mcp/v1",
+                        "managed_config": route,
+                        "claude_oauth_credential_source": "file",
+                        "claude_oauth_synced_local_expires_ms": expires,
+                        "claude_oauth_synced_server_expires_ms": expires,
+                        "claude_oauth_sync_model_ids": [model_id],
+                    }
+                )
+            )
             result = subprocess.run(
                 [preloop_cli, "agents", "subscription-sync"]
                 + (["--after-tool"] if after_tool else []),
