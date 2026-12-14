@@ -29,6 +29,12 @@ The four upstreams record calls and identify synthetic credentials in memory.
 They never evaluate submitted JavaScript. The restart test allows the polling
 tool in its set so the request can outlive the original connection.
 
+For acceptance on a build that should have all features, use
+`JOURNEY_STRICT=1 scripts/e2e-rig/governed_tools/run.sh`. Missing feature
+routes and catalog support then fail the selected cases. The default allows
+feature skips so the suite can also run on earlier builds. A teardown failure
+returns a nonzero exit code even if the tests passed.
+
 Run serially. Pass pytest options such as `-k restart` to select cases.
 The launcher prints the directory containing console screenshots and JSON
 records of calls and audit events. Set `JOURNEY_EVIDENCE` to an absolute path
@@ -37,7 +43,9 @@ removes its temporary services and database on exit.
 
 ## Other test environments
 
-Setting `JOURNEY_URL` skips local stack creation and cleanup. Use only a
+Setting `JOURNEY_URL` skips local stack creation and cleanup. External runs
+require `JOURNEY_RESTART`, `JOURNEY_CHAT` and `JOURNEY_CHAT_CA`. The launcher
+checks all three before contacting the deployment. Use only a
 disposable test deployment with registration open, sufficient signup quota,
 telemetry disabled, no real provider credentials and an isolated chat worker.
 It retains test accounts and rules. The console must proxy `/api`, and

@@ -13,6 +13,12 @@ tests() {
     .venv/bin/pytest --import-mode=prepend -rs --tb=short "$suite/journey.py" "$@"
 }
 if [[ -n ${JOURNEY_URL:-} ]]; then
+    for setting in JOURNEY_RESTART JOURNEY_CHAT JOURNEY_CHAT_CA; do
+        if [[ -z ${!setting:-} ]]; then
+            echo "$setting is required when JOURNEY_URL is set" >&2
+            exit 2
+        fi
+    done
     unset JOURNEY_TMP
     tests "$@"
     exit
@@ -89,10 +95,11 @@ cleanup() {
     if [[ $JOURNEY_IMAGE == "$project" ]] && docker image inspect "$project" >/dev/null 2>&1; then
         docker image rm "$project" || result=1
     fi
-    rm -rf "$JOURNEY_TMP"
-    return "$result"
+    rm -rf "$JOURNEY_TMP" || result=1
+    if (( $1 != 0 )); then exit "$1"; fi
+    exit "$result"
 }
-trap cleanup EXIT
+trap 'cleanup "$?"' EXIT
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=slack.com' \
     -addext 'subjectAltName=DNS:slack.com,IP:127.0.0.1' \
     -keyout "$JOURNEY_TMP/key.pem" -out "$JOURNEY_CHAT_CA" 2>"$JOURNEY_TMP/tls.log"

@@ -8,11 +8,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
-import pytest
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from playwright.async_api import Page
 
+from journey_requirements import missing_feature
 from upstreams import Json, Upstreams
 
 URL = os.getenv("JOURNEY_URL", "http://127.0.0.1:5173").rstrip("/")
@@ -86,14 +86,14 @@ class Stack:
             "/api/v1/" + path, headers={"Authorization": "Bearer " + self.owner.session}
         )
         if response.status_code in (404, 405):
-            pytest.skip(f"This build lacks GET /api/v1/{path}")
+            missing_feature(f"This build lacks GET /api/v1/{path}")
         response.raise_for_status()
 
     async def require_editor(self) -> None:
         """Check the catalog API field shipped with long arguments and URL variants."""
         catalog = await self.api("mcp-servers/catalog")
         if catalog and "endpoint_options" not in catalog[0]:
-            pytest.skip("This build lacks the MCP catalog endpoint_options field")
+            missing_feature("This build lacks the MCP catalog endpoint_options field")
         assert catalog
 
     async def add(self, server: str, *, prefix: str = "") -> str:
