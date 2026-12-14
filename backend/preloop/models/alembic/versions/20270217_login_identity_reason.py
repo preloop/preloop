@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "20270217_login_identity_reason"
-down_revision = "20270218_notice_hit_classifier"
+down_revision = "20270217_flow_governor_policy"
 branch_labels = None
 depends_on = None
 

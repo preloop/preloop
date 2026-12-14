@@ -215,3 +215,56 @@ func TestWaitForExecutionTreatsSkippedAsSuccess(t *testing.T) {
 		t.Fatalf("output = %q", out.String())
 	}
 }
+
+func TestFlowPrecheckRendersAGovernorHold(t *testing.T) {
+	precheckServer(t, map[string]any{
+		"action":  "skip",
+		"reason":  "held",
+		"summary": "Held by bot_pr_cap: 8 open pull requests, cap 6",
+		"document": map[string]any{
+			"decision": "skip",
+			"reason":   "held",
+			"governor": map[string]any{
+				"held_by": "bot_pr_cap", "rule_type": "open_pull_requests",
+				"measured": 8, "threshold": 6, "repository": "acme/app",
+			},
+			"governor_rules": map[string]any{
+				"main_red":   map[string]any{"matched": false, "count": 0},
+				"bot_pr_cap": map[string]any{"matched": true, "count": 8},
+			},
+			"checks": map[string]any{},
+		},
+	}, nil, nil)
+
+	out, err := runPrecheck(t, false)
+	if err == nil {
+		t.Fatal("a held skip must exit non-zero like any skip")
+	}
+	for _, want := range []string{
+		"Decision: skip (held)",
+		"Governor: held by bot_pr_cap (8, threshold 6) on acme/app",
+		"Governor rule bot_pr_cap (matched, 8 found)\nGovernor rule main_red (no match, 0 found)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestSkippedLineNamesTheGovernorRule(t *testing.T) {
+	line := skippedLine("exec-1", map[string]any{
+		"reason":     "held",
+		"skip_count": float64(5),
+		"governor": map[string]any{
+			"held_by": "main_red", "measured": "failing", "repository": "acme/app",
+		},
+	})
+	want := "Execution exec-1 was held by the account governor rule main_red (failing) on acme/app; no agent ran. Held 5 ticks in a row."
+	if line != want {
+		t.Fatalf("got %q, want %q", line, want)
+	}
+	plain := skippedLine("exec-2", map[string]any{"reason": "nothing_to_do"})
+	if !strings.Contains(plain, "skipped by the pre-check (nothing_to_do)") {
+		t.Fatalf("a plain skip changed: %q", plain)
+	}
+}

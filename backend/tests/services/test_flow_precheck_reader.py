@@ -178,6 +178,10 @@ async def test_only_get_and_graphql_queries_are_sent() -> None:
     await reader.list_issues(
         REPO, labels_all=["ready"], milestone="1.1.0", unassigned=True
     )
+    await reader.list_queued_ci_runs(REPO)
+    assert any(r.url.params.get("status") == "queued" for r in recorder.requests), (
+        "the queued-runs read went through the pinned transport"
+    )
 
     for request in recorder.requests:
         if request.method == "POST":
@@ -214,6 +218,7 @@ def test_the_reader_has_no_write_method() -> None:
         "default_branch_check_state",
         "list_failed_ci_runs",
         "list_issues",
+        "list_queued_ci_runs",
     }
 
 
@@ -526,3 +531,89 @@ async def test_open_fix_scan_reads_the_current_base_and_excludes_forks() -> None
     )
     page = await reader.list_open_fix_candidates(REPO, base="main")
     assert [candidate.number for candidate in page.items] == [1]
+
+
+def _queued_run(run_id: int, created_at: str, name: str = "tests") -> Dict[str, Any]:
+    return {
+        "id": run_id,
+        "name": name,
+        "head_branch": "main",
+        "html_url": f"https://github.example.com/{REPO}/actions/runs/{run_id}",
+        "created_at": created_at,
+    }
+
+
+async def test_queued_runs_are_one_page_oldest_first() -> None:
+    """``ci_queue`` (#2542) reads queued runs with GET only, oldest first."""
+    recorder = Recorder(
+        lambda request: httpx.Response(
+            200,
+            json={
+                "total_count": 2,
+                "workflow_runs": [
+                    _queued_run(2, "2026-01-01T10:30:00Z"),
+                    _queued_run(1, "2026-01-01T10:00:00Z", name="lint"),
+                    {"name": "no id"},
+                ],
+            },
+        )
+    )
+    page = await _reader(recorder).list_queued_ci_runs(REPO)
+    [request] = recorder.requests
+    assert request.method == "GET"
+    assert request.url.path == f"/repos/{REPO}/actions/runs"
+    assert request.url.params["status"] == "queued"
+    assert request.url.params["per_page"] == str(reader_module.FAILED_RUNS_SCAN)
+    assert [run.id for run in page.items] == [1, 2]
+    assert page.items[0].workflow == "lint"
+    assert (page.truncated, page.total) == (False, 2)
+
+
+def _paged_queue(total: int) -> Callable[[httpx.Request], httpx.Response]:
+    """GitHub's order: newest first; page N holds runs (N-1)*100 .. N*100."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        number = int(request.url.params.get("page", "1"))
+        first = (number - 1) * 100
+        runs = [
+            _queued_run(
+                total - index,
+                f"2026-01-01T{(total - index) // 60 % 24:02d}:"
+                f"{(total - index) % 60:02d}:00Z",
+            )
+            for index in range(first, min(first + 100, total))
+        ]
+        return httpx.Response(200, json={"total_count": total, "workflow_runs": runs})
+
+    return handler
+
+
+async def test_a_long_queue_reads_every_page_up_to_the_cap() -> None:
+    recorder = Recorder(_paged_queue(250))
+    page = await _reader(recorder).list_queued_ci_runs(REPO)
+    assert [r.url.params.get("page") for r in recorder.requests] == [None, "2", "3"]
+    assert len(page.items) == 250
+    assert page.items[0].id == 1
+    assert (page.truncated, page.total) == (False, 250)
+
+
+async def test_a_longer_queue_still_reads_the_oldest_page() -> None:
+    """The oldest run is on the last page; it is read, the middle is not."""
+    recorder = Recorder(_paged_queue(1000))
+    page = await _reader(recorder).list_queued_ci_runs(REPO)
+    assert [r.url.params.get("page") for r in recorder.requests] == [None, "10"]
+    assert page.items[0].id == 1
+    assert len(page.items) == 200
+    assert (page.truncated, page.total) == (True, 1000)
+
+
+async def test_queued_runs_share_the_result_cache() -> None:
+    """Two governed flows on one repository cause one queued-runs read."""
+    recorder = Recorder(
+        lambda request: httpx.Response(
+            200, json={"total_count": 0, "workflow_runs": []}
+        )
+    )
+    await _reader(recorder).list_queued_ci_runs(REPO)
+    await _reader(recorder).list_queued_ci_runs(REPO)
+    assert len(recorder.requests) == 1
