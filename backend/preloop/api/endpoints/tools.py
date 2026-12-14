@@ -533,6 +533,7 @@ class RecentToolCall(BaseModel):
     """One recent call of a tool, to test a rule against."""
 
     arguments: Dict[str, Any]
+    event_id: str | None = None
     called_at: Optional[str] = None
     status: Optional[str] = None
 
@@ -542,33 +543,45 @@ class RecentToolCall(BaseModel):
 def list_recent_tool_calls(
     tool_name: str = Query(..., description="Tool name agents see"),
     limit: int = Query(5, ge=1, le=20),
+    distinct: bool = Query(True, description="Collapse identical argument sets"),
     account: Account = Depends(get_account_for_user),
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> List[RecentToolCall]:
-    """Return recent distinct argument sets an agent sent to a tool.
-
-    The rule editor offers these as examples for "Test this rule", so a rule
-    can be checked against real calls before it is saved.
+    """Return recent calls with retained arguments, newest first.
 
     Args:
-        tool_name: The tool name agents see.
-        limit: How many distinct calls to return.
+        tool_name: Tool name agents see.
+        limit: Maximum number of returned calls.
+        distinct: Collapse calls with identical arguments in the example picker.
         account: Current user's account.
         current_user: The signed-in user.
         db: Database session.
 
     Returns:
-        Newest first, one entry per distinct argument set.
+        Audit events usable as sample inputs for the policy evaluator.
     """
-    logs = crud_audit_log.get_by_account(
-        db,
-        account_id=account.id,
-        action="tool_call",
-        resource_type="tool",
-        resource_id=tool_name,
-        limit=50,
-    )
+    if not distinct:
+        # A refused call may only have a policy event. Use the same grouping as
+        # Audit so the decision and eventual execution count as a single call.
+        groups, _ = crud_audit_log.get_grouped_by_correlation(
+            db, account_id=account.id, tool_names=[tool_name], limit=50, count_limit=0
+        )
+        logs = [
+            group["primary_event"]
+            for group in groups
+            if group["primary_event"].action
+            in {"tool_call", "policy_deny", "policy_require_approval"}
+        ]
+    else:
+        logs = crud_audit_log.get_by_account(
+            db,
+            account_id=account.id,
+            action="tool_call",
+            resource_type="tool",
+            resource_id=tool_name,
+            limit=50,
+        )
     seen: set[str] = set()
     calls: List[RecentToolCall] = []
     for log in logs:
@@ -577,13 +590,24 @@ def list_recent_tool_calls(
         if not isinstance(arguments, dict):
             continue
         key = json.dumps(arguments, sort_keys=True, default=str)
-        if key in seen:
-            continue
-        seen.add(key)
+        if not distinct:
+            if (
+                arguments.get("_preloop_reference") is True
+                or "_preloop_sealed_args" in arguments
+                or "_preloop_policy_held_args" in arguments
+                or "[REDACTED:" in key
+                or "***REDACTED***" in key
+            ):
+                continue
+        else:
+            if key in seen:
+                continue
+            seen.add(key)
         stamp = getattr(log, "timestamp", None) or getattr(log, "created_at", None)
         calls.append(
             RecentToolCall(
                 arguments=arguments,
+                event_id=str(log.id) if getattr(log, "id", None) else None,
                 called_at=stamp.isoformat() if stamp else None,
                 status=log.status,
             )
@@ -970,6 +994,11 @@ def _list_tools(account: Account, db: Session) -> List[Dict]:
                 justification_mode, str
             ):
                 justification_mode = None
+            hints = (
+                mcp_tool.annotations if isinstance(mcp_tool.annotations, dict) else {}
+            )
+            read_only = hints.get("readOnlyHint")
+            destructive = hints.get("destructiveHint")
             description = mcp_tool.description or ""
             tools.append(
                 {
@@ -980,6 +1009,12 @@ def _list_tools(account: Account, db: Session) -> List[Dict]:
                     "source_id": str(server.id),
                     "source_name": server.name,
                     "schema": mcp_tool.input_schema,
+                    "read_only_hint": read_only
+                    if isinstance(read_only, bool)
+                    else None,
+                    "destructive_hint": destructive
+                    if isinstance(destructive, bool)
+                    else None,
                     "free_form_code": takes_free_form_code(
                         mcp_tool.name, mcp_tool.input_schema
                     ),
@@ -2590,7 +2625,10 @@ class AccessRuleCreate(BaseModel):
         None, description="CEL or simple expression"
     )
     condition_type: str = Field("cel", description="Type: 'simple' or 'cel'")
-    priority: int = Field(0, description="Evaluation order (lower = first)")
+    priority: int | None = Field(
+        0,
+        description="Evaluation order (lower = first). Null appends under the configuration lock.",
+    )
     before_rule_action: Literal["allow", "deny", "require_approval"] = Field(
         "require_approval", description="Expected action of the rule to insert before."
     )
@@ -2691,6 +2729,51 @@ async def list_access_rules(
         )
         for r in rules
     ]
+
+
+class AccessRuleOrder(BaseModel):
+    """The order the viewer saw, and the proposed permutation."""
+
+    previous: list[UUID]
+    ordered: list[UUID]
+
+
+@router.put("/tool-configurations/{config_id}/access-rules/order", status_code=204)
+@require_permission("manage_tools")
+def reorder_access_rules(
+    config_id: UUID,
+    order: AccessRuleOrder,
+    account: Account = Depends(get_account_for_user),
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> None:
+    """Reorder a tool's access rules together or report a stale ladder."""
+    ensure_permission_in_oss(db, current_user, "manage_tools")
+    config = crud_tool_configuration.get(
+        db, id=str(config_id), account_id=str(account.id), for_update=True
+    )
+    if not config:
+        raise HTTPException(status_code=404, detail="Tool configuration not found")
+    try:
+        crud_tool_access_rule.reorder(
+            db,
+            config_id=config_id,
+            account_id=account.id,
+            previous=order.previous,
+            ordered=order.ordered,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    log_config_change(
+        db,
+        user=current_user,
+        config_type="tool_rule",
+        action="updated",
+        new_value={
+            "tool": config.tool_name,
+            "ordered_rule_ids": list(map(str, order.ordered)),
+        },
+    )
 
 
 def _reject_duplicate_access_rule(
@@ -2799,6 +2882,11 @@ async def create_access_rule(
             )
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+    elif priority is None:
+        rules = crud_tool_access_rule.get_multi_by_config(
+            db, config_id=str(config_id), account_id=str(account.id)
+        )
+        priority = max((rule.priority for rule in rules), default=-1) + 1
 
     try:
         rule = crud_tool_access_rule.create(

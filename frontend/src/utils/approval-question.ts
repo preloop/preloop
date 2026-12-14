@@ -128,7 +128,7 @@ export function approvalRuleHref(request: ApprovalRequest): string | null {
   const stored = JSON.stringify(request.tool_args);
   if (stored.includes('[REDACTED:') || stored.includes('***REDACTED***'))
     return null;
-  return `/console/policies?from_approval=${encodeURIComponent(request.id)}`;
+  return `/console/rule-editor?from_approval=${encodeURIComponent(request.id)}`;
 }
 
 /** Explain why a hook call without a safe rule draft has no editor link. */

@@ -1,3 +1,4 @@
+import { openRuleEditor } from '../utils/rule-motion';
 import { LitElement, html, css, nothing } from 'lit';
 import { ruleActionMeta } from '../utils/rule-actions';
 import { formatAbsoluteTime } from '../utils/date';
@@ -14,7 +15,6 @@ import './upstream-connections';
 import type { MCPServer } from './mcp-server-card';
 import type { Tool, ApprovalWorkflow } from './tool-card';
 import type { AccessRuleSummary } from './governance-rule-set-editor';
-import type { RuleFormData } from './tool-rule-editor';
 import type { GatewayUsageByTool, McpDefault } from '../types';
 import './tool-list-item';
 import '../table/table-pagination';
@@ -1310,6 +1310,11 @@ export class ToolsEditorComponent extends LitElement {
                     aria-label=${`Edit server ${group.name}`}
                     @click=${() => this.dispatchEvent(new CustomEvent('edit-server', { detail: server }))}
                     >Edit server</sl-menu-item
+                  >
+                  <sl-menu-item
+                    data-action="add-rule"
+                    @click=${(e: Event) => openRuleEditor(e.currentTarget as HTMLElement, undefined, undefined, { server: server.id })}
+                    >Add a rule</sl-menu-item
                   >
                   <sl-divider></sl-divider>
                   <sl-menu-item

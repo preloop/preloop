@@ -1,0 +1,2116 @@
+import { LitElement, html, nothing, type TemplateResult } from 'lit';
+import { customElement, state } from 'lit/decorators.js';
+import { live } from 'lit/directives/live.js';
+import { repeat } from 'lit/directives/repeat.js';
+import { Router, type RouterCommands, type RouterLocation } from '../../router';
+import {
+  createAccessRule,
+  getFeatures,
+  getMcpServerCatalogEntry,
+  type CatalogServer,
+  createToolConfiguration,
+  updateAccessRule,
+  createModelIORule,
+  getTools,
+  getApprovalWorkflows,
+  getMCPServers,
+  getApprovalRequest,
+  getUserProfile,
+  getUsers,
+  getTeams,
+  getRecentToolCalls,
+  getAccountGovernanceDefaults,
+  listModelIORules,
+  generatePolicy,
+  updateModelIORule,
+  deleteModelIORule,
+  deleteAccessRule,
+  fetchWithAuth,
+  DuplicateAccessRuleError,
+  type AccessRule,
+  type RecentToolCall,
+  type ModelIORule,
+} from '../../api';
+import type { Tool, ApprovalWorkflow } from '../../components/tool-card';
+import type { McpDefault } from '../../types';
+import { hasPermission } from '../../permissions';
+import {
+  approvalRuleHref,
+  isUnmatchedHookCall,
+} from '../../utils/approval-question';
+import { withoutApprovalMetadata } from '../../utils/approval-identity';
+import { CODE_RULE_GUIDANCE, describeCondition } from '../../utils/rule-words';
+import {
+  operatorWords,
+  operatorsFor,
+  ruleReturnHref,
+  shortValue,
+  type ArgumentCondition,
+} from '../../utils/rule-page-draft';
+import { ruleActionLabel, ruleActionMeta } from '../../utils/rule-actions';
+import {
+  approvalDestinations,
+  joinWords,
+} from '../../utils/approval-destinations';
+import { formatCallDuration } from '../../utils/duration';
+import { REST_API_PREFIX } from '../../api-path';
+import {
+  blockToForm,
+  readSensitiveData,
+} from '../../utils/sensitive-data-policy';
+import { expressionError } from '../../utils/rule-review';
+import { activityCall, journeyId } from '../../utils/rule-source';
+import { confirmDialog, showToast } from '../../components/confirm-dialog';
+import '../../components/approval-workflow-dialog';
+import '../../components/code-rule-presets';
+import '../../components/policy-simulator';
+import '../../components/rule-call-preview';
+import { ruleWords } from '../../components/tool-rule-ladder';
+import { transitionRules } from '../../utils/rule-motion';
+import {
+  MODEL_IO_PRESETS,
+  detectorFacts,
+  buildModelRule,
+  loadModelDraft,
+  conditionTypeFor,
+} from '../../utils/model-rule-options';
+import {
+  steps,
+  initialDraft,
+  defaultFields,
+  longArgument,
+  toolKey,
+  sharedPaths,
+  classSelection,
+  expressionForDraft,
+  isToolDecision,
+  type Step,
+  type Mode,
+  type Target,
+  type RuleDraft,
+  type Decision,
+} from '../../utils/rule-journey';
+import { rulePageStyles } from './tool-rule-page.styles';
+
+const titles: Record<Step, string> = {
+  scope: 'What does this rule govern?',
+  when: 'When should it apply?',
+  decision: 'What happens?',
+  check: 'Check your rule',
+};
+const targets: Record<Target, string> = {
+  tool: 'Tools',
+  'model.request': 'Model requests',
+  'model.response': 'Model responses',
+};
+const modes: Record<Mode, string> = {
+  every: 'Every call',
+  conditions: 'Conditions',
+  words: 'Describe in words',
+  call: 'From a past call',
+  expression: 'Expression',
+};
+const toggle = (keys: string[], key: string): string[] =>
+  keys.includes(key) ? keys.filter((k) => k !== key) : [...keys, key];
+const valueOf = (event: Event): string =>
+  (event.target as HTMLInputElement).value;
+const serverName = (t: Tool): string =>
+  t.source === 'agent' ? 'Native tools' : t.source_name || 'Built-in';
+const apiServer = (t: Tool): string =>
+  t.source === 'mcp' ? t.source_name : 'builtin';
+const stepFrom = (params: URLSearchParams): Step | undefined =>
+  steps.find((step) => step === params.get('step'));
+
+@customElement('tool-rule-page')
+export class ToolRulePage extends LitElement {
+  static styles = rulePageStyles;
+  @state() private draft = initialDraft();
+  @state() private step: Step = 'scope';
+  @state() private ready = false;
+  @state() private error = '';
+  @state() private saving = false;
+  @state() private busy = false;
+  @state() private search = '';
+  @state() private server = '';
+  @state() private directory = new Map<string, string>();
+  @state() private calls = new Map<string, RecentToolCall[]>();
+  @state() private callErrors = new Map<string, string>();
+  @state() private groupPage = 0;
+  @state() private expandedTool = '';
+  @state() private canSimulate = false;
+  private inventory: Tool[] = [];
+  private byKey = new Map<string, Tool>();
+  @state() private workflows: ApprovalWorkflow[] = [];
+  @state() private createWorkflow = false;
+  @state() private features: Record<string, boolean | string[]> = {};
+  @state() private catalog = new Map<string, CatalogServer | null>();
+  private scoped = false;
+
+  /** Overrides are owned by their parent. Never post them as account rules. */
+  openScoped(
+    tool: Tool,
+    workflows: ApprovalWorkflow[],
+    rule?: AccessRule,
+    describe = false
+  ): void {
+    this.scoped = true;
+    const version = ++this.loadVersion;
+    this.canSimulate = false;
+    void Promise.all([getUserProfile(), getFeatures()])
+      .then(([profile, result]) => {
+        if (this.loadVersion === version)
+          this.canSimulate =
+            result.features?.policy_simulation === true &&
+            hasPermission(profile.permissions, 'view_policies');
+      })
+      .catch(() => {
+        /* An optional simulation cannot block scoped edits. */
+      });
+    this.canTools = true;
+    this.inventory = [tool];
+    this.byKey = new Map([[toolKey(tool), tool]]);
+    this.workflows = workflows;
+    this.editing = rule;
+    this.draft = initialDraft(tool, rule);
+    this.draft.workflow ||= workflows.find((w) => w.is_default)?.id || '';
+    if (describe) this.draft.mode = 'words';
+    this.baseline = this.contents(this.draft);
+    this.step = 'when';
+    this.ready = true;
+    this.fetchCalls();
+    void this.updateComplete.then(() => this.focusStep());
+  }
+
+  async cancelScoped(): Promise<void> {
+    if (this.saving || !(await this.canDiscard())) return;
+    this.clearDraft();
+    this.dispatchEvent(new CustomEvent('close'));
+  }
+
+  private async canDiscard(): Promise<boolean> {
+    return (
+      !this.dirty ||
+      confirmDialog({
+        title: 'Discard changes?',
+        message: 'Your changes to this rule have not been saved.',
+        confirmLabel: 'Discard changes',
+        variant: 'danger',
+      })
+    );
+  }
+
+  private async openWorkflow(): Promise<void> {
+    const result = await getFeatures().catch(() => null);
+    this.features = result?.features || {};
+    this.createWorkflow = true;
+  }
+
+  private workflowCreated(
+    event: CustomEvent<{ workflow: ApprovalWorkflow }>
+  ): void {
+    this.createWorkflow = false;
+    const workflow = event.detail.workflow;
+    if (!workflow) return;
+    this.workflows = [
+      ...this.workflows.filter((w) => w.id !== workflow.id),
+      workflow,
+    ];
+    this.patch({ workflow: workflow.id });
+    this.dispatchEvent(new CustomEvent('workflow-created'));
+  }
+
+  private get entry(): CatalogServer | null {
+    const [tool] = this.tools;
+    return tool?.source_id && this.tools.length === 1
+      ? this.catalog.get(tool.source_id) || null
+      : null;
+  }
+
+  private models: ModelIORule[] = [];
+  private canTools = false;
+  private canModels = false;
+  private mcpDefault: McpDefault | null = null;
+  private nativeDefault: boolean | null = null;
+  private back = '/console/tools';
+  private editing?: AccessRule;
+  private anchor?: AccessRule;
+  private pinned?: RecentToolCall;
+  private duplicateNames = new Set<string>();
+  private loadingCalls = new Set<string>();
+  private loadVersion = 0;
+  private proposalVersion = 0;
+  private session = '';
+  private storedModel?: ModelIORule;
+  private baseline = '';
+  private duplicate?: DuplicateAccessRuleError;
+  @state() private classifiers: string[] = [];
+  @state() private generatedYaml = '';
+
+  private beforeUnload = (event: BeforeUnloadEvent): void => {
+    event.preventDefault();
+    event.returnValue = true;
+  };
+
+  private get dirty(): boolean {
+    return (
+      this.ready &&
+      !!this.baseline &&
+      this.baseline !== this.contents(this.draft)
+    );
+  }
+
+  private contents(draft: RuleDraft): string {
+    return JSON.stringify({ ...draft, reached: 0 });
+  }
+
+  async onBeforeLeave(location: RouterLocation, commands: RouterCommands) {
+    if (this.saving) return commands.prevent();
+    if (
+      location.pathname === '/console/rule-editor' &&
+      journeyId(location.searchParams) === this.session
+    )
+      return;
+    if (!(await this.canDiscard())) return commands.prevent();
+    this.clearDraft();
+  }
+
+  private clearDraft(): void {
+    this.baseline = '';
+    window.removeEventListener('beforeunload', this.beforeUnload);
+    if (this.scoped) return;
+    try {
+      sessionStorage.removeItem(this.storageKey);
+    } catch {
+      /* Storage is optional. */
+    }
+  }
+
+  private finish(message: string): void {
+    this.clearDraft();
+    this.saving = false;
+    showToast(message, 'success');
+    Router.go(this.back);
+  }
+
+  private async removeRule(): Promise<void> {
+    const id = this.editing?.id || this.storedModel?.id;
+    if (
+      !id ||
+      this.saving ||
+      !(await confirmDialog({
+        title: 'Delete rule',
+        message: 'Delete this rule? This cannot be undone.',
+        confirmLabel: 'Delete rule',
+        variant: 'danger',
+      }))
+    )
+      return;
+    this.saving = true;
+    try {
+      if (this.editing) await deleteAccessRule(id);
+      else await deleteModelIORule(id);
+      this.finish('Rule deleted.');
+    } catch (error) {
+      this.error = (error as Error).message;
+    } finally {
+      this.saving = false;
+    }
+  }
+
+  private storageKey = '';
+  private storageWarning = '';
+  private params = new URLSearchParams();
+
+  onAfterEnter(location: RouterLocation): void {
+    this.params = location.searchParams;
+    const session = journeyId(this.params);
+    const step = stepFrom(this.params);
+    if (this.ready && this.session === session) {
+      void this.changeStep(
+        step ||
+          (this.pinned
+            ? this.draft.fields.length
+              ? 'decision'
+              : 'when'
+            : 'scope')
+      );
+      return;
+    }
+    this.session = session;
+    void this.load();
+  }
+
+  disconnectedCallback(): void {
+    window.removeEventListener('beforeunload', this.beforeUnload);
+    this.loadVersion++;
+    this.proposalVersion++;
+    super.disconnectedCallback();
+  }
+
+  private async load(): Promise<void> {
+    const version = ++this.loadVersion;
+    this.ready = false;
+    this.expandedTool = '';
+    this.canSimulate = false;
+    this.proposalVersion++;
+    this.busy = false;
+    this.baseline = '';
+    this.storedModel = undefined;
+    this.generatedYaml = '';
+    this.duplicate = undefined;
+    this.search = '';
+    this.server = this.params.get('server') || '';
+    this.storageWarning = '';
+    this.classifiers = [];
+    this.error = '';
+    this.pinned = undefined;
+    this.anchor = undefined;
+    this.editing = undefined;
+    this.calls = new Map();
+    this.callErrors = new Map();
+    this.loadingCalls.clear();
+    const params = this.params;
+    const approvalId = params.get('from_approval');
+    const name = params.get('tool');
+    const activityId = params.get('from_activity');
+    const modelId = params.get('model');
+    const ruleId = params.get('rule');
+    this.back = approvalId ? '/console/approvals' : ruleReturnHref(params);
+    try {
+      const [profile, features] = await Promise.all([
+        getUserProfile(),
+        getFeatures().catch(() => null),
+      ]);
+      if (version !== this.loadVersion) return;
+      this.canSimulate =
+        features?.features?.policy_simulation === true &&
+        hasPermission(profile.permissions, 'view_policies');
+      this.canTools = hasPermission(profile.permissions, 'manage_tools');
+      this.canModels =
+        hasPermission(profile.permissions, 'manage_policies') &&
+        hasPermission(profile.permissions, 'view_policies');
+      if (
+        [approvalId, activityId, modelId, name].filter(Boolean).length > 1 ||
+        (ruleId && !name)
+      )
+        throw new Error('Invalid rule link.');
+      if (
+        (modelId && !this.canModels) ||
+        (!this.canTools &&
+          (name || approvalId || activityId || !this.canModels))
+      )
+        throw new Error('You do not have permission to edit these rules.');
+      const [tools, servers, flows, defaults, request, models] =
+        await Promise.all([
+          this.canTools && !modelId ? (getTools() as Promise<Tool[]>) : [],
+          this.canTools && !modelId ? getMCPServers() : [],
+          getApprovalWorkflows(),
+          this.canTools
+            ? getAccountGovernanceDefaults().catch(() => null)
+            : null,
+          approvalId
+            ? getApprovalRequest(encodeURIComponent(approvalId))
+            : null,
+          this.canModels && !ruleId && !approvalId && !activityId
+            ? listModelIORules()
+            : [],
+        ]);
+      if (version !== this.loadVersion) return;
+      this.storedModel = models.find((m) => m.id === modelId);
+      if (modelId && !this.storedModel)
+        throw new Error('The model rule is no longer available.');
+      this.workflows = flows;
+      this.models = models;
+      this.mcpDefault = defaults?.mcp_default ?? null;
+      this.nativeDefault = defaults
+        ? defaults.defaults.native_tool_approvals !== 'off'
+        : null;
+      this.directory = new Map([[profile.id, 'You']]);
+      void this.loadDirectory(profile.permissions, version);
+      const seen = new Set<string>();
+      this.duplicateNames.clear();
+      for (const tool of tools) {
+        if (seen.has(tool.name)) this.duplicateNames.add(tool.name);
+        seen.add(tool.name);
+      }
+      const writable = new Set(
+        servers.filter((s) => !s.is_shared && !s.read_only).map((s) => s.id)
+      );
+      this.inventory = tools.filter(
+        (t) =>
+          (ruleId
+            ? t.access_rules?.some((r) => r.id === ruleId)
+            : !t.missing_tool && !t.shadowed && t.is_supported !== false) &&
+          (t.source !== 'mcp' || writable.has(t.source_id))
+      );
+      this.byKey = new Map(this.inventory.map((t) => [toolKey(t), t]));
+      const matches = this.inventory.filter((t) =>
+        request
+          ? t.name === request.tool_name &&
+            (!isUnmatchedHookCall(request) || t.source === 'agent') &&
+            (request.tool_configuration_id
+              ? t.config_id === request.tool_configuration_id
+              : !request.server_name || t.source_name === request.server_name)
+          : t.name === name &&
+            (t.source_id || t.source) === params.get('source')
+      );
+      const activity = activityId
+        ? await activityCall(activityId, this.inventory)
+        : undefined;
+      if (version !== this.loadVersion) return;
+      const tool =
+        activity?.tool || (matches.length === 1 ? matches[0] : undefined);
+      if ((name || approvalId || ruleId) && !tool)
+        throw new Error('The original tool is unavailable or read-only.');
+      this.editing = tool?.access_rules?.find((r) => r.id === ruleId);
+      if (ruleId && !this.editing)
+        throw new Error('The rule is no longer available.');
+      const draft = initialDraft(tool, this.editing);
+      if (!this.canTools) draft.target = 'model.request';
+      if (this.storedModel) {
+        const flow = flows.find(
+          (w) => w.name === this.storedModel?.approval_workflow
+        );
+        Object.assign(draft, loadModelDraft(this.storedModel, flow?.id || ''));
+      }
+      if (activity)
+        this.pinned = { arguments: activity.args, event_id: activityId };
+      if (request) {
+        if (!approvalRuleHref(request))
+          throw new Error('The original arguments are unavailable.');
+        const context = request.rule_context;
+        if (
+          context?.source === 'tool_access_rule' ||
+          context?.source === 'rule_evaluation_error'
+        ) {
+          this.anchor = tool?.access_rules?.find(
+            (r) => r.id === context.rule_id && r.is_enabled
+          );
+          if (
+            !this.anchor ||
+            (context.source === 'tool_access_rule' &&
+              this.anchor.action !== 'require_approval')
+          )
+            throw new Error('The original approval rule has changed.');
+        }
+        this.pinned = {
+          arguments: withoutApprovalMetadata(request.tool_args),
+          event_id: 'approval',
+        };
+        draft.workflow = request.approval_workflow_id || draft.workflow;
+      }
+      if (this.pinned) {
+        draft.callId = this.pinned.event_id!;
+        draft.fields = defaultFields(this.pinned.arguments);
+        draft.mode = Object.keys(this.pinned.arguments).length
+          ? 'call'
+          : 'every';
+        draft.reached = 2;
+      }
+      if (!this.storedModel?.approval_workflow)
+        draft.workflow ||= flows.find((w) => w.is_default)?.id || '';
+      this.storageKey = [
+        'preloop.rule.v2',
+        profile.account_id,
+        profile.id,
+        this.session,
+        tool && toolKey(tool),
+        ruleId,
+      ].join(':');
+      let saved: RuleDraft | undefined;
+      try {
+        const raw = sessionStorage.getItem(this.storageKey);
+        if (raw) saved = JSON.parse(raw);
+      } catch {
+        this.storageWarning = 'Draft recovery is unavailable in this tab.';
+      }
+      this.baseline = this.contents(draft);
+      if (
+        saved &&
+        (saved.target === 'tool'
+          ? !this.canTools || modelId
+          : !this.canModels ||
+            ruleId ||
+            this.pinned ||
+            (modelId && saved.modelId !== modelId))
+      )
+        saved = undefined;
+      this.draft = saved || draft;
+      if (this.draft.target === 'model.request')
+        void this.loadClassifiers(version);
+      this.groupPage = 0;
+      this.step =
+        stepFrom(params) ||
+        (this.pinned
+          ? draft.mode === 'call' && !draft.fields.length
+            ? 'when'
+            : 'decision'
+          : tool || modelId
+            ? 'when'
+            : 'scope');
+      this.draft.reached = Math.max(
+        this.draft.reached,
+        steps.indexOf(this.step)
+      );
+      this.ready = true;
+      if (saved) this.persist();
+      this.fetchCalls();
+      await this.updateComplete;
+      this.focusStep();
+      window.dispatchEvent(
+        new CustomEvent('rule-page-mounted', {
+          detail: this.renderRoot.querySelector('main'),
+        })
+      );
+    } catch (error) {
+      if (version === this.loadVersion) this.error = (error as Error).message;
+    }
+  }
+  private async loadClassifiers(version: number): Promise<void> {
+    try {
+      const res = await fetchWithAuth(
+        REST_API_PREFIX + '/policies/export?format=yaml'
+      );
+      if (!res.ok) return;
+      const yaml = await res.text();
+      if (version === this.loadVersion)
+        this.classifiers = blockToForm(readSensitiveData(yaml))
+          .classifiers.map((c) => c.name)
+          .filter(Boolean);
+    } catch {
+      /* Classifiers are optional. Retain any stored selection. */
+    }
+  }
+
+  private async loadDirectory(
+    permissions: string[] | null | undefined,
+    version: number
+  ): Promise<void> {
+    const moreUsers = this.workflows.some((w) =>
+      w.approver_user_ids?.some((id) => !this.directory.has(id))
+    );
+    const moreTeams = this.workflows.some((w) => w.approver_team_ids?.length);
+    const [users, teams] = await Promise.all([
+      moreUsers && hasPermission(permissions, 'view_users')
+        ? getUsers().catch(() => null)
+        : null,
+      moreTeams && hasPermission(permissions, 'view_teams')
+        ? getTeams().catch(() => null)
+        : null,
+    ]);
+    if (version !== this.loadVersion) return;
+    const names = new Map(this.directory);
+    for (const user of users?.users || [])
+      if (!names.has(user.id))
+        names.set(
+          user.id,
+          user.full_name || user.username || 'Assigned approver'
+        );
+    for (const team of teams?.teams || []) names.set(team.id, team.name);
+    this.directory = names;
+  }
+  private workflowFacts(w: ApprovalWorkflow): {
+    people: string;
+    channel: string;
+    limit: string;
+  } {
+    const people = (w.approver_user_ids || []).map(
+      (id) => this.directory.get(id) || 'Assigned approver'
+    );
+    const teams = (w.approver_team_ids || []).map(
+      (id) => this.directory.get(id) || 'Assigned team'
+    );
+    const destinations = approvalDestinations(w);
+    if (w.approval_type === 'webhook' && !destinations.includes('a webhook'))
+      destinations.push('a webhook');
+    return {
+      people:
+        w.approval_type === 'ai_driven'
+          ? 'AI reviewer'
+          : joinWords([...people, ...teams]) ||
+            w.user ||
+            'Eligible account approvers',
+      channel: joinWords(destinations) + (w.channel ? ' · ' + w.channel : ''),
+      limit: w.timeout_seconds
+        ? formatCallDuration(w.timeout_seconds * 1000)
+        : 'Workflow default',
+    };
+  }
+  private get tools(): Tool[] {
+    return this.draft.keys.flatMap((key) => this.byKey.get(key) || []);
+  }
+  private get paths() {
+    return sharedPaths(this.tools);
+  }
+  private get model(): boolean {
+    return this.draft.target !== 'tool';
+  }
+  private get workflow(): ApprovalWorkflow | undefined {
+    return this.workflows.find((w) => w.id === this.draft.workflow);
+  }
+  private get groups(): Tool[] {
+    return this.tools.slice(this.groupPage * 3, this.groupPage * 3 + 3);
+  }
+  private samples(tool: Tool): RecentToolCall[] {
+    const calls = this.calls.get(toolKey(tool)) || [];
+    return this.pinned
+      ? [
+          this.pinned,
+          ...calls.filter((c) => c.event_id !== this.pinned?.event_id),
+        ]
+      : calls;
+  }
+  private get call(): RecentToolCall | undefined {
+    const tool = this.tools[0];
+    return tool && this.draft.callId
+      ? this.samples(tool).find((c) => c.event_id === this.draft.callId)
+      : undefined;
+  }
+  private fetchCalls(): void {
+    if (this.model || this.step === 'scope') return;
+    const version = this.loadVersion;
+    for (const tool of this.groups) {
+      const key = toolKey(tool);
+      const server = tool.source_id;
+      if (tool.source === 'mcp' && server && !this.catalog.has(server)) {
+        this.catalog.set(server, null);
+        void getMcpServerCatalogEntry(server)
+          .then((entry) => {
+            if (this.loadVersion === version)
+              this.catalog = new Map(this.catalog).set(server, entry);
+          })
+          .catch(() => {
+            /* Hints are optional. */
+          });
+      }
+      if (this.calls.has(key) || this.loadingCalls.has(key)) continue;
+      if (tool.missing_tool || this.duplicateNames.has(tool.name)) {
+        this.callErrors = new Map(this.callErrors).set(
+          key,
+          'Recorded calls cannot distinguish tools with this name.'
+        );
+        continue;
+      }
+      this.loadingCalls.add(key);
+      void getRecentToolCalls(tool.name, { recorded: true })
+        .then((calls) => {
+          if (version === this.loadVersion)
+            this.calls = new Map(this.calls).set(key, calls);
+        })
+        .catch((error) => {
+          if (version === this.loadVersion)
+            this.callErrors = new Map(this.callErrors).set(key, error.message);
+        })
+        .finally(() => this.loadingCalls.delete(key));
+    }
+  }
+  private persist(): void {
+    if (this.dirty) window.addEventListener('beforeunload', this.beforeUnload);
+    else window.removeEventListener('beforeunload', this.beforeUnload);
+    if (this.scoped) return;
+    try {
+      if (!this.dirty) {
+        sessionStorage.removeItem(this.storageKey);
+        return;
+      }
+      sessionStorage.setItem(this.storageKey, JSON.stringify(this.draft));
+    } catch {
+      this.storageWarning =
+        'This browser cannot restore your draft after reload.';
+    }
+  }
+  private patch(change: Partial<RuleDraft>): void {
+    if (this.saving) return;
+    this.error = '';
+    this.proposalVersion++;
+    this.busy = false;
+    this.duplicate = undefined;
+    if (change.keys) {
+      this.groupPage = 0;
+      this.expandedTool = '';
+    }
+    if (change.target === 'tool' && !isToolDecision(this.draft.action))
+      change.action = 'deny';
+    if (
+      change.target === 'model.request' &&
+      this.draft.target !== change.target
+    )
+      void this.loadClassifiers(this.loadVersion);
+    if (change.target === 'model.response') {
+      change.detectors = { ...this.draft.detectors, classifier: undefined };
+      change.rewrite = false;
+    }
+    this.draft = { ...this.draft, ...change };
+    this.persist();
+  }
+  private get expression(): string | null {
+    const d = this.draft;
+    if (this.editing && !this.model) {
+      const base = initialDraft(this.tools[0], this.editing);
+      if (
+        base.mode === d.mode &&
+        base.join === d.join &&
+        base.expression === d.expression &&
+        JSON.stringify(base.rows) === JSON.stringify(d.rows)
+      )
+        return this.editing.condition_expression;
+    }
+    return expressionForDraft(d, this.tools, this.call);
+  }
+  private problem(step: Step): string {
+    const d = this.draft;
+    if (step === 'scope') {
+      if (this.model)
+        return this.canModels && !this.editing && !this.pinned
+          ? ''
+          : 'Model rules are unavailable.';
+      if (!this.canTools || !d.keys.length) return 'Choose at least one tool.';
+      if (this.tools.length !== d.keys.length)
+        return 'A selected tool is unavailable. Clear the selection and choose again.';
+    }
+    if (step === 'when') {
+      if (this.model && d.detectors.classifier && !d.detectors.classifier.name)
+        return 'Pick a classifier or turn off the classifier detector.';
+      if (
+        this.model &&
+        d.modelMode === 'conditions' &&
+        d.language === 'simple' &&
+        conditionTypeFor(d.modelExpression) === 'cel'
+      )
+        return 'Choose CEL or automatic detection for this expression.';
+      if (this.model && d.modelMode === 'conditions') {
+        const issue = expressionError(d.modelExpression);
+        if (issue) return issue;
+      }
+      if (!this.model && d.mode === 'expression') {
+        const issue = expressionError(d.expression);
+        if (issue) return issue;
+      }
+      if (this.model && d.modelMode === 'conditions') {
+        const missing = (
+          ['pii', 'injection', 'moderation', 'classifier'] as const
+        ).find(
+          (name) => d.modelExpression.includes(name + '.') && !d.detectors[name]
+        );
+        if (missing)
+          return 'Enable the ' + missing + ' detector used by this condition.';
+        if (
+          d.modelExpression.includes(
+            d.target === 'model.request' ? 'response.text' : 'request.text'
+          )
+        )
+          return 'Choose a condition for this model target.';
+      }
+      if (
+        !this.model &&
+        this.tools.some((t) => t.free_form_code) &&
+        !this.editing &&
+        !this.scoped &&
+        !['every', 'call'].includes(d.mode)
+      )
+        return 'Use a code inspection preset or choose Every call.';
+      try {
+        if ((this.expression?.length || 0) > 10000)
+          return 'Shorten the expression to 10,000 characters.';
+      } catch (error) {
+        return (error as Error).message;
+      }
+    }
+    if (step === 'decision') {
+      if (!this.model && !isToolDecision(d.action))
+        return 'Choose a decision for tool calls.';
+      if (d.action === 'require_approval' && !this.workflow)
+        return 'Choose an approval workflow.';
+      if (
+        this.model &&
+        d.detectors.classifier &&
+        !d.rewrite &&
+        (d.action === 'redact' ||
+          this.storedModel?.conditions
+            .slice(1)
+            .some((c) => c.action === 'redact'))
+      )
+        return 'Classifier redaction requires rewriting flagged segments upstream.';
+      if (
+        this.model &&
+        d.action === 'redact' &&
+        !d.detectors.classifier &&
+        !d.detectors.pii
+      )
+        return 'Redaction requires a personal data or classifier detector.';
+    }
+    if (step === 'check' && this.model) {
+      if (!d.modelId.trim()) return 'Enter a rule ID.';
+      if (
+        !this.storedModel &&
+        this.models.some((m) => m.id === d.modelId.trim())
+      )
+        return 'This rule ID is already in use.';
+    }
+    return '';
+  }
+  private get invalid(): Step | undefined {
+    return steps.find((step) => this.problem(step));
+  }
+  private navigate(step: Step): void {
+    if (this.step === step || this.saving) return;
+    if (this.scoped) {
+      void this.changeStep(step);
+      return;
+    }
+    const params = new URLSearchParams(this.params);
+    params.set('step', step);
+    Router.go('/console/rule-editor?' + params);
+  }
+  private focusStep(): void {
+    const heading = this.renderRoot.querySelector('h2');
+    heading?.focus({ preventScroll: true });
+    this.renderRoot
+      .querySelector('main')
+      ?.scrollIntoView({ block: 'start', behavior: 'instant' });
+  }
+  private parts(): Record<string, HTMLElement> {
+    return Object.fromEntries(
+      [...this.renderRoot.querySelectorAll<HTMLElement>('[data-motion]')].map(
+        (el) => [el.dataset.motion!, el]
+      )
+    );
+  }
+  private async changeStep(step: Step): Promise<void> {
+    await transitionRules(this.parts(), async () => {
+      this.step = step;
+      this.patch({
+        reached: Math.max(this.draft.reached, steps.indexOf(step)),
+      });
+      this.fetchCalls();
+      await this.updateComplete;
+      this.focusStep();
+      return this.parts();
+    });
+  }
+  private next(): void {
+    const index = steps.indexOf(this.step);
+    const invalid = this.invalid;
+    if (invalid && steps.indexOf(invalid) <= index) {
+      if (invalid !== this.step) this.navigate(invalid);
+      else this.error = this.problem(invalid);
+      return;
+    }
+    if (this.step === 'check') void this.save();
+    else this.navigate(steps[index + 1]);
+  }
+  private changeRow(index: number, change: Partial<ArgumentCondition>): void {
+    this.patch({
+      rows: this.draft.rows.map((row, i) =>
+        i === index ? { ...row, ...change } : row
+      ),
+    });
+  }
+  private addRow(): void {
+    const path = this.paths[0];
+    this.patch({
+      rows: [
+        ...this.draft.rows,
+        {
+          field: path?.path || '',
+          operator: '==',
+          type: path?.freeForm ? 'string' : path?.type || 'string',
+          key: path?.freeForm ? '' : undefined,
+          value: '',
+        },
+      ],
+    });
+  }
+  private row(row: ArgumentCondition, i: number): TemplateResult {
+    const field = this.paths.find((p) => p.path === row.field);
+    const setField = (e: Event) => {
+      const value = (e.target as HTMLInputElement).value;
+      const path = this.paths.find((p) => p.path === value);
+      this.changeRow(i, {
+        field: value,
+        type: path?.freeForm ? 'string' : path?.type || 'string',
+        key: path?.freeForm ? '' : undefined,
+        operator: '==',
+        value: '',
+      });
+    };
+    return html`<div class="row">
+      <label
+        >Argument
+        ${
+          this.paths.length
+            ? html`<select
+                aria-label=${'Argument ' + (i + 1)}
+                @change=${setField}
+              >
+                ${!field ? html`<option value=${row.field} selected>${row.field || 'Choose an argument'}</option>` : nothing}
+                ${this.paths.map((p) => html`<option value=${p.path} ?selected=${p.path === row.field}>${p.path} · ${p.type || 'value'}</option>`)}
+              </select>`
+            : html`<input
+                aria-label="Argument name"
+                .value=${live(row.field)}
+                @input=${(e: Event) => this.changeRow(i, { field: (e.target as HTMLInputElement).value })}
+              />`
+        }</label
+      >
+      ${field?.freeForm ? html`<label>Key in ${field.path}<input .value=${live(row.key || '')} @input=${(e: Event) => this.changeRow(i, { key: valueOf(e) })} /></label>` : nothing}
+      ${row.operator === 'glob' ? html`<p class="help">Path patterns are saved as anchored regular expressions.</p>` : nothing}
+      ${field?.description ? html`<p class="help">${field.description}</p>` : nothing}
+      <div class="row-fields">
+        <label
+          >Operator<select
+            aria-label=${'Operator ' + (i + 1)}
+            @change=${(e: Event) => this.changeRow(i, { operator: (e.target as HTMLSelectElement).value })}
+          >
+            ${operatorsFor(row.type).map((op) => html`<option value=${op} ?selected=${op === row.operator}>${operatorWords[op]}</option>`)}
+          </select></label
+        >
+        <label
+          >Value${
+            row.type === 'boolean'
+              ? html`<select
+                  aria-label=${'Value ' + (i + 1)}
+                  @change=${(e: Event) => this.changeRow(i, { value: (e.target as HTMLSelectElement).value })}
+                >
+                  <option value="" ?selected=${!row.value}>Choose…</option>
+                  ${['true', 'false'].map((v) => html`<option ?selected=${v === row.value}>${v}</option>`)}
+                </select>`
+              : html`<input
+                  ?disabled=${row.operator === 'empty'}
+                  aria-label=${'Value ' + (i + 1)}
+                  .value=${live(row.value)}
+                  placeholder=${row.operator === 'in' ? 'One, two, three' : row.type === 'object' ? 'JSON object' : 'Enter value'}
+                  @input=${(e: Event) => this.changeRow(i, { value: (e.target as HTMLInputElement).value })}
+                />`
+          }</label
+        >
+      </div>
+      ${
+        row.value.length > 80 && row.type === 'string'
+          ? html`<div class="chips">
+              <span class="help"
+                >${row.value.length.toLocaleString()} characters</span
+              >
+              <button
+                class="chip"
+                @click=${() => this.changeRow(i, { operator: 'startsWith', value: row.value.slice(0, 40) })}
+              >
+                Starts with first 40
+              </button>
+              <button
+                class="chip"
+                @click=${() => this.changeRow(i, { operator: 'contains', value: row.value.slice(0, 40) })}
+              >
+                Contains first 40
+              </button>
+            </div>`
+          : nothing
+      }
+      ${field?.suggestions.length ? html`<div class="chips">${field.suggestions.slice(0, 6).map((v) => html`<button class="chip" @click=${() => this.changeRow(i, { value: v })}>${shortValue(v)}</button>`)}</div>` : nothing}
+      ${
+        this.draft.rows.length > 1
+          ? html`<button
+              class="link"
+              aria-label=${'Remove condition ' + (i + 1)}
+              @click=${() => {
+                this.patch({
+                  rows: this.draft.rows.filter((_, index) => index !== i),
+                });
+              }}
+            >
+              Remove condition
+            </button>`
+          : nothing
+      }
+    </div>`;
+  }
+  private async propose(): Promise<void> {
+    const d = this.draft;
+    const tool = this.tools[0];
+    if (!tool || this.busy || !d.words.trim()) return;
+    const version = ++this.proposalVersion;
+    this.busy = true;
+    this.error = '';
+    try {
+      const proposalScope = JSON.stringify(d.keys);
+      if (tool.source !== 'mcp' || this.tools.length > 1)
+        throw new Error('Use the condition builder for this scope.');
+      const result = await generatePolicy({
+        prompt: d.words,
+        scopeMcpServerName: tool.source_name,
+        scopeToolName: tool.name,
+        includeCurrentConfig: true,
+      });
+      if (version !== this.proposalVersion) return;
+      const changes =
+        result.changes?.flatMap((c) =>
+          c.rules
+            .filter((r) => r.new)
+            .map((rule) => ({ rule, tool: c.tool, server: c.server }))
+        ) || [];
+      const first = changes[0];
+      if (
+        changes.length !== 1 ||
+        first.tool !== tool.name ||
+        first.server !== tool.source_name ||
+        !isToolDecision(first.rule.action as Decision)
+      )
+        throw new Error(
+          result.already?.join(' ') ||
+            'Describe a single additional rule for this tool.'
+        );
+      const rule = first.rule;
+      this.generatedYaml = result.yaml;
+      this.patch({
+        warnings: result.warnings,
+        proposed: rule.expression ?? '',
+        proposedAction: rule.action as Decision,
+        proposalScope,
+        action: rule.action as Decision,
+        workflow: rule.approval_workflow
+          ? this.workflows.find((w) => w.name === rule.approval_workflow)?.id ||
+            ''
+          : d.workflow,
+        checks: result.checks?.map(
+          (c) =>
+            c.label + ' · ' + c.outcome_text + (c.ok ? '' : ' · unexpected')
+        ),
+      });
+    } catch (error) {
+      if (version === this.proposalVersion)
+        this.error = (error as Error).message;
+    } finally {
+      if (version === this.proposalVersion) this.busy = false;
+    }
+  }
+
+  private get modelRule(): ModelIORule {
+    return buildModelRule(
+      this.draft,
+      this.expression!,
+      this.workflow?.name,
+      this.storedModel
+    );
+  }
+  private async save(): Promise<void> {
+    if (this.saving || this.invalid) return;
+    const d = this.draft;
+    const expression = this.expression;
+    const workflow = d.action === 'require_approval' ? this.workflow : null;
+    const patterns =
+      !this.model && d.mode === 'conditions'
+        ? d.rows
+            .filter((r) => r.operator === 'glob')
+            .map((r) => 'Path pattern: ' + r.value)
+        : [];
+    const description = d.description.trim() || patterns.join(', ') || null;
+    const completed = new Set<string>();
+    this.saving = true;
+    this.error = '';
+    try {
+      if (d.target !== 'tool') {
+        if (this.storedModel)
+          await updateModelIORule(this.storedModel.id, this.modelRule);
+        else await createModelIORule(this.modelRule);
+      } else if (isToolDecision(d.action)) {
+        for (const tool of this.tools) {
+          if (!tool.config_id && !this.scoped) {
+            const config = await createToolConfiguration({
+              tool_name: tool.name,
+              upstream_name: tool.upstream_name,
+              tool_source: tool.source,
+              mcp_server_id: tool.source_id,
+            });
+            tool.config_id = config.id;
+          }
+          const payload = {
+            action: d.action,
+            condition_expression: expression,
+            condition_type:
+              this.editing && this.editing.condition_expression === expression
+                ? this.editing.condition_type
+                : conditionTypeFor(expression || ''),
+            description,
+            is_enabled: d.enabled,
+            approval_workflow_id: workflow?.id || null,
+          };
+          if (this.scoped) {
+            await new Promise<void>((resolve, reject) =>
+              this.dispatchEvent(
+                new CustomEvent('save-rule', {
+                  detail: {
+                    rule: this.editing || null,
+                    formData: payload,
+                    resolve,
+                    reject,
+                  },
+                })
+              )
+            );
+            this.clearDraft();
+            this.dispatchEvent(new CustomEvent('close'));
+            return;
+          }
+          if (this.editing) await updateAccessRule(this.editing.id, payload);
+          else
+            await createAccessRule(tool.config_id!, {
+              ...payload,
+              priority: null,
+              ...(this.anchor
+                ? {
+                    before_approval_rule_id: this.anchor.id,
+                    before_rule_action: this.anchor.action,
+                  }
+                : {}),
+            });
+          completed.add(toolKey(tool));
+        }
+      }
+      this.finish(
+        completed.size > 1 ? completed.size + ' rules saved.' : 'Rule saved.'
+      );
+    } catch (error) {
+      this.saving = false;
+      if (completed.size) {
+        this.patch({ keys: d.keys.filter((k) => !completed.has(k)) });
+        this.fetchCalls();
+      }
+      if (error instanceof DuplicateAccessRuleError) this.duplicate = error;
+      this.error =
+        (completed.size
+          ? completed.size + ' saved. Only the remaining tools are selected. '
+          : '') + (error instanceof Error ? error.message : String(error));
+    } finally {
+      this.saving = false;
+    }
+  }
+
+  private get scopeLabel(): string {
+    if (this.model) return targets[this.draft.target];
+    const tools = this.tools;
+    return tools.length > 1
+      ? 'Applies to ' + tools.length + ' tools'
+      : tools[0]?.name || 'Scope';
+  }
+  private get whenLabel(): string {
+    if (this.problem('when')) return 'Review condition';
+    if (this.model)
+      return this.draft.modelMode === 'every'
+        ? 'Every call'
+        : this.draft.modelExpression;
+    if (this.draft.mode === 'call') return 'From a past call';
+    const name = this.tools[0]?.name;
+    if (this.entry && this.draft.mode === 'conditions') {
+      const hints = this.entry.hints?.filter((h) => h.tool === name);
+      const amounts = this.entry.amounts?.filter((a) => a.tool === name);
+      return this.draft.rows
+        .map(
+          (row) =>
+            describeCondition(row, hints, amounts).replace(/^when /, '') ||
+            'is empty'
+        )
+        .join(this.draft.join === 'AND' ? ' and ' : ' or ');
+    }
+    return this.expression && this.expression !== 'true'
+      ? ruleWords(this.expression).replace(/^If /, '')
+      : 'Every call';
+  }
+  private get decisionLabel(): string {
+    return this.draft.action === 'require_approval'
+      ? 'Ask ' + (this.workflow?.name || 'for approval')
+      : ruleActionLabel(this.draft.action);
+  }
+
+  private breadcrumbs(): TemplateResult {
+    const labels = {
+      scope: this.scopeLabel,
+      when: this.whenLabel,
+      decision: this.decisionLabel,
+      check: 'Check',
+    };
+    const tool = this.tools[0];
+    return html`<nav aria-label="Rule steps">
+      ${steps.map((step, i) => {
+        const active = step === this.step;
+        const future = i > this.draft.reached;
+        const label =
+          future || active
+            ? ['Scope', 'When', 'Decision', 'Check'][i]
+            : labels[step];
+        return html`${i ? html`<sl-icon name="chevron-right"></sl-icon>` : nothing}
+          <button
+            title=${labels[step]}
+            aria-current=${active ? 'step' : nothing}
+            data-motion=${!future && !active ? step : nothing}
+            ?disabled=${future || active || this.saving}
+            @click=${() => this.navigate(step)}
+          >
+            ${step === 'scope' && !active && !this.model && this.tools.length === 1 ? html`${serverName(tool)} <sl-icon name="chevron-right"></sl-icon>` : nothing}
+            ${shortValue(label, 42)}
+          </button>`;
+      })}
+    </nav>`;
+  }
+
+  private scope(): TemplateResult {
+    const d = this.draft;
+    if (this.storedModel)
+      return html`<p>${this.scopeLabel} · ${this.storedModel.id}</p>`;
+    if (this.scoped || this.editing || this.pinned)
+      return html`<p>
+          ${serverName(this.tools[0])} · <b>${this.scopeLabel}</b>
+        </p>
+        <p class="help">
+          This
+          ${this.scoped ? 'override' : this.editing ? 'saved rule' : 'call'}
+          belongs to one tool.
+        </p>`;
+    const servers = new Map(
+      this.inventory
+        .filter((t) => t.source === 'mcp' && t.source_id)
+        .map((t) => [t.source_id!, t.source_name])
+    );
+    const matching = this.inventory.filter(
+      (t) =>
+        (!this.server || (t.source_id || t.source) === this.server) &&
+        (serverName(t) + ' ' + t.name)
+          .toLowerCase()
+          .includes(this.search.trim().toLowerCase())
+    );
+    const selected = new Set(d.keys);
+    const writes = classSelection(this.inventory, this.server);
+    const unknown = writes.filter(
+      (t) => t.read_only_hint !== false && t.destructive_hint !== true
+    ).length;
+    return html`<div class="options">
+        ${(Object.keys(targets) as Target[]).map(
+          (target) =>
+            html`<button
+              aria-pressed=${d.target === target}
+              ?disabled=${target === 'tool' ? !this.canTools : !this.canModels}
+              @click=${() => this.patch({ target })}
+            >
+              ${targets[target]}
+            </button>`
+        )}
+      </div>
+      ${
+        this.model
+          ? html`<p>
+              Applies to
+              ${d.target === 'model.request' ? 'prompts sent to' : 'responses from'}
+              all models in this account.
+            </p>`
+          : html` <div class="filters">
+                <label
+                  >Find tools<input
+                    type="search"
+                    placeholder="Search by tool or server"
+                    .value=${live(this.search)}
+                    @input=${(e: Event) => (this.search = valueOf(e))}
+                /></label>
+                <label
+                  >Server<select
+                    aria-label="Server"
+                    @change=${(e: Event) => (this.server = valueOf(e))}
+                  >
+                    <option value="">All servers</option>
+                    ${[...servers].map(([id, name]) => html`<option value=${id} ?selected=${this.server === id}>${name}</option>`)}
+                    ${['agent', 'builtin'].map((source) => (this.inventory.some((t) => t.source === source) ? html`<option value=${source} ?selected=${this.server === source}>${source === 'agent' ? 'Native tools' : 'Built-in'}</option>` : nothing))}
+                  </select></label
+                >
+              </div>
+              ${
+                servers.has(this.server)
+                  ? html`<button
+                        class="link"
+                        ?disabled=${!writes.length}
+                        @click=${() => this.patch({ keys: [...new Set([...d.keys, ...writes.map(toolKey)])] })}
+                      >
+                        Select tools that change data on
+                        ${servers.get(this.server)} (${writes.length})
+                      </button>
+                      <p class="help">
+                        Current inventory only.
+                        ${unknown ? unknown + ' lack a read-only hint and are included for review.' : 'Read-only tools are excluded.'}
+                      </p>`
+                  : nothing
+              }
+              <div class="split">
+                <b aria-live="polite">${selected.size} selected</b
+                ><button class="link" @click=${() => this.patch({ keys: [] })}>
+                  Clear selection
+                </button>
+              </div>
+              <button
+                class="skip"
+                @click=${() => this.renderRoot.querySelector<HTMLElement>('footer .primary')?.focus()}
+              >
+                Skip tool list
+              </button>
+              <div class="list">
+                ${repeat(
+                  matching,
+                  toolKey,
+                  (t) =>
+                    html`<label class="choice"
+                      ><input
+                        type="checkbox"
+                        .checked=${selected.has(toolKey(t))}
+                        @change=${() => this.patch({ keys: toggle(d.keys, toolKey(t)) })}
+                      />
+                      <span>${t.name}</span
+                      ><small>${serverName(t)}</small></label
+                    >`
+                )}
+                ${matching.length ? nothing : html`<p>No tools match this search.</p>`}
+              </div>`
+      } `;
+  }
+
+  private modelWhen(): TemplateResult {
+    const d = this.draft;
+    return html`<div class="options">
+        ${(['every', 'conditions'] as const).map(
+          (modelMode) =>
+            html` <button
+              aria-pressed=${d.modelMode === modelMode}
+              @click=${() => this.patch({ modelMode })}
+            >
+              ${modes[modelMode]}
+            </button>`
+        )}
+      </div>
+      ${
+        d.modelMode === 'conditions'
+          ? html`
+              <p>Start from a detector or enter an expression.</p>
+              <div class="chips">
+                ${MODEL_IO_PRESETS.filter((p) => p.target === d.target).map(
+                  (p) =>
+                    html` <button
+                      @click=${() =>
+                        this.patch({
+                          modelExpression: p.expression,
+                          detectors: {
+                            ...(p.detectPii ? { pii: true } : {}),
+                            ...(p.detectInjection ? { injection: true } : {}),
+                            ...(p.detectModeration ? { moderation: true } : {}),
+                          },
+                          language: 'auto',
+                          modelId:
+                            this.storedModel ||
+                            (d.modelId &&
+                              !MODEL_IO_PRESETS.some(
+                                (preset) => preset.id === d.modelId
+                              ))
+                              ? d.modelId
+                              : p.id,
+                          action: p.action,
+                        })}
+                    >
+                      ${p.label}
+                    </button>`
+                )}
+              </div>
+              <label
+                >Condition<textarea
+                  .value=${live(d.modelExpression)}
+                  @input=${(e: Event) => this.patch({ modelExpression: valueOf(e) })}
+                ></textarea>
+              </label>
+              <label
+                >Condition language<select
+                  .value=${live(d.language)}
+                  @change=${(e: Event) => this.patch({ language: valueOf(e) as RuleDraft['language'] })}
+                >
+                  <option value="auto">Detect automatically</option>
+                  <option value="simple">Simple comparison</option>
+                  <option value="cel">CEL expression</option>
+                </select></label
+              >
+              <p class="help">
+                Use model.id for the Preloop model UUID and model.name for the
+                provider model identifier.
+              </p>
+            `
+          : nothing
+      }
+      <h3>Detectors</h3>
+      ${(Object.keys(detectorFacts) as (keyof typeof detectorFacts)[])
+        .filter((key) => key !== 'classifier' || d.target === 'model.request')
+        .map(
+          (key) =>
+            html` <label class="choice"
+                ><input
+                  type="checkbox"
+                  data-detector=${key}
+                  .checked=${!!d.detectors[key]}
+                  @change=${() => this.patch({ detectors: { ...d.detectors, [key]: d.detectors[key] ? undefined : key === 'classifier' ? { name: '' } : true } })}
+                />
+                ${detectorFacts[key][0]}</label
+              >
+              <p class="help">${detectorFacts[key][1]}</p>`
+        )}
+      ${
+        d.detectors.classifier
+          ? html`
+              <label
+                >Classifier<select
+                  @change=${(e: Event) => this.patch({ detectors: { ...d.detectors, classifier: { name: valueOf(e) } } })}
+                >
+                  <option value="">Pick a classifier</option>
+                  ${this.classifiers.map((name) => html`<option value=${name} ?selected=${d.detectors.classifier?.name === name}>${name}</option>`)}
+                </select></label
+              >
+              ${!this.classifiers.length ? html`<p>No classifier available. Configure one in Sensitive data.</p>` : nothing}
+              ${d.detectors.classifier.name && !this.classifiers.includes(d.detectors.classifier.name) ? html`<p class="warning">Stored classifier ${d.detectors.classifier.name} is unavailable. This rule fails closed.</p>` : nothing}
+            `
+          : nothing
+      }
+      <label
+        >On detector timeout<select
+          @change=${(e: Event) => this.patch({ timeout: valueOf(e) as RuleDraft['timeout'] })}
+        >
+          <option value="deny">Deny</option>
+          <option value="allow" ?selected=${d.timeout === 'allow'}>
+            Allow
+          </option>
+        </select></label
+      >
+      ${(this.storedModel?.conditions.length || 0) > 1 ? html`<p class="help">Only the first condition is edited. Additional conditions keep their actions.</p>` : nothing} `;
+  }
+
+  private renderArgument(field: string, value: unknown): TemplateResult {
+    const d = this.draft;
+    const selected = d.fields.includes(field);
+    const long = longArgument(value);
+    const match =
+      d.matches && Object.prototype.hasOwnProperty.call(d.matches, field)
+        ? d.matches[field]
+        : undefined;
+    const literal = JSON.stringify(value);
+    return html`<div class="argument">
+      <input
+        type="checkbox"
+        aria-label=${'Match ' + field}
+        .checked=${selected}
+        @change=${() => this.patch({ fields: toggle(d.fields, field) })}
+      />
+      <div>
+        <b>${field}</b>
+        ${
+          long
+            ? html`<details>
+                <summary>${shortValue(literal, 96)} Full value</summary>
+                <pre tabindex="0">
+${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
+              </details>`
+            : html`<pre>${literal}</pre>`
+        }
+        ${
+          long && selected && typeof value === 'string'
+            ? html` <label
+                  >Match<select
+                    @change=${(event: Event) => {
+                      const matches = { ...d.matches };
+                      const op = valueOf(event);
+                      if (op === 'equals') delete matches[field];
+                      else
+                        this.patch({
+                          matches: {
+                            ...matches,
+                            [field]: {
+                              operator: op as 'startsWith' | 'contains',
+                              text: match?.text,
+                            },
+                          },
+                        });
+                      if (op === 'equals') this.patch({ matches });
+                    }}
+                  >
+                    <option value="equals">Equals</option>
+                    <option
+                      value="startsWith"
+                      ?selected=${match?.operator === 'startsWith'}
+                    >
+                      Starts with
+                    </option>
+                    <option
+                      value="contains"
+                      ?selected=${match?.operator === 'contains'}
+                    >
+                      Contains
+                    </option>
+                  </select></label
+                >
+                ${match ? html`<label>Text to match<textarea rows="2" .value=${live(match.text ?? value.slice(0, 32))} @input=${(event: Event) => this.patch({ matches: { ...d.matches, [field]: { ...match, text: valueOf(event) } } })}></textarea></label>` : nothing}`
+            : nothing
+        }
+      </div>
+    </div>`;
+  }
+  private past(): TemplateResult {
+    const tool = this.tools[0];
+    if (!tool || this.tools.length !== 1)
+      return html`<p>Choose one tool to start from a call.</p>`;
+    const calls = this.samples(tool);
+    const d = this.draft;
+    if (!calls.length)
+      return html`<p>
+        ${this.callErrors.get(toolKey(tool)) || (this.calls.has(toolKey(tool)) ? 'No recent calls with retained arguments.' : 'Loading calls…')}
+      </p>`;
+    return html`<label
+        >Recorded call<select
+          @change=${(e: Event) => {
+            const call = calls.find((c) => c.event_id === valueOf(e));
+            this.patch({
+              callId: call?.event_id || undefined,
+              fields: defaultFields(call?.arguments || {}),
+              matches: {},
+            });
+          }}
+        >
+          <option value="">Choose a call</option>
+          ${calls.map((call, i) => html`<option value=${call.event_id || ''} ?selected=${call === this.call}>${call === this.pinned ? (this.params.has('from_activity') ? 'Activity call' : 'Approval call') : i + 1 + ' · ' + (call.called_at ? new Date(call.called_at).toLocaleString() : 'Recorded call') + ' · ' + shortValue(JSON.stringify(call.arguments), 48)}</option>`)}
+        </select></label
+      >
+      ${
+        this.call
+          ? html`<p>Choose arguments to match. Long values start unchecked.</p>
+              ${Object.entries(this.call.arguments).map(([field, value]) => this.renderArgument(field, value))}`
+          : nothing
+      }`;
+  }
+
+  private when(): TemplateResult {
+    if (this.model) return this.modelWhen();
+    const d = this.draft;
+    const code = this.tools.find((t) => t.free_form_code);
+    const available = (Object.keys(modes) as Mode[])
+      .filter(
+        (mode) =>
+          mode !== 'words' ||
+          (this.tools.length === 1 && this.tools[0]?.source === 'mcp')
+      )
+      .filter(
+        (mode) =>
+          !code ||
+          this.scoped ||
+          this.editing ||
+          mode === 'every' ||
+          (mode === 'call' && this.pinned)
+      );
+    return html`<div class="options">
+        ${available.map(
+          (mode) =>
+            html`<button
+              aria-pressed=${d.mode === mode}
+              ?disabled=${mode === 'call' && this.tools.length !== 1}
+              @click=${() => {
+                this.patch({ mode });
+                if (mode === 'conditions' && !d.rows.length) this.addRow();
+              }}
+            >
+              ${modes[mode]}
+            </button>`
+        )}
+      </div>
+      ${
+        code
+          ? html`<p class="help">${CODE_RULE_GUIDANCE}</p>
+              ${
+                code.source_id &&
+                !this.editing &&
+                !this.scoped &&
+                this.tools.length === 1
+                  ? html`<h3>Code inspection presets</h3>
+                      <code-rule-presets
+                        .serverId=${code.source_id}
+                        .toolName=${code.name}
+                        @code-rules-added=${() => this.finish('Code rules added.')}
+                      ></code-rule-presets>`
+                  : nothing
+              }`
+          : nothing
+      }
+      ${
+        d.mode === 'conditions'
+          ? html`
+              ${
+                d.rows.length > 1
+                  ? html`<label
+                      >Match<select
+                        @change=${(e: Event) => this.patch({ join: valueOf(e) as 'AND' | 'OR' })}
+                      >
+                        <option value="AND">All conditions</option>
+                        <option value="OR" ?selected=${d.join === 'OR'}>
+                          Any condition
+                        </option>
+                      </select></label
+                    >`
+                  : nothing
+              }
+              ${this.entry?.hints
+                ?.filter((h) => h.tool === this.tools[0]?.name)
+                .map(
+                  (hint) =>
+                    html` <button
+                      class="chip"
+                      @click=${() => {
+                        const type =
+                          this.paths.find((p) => p.path === hint.argument)
+                            ?.type || 'string';
+                        if (hint.values || hint.equals !== undefined) {
+                          this.patch({
+                            rows: [
+                              {
+                                field: hint.argument,
+                                operator: hint.values ? 'in' : '==',
+                                type,
+                                value: hint.values
+                                  ? hint.values.join(', ')
+                                  : String(hint.equals),
+                              },
+                            ],
+                          });
+                        } else if (hint.condition)
+                          this.patch({
+                            mode: 'expression',
+                            expression: hint.condition,
+                          });
+                      }}
+                    >
+                      ${hint.label}
+                    </button>`
+                )}
+              ${d.rows.map((r, i) => this.row(r, i))}
+              <button class="link" @click=${() => this.addRow()}>
+                + Add condition
+              </button>
+              ${!this.paths.length ? html`<p>No shared arguments. Choose Expression to write a custom condition.</p>` : nothing}
+            `
+          : d.mode === 'call'
+            ? this.past()
+            : d.mode === 'words'
+              ? html`
+                  <label
+                    >Describe the rule<textarea
+                      rows="3"
+                      placeholder="What should happen, and when?"
+                      .value=${live(d.words)}
+                      @input=${(e: Event) => this.patch({ words: valueOf(e), proposed: undefined, checks: [], warnings: [] })}
+                    ></textarea>
+                  </label>
+                  <button
+                    @click=${this.propose}
+                    ?disabled=${this.busy || !d.words.trim()}
+                  >
+                    ${this.busy ? 'Checking…' : 'Draft and check'}
+                  </button>
+                  ${
+                    d.proposed !== undefined &&
+                    d.proposalScope === JSON.stringify(d.keys)
+                      ? html`<p>
+                            ${ruleWords(d.proposed)} → ${this.decisionLabel}
+                          </p>
+                          ${d.proposedAction && d.proposedAction !== d.action ? html`<p class="warning">The examples and YAML below describe the original ${ruleActionLabel(d.proposedAction)} decision. Check the revised decision before saving.</p>` : nothing}
+                          ${d.warnings?.map((w) => html`<p class="warning">${w}</p>`)}
+                          ${d.checks?.length ? html`<h3>Checked against</h3>` : nothing}
+                          ${
+                            this.generatedYaml
+                              ? html`<details>
+                                  <summary>Full generated YAML</summary>
+                                  <pre tabindex="0">${this.generatedYaml}</pre>
+                                </details>`
+                              : html`<p class="help">
+                                  Draft and check again to view the generated
+                                  YAML after reloading.
+                                </p>`
+                          }
+                          ${d.checks?.map((c) => html`<p class="help">${c}</p>`)}`
+                      : nothing
+                  }
+                `
+              : d.mode === 'expression'
+                ? html`<label
+                    >Expression<textarea
+                      rows="4"
+                      .value=${live(d.expression)}
+                      @input=${(e: Event) => this.patch({ expression: valueOf(e) })}
+                    ></textarea>
+                  </label>`
+                : html`<p class="help">
+                    This rule applies to every call that reaches it.
+                  </p>`
+      }`;
+  }
+  private decision(): TemplateResult {
+    const d = this.draft;
+    const actions: Decision[] = ['allow', 'require_approval', 'deny'];
+    if (this.model) actions.push('notify', 'redact');
+    const facts = this.workflow && this.workflowFacts(this.workflow);
+    return html`<div class="options decisions">
+        ${actions.map(
+          (action) =>
+            html` <button
+              class=${action}
+              aria-pressed=${d.action === action}
+              @click=${() => this.patch({ action })}
+            >
+              <sl-icon name=${ruleActionMeta(action).icon}></sl-icon>
+              ${action === 'require_approval' ? 'Ask' : ruleActionLabel(action)}
+            </button>`
+        )}
+      </div>
+      <p>${ruleActionMeta(d.action).description}</p>
+      ${
+        d.target === 'model.request' &&
+        (d.action === 'redact' || d.rewrite || d.detectors.classifier)
+          ? html` <label class="choice"
+                ><input
+                  type="checkbox"
+                  .checked=${d.rewrite}
+                  @change=${() => this.patch({ rewrite: !d.rewrite })}
+                />Rewrite flagged segments before sending upstream</label
+              >
+              ${d.detectors.classifier ? html`<p class="help">Classifier redaction requires rewriting flagged segments upstream.</p>` : nothing}`
+          : nothing
+      }
+      ${
+        d.action === 'require_approval'
+          ? html`<label
+                >Who decides?<select
+                  @change=${(e: Event) => this.patch({ workflow: valueOf(e) })}
+                >
+                  <option value="">Choose a workflow</option>
+                  ${this.workflows.map((w) => html`<option value=${w.id} ?selected=${w.id === d.workflow}>${w.name}</option>`)}
+                </select></label
+              >
+              ${facts ? html`<p class="help">${facts.people} · ${facts.channel} · ${facts.limit}</p>` : nothing}
+              <button class="link" @click=${this.openWorkflow}>
+                Create workflow
+              </button>
+              <a
+                href=${'/console/tools?tab=workflows' + (this.workflow ? '&edit_workflow=' + encodeURIComponent(this.workflow.id) : '')}
+                target="_blank"
+                rel="noopener"
+                >Manage workflows ↗</a
+              >`
+          : nothing
+      }`;
+  }
+  private check(): TemplateResult {
+    const d = this.draft;
+    return html`<div class="summary">
+        ${(['scope', 'when', 'decision'] as const).map(
+          (s, i) =>
+            html` <button @click=${() => this.navigate(s)}>
+              <small>${['Scope', 'When', 'Decision'][i]}</small>
+              <span
+                >${[this.scopeLabel, this.whenLabel, this.decisionLabel][i]}</span
+              ><sl-icon name="pencil"></sl-icon>
+            </button>`
+        )}
+      </div>
+      ${
+        this.model
+          ? html`<label
+              >Rule ID<input
+                ?readonly=${!!this.storedModel}
+                .value=${live(d.modelId)}
+                @input=${(e: Event) => this.patch({ modelId: valueOf(e) })}
+            /></label>`
+          : this.tools.length > 1
+            ? html` <details>
+                  <summary>Review all ${this.tools.length} tools</summary>
+                  <div class="list">
+                    ${this.tools.map((t) => html`<p>${serverName(t)} · ${t.name}</p>`)}
+                  </div>
+                </details>
+                <p class="help">
+                  Saves one independent rule per selected tool, in sequence. New
+                  tools will not be added automatically.
+                </p>`
+            : nothing
+      }
+      ${
+        !this.problem('when') && this.expression
+          ? html`<details>
+              <summary>Exact condition</summary>
+              <pre tabindex="0">${this.expression}</pre>
+            </details>`
+          : nothing
+      }
+      <label
+        >${!this.model && d.action === 'deny' ? 'Denial message returned to the agent (optional)' : 'Description (optional)'}<textarea
+          rows="2"
+          .value=${live(d.description)}
+          @input=${(e: Event) => this.patch({ description: valueOf(e) })}
+        ></textarea>
+      </label>
+      <label class="choice"
+        ><input
+          type="checkbox"
+          .checked=${d.enabled}
+          @change=${() => this.patch({ enabled: !d.enabled })}
+        />Enabled</label
+      >`;
+  }
+  private simulationUnavailable(): TemplateResult {
+    return html`<p class="help">
+      Simulation is unavailable for this account or role.
+    </p>`;
+  }
+
+  private effect(tool: Tool): TemplateResult {
+    const d = this.draft;
+    if (!isToolDecision(d.action)) return html``;
+    const expression = this.expression;
+    const rule = {
+      id: this.editing?.id || 'draft-1',
+      priority: 0,
+      description: d.description,
+      action: d.action,
+      condition_expression: expression,
+      condition_type:
+        this.editing && this.editing.condition_expression === expression
+          ? this.editing.condition_type
+          : 'auto',
+      is_enabled: d.enabled,
+      approval_workflow_id: d.action === 'require_approval' ? d.workflow : null,
+    };
+    const stored = [...(tool.access_rules || [])].sort(
+      (a, b) => a.priority - b.priority || a.id.localeCompare(b.id)
+    );
+    const order = stored.filter((r) => r.id !== rule.id);
+    const index = stored.findIndex(
+      (r) => r.id === (this.anchor || this.editing)?.id
+    );
+    const ladder = [
+      ...order.slice(0, index < 0 ? order.length : index),
+      rule,
+      ...(index < 0 ? [] : order.slice(index)),
+    ].map((r, priority) => ({ ...r, priority }));
+    const key = toolKey(tool);
+    const samples = this.samples(tool);
+    const simulator = !this.canSimulate
+      ? this.simulationUnavailable()
+      : html`<details>
+          <summary>Test with sample arguments</summary>
+          <policy-simulator
+            .draftRule=${rule}
+            .draftRuleId=${this.scoped ? undefined : this.editing?.id}
+            .toolName=${tool.name}
+            .server=${apiServer(tool)}
+            .toolSchema=${tool.schema}
+            .sampleContext=${{ context: { tool_source: tool.source }, ...(!this.scoped && tool.config_id ? { tool_configuration_id: tool.config_id } : {}), ...(this.anchor ? { draft_before_rule_id: this.anchor.id } : {}) }}
+            .recentCalls=${samples}
+          ></policy-simulator>
+        </details>`;
+    if (this.scoped)
+      return html`<p>Scoped override for ${tool.name}</p>
+        ${simulator}`;
+    const ladderView = html` <tool-rule-ladder
+      readOnly
+      .previewId=${rule.id}
+      .tool=${{ ...tool, access_rules: ladder }}
+      .workflows=${this.workflows}
+      .mcpDefault=${this.mcpDefault}
+      .nativeDefault=${this.nativeDefault}
+    ></tool-rule-ladder>`;
+    const grouped = this.tools.length > 1;
+    const expanded = !grouped || this.expandedTool === key;
+    return html`<section class="effect">
+      ${
+        grouped
+          ? html`<h3>${serverName(tool)} · ${tool.name}</h3>
+              ${
+                this.canSimulate
+                  ? html`<button
+                      class="link"
+                      aria-expanded=${expanded}
+                      aria-label=${(expanded ? 'Hide details for ' : 'Show calls and ladder for ') + tool.name}
+                      @click=${() => (this.expandedTool = expanded ? '' : key)}
+                    >
+                      ${expanded ? 'Hide details' : 'Show calls and ladder'}
+                    </button>`
+                  : nothing
+              }`
+          : nothing
+      }
+      ${
+        !this.canSimulate
+          ? ladderView
+          : expanded
+            ? html` <rule-call-preview
+                .toolName=${tool.name}
+                .server=${apiServer(tool)}
+                .source=${tool.source}
+                .configId=${tool.config_id || ''}
+                .ruleId=${this.editing?.id || ''}
+                .beforeId=${this.anchor?.id || ''}
+                .draft=${{ action: rule.action, condition_expression: expression, condition_type: rule.condition_type, is_enabled: d.enabled }}
+                .rules=${stored}
+                .calls=${samples}
+                .unavailable=${samples.length ? '' : this.callErrors.get(key) || (this.calls.has(key) ? '' : 'Loading recorded calls…')}
+              >
+                ${ladderView}
+              </rule-call-preview>`
+            : nothing
+      }
+      ${expanded || !this.canSimulate ? simulator : nothing}
+      ${order.some((r, i) => i < (index < 0 ? order.length : index) && r.is_enabled && (!r.condition_expression || r.condition_expression === 'true')) ? html`<p class="warning">An earlier rule already matches every call.</p>` : nothing}
+    </section>`;
+  }
+  private preview(): TemplateResult {
+    const d = this.draft;
+    const count = this.tools.length;
+    const subject = this.model
+      ? this.scopeLabel.toLowerCase()
+      : count > 1
+        ? 'calls to these ' + count + ' tools'
+        : 'calls to ' + this.scopeLabel;
+    const invalid = this.invalid;
+    if (invalid && invalid !== 'check')
+      return html`<aside>
+        <h3>Rule in words</h3>
+        <p>${this.problem(invalid)}</p>
+      </aside>`;
+    const condition =
+      this.whenLabel === 'Every call'
+        ? ''
+        : d.mode === 'call' && !this.model
+          ? ' matching the selected arguments'
+          : ' when ' + this.whenLabel;
+    return html`<aside>
+      <h3>Rule in words</h3>
+      <p class="sentence">
+        ${!d.enabled ? 'This rule is disabled. ' : nothing}<b class=${d.action}
+          >${this.decisionLabel}</b
+        >${d.action === 'require_approval' ? ' to approve ' : d.action === 'notify' ? ' policy owners about ' : ' '}${subject}${condition}.
+      </p>
+      ${
+        this.model
+          ? html`<h3>Model policy</h3>
+              <p>
+                Checks ${this.scopeLabel.toLowerCase()} across all models.
+                Recorded tool calls do not apply.
+              </p>
+              <p>
+                ${this.models.filter((m) => m.target === d.target).length}
+                existing rules for this target.
+              </p>
+              ${
+                this.canSimulate
+                  ? html`<policy-simulator
+                      .draftModel=${this.modelRule}
+                    ></policy-simulator>`
+                  : this.simulationUnavailable()
+              }`
+          : html`${count > 1 ? html`<h3>Effect on recent calls</h3>` : nothing}
+            ${
+              count > 3
+                ? html`<div class="split">
+                    <button
+                      ?disabled=${!this.groupPage}
+                      @click=${() => {
+                        this.expandedTool = '';
+                        this.groupPage--;
+                        this.fetchCalls();
+                      }}
+                    >
+                      Previous
+                    </button>
+                    ${this.groupPage * 3 + 1}–${Math.min(count, this.groupPage * 3 + 3)}
+                    of ${count}
+                    <button
+                      ?disabled=${(this.groupPage + 1) * 3 >= count}
+                      @click=${() => {
+                        this.expandedTool = '';
+                        this.groupPage++;
+                        this.fetchCalls();
+                      }}
+                    >
+                      Next
+                    </button>
+                  </div>`
+                : nothing
+            }
+            ${repeat(this.groups, toolKey, (tool) => this.effect(tool))}`
+      }
+    </aside>`;
+  }
+
+  render() {
+    const d = this.draft;
+    const active = this.step;
+    const showPreview =
+      active === 'decision' || active === 'check' || d.reached === 3;
+    const invalid = this.invalid;
+    const back = this.scoped
+      ? html`<b>Scoped override</b>`
+      : html`<a class="back" href=${this.back}
+          ><sl-icon name="arrow-left"></sl-icon
+          >${this.back.startsWith('/console/policies') ? 'Policies' : this.params.has('from_activity') ? 'Activity' : this.params.has('from_approval') ? 'Approvals' : 'Tools'}</a
+        >`;
+    if (!this.ready)
+      return html`<main>
+        ${back}
+        <p role="status">${this.error || 'Opening rule…'}</p>
+      </main>`;
+    return html`<main data-motion="page" class=${showPreview ? 'wide' : ''}>
+      <header>
+        ${back}<small
+          >${this.editing || this.storedModel ? 'Edit rule' : 'New rule'} ·
+          ${steps.indexOf(active) + 1} of 4</small
+        >
+      </header>
+      ${this.breadcrumbs()}
+      <div class="layout">
+        <section class="editor">
+          <h2 tabindex="-1" data-motion=${active}>${titles[active]}</h2>
+          <fieldset ?disabled=${this.saving}>
+            ${active === 'scope' ? this.scope() : active === 'when' ? this.when() : active === 'decision' ? this.decision() : this.check()}
+          </fieldset>
+          ${this.storageWarning ? html`<p role="status">${this.storageWarning}</p>` : nothing}
+          ${this.error ? html`<p role="alert">${this.error} ${this.duplicate ? html`<a href=${this.duplicate.href}>Open existing rule</a>` : nothing}</p>` : nothing}
+          ${invalid && steps.indexOf(invalid) < steps.indexOf(active) ? html`<button class="link" @click=${() => this.navigate(invalid)}>${this.problem(invalid)} Review ${invalid}</button>` : nothing}
+          ${!this.scoped && (this.editing || this.storedModel) ? html`<button class="link deny" ?disabled=${this.saving} @click=${this.removeRule}>Delete rule</button>` : nothing}
+          <footer>
+            <button
+              class="link"
+              ?disabled=${this.saving}
+              @click=${() => (this.scoped ? this.cancelScoped() : Router.go(this.back))}
+            >
+              Cancel
+            </button>
+            <button
+              class="primary"
+              ?disabled=${this.busy || this.saving}
+              @click=${this.next}
+            >
+              ${this.saving ? 'Saving…' : active === 'check' ? (!this.model && this.tools.length > 1 ? 'Save ' + this.tools.length + ' rules' : 'Save rule') : active === 'decision' ? 'Check rule' : 'Continue'}
+              ${active === 'check' ? nothing : html`<sl-icon name="arrow-right"></sl-icon>`}
+            </button>
+          </footer>
+        </section>
+        ${showPreview ? this.preview() : nothing}
+        ${
+          this.createWorkflow
+            ? html`<approval-workflow-dialog
+                open
+                .existingPolicies=${this.workflows}
+                .features=${this.features}
+                @saved=${this.workflowCreated}
+                @close=${(event: Event) => {
+                  event.stopPropagation();
+                  this.createWorkflow = false;
+                }}
+              ></approval-workflow-dialog>`
+            : nothing
+        }
+      </div>
+    </main>`;
+  }
+}

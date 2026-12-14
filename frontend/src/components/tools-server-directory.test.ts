@@ -1,3 +1,5 @@
+import sinon from 'sinon';
+import { Router } from '../router';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { emulateMedia, sendKeys, setViewport } from '@web/test-runner-commands';
 import shoelaceLight from '@shoelace-style/shoelace/dist/themes/light.css?inline';
@@ -62,6 +64,25 @@ describe('Tools server directory', () => {
     );
     return root;
   }
+
+  it('opens the shared scope picker filtered by server ID', async () => {
+    const root = await directory();
+    const go = sinon.stub(Router, 'go').returns(false);
+    try {
+      root.querySelector<HTMLElement>('[data-action="add-rule"]')!.click();
+      await waitUntil(
+        () =>
+          go.called &&
+          !document.documentElement.classList.contains('changing-rule')
+      );
+      const url = new URL(String(go.firstCall.args[0]), location.origin);
+      expect(url.pathname).to.equal('/console/rule-editor');
+      expect(url.searchParams.get('server')).to.equal('server-0');
+      expect(url.searchParams.get('step')).to.equal('scope');
+    } finally {
+      go.restore();
+    }
+  });
 
   it('hit-tests the open menu above the following row’s action button', async () => {
     const root = await directory();

@@ -1,44 +1,72 @@
-import { html, fixture, expect } from '@open-wc/testing';
-
+import { html, fixture, expect, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
 import './governance-rule-set-editor';
+import type { ToolRulePage } from '../views/authed/tool-rule-page';
 
-describe('Describe a rule from a tool', () => {
-  it('offers the AI rule author pre-scoped to the MCP tool', async () => {
-    const el = await fixture(
-      html`<governance-rule-set-editor
-        toolName="stripe_api_write"
-        serverName="stripe"
-        .workflows=${[]}
-        .features=${{}}
-      ></governance-rule-set-editor>`
-    );
-    let detail: any = null;
-    document.addEventListener(
-      'describe-rule',
-      ((e: CustomEvent) => (detail = e.detail)) as EventListener,
-      { once: true }
-    );
-    const button = el.shadowRoot!.querySelector(
-      '[data-testid="describe-tool-rule"]'
-    ) as HTMLElement;
-    expect(button.textContent).to.contain('Write a rule for this tool');
-    button.click();
-    expect(detail).to.deep.equal({
-      serverName: 'stripe',
-      toolName: 'stripe_api_write',
-      freeFormCode: false,
-    });
+describe('Scoped rules share the page without changing account rules', () => {
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'test');
   });
-
-  it('is not offered for built-in tools', async () => {
+  afterEach(() => {
+    sinon.restore();
+    localStorage.clear();
+  });
+  it('opens the current tool in words mode and settles through the scope owner', async () => {
+    const fetch = sinon
+      .stub(window, 'fetch')
+      .callsFake(async () => new Response('[]'));
     const el = await fixture(
       html`<governance-rule-set-editor
-        toolName="bash"
-        .workflows=${[]}
-        .features=${{}}
+        toolName="write_record"
+        serverName="Documents"
+        serverId="documents"
       ></governance-rule-set-editor>`
     );
-    expect(el.shadowRoot!.querySelector('[data-testid="describe-tool-rule"]'))
-      .to.not.exist;
+    const host = el.shadowRoot!;
+    host
+      .querySelector<HTMLElement>('[data-testid=describe-tool-rule]')!
+      .click();
+    await customElements.whenDefined('tool-rule-page');
+    const page = () => host.querySelector<ToolRulePage>('tool-rule-page');
+    await waitUntil(() => !!page()?.shadowRoot!.querySelector('textarea'));
+    const root = page()!.shadowRoot!;
+    const click = (label: string): void =>
+      [...root.querySelectorAll('button')]
+        .find((b) => b.textContent!.trim() === label)!
+        .click();
+    expect(root.textContent).to.contain('Describe the rule');
+    click('Every call');
+    await page()!.updateComplete;
+    click('Continue');
+    await waitUntil(() => !!root.querySelector('button.deny'));
+    click('Deny');
+    await page()!.updateComplete;
+    click('Check rule');
+    await waitUntil(() => !!root.querySelector('.summary'));
+    let attempts = 0;
+    el.addEventListener('save-rule', (event: Event) => {
+      const { formData, toolName, reject, resolve } = (event as CustomEvent)
+        .detail;
+      expect(toolName).to.equal('write_record');
+      expect(formData.action).to.equal('deny');
+      if (!attempts++) reject('Try again');
+      else resolve();
+    });
+    click('Save rule');
+    await waitUntil(() => root.textContent!.includes('Try again'));
+    click('Save rule');
+    await waitUntil(() => !page());
+    expect(
+      fetch.getCalls().some((c) => String(c.args[0]).includes('/access-rules'))
+    ).to.be.false;
+  });
+  it('keeps global drafting unavailable for built-in tools', async () => {
+    const el = await fixture(
+      html`<governance-rule-set-editor
+        toolName="inspect"
+      ></governance-rule-set-editor>`
+    );
+    expect(el.shadowRoot!.querySelector('[data-testid=describe-tool-rule]')).not
+      .to.exist;
   });
 });
