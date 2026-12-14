@@ -5,6 +5,7 @@ import {
   expect,
   waitUntil,
 } from '@open-wc/testing';
+import { sendKeys } from '@web/test-runner-commands';
 import sinon from 'sinon';
 
 import './preloop-deploy-wizard';
@@ -1498,6 +1499,112 @@ describe('PreloopDeployWizard flow step save', () => {
   });
 });
 
+describe('Overview task chooser', () => {
+  const originalUrl = location.href;
+  let profile: sinon.SinonStub;
+  let go: sinon.SinonStub;
+  beforeEach(() => {
+    invalidateUserProfileCache();
+    localStorage.setItem('accessToken', 'synthetic');
+    profile = sinon
+      .stub(window, 'fetch')
+      .callsFake(async () => Response.json({ permissions: null }));
+    go = sinon.stub(Router, 'go').returns(true);
+  });
+  afterEach(() => {
+    history.replaceState(history.state, '', originalUrl);
+    go.restore();
+    profile.restore();
+    invalidateUserProfileCache();
+    localStorage.clear();
+    fixtureCleanup();
+  });
+  async function chooser(): Promise<PreloopDeployWizard> {
+    const el = await fixture<PreloopDeployWizard>(
+      html`<preloop-deploy-wizard
+        style="display:block;width:300px"
+        show-explore
+        remember-onboarding
+        .modelsFromHost=${true}
+      ></preloop-deploy-wizard>`
+    );
+    await waitUntil(() => !el.shadowRoot!.querySelector('[role=status]'));
+    return el;
+  }
+  for (const [label, area, path] of [
+    ['Automate code reviews', 'factory', '/console/flows/new?setup=reviews'],
+    ['Control tool access', 'tools', '/console/tools?setup=mcp'],
+    ['Manage model spend', 'models', '/console/ai-models'],
+    ['Create an automation', 'factory', '/console/flows/new'],
+    ['Explore all features', 'everything', ''],
+    ['Deploy a new agent', 'factory', ''],
+    ['Connect my agents', 'factory', ''],
+  ]) {
+    it('chooses ' + label + ' without claiming deployment', async () => {
+      const el = await chooser();
+      const root = el.shadowRoot!;
+      const events: CustomEvent[] = [];
+      el.parentElement!.addEventListener('console-area-choice', (e) =>
+        events.push(e as CustomEvent)
+      );
+      const done = sinon.spy();
+      el.addEventListener('deploy-wizard-done', done);
+      const buttons = [
+        ...root.querySelectorAll<HTMLElement>('button,sl-button'),
+      ];
+      expect(buttons[0].textContent).to.include('Connect my agents');
+      expect(buttons[1].textContent).to.include('Automate code reviews');
+      expect(el.scrollWidth).to.be.at.most(el.clientWidth + 1);
+      const button = buttons.find((b) => b.textContent?.includes(label))!;
+      if (path.includes('reviews')) {
+        expect(button.textContent).to.include('No CLI');
+        buttons[0].focus();
+        await sendKeys({ press: 'Tab' });
+        expect(root.activeElement).to.equal(button);
+        await sendKeys({ press: 'Enter' });
+      } else button.click();
+      expect(events.map((e) => e.detail)).to.deep.equal([area]);
+      expect(events[0].composed).to.be.true;
+      expect(events[0].bubbles).to.be.true;
+      expect(go.args).to.deep.equal(path ? [[path]] : []);
+      expect(done.called).to.equal(area === 'everything');
+    });
+  }
+  it('fails closed and retries with only personal access', async () => {
+    profile.onFirstCall().resolves(new Response(null, { status: 500 }));
+    profile
+      .onSecondCall()
+      .resolves(Response.json({ permissions: ['manage_own_agents'] }));
+    const root = (await chooser()).shadowRoot!;
+    expect(root.querySelector('button')).not.to.exist;
+    root.querySelector<HTMLElement>('[role=alert] sl-button')!.click();
+    await waitUntil(() => root.textContent?.includes('Connect my agents'));
+    expect(root.textContent).not.to.include('Automate code reviews');
+    expect(root.textContent).not.to.include('Control tool access');
+    expect(root.textContent).not.to.include('Manage model spend');
+  });
+  it('does not resume a saved CLI step without personal access', async () => {
+    const url = new URL(location.href);
+    url.searchParams.set('onboard', 'cli');
+    history.replaceState(history.state, '', url);
+    profile.resolves(Response.json({ permissions: [] }));
+    const root = (await chooser()).shadowRoot!;
+    expect(root.textContent).to.include('Ask an administrator');
+    expect(root.querySelector('.command-row')).not.to.exist;
+    expect(profile.callCount).to.equal(1);
+  });
+
+  it('allows review setup without agent management', async () => {
+    profile.resolves(
+      Response.json({ permissions: ['view_flows', 'create_flows'] })
+    );
+    const root = (await chooser()).shadowRoot!;
+    expect(root.textContent).not.to.include('Connect my agents');
+    expect(root.textContent).not.to.include('Deploy a new agent');
+    expect(root.textContent).to.include('Automate code reviews');
+  });
+});
+
 describe('PreloopDeployWizard guide intent', () => {
   let fetchStub: sinon.SinonStub;
 
@@ -1568,12 +1675,12 @@ describe('PreloopDeployWizard guide intent', () => {
     expect(intents).to.deep.equal(['flows']);
   });
 
-  // "Look around first" records explore and closes the takeover in one click.
-  it('says explore and closes for "Look around first"', async () => {
+  // "Explore all features" records explore and closes the takeover in one click.
+  it('says explore and closes for "Explore all features"', async () => {
     const { el, intents, done } = await mount(true);
     const button =
       el.shadowRoot!.querySelector<HTMLElement>('.wizard-explore')!;
-    expect(button.textContent!.trim()).to.equal('Look around first');
+    expect(button.textContent!.trim()).to.equal('Explore all features');
     button.click();
     expect(intents).to.deep.equal(['explore']);
     expect(done()).to.equal(1);
@@ -1581,7 +1688,7 @@ describe('PreloopDeployWizard guide intent', () => {
 
   // Protects AC 22's last case: the Agents page mounts the wizard without
   // show-explore, so it never offers a way out that records an intent.
-  it('offers no "Look around first" without show-explore', async () => {
+  it('offers no "Explore all features" without show-explore', async () => {
     const { el } = await mount();
     expect(el.shadowRoot!.querySelector('.wizard-explore')).to.not.exist;
   });
