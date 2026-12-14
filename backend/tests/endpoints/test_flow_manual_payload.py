@@ -38,6 +38,12 @@ async def render_prompt(
             False,
         ),
         (
+            {"payload": {"issue": 42, "pr": 99, "title": "demo"}},
+            "Analyze {{trigger_event.payload}}",
+            '"issue": 42,\n  "pr": 99,\n  "title": "demo"',
+            False,
+        ),
+        (
             {
                 "source": "manual",
                 "payload": {"lookback_days": 4},

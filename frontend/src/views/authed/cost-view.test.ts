@@ -376,6 +376,95 @@ describe('CostView', () => {
     }
   });
 
+  it('focuses Issues and changes the selected breakdown while the headline is pending', async () => {
+    history.replaceState(
+      {},
+      '',
+      '/console/cost/spend?tab=issues&range=last-7&as_of=2026-03-08T15:00:00.000Z'
+    );
+    let release!: () => void;
+    holdSummary = new Promise<void>((resolve) => (release = resolve));
+    const el = await fixture<CostView>(html`<cost-view></cost-view>`);
+    const root = el.shadowRoot!;
+    try {
+      const heading = root.querySelector('[data-breakdown]')!;
+      expect(heading.getAttribute('aria-label')).to.equal('Spend by Issues');
+      expect(root.activeElement).to.equal(heading);
+      const picker = heading.querySelector('sl-select')!;
+      await picker.updateComplete;
+      picker.value = 'models';
+      picker.dispatchEvent(new CustomEvent('sl-change'));
+      await waitUntil(() => el['activeTab'] === 'models');
+      expect(el['loading']).to.equal(true);
+      expect(new URLSearchParams(location.search).get('tab')).to.equal(
+        'models'
+      );
+    } finally {
+      release();
+    }
+    await waitUntil(() => el['loadedTabs'].has('models'));
+    const link = root.querySelector(
+      'sl-tab-panel[name=models] a.investigation'
+    ) as HTMLAnchorElement;
+    const url = new URL(link.href);
+    expect(url.pathname).to.equal('/console/cost/gateway');
+    expect(url.searchParams.get('model')).to.equal('gpt-test');
+    expect(url.searchParams.get('provider')).to.equal('openai');
+    expect(url.searchParams.get('as_of')).to.equal('2026-03-08T15:00:00.000Z');
+  });
+
+  it('exports only the disjoint estimate fields and gates agent drilldown', async () => {
+    profilePayload = { permissions: ['view_cost'] };
+    summaryPayload = {
+      ...summary,
+      attribution: [
+        {
+          key: 'agent:1',
+          agent_id: '1',
+          name: 'Worker',
+          request_count: 2,
+          estimated_cost: 3,
+          token_usage: summary.token_usage,
+          excerpt: 'excluded',
+        },
+        ...['a', 'b'].map((id) => ({
+          key: 'principal:' + JSON.stringify(['runtime', id]),
+          name: 'Worker',
+          agent_id: null,
+          flow_id: null,
+          request_count: 1,
+          estimated_cost: 1,
+          token_usage: summary.token_usage,
+        })),
+      ],
+    };
+    const el = await fixture<CostView>(html`<cost-view></cost-view>`);
+    await waitUntil(() => el['loadedTabs'].has('agents'));
+    expect(el.shadowRoot!.querySelector('a[href*="agent="]')).not.to.exist;
+    const blob = sinon.stub(URL, 'createObjectURL').returns('blob:test');
+    const click = sinon.stub(HTMLAnchorElement.prototype, 'click');
+    try {
+      el.shadowRoot!.querySelector<HTMLElement>(
+        '[data-export-attribution]'
+      )!.click();
+      const report = JSON.parse(await (blob.firstCall.args[0] as Blob).text());
+      expect(
+        report.attribution.map((row: { key: string }) => row.key)
+      ).to.deep.equal([
+        'agent:1',
+        'principal:["runtime","a"]',
+        'principal:["runtime","b"]',
+      ]);
+      expect(report.attribution[0].estimated_cost_usd).to.equal(3);
+      expect(report.attribution[0]).not.to.have.property('excerpt');
+      expect(report).not.to.have.property('budget');
+      expect(click.calledOnce).to.equal(true);
+    } finally {
+      click.restore();
+      blob.restore();
+    }
+  });
+
   it('renders accessible cost metrics and tables after load', async () => {
     const element = (await fixture(html`<cost-view></cost-view>`)) as CostView;
     // The agent breakdown renders separately from the headline summary.
@@ -1201,7 +1290,7 @@ describe('CostView', () => {
       ?.querySelector('view-header')
       ?.getAttribute('description');
     expect(description).to.equal(
-      'What did we pay, and for which agents, tools, sessions, people and work items? Includes imported GitHub Copilot and Claude Code usage.'
+      'Estimated gateway spend by attribution. Imported GitHub Copilot and Claude Code usage is separate. Check reconciliation for billed amounts.'
     );
 
     const tabs = Array.from(
@@ -1909,7 +1998,7 @@ describe('CostView', () => {
 
     const description = header?.shadowRoot?.querySelector('.description');
     expect(description?.textContent).to.contain(
-      'What did we pay, and for which agents, tools, sessions, people and work items? Includes imported GitHub Copilot and Claude Code usage.'
+      'Estimated gateway spend by attribution. Imported GitHub Copilot and Claude Code usage is separate. Check reconciliation for billed amounts.'
     );
   });
 
@@ -2726,6 +2815,34 @@ describe('CostView', () => {
     table.toggleSort('requests');
     table.toggleSort('requests');
     expect(table.rows[0].runtime_session_id).to.equal('rs-0');
+  });
+
+  it('bounds custom dates, keeps the tab and labels a retained subset', async () => {
+    history.replaceState({}, '', '/console/cost/spend?tab=models');
+    const el = await fixture<CostView>(html`<cost-view></cost-view>`);
+    await settled(el);
+    const form = el.shadowRoot!.querySelector<HTMLFormElement>('.dates form')!;
+    form.start.value = '2024-01-01';
+    form.finish.value = '2026-03-08';
+    form.requestSubmit();
+    expect(form.finish.validity.customError).to.equal(true);
+    form.start.value = '2026-03-01';
+    form.start.dispatchEvent(new Event('input', { bubbles: true }));
+    summaryPayload = {
+      ...summary,
+      period_start: '2026-03-02T00:00:00+00:00',
+      period_end: '2026-03-09T00:00:00Z',
+    };
+    form.requestSubmit();
+    await settled(el);
+    const params = new URLSearchParams(location.search);
+    expect(params.get('start_date')).to.equal('2026-03-01T00:00:00Z');
+    expect(params.get('end_date')).to.equal('2026-03-09T00:00:00.000Z');
+    expect(params.get('tab')).to.equal('models');
+    expect(
+      el.shadowRoot!.querySelector('.range-window')!.textContent
+    ).to.contain('Available history');
+    expect(el['currentPeriod']?.startDate).to.equal('2026-03-02T00:00:00Z');
   });
 
   it('uses the exact digest period for headline and lazy data without saving the preset', async () => {

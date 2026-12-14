@@ -55,6 +55,8 @@ OVERRIDES: dict[str, Callable[[Connection, dict[str, dict]], dict[str, Any]]] = 
     "entitlement_enforcement_setting": lambda conn, seeded: {
         "scope": str(seeded["account"]["id"])
     },
+    "upstream_connection": lambda conn, seeded: {"agent_id": None, "api_key_id": None},
+    "upstream_assignment": lambda conn, seeded: {"api_key_id": None, "mode": "member"},
     "sso_provisioning_grant": lambda conn, seeded: {"team_membership_id": None},
     "scim_resource": lambda conn, seeded: {"kind": "Users", "mapping_id": None},
     "role_permission": lambda conn, seeded: {

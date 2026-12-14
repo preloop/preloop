@@ -80,9 +80,14 @@ def salts(mocker):
         return accounts.setdefault(str(id), _fake_account())
 
     mocker.patch.object(reference.crud_account, "get", side_effect=get)
-    mocker.patch(
-        "preloop.models.db.session.get_session_factory",
-        return_value=lambda: MagicMock(),
+    # A lazy import during approval can retain a mocked global session factory.
+    cached_salts = reference._cached_salts
+    mocker.patch.object(
+        reference,
+        "_cached_salts",
+        new=lambda account_id, db: cached_salts(
+            account_id, db if db is not None else MagicMock()
+        ),
     )
     mocker.patch.object(reference, "flag_modified")
     reference.invalidate_salt_cache()
