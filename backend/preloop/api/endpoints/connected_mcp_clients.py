@@ -60,22 +60,20 @@ def list_clients(
     rows = oauth_mcp_connection.list_connections(
         db, account_id=current_user.account_id, user_id=own_id
     )
-    sources = tool_sets.member_assignment_sources(
-        db, current_user.account_id, {row["user_id"] for row in rows}
-    )
+    sources = {
+        user_id: tool_sets.assignment_sources(
+            db, current_user.account_id, user_id=user_id
+        )
+        for user_id in {row["user_id"] for row in rows}
+    }
     names = tool_sets.set_names(
         db,
         current_user.account_id,
-        {s.tool_set_id for found in sources.values() for s in found}
-        | {r["tool_set_id"] for r in rows if r["tool_set_id"]},
+        {s.tool_set_id for found in sources.values() for s in found},
     )
     return [
         ConnectedClient.model_validate(
-            {
-                **row,
-                "tool_set_name": names.get(row["tool_set_id"]),
-                "inherited_tool_sets": _inherited(sources[row["user_id"]], names),
-            }
+            {**row, "inherited_tool_sets": _inherited(sources[row["user_id"]], names)}
         )
         for row in rows
     ]
