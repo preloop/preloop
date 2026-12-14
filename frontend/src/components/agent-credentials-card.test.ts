@@ -6,6 +6,7 @@ import { invalidateApiCaches } from '../api';
 
 const credential = {
   id: 'credential-1',
+  api_key_id: 'key-1',
   name: 'Gateway key',
   key_prefix: 'agt_example',
   scopes: ['mcp:read', 'mcp:write'],
@@ -71,6 +72,31 @@ describe('Agent credentials card', () => {
     expect(el.shadowRoot!.textContent).to.contain('Expired');
     expect(el.shadowRoot!.textContent).not.to.contain(
       'agt_synthetic_once_only'
+    );
+  });
+  it('binds a managed credential by its API key identity', async () => {
+    permissions = ['view_agents', 'manage_account'];
+    fetchStub.callsFake(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/auth/users/me')) return json({ permissions });
+      if (url.endsWith('/tool-sets'))
+        return json([{ id: 'set-1', name: 'Support' }]);
+      if (init?.method === 'PUT') return new Response(null, { status: 204 });
+      return json([credential]);
+    });
+    const el = await mount();
+    const binding = el.shadowRoot!.querySelector('tool-set-binding')!;
+    const select = binding.shadowRoot!.querySelector('select')!;
+    select.value = 'set-1';
+    select.dispatchEvent(new Event('change'));
+    await waitUntil(() =>
+      fetchStub
+        .getCalls()
+        .some(
+          (call) =>
+            String(call.args[0]).endsWith('/tool-sets/keys/key-1') &&
+            call.args[1]?.body === JSON.stringify({ tool_set_id: 'set-1' })
+        )
     );
   });
   it('exposes creation, sends name and expiry, and clears the one-time key on close', async () => {

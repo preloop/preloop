@@ -846,6 +846,7 @@ export interface SessionSearchResponse {
 }
 
 export interface ManagedAgentSummary {
+  tool_set_name?: string | null;
   /** Recipient projections are owned and edited by the sharing account. */
   is_shared?: boolean;
   read_only?: boolean;
@@ -2612,6 +2613,7 @@ export interface DependencyResponse {
 
 // User Management Types
 export interface User {
+  tool_set_name?: string | null;
   /** Account membership id, including for roles and audit attribution. */
   id: string;
   person_id?: string | null;
@@ -2654,6 +2656,7 @@ export interface UserListResponse {
 
 // Team Management Types
 export interface Team {
+  tool_set_name?: string | null;
   id: string;
   account_id: string;
   name: string;

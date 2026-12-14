@@ -1999,6 +1999,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         owner_user_id: Any = None,
         agent_kind: Optional[str] = None,
         commit: bool = True,
+        tool_set_id: UUID | None = None,
     ) -> ManagedAgent:
         """Register a custom managed agent the discovery CLI cannot find.
 
@@ -2022,6 +2023,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             description: Optional free-form description; stored under ``tags``.
             owner_user_id: User credited as the agent owner.
             agent_kind: Optional product kind; defaults to ``custom``.
+            tool_set_id: Optional assigned MCP surface.
             commit: Whether to commit the transaction.
 
         Returns:
@@ -2047,6 +2049,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             enrolled_via="operator_registration",
             managed_mcp_servers=[],
             owner_user_id=owner_user_id,
+            tool_set_id=tool_set_id,
             tags=tags,
             lifecycle_state="active",
             lifecycle_reason=None,
@@ -2313,6 +2316,11 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 self.model.others_may_start_sessions,
                 self.model.agent_kind,
                 self.model.display_name,
+                select(models.ToolSet.name)
+                .where(models.ToolSet.id == self.model.tool_set_id)
+                .correlate(self.model)
+                .scalar_subquery()
+                .label("tool_set_name"),
                 self.model.session_source_type,
                 self.model.session_source_id,
                 self.model.session_reference,
@@ -2492,6 +2500,11 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 self.model.others_may_start_sessions,
                 self.model.agent_kind,
                 self.model.display_name,
+                select(models.ToolSet.name)
+                .where(models.ToolSet.id == self.model.tool_set_id)
+                .correlate(self.model)
+                .scalar_subquery()
+                .label("tool_set_name"),
                 self.model.session_source_type,
                 self.model.session_source_id,
                 self.model.session_reference,
@@ -2903,6 +2916,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             "owner_claimed": bool(getattr(row, "owner_claimed", False)),
             "agent_kind": row.agent_kind,
             "display_name": row.display_name,
+            "tool_set_name": getattr(row, "tool_set_name", None),
             "session_source_type": row.session_source_type,
             "session_source_id": row.session_source_id,
             "session_reference": row.session_reference,

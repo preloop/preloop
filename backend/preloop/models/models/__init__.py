@@ -210,7 +210,7 @@ from .session_search_document import SessionSearchDocument
 from .tool_cost_flag import ToolCostFlag
 from .tool_output_filter import ToolOutputFilter
 from .oauth_mcp_client import OAuthMCPClient
-from .tool_set import ToolSet, ToolSetMember
+from .tool_set import ToolSet, ToolSetMember, ToolSetRule
 from .oauth_mcp_usage import OAuthMCPUsage
 from .cli_session import CliSession
 from .oauth_mcp_token import (
@@ -523,6 +523,7 @@ __all__ = [
     "OAuthMCPUsage",
     "ToolSet",
     "ToolSetMember",
+    "ToolSetRule",
     "OAuthMCPAccessToken",
     "OAuthMCPRefreshToken",
     "ReadinessCursor",

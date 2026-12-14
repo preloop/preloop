@@ -81,7 +81,11 @@ describe('ToolsView (approvals + conditions)', () => {
           });
         }
 
-        if (url.endsWith('/api/v1/mcp-servers') && method === 'GET') {
+        if (
+          (url.endsWith('/api/v1/mcp-servers') ||
+            url.endsWith('/api/v1/tool-sets')) &&
+          method === 'GET'
+        ) {
           return new Response(JSON.stringify([]), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
@@ -259,6 +263,10 @@ describe('ToolsView (approvals + conditions)', () => {
         'connected-mcp-clients'
       )!.shadowRoot!;
       expect(location.search).to.include('tab=clients');
+      expect(el.shadowRoot!.querySelector('sl-tab[panel="sets"]')).to.be.null;
+      expect(el.shadowRoot!.querySelectorAll('tool-sets-panel')).to.have.length(
+        1
+      );
       expect(panel.querySelector('tbody tr')!.textContent).to.include(
         'Sample client'
       );
@@ -1288,7 +1296,11 @@ describe('ToolsView – tabs and toolbar', () => {
             headers: { 'Content-Type': 'application/json' },
           });
         }
-        if (url.endsWith('/api/v1/mcp-servers') && method === 'GET') {
+        if (
+          (url.endsWith('/api/v1/mcp-servers') ||
+            url.endsWith('/api/v1/tool-sets')) &&
+          method === 'GET'
+        ) {
           return new Response(JSON.stringify([]), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
@@ -2530,6 +2542,9 @@ describe('ToolsView – suggested rules', () => {
             headers: { 'Content-Type': 'application/json' },
           });
         }
+        if (url.endsWith('/api/v1/tool-sets') && method === 'GET') {
+          return new Response('[]');
+        }
         if (url.endsWith('/api/v1/mcp-servers') && method === 'GET') {
           return new Response(JSON.stringify(servers), {
             status: 200,
@@ -3256,6 +3271,9 @@ describe('ToolsView upstream OAuth lifecycle', () => {
           { status: 200 }
         )
       );
+    fetchStub
+      .withArgs('/api/v1/tool-sets')
+      .callsFake(async () => new Response('[]'));
   });
   afterEach(() => {
     fetchStub.restore();

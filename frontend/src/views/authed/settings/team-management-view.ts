@@ -540,7 +540,9 @@ export class TeamManagementView extends LitElement {
     const canDelete = this.editPermissions.allows('delete_teams');
     return html`
       <tr data-team-id=${team.id}>
-        <td class="team-name">${team.name}</td>
+        <td class="team-name">
+          ${team.name}${team.tool_set_name ? html`<small> · Tool set ${team.tool_set_name}</small>` : nothing}
+        </td>
         <td class="team-description">${team.description || ''}</td>
         <td>
           <div class="chips">

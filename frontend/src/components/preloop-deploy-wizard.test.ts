@@ -461,6 +461,9 @@ describe('PreloopDeployWizard custom agent path', () => {
     (await findCustomCard(el))!.click();
     await el.updateComplete;
 
+    (el as any).customOwner = 'member-1';
+    (el as any).customSets = [{ id: 'set-1', slug: 'support' }];
+    (el as any).customSet = 'set-1';
     (el as any).customDisplayName = 'Support agent';
     await (el as any).handleCustomRegister();
     await el.updateComplete;
@@ -478,6 +481,8 @@ describe('PreloopDeployWizard custom agent path', () => {
       (registerCall!.args[1] as RequestInit).body as string
     );
     expect(registerBody.display_name).to.equal('Support agent');
+    expect(registerBody.owner_user_id).to.equal('member-1');
+    expect(registerBody.tool_set_id).to.equal('set-1');
 
     // Verify POST /agents/{id}/credentials body and path.
     const mintCall = fetchStub
@@ -505,16 +510,28 @@ describe('PreloopDeployWizard custom agent path', () => {
     const copyButtons = Array.from(
       el.shadowRoot?.querySelectorAll('sl-copy-button') || []
     ) as Array<HTMLElement & { value: string }>;
+    expect(
+      copyButtons.some(
+        (b) => b.value === window.location.origin + '/mcp/v1/sets/support'
+      )
+    ).to.equal(true);
+    expect(
+      copyButtons.some(
+        (b) => b.value === 'Authorization: Bearer pl_gw_TESTTOKEN'
+      )
+    ).to.equal(true);
     const tokenButton = copyButtons.find((b) => b.value === 'pl_gw_TESTTOKEN');
     expect(tokenButton, 'token copy button').to.exist;
     expect(el.shadowRoot?.textContent).not.to.contain('pl_gw_TESTTOKEN');
     expect(
       copyButtons.filter((b) => b.value.includes('pl_gw_TESTTOKEN'))
-    ).to.have.length(1);
+    ).to.have.length(2);
     expect(el.shadowRoot?.textContent).to.contain('PRELOOP_GATEWAY_KEY');
     el.remove();
     expect((el as any).customCredentialToken).to.equal(null);
-    expect(tokenButton!.value).to.equal('');
+    expect(
+      copyButtons.every((button) => !button.value.includes('pl_gw_TESTTOKEN'))
+    ).to.equal(true);
   });
 
   it('revokes an unpresented key if the wizard closes mid-mint', async () => {
@@ -697,7 +714,7 @@ describe('PreloopDeployWizard custom agent path', () => {
     return el;
   }
 
-  it('shows the model step with gateway-enabled models and requires a selection', async () => {
+  it('allows an MCP-only client to register without selecting a gateway model', async () => {
     stubApi();
     const el = await goToModelStep([
       gatewayModel('m1', 'gpt-4o', 'openai/gpt-4o'),
@@ -712,11 +729,10 @@ describe('PreloopDeployWizard custom agent path', () => {
     const options = el.shadowRoot?.querySelectorAll('sl-option') || [];
     expect(options.length).to.equal(2);
 
-    // With models available but none selected, register is blocked.
+    // MCP-only agents can skip model bindings.
     await (el as any).handleCustomRegister();
     await el.updateComplete;
-    expect((el as any).customError).to.contain('at least one');
-    expect((el as any).customSubStep).to.equal('models');
+    expect((el as any).customSubStep).to.equal('result');
     const bindingCalls = fetchStub
       .getCalls()
       .filter((c) => /\/model-bindings$/.test(String(c.args[0])));

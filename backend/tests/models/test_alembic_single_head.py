@@ -872,4 +872,6 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     # no_claim=revision graph only, PostgreSQL DDL is tested separately.
     codex_managed_scope = script.get_revision("20270217_codex_managed_scope")
     assert codex_managed_scope.down_revision == zero_priced.revision
-    assert script.get_heads() == [codex_managed_scope.revision]
+    set_rules = script.get_revision("20270217_tool_set_rules")
+    assert set_rules.down_revision == codex_managed_scope.revision
+    assert script.get_heads() == [set_rules.revision]
