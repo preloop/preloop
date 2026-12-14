@@ -1,0 +1,294 @@
+"""Exercise the invitation handoff with the real storage and a test role overlay."""
+
+import os
+from collections.abc import Iterator
+from unittest.mock import MagicMock, patch
+from urllib.parse import urlsplit
+from uuid import UUID, uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from preloop.models import models
+from preloop.models.crud import (
+    crud_account,
+    crud_account_sso_connection,
+    crud_account_verified_domain,
+    crud_role,
+    crud_team,
+    crud_user,
+    crud_user_role,
+)
+from preloop.plugins.base import get_plugin_manager
+from preloop.services import multiuser
+
+API = "/api/v1/invitations"
+EMAIL = "invitee@example.com"
+
+
+class TestAccessControl:
+    """Stand in for the optional plugin at its two invitation hooks."""
+
+    def validate_invitation_roles(
+        self, db: Session, current_user: models.User, role_ids: list[UUID]
+    ) -> list[UUID]:
+        """Accept only the expected system role."""
+        role = crud_role.get_by_name(db, name="executor")
+        assert role and role_ids == [role.id]
+        return role_ids
+
+    def apply_invitation_roles(
+        self, db: Session, user: models.User, invitation: models.UserInvitation
+    ) -> None:
+        """Grant the persisted role to the new membership."""
+        assert user.account_id == invitation.account_id
+        assert invitation.role_ids
+        crud_user_role.assign_role(
+            db, user_id=user.id, role_id=UUID(invitation.role_ids)
+        )
+
+
+@pytest.fixture
+def delivery() -> Iterator[MagicMock]:
+    """Capture only local mail and isolate optional services."""
+    with (
+        patch.object(multiuser, "access_control", return_value=TestAccessControl()),
+        patch("preloop.api.endpoints.invitations.send_invitation_email") as send,
+        patch(
+            "preloop.services.account_setup_service.notify_admins_user_joined_organization"
+        ),
+    ):
+        yield send
+
+
+def _invite(client: TestClient, db: Session, delivery: MagicMock) -> str:
+    """Send an invitation and obtain its token through mail alone."""
+    role = crud_role.get_by_name(db, name="executor")
+    assert role
+    response = client.post(API, json={"email": EMAIL, "role_ids": [str(role.id)]})
+    assert response.status_code == 201
+    assert "token" not in response.json()
+    assert response.json()["role_ids"] == str(role.id)
+    return delivery.call_args.kwargs["token"]
+
+
+def _configure_sso(db: Session, account_id: UUID) -> None:
+    """Set up a verified destination domain with an enabled connection."""
+    claim = crud_account_verified_domain.create_claim(
+        db, account_id=account_id, domain="example.com", challenge_token=uuid4().hex
+    )
+    crud_account_verified_domain.record_check(db, claim=claim, verified=True)
+    crud_account_sso_connection.create_for_account(
+        db,
+        account_id=account_id,
+        protocol="oidc",
+        fields={"name": "Example", "enabled": True},
+    )
+
+
+def test_invite_sso(
+    client: TestClient, db_session: Session, test_user: models.User, delivery: MagicMock
+) -> None:
+    """SSO acceptance creates no credential or session and consumes the link once."""
+    token = _invite(client, db_session, delivery)
+    url = f"{API}/public/{token}"
+    payload = {"token": token}
+    _configure_sso(db_session, test_user.account_id)
+    assert not client.get(url).json()["sso_available"]
+    with patch.object(
+        get_plugin_manager(),
+        "get_enabled_features",
+        return_value={"features": {"enterprise_sso": True}},
+    ):
+        assert client.get(url).json()["sso_available"]
+        response = client.post(f"{API}/accept/sso", json=payload)
+        assert response.status_code == 201
+        assert "access_token" not in response.json()
+        member = crud_user.get(db_session, id=UUID(response.json()["user_id"]))
+        assert member and member.hashed_password is None
+        assert member.user_source == "sso"
+        assert member.email == EMAIL
+        assert [
+            r.name for r in crud_user_role.get_user_roles(db_session, user_id=member.id)
+        ] == ["executor"]
+        assert client.post(f"{API}/accept/sso", json=payload).status_code == 400
+
+
+def test_sso_requires_inviting_account_domain(
+    client: TestClient, db_session: Session, delivery: MagicMock
+) -> None:
+    """Another tenant's SSO must never qualify an invitation."""
+    other = crud_account.create(
+        db_session, obj_in={"organization_name": "Another account"}
+    )
+    _configure_sso(db_session, other.id)
+    token = _invite(client, db_session, delivery)
+    with patch.object(
+        get_plugin_manager(),
+        "get_enabled_features",
+        return_value={"features": {"enterprise_sso": True}},
+    ):
+        assert not client.get(f"{API}/public/{token}").json()["sso_available"]
+        response = client.post(f"{API}/accept/sso", json={"token": token})
+        assert response.status_code == 400
+        assert client.get(f"{API}/public/{token}").json()["is_valid"]
+
+
+@pytest.mark.skipif(
+    not os.getenv("PRELOOP_INVITE_VITE_URL"), reason="Requires local Vite"
+)
+@pytest.mark.parametrize("sso", [False, True])
+def test_invite_people_browser(
+    sso: bool,
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    delivery: MagicMock,
+) -> None:
+    """Load real Lit and acceptance pages, bridge their requests to FastAPI.
+
+    Run with PRELOOP_INVITE_VITE_URL pointing to the local frontend dev server.
+    Only the role plugin, mail delivery and the signed-in shell are simulated.
+    """
+    from playwright.sync_api import Route, sync_playwright
+
+    origin = os.environ["PRELOOP_INVITE_VITE_URL"].rstrip("/")
+    assert urlsplit(origin).hostname in {"localhost", "127.0.0.1"}
+    if sso:
+        _configure_sso(db_session, test_user.account_id)
+    role = crud_role.get_by_name(db_session, name="executor")
+    assert role
+    team = crud_team.create(
+        db_session, obj_in={"account_id": test_user.account_id, "name": "Operations"}
+    )
+    grants = crud_role.get_permissions(db_session, role_id=role.id)
+    directory = {
+        "/api/v1/features": {
+            "features": {"rbac": True, "user_management": True},
+            "plugins": [],
+        },
+        "/api/v1/auth/users/me": {"permissions": ["view_users", "invite_users"]},
+        "/api/v1/roles": {
+            "roles": [
+                {
+                    "name": role.name,
+                    "id": str(role.id),
+                    "is_system_role": True,
+                    "permissions": [p.name for p in grants],
+                }
+            ]
+        },
+    }
+
+    def bridge(route: Route) -> None:
+        """Pass requests to the test transaction, with no external network."""
+        request = route.request
+        url = urlsplit(request.url)
+        if url.path in directory:
+            route.fulfill(json=directory[url.path])
+        else:
+            result = client.request(
+                request.method,
+                url.path + "?" + url.query,
+                content=request.post_data,
+                headers={"content-type": "application/json"},
+            )
+            route.fulfill(
+                status=result.status_code,
+                body=result.content,
+                content_type=result.headers["content-type"],
+            )
+
+    with (
+        patch.object(
+            get_plugin_manager(),
+            "get_enabled_features",
+            return_value={"features": {"enterprise_sso": sso}},
+        ),
+        sync_playwright() as playwright,
+    ):
+        browser = playwright.chromium.launch()
+        page = browser.new_page()
+        page.route("**/api/v1/**", bridge)
+        page.route("**/invitations/accept?*", bridge)
+        page.route(
+            "**/api/v1/auth/sso/discover",
+            lambda route: route.fulfill(
+                json={"sso_url": "/api/v1/auth/sso/example/start"}
+            ),
+        )
+        page.route(
+            "**/api/v1/auth/sso/example/start",
+            lambda route: route.fulfill(
+                content_type="text/html", body="<h1>Identity provider</h1>"
+            ),
+        )
+        page.route(
+            "**/console/settings/users",
+            lambda route: route.fulfill(
+                content_type="text/html",
+                body="""
+            <link rel="stylesheet" href="/node_modules/@shoelace-style/shoelace/dist/themes/light.css">
+            <link rel="stylesheet" href="/src/main.css">
+            <user-management-view></user-management-view>
+            <script type="module">
+              localStorage.setItem('accessToken', 'synthetic');
+              import('/src/views/authed/settings/user-management-view.ts');
+            </script>""",
+            ),
+        )
+        page.goto(origin + "/console/settings/users")
+        page.get_by_role("button", name="Invite people").click()
+        dialog = page.locator("preloop-invite-dialog")
+        dialog.locator("textarea").fill(EMAIL)
+        dialog.locator("sl-checkbox").filter(has_text="Member (Executor)").click()
+        dialog.locator("sl-select").click()
+        page.get_by_role("option", name="Operations").wait_for()
+        page.keyboard.press("Enter")
+        dialog.locator("sl-select sl-tag").wait_for(timeout=4000)
+        dialog.locator("textarea").click()
+        with page.expect_response("**/api/v1/invitations") as sent:
+            dialog.get_by_role("button", name="Send invitations").click()
+        assert sent.value.status == 201
+        assert sent.value.json()["team_ids"] == str(team.id)
+        token = delivery.call_args.kwargs["token"]
+        page.evaluate("localStorage.clear()")
+        page.goto(f"{origin}/invitations/accept?token={token}")
+        if sso:
+            with page.expect_response("**/api/v1/invitations/accept/sso") as accepted:
+                page.locator("#accept-sso").click()
+            page.get_by_text("Identity provider").wait_for()
+        else:
+            page.locator("#username").fill("new_member")
+            password = uuid4().hex
+            page.locator("#password").fill(password)
+            page.locator("#password_confirm").fill(password)
+            with page.expect_response("**/api/v1/invitations/accept") as accepted:
+                page.locator("#accept-button").click()
+            page.locator("#success").wait_for()
+        assert accepted.value.status == 201
+        browser.close()
+
+    member = crud_user.get_by_email(
+        db_session, email=EMAIL, account_id=test_user.account_id
+    )
+    assert member and member.email == EMAIL
+    if not sso:
+        assert member.username == "new_member" and member.hashed_password
+    assert [
+        r.id for r in crud_user_role.get_user_roles(db_session, user_id=member.id)
+    ] == [role.id]
+    assert [t.id for t in crud_team.get_user_teams(db_session, user_id=member.id)] == [
+        team.id
+    ]
+    permissions = crud_role.get_effective_permissions(
+        db_session, user_id=member.id, account_id=test_user.account_id
+    )
+    assert {"execute_tools", "decide_approvals"} <= set(permissions)
+    assert not {
+        "manage_tools",
+        "manage_policies",
+        "manage_account",
+        "create_mcp_servers",
+    } & set(permissions)

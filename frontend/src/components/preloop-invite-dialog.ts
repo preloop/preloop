@@ -11,19 +11,12 @@ import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import { consoleDialogStyles } from '../styles/console-dialog';
+import { permissionNames, renderRoles, roleStyles } from './role-picker';
 import { roleLabel } from '../utils/role-label';
 
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export { permissionNames } from './role-picker';
 
-/**
- * Permission names of a role. ``GET /roles`` returns permission objects
- * (``{id, name, description}``); plain names are accepted as well.
- */
-export function permissionNames(role: Role): string[] {
-  return (role.permissions || [])
-    .map((entry) => (typeof entry === 'string' ? entry : entry?.name))
-    .filter((name): name is string => Boolean(name));
-}
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /** One address the last send could not invite, and why. */
 interface FailedInvite {
@@ -35,6 +28,7 @@ interface FailedInvite {
 export class PreloopInviteDialog extends LitElement {
   static styles = [
     consoleDialogStyles,
+    roleStyles,
     css`
       :host {
         display: block;
@@ -44,6 +38,11 @@ export class PreloopInviteDialog extends LitElement {
         display: grid;
         gap: 1.25rem;
         margin-top: 0.5rem;
+      }
+
+      .role-hint {
+        font-size: var(--console-text-body, 14px);
+        line-height: 1.5;
       }
 
       .error-alert {
@@ -108,8 +107,10 @@ export class PreloopInviteDialog extends LitElement {
   @state()
   private unsentInvites: FailedInvite[] = [];
 
+  private closeTimer?: number;
   /** Whether the teams and roles have been asked for. */
   private dataRequested = false;
+  @state() private loadFailed = false;
 
   /**
    * The teams and roles are read when the dialog first opens, not when the
@@ -119,34 +120,42 @@ export class PreloopInviteDialog extends LitElement {
    */
   protected willUpdate(changed: Map<string, unknown>): void {
     if (changed.has('open') && !this.open) {
+      window.clearTimeout(this.closeTimer);
       // A host may close the dialog by setting open=false directly; start the
       // next opening without the previous run's messages.
+      this.selectedRoleIds = [];
+      this.selectedTeamIds = [];
+      this.emailsText = '';
       this.error = null;
       this.successMessage = null;
       this.failedInvites = [];
       this.unsentInvites = [];
     }
     if (changed.has('open') && this.open && !this.dataRequested) {
-      this.dataRequested = true;
       void this.loadData();
     }
   }
 
-  async loadData() {
+  async loadData(): Promise<void> {
+    this.dataRequested = true;
+    this.loadFailed = false;
     this.isLoading = true;
     try {
       const features = await getFeatures();
       this.advancedRolesEnabled = features.features?.rbac === true;
       const [teamsRes, rolesRes] = await Promise.all([
         getTeams(0, 100).catch(() => ({ teams: [] })),
-        this.advancedRolesEnabled
-          ? getRoles().catch(() => ({ roles: [] }))
-          : Promise.resolve({ roles: [] }),
+        this.advancedRolesEnabled ? getRoles() : Promise.resolve({ roles: [] }),
       ]);
       this.teams = teamsRes.teams || [];
       this.roles = rolesRes.roles || [];
-    } catch (e) {
-      console.error('Failed to load data for invitation dialog:', e);
+      if (this.advancedRolesEnabled && !this.roles.length) {
+        this.loadFailed = true;
+        this.dataRequested = false;
+      }
+    } catch {
+      this.dataRequested = false;
+      this.loadFailed = true;
     } finally {
       this.isLoading = false;
     }
@@ -174,7 +183,7 @@ export class PreloopInviteDialog extends LitElement {
     const hint = developer
       ? ` Add the ${roleLabel(developer.name)} role to let them onboard and manage their own agents.`
       : '';
-    return `With these roles, the people you invite can't onboard agents or add their own.${hint}`;
+    return `With these roles alone, people can't onboard agents.${hint}`;
   }
 
   /** Kept for callers that only need to know whether to warn. */
@@ -202,7 +211,8 @@ export class PreloopInviteDialog extends LitElement {
     return { valid, invalid };
   }
 
-  async handleSendInvitations() {
+  async handleSendInvitations(): Promise<void> {
+    if (this.isLoading || this.loadFailed || this.isSending) return;
     this.error = null;
     this.successMessage = null;
     this.failedInvites = [];
@@ -296,7 +306,7 @@ export class PreloopInviteDialog extends LitElement {
       this.successMessage = `Sent ${sent} invitation${sent === 1 ? '' : 's'}.`;
 
       // Auto close after a short delay so user sees the success state
-      setTimeout(() => {
+      this.closeTimer = window.setTimeout(() => {
         this.open = false;
         this.successMessage = null;
         this.dispatchEvent(
@@ -311,7 +321,7 @@ export class PreloopInviteDialog extends LitElement {
     }
   }
 
-  private handleClose() {
+  private handleClose(): void {
     this.open = false;
     this.error = null;
     this.successMessage = null;
@@ -322,20 +332,27 @@ export class PreloopInviteDialog extends LitElement {
     );
   }
 
-  render() {
+  render(): ReturnType<typeof html> {
     return html`
       <sl-dialog
-        label="Invite team members"
+        label="Invite people"
         ?open=${this.open}
-        @sl-request-close=${this.handleClose}
-        style="--width: 32rem;"
+        @sl-request-close=${(event: Event) => {
+          if (this.isSending) event.preventDefault();
+          else this.handleClose();
+        }}
+        style="--width: 38rem;"
       >
         <div class="form-grid">
+          <div class="role-hint">
+            Each person chooses their own username and password or signs in with
+            single sign-on when available.
+          </div>
           <sl-textarea
             label="Email addresses"
-            placeholder="jane@example.com, john@example.com"
+            placeholder="Enter one or more email addresses"
             help-text="Separate addresses with commas, spaces or new lines."
-            rows="3"
+            rows="2"
             .value=${this.emailsText}
             @sl-input=${(e: any) => {
               this.emailsText = e.target.value;
@@ -344,50 +361,48 @@ export class PreloopInviteDialog extends LitElement {
           ></sl-textarea>
 
           ${
-            this.advancedRolesEnabled
-              ? html`<sl-select
-                  label="Roles"
-                  placeholder="Select roles for the invited users"
-                  multiple
-                  clearable
-                  .value=${this.selectedRoleIds}
-                  @sl-change=${(e: any) => {
-                    this.selectedRoleIds = e.target.value;
-                  }}
-                  ?disabled=${this.isSending || this.isLoading}
-                >
-                  ${this.roles.map(
-                    (role) => html`
-                      <sl-option
-                        .value=${role.id}
-                        title=${role.description || ''}
-                      >
-                        ${roleLabel(role.name)}
-                      </sl-option>
-                    `
-                  )}
-                </sl-select>`
-              : html`
-                  <div>
-                    <p>
-                      Role permissions are available in Preloop Cloud and
-                      Enterprise.
-                    </p>
-                    <sl-button
-                      data-testid="upgrade-invitation-roles"
-                      @click=${() =>
-                        window.dispatchEvent(
-                          new CustomEvent('show-upgrade-modal', {
-                            detail: {
-                              code: 'upgrade_required',
-                              feature: 'rbac',
-                            },
-                          })
-                        )}
-                      >Explore role permissions</sl-button
+            this.isLoading
+              ? html`<span role="status">Loading access options…</span>`
+              : this.loadFailed
+                ? html`<div role="alert">
+                    Could not load access options.
+                    <sl-button size="small" @click=${this.loadData}
+                      >Try again</sl-button
                     >
-                  </div>
-                `
+                  </div>`
+                : this.advancedRolesEnabled
+                  ? renderRoles(this.roles, {
+                      ids: this.selectedRoleIds,
+                      disabled: this.isSending,
+                      toggle: (id, checked) => {
+                        this.selectedRoleIds = checked
+                          ? [...this.selectedRoleIds, id]
+                          : this.selectedRoleIds.filter(
+                              (value) => value !== id
+                            );
+                      },
+                    })
+                  : html`
+                      <div>
+                        <p>
+                          Everyone in this account has full access. Choose roles
+                          in Preloop Cloud or Preloop Enterprise.
+                        </p>
+                        <sl-button
+                          data-testid="upgrade-invitation-roles"
+                          @click=${() =>
+                            window.dispatchEvent(
+                              new CustomEvent('show-upgrade-modal', {
+                                detail: {
+                                  code: 'upgrade_required',
+                                  feature: 'rbac',
+                                },
+                              })
+                            )}
+                          >Explore role permissions</sl-button
+                        >
+                      </div>
+                    `
           }
           ${
             this.showPermissionWarning
@@ -496,7 +511,7 @@ export class PreloopInviteDialog extends LitElement {
           variant="primary"
           @click=${this.handleSendInvitations}
           ?loading=${this.isSending}
-          ?disabled=${this.isLoading}
+          ?disabled=${this.isLoading || this.loadFailed}
         >
           Send invitations
         </sl-button>

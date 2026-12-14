@@ -1,3 +1,6 @@
+import { roleGuide, roleStyles } from './role-picker';
+import { orderedRoles, roleTitle } from '../utils/role-label';
+import type { Role } from '../types';
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import {
@@ -25,12 +28,14 @@ export class RunnerPolicySettings extends LitElement {
   @state() private saving = false;
   @state() private choices: {
     scope: 'roles' | 'teams';
+    role?: Role;
     id: string;
     name: string;
   }[] = [];
   private generation = 0;
 
   static styles = css`
+    ${roleStyles}
     :host {
       display: block;
     }
@@ -135,10 +140,11 @@ export class RunnerPolicySettings extends LitElement {
         if (generation !== this.generation) return;
         this.choices = [
           ...(results[0].status === 'fulfilled'
-            ? results[0].value.roles.map((r) => ({
+            ? orderedRoles(results[0].value.roles).map((r) => ({
                 scope: 'roles' as const,
                 id: r.id,
-                name: r.name,
+                name: roleTitle(r),
+                role: r,
               }))
             : []),
           ...(results[1].status === 'fulfilled' ? results[1].value : []),
@@ -323,15 +329,16 @@ export class RunnerPolicySettings extends LitElement {
               ${
                 this.canEdit
                   ? html`<label
-                      >Add role or team override<select
-                        aria-label="Add role or team override"
-                        ?disabled=${this.saving}
-                        @change=${this.addScope}
+                        >Add role or team override<select
+                          aria-label="Add role or team override"
+                          ?disabled=${this.saving}
+                          @change=${this.addScope}
+                        >
+                          <option value="">Choose a role or team</option>
+                          ${this.choices.filter((c) => !this.policy![c.scope][c.id]).map((c) => html`<option value=${`${c.scope}:${c.id}`}>${c.scope === 'roles' ? 'Role' : 'Team'}: ${c.name}</option>`)}
+                        </select></label
                       >
-                        <option value="">Choose a role or team</option>
-                        ${this.choices.filter((c) => !this.policy![c.scope][c.id]).map((c) => html`<option value=${`${c.scope}:${c.id}`}>${c.scope === 'roles' ? 'Role' : 'Team'}: ${c.name}</option>`)}
-                      </select></label
-                    >`
+                      ${roleGuide(this.choices.flatMap((choice) => (choice.role ? [choice.role] : [])))}`
                   : nothing
               }
               <label

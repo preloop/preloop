@@ -25,9 +25,9 @@ const surfaces = [
   ['team-budgets-panel', 'Add team budget'],
   ['ai-models-view', 'Add model'],
   ['ai-model-detail-view', 'model actions'],
-  ['user-management-view', 'Add user'],
+  ['user-management-view', 'Invite people'],
   ['team-management-view', 'Create team'],
-  ['invitation-management-view', 'Send invitation'],
+  ['invitation-management-view', 'Invite people'],
   ['cost-view', 'Configure limits'],
 ] as const;
 

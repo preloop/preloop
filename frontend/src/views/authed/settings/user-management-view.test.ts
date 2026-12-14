@@ -189,6 +189,29 @@ describe('UserManagementView', () => {
     }
   });
 
+  it('offers email invitations independently of direct creation', async () => {
+    fetchStub = createFetchStub({
+      users: [sampleUser],
+      advancedRoles: true,
+      permissions: ['view_users', 'invite_users'],
+    });
+    const element = await mountWithUser();
+    const root = element.shadowRoot!;
+    const button = root.querySelector<HTMLElement>(
+      'view-header sl-button[variant="primary"]'
+    )!;
+    expect(button.textContent).to.contain('Invite people');
+    expect(root.querySelector('.people-options sl-button')).not.to.exist;
+    expect(
+      root.querySelector('.people-options .role-name')?.textContent
+    ).to.contain('Admin');
+    button.click();
+    await element.updateComplete;
+    expect(root.querySelector('preloop-invite-dialog[open]')).to.exist;
+    expect(root.querySelector('sl-dialog[label="Create user"][open]')).not.to
+      .exist;
+  });
+
   it('renders the user list when users exist', async () => {
     fetchStub = createFetchStub({ users: [sampleUser] });
     const element = (await fixture(

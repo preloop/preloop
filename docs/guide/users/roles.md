@@ -132,7 +132,7 @@ Preloop Cloud and Preloop Enterprise provide the system roles below, plus accoun
 
 ### 4. Executor
 
-**Operate day-to-day: execute flows, decide approvals, and control agents.**
+**Member (Executor) uses tools, runs flows, decides approvals and controls managed agents.**
 
 **Permissions:**
 
@@ -367,22 +367,43 @@ grant after the upgrade.
 
 ![Settings > Users listing members with their status, sign-in method, roles and teams](../../assets/screenshots/guide/users.png)
 
-### Invite a user with a role
+### Invite people
 
-1. Go to **Settings > Invitations** (`/console/settings/invitations`).
-2. Click **Send invitation**. The **Invite team members** dialog opens.
-3. Enter one or more **Email addresses**, pick the **Roles** and, optionally,
-   **Teams (optional)**.
-4. Click **Send invitations**.
+1. Open **People & access > Users** and select **Invite people**.
+2. Enter one or more email addresses, separated by commas, spaces or new lines.
+3. Choose a role. Expand **Can / cannot** to check the permissions it grants.
+   Add a team if needed. All addresses in this invitation get the same choices.
+4. Select **Send invitations**. Track delivery, resend or cancel under
+   **People & access > Invitations**, which opens the same invite form.
 
-![Settings > Invitations with one pending invitation and the Send invitation button](../../assets/screenshots/guide/invitations.png)
+Each person follows their own email link and chooses a username and password.
+If the account has [single sign-on](single-sign-on.md) configured for their
+verified domain, they can accept and continue to the identity provider without
+adding a password. Acceptance applies the selected roles and teams. People with
+an existing linked identity keep their sign-in credentials.
 
-**What happens:**
+Without email delivery, an administrator can expand **Set up a user without
+email delivery** on the Users page and choose **Create user directly**. The
+administrator must set and securely share the initial credentials.
 
-- Each address gets an invitation email.
-- The person follows the link and signs up or signs in.
-- They join the account with the roles and teams you picked, and appear in
-  **Settings > Users**.
+### Compare roles
+
+Open **Roles and permissions** below the Users list. The console starts with
+three choices.
+
+- **Admin** manages people, account settings and tool rules.
+- **Member (Executor)** uses tools, decides approval requests and runs flows.
+  This is the existing `executor` role. It can also control managed agents and
+  view costs. It cannot change rules, servers or tool sets.
+- **Viewer** can inspect tools, flows and agents without running them.
+
+Custom roles appear alongside these choices. Expand **More roles** for the
+other built-in roles, including Developer for people onboarding their own
+agents. Each comparison describes one role in isolation. Direct and inherited
+permissions add together, and tool rules and approval workflows still apply.
+
+In open-source Preloop the same email invitation and team selection are
+available. Every member has full account access and there is no role picker.
 
 ---
 

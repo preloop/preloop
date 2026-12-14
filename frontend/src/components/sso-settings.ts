@@ -1,3 +1,5 @@
+import { roleGuide, roleStyles } from './role-picker';
+import { orderedRoles, roleTitle } from '../utils/role-label';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { getFeatures, getUserProfile, getTeams, getRoles } from '../api';
@@ -47,6 +49,7 @@ export class SsoSettings extends LitElement {
   private mappingGeneration = 0;
 
   static styles = [
+    roleStyles,
     unsafeCSS(consoleStyles),
     css`
       :host {
@@ -240,7 +243,13 @@ export class SsoSettings extends LitElement {
       this.teams =
         teams.status === 'fulfilled' ? (teams.value.teams ?? []) : [];
       this.roles =
-        roles.status === 'fulfilled' ? (roles.value.roles ?? []) : [];
+        roles.status === 'fulfilled'
+          ? orderedRoles(
+              (roles.value.roles ?? []).filter(
+                (role) => role.name.toLowerCase() !== 'owner'
+              )
+            )
+          : [];
       this.choicesError =
         teams.status === 'rejected' || roles.status === 'rejected'
           ? 'Some team or role choices could not be loaded. Refresh settings to try again.'
@@ -572,7 +581,21 @@ export class SsoSettings extends LitElement {
       </h3>
       <div class="fields">
         ${this.field('name', 'Connection name', row.name, 'text', true)}
-        ${this.field('default_role', 'Default role', row.default_role ?? 'member', 'text', true)}
+        <div>
+          <label
+            >Default role<input
+              name="default_role"
+              list="sso-roles"
+              required
+              .value=${row.default_role ?? 'member'}
+              ?disabled=${this.busy}
+          /></label>
+          <datalist id="sso-roles">
+            <option value="member">Account default</option>
+            ${this.roles.filter((role) => role.name !== 'member').map((role) => html`<option value=${role.name}>${roleTitle(role)}</option>`)}
+          </datalist>
+          ${roleGuide(this.roles)}
+        </div>
         ${this.field('groups_claim', 'Groups claim or attribute', row.groups_claim ?? '')}
         ${
           row.protocol === 'oidc'
@@ -893,8 +916,8 @@ export class SsoSettings extends LitElement {
                   ${this.field('idp_group', 'Identity provider group', '', 'text', true)}<label
                     >Role (optional)<select name="role" ?disabled=${this.busy}>
                       <option value="">No role</option>
-                      <option value="member">member</option>
-                      ${this.roles.filter((role) => !['owner', 'member'].includes(role.name.toLowerCase())).map((role) => html`<option value=${role.name}>${role.name}</option>`)}
+                      <option value="member">Account default (member)</option>
+                      ${this.roles.filter((role) => !['owner', 'member'].includes(role.name.toLowerCase())).map((role) => html`<option value=${role.name}>${roleTitle(role)}</option>`)}
                     </select></label
                   >
                   <label
@@ -907,6 +930,7 @@ export class SsoSettings extends LitElement {
                     </select></label
                   >
                 </div>
+                ${roleGuide(this.roles)}
                 <sl-button type="submit" ?loading=${this.busy}
                   >Add mapping</sl-button
                 >

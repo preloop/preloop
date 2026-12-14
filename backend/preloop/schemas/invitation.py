@@ -33,6 +33,13 @@ class InvitationAccept(BaseModel):
     full_name: Optional[str] = Field(None, max_length=255)
 
 
+class InvitationSsoAccept(BaseModel):
+    """Redeem an invitation without adding a password before SSO sign-in."""
+
+    model_config = ConfigDict(extra="forbid")
+    token: str
+
+
 class InvitationResponse(BaseModel):
     """Invitation metadata; redemption credentials are delivered by email."""
 
@@ -92,6 +99,7 @@ class InvitationPublicInfo(BaseModel):
     organization_name: Optional[str]
     expires_at: datetime
     is_valid: bool
+    sso_available: bool = False
     error_message: Optional[str] = None
     role_names: Optional[List[str]] = Field(default_factory=list)
     team_names: Optional[List[str]] = Field(default_factory=list)

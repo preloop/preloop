@@ -1,3 +1,4 @@
+import { renderRoles, roleStyles } from '../../../components/role-picker';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 import { EditPermissions } from '../../../controllers/edit-permissions';
@@ -118,6 +119,7 @@ export class TeamManagementView extends LitElement {
   static styles = [
     unsafeCSS(consoleStyles),
     consoleDialogStyles,
+    roleStyles,
     css`
       /* No page padding here: the shell pays the side inset
          (styles/console-styles.css, "The page box"). */
@@ -226,23 +228,6 @@ export class TeamManagementView extends LitElement {
         display: flex;
         gap: 0.5rem;
         align-items: end;
-      }
-
-      .role-list {
-        display: flex;
-        flex-direction: column;
-        gap: 0.5rem;
-        max-height: 300px;
-        overflow-y: auto;
-      }
-
-      .role-item {
-        display: flex;
-        align-items: center;
-        gap: 0.5rem;
-        padding: 0.5rem;
-        border-radius: 4px;
-        background: var(--sl-color-neutral-50);
       }
 
       .error {
@@ -501,7 +486,11 @@ export class TeamManagementView extends LitElement {
     }
   }
 
-  async handleToggleRole(roleId: string, isChecked: boolean) {
+  async handleToggleRole(
+    roleId: string,
+    isChecked: boolean,
+    box?: HTMLInputElement
+  ): Promise<void> {
     if (!this.editPermissions.allows('manage_teams')) return;
     if (!this.selectedTeam) return;
 
@@ -519,6 +508,7 @@ export class TeamManagementView extends LitElement {
     } catch (error) {
       this.dialogError =
         error instanceof Error ? error.message : 'Failed to update role';
+      if (box) box.checked = !isChecked;
     }
   }
 
@@ -889,32 +879,12 @@ export class TeamManagementView extends LitElement {
         @sl-request-close=${() => (this.isRoleModalOpen = false)}
       >
         ${this.renderDialogError()}
-        <div class="role-list">
-          ${this.roles.map((role) => {
-            const isAssigned = this.teamRoles.some((r) => r.id === role.id);
-            return html`
-              <div class="role-item">
-                <sl-checkbox
-                  ?disabled=${!this.editPermissions.allows('manage_teams')}
-                  ?checked=${isAssigned}
-                  @sl-change=${(e: any) =>
-                    this.handleToggleRole(role.id, e.target.checked)}
-                >
-                  ${roleLabel(role.name)}
-                </sl-checkbox>
-                ${
-                  role.description
-                    ? html`<span
-                        style="font-size: 0.875rem; color: var(--sl-color-neutral-600);"
-                      >
-                        ${role.description}
-                      </span>`
-                    : ''
-                }
-              </div>
-            `;
-          })}
-        </div>
+        ${renderRoles(this.roles, {
+          ids: this.teamRoles.map((role) => role.id),
+          disabled: !this.editPermissions.allows('manage_teams'),
+          toggle: (id, checked, box) =>
+            void this.handleToggleRole(id, checked, box),
+        })}
         <sl-button
           slot="footer"
           variant="primary"
