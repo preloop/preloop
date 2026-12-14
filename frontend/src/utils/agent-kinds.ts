@@ -56,6 +56,7 @@ export const AGENT_KIND_PRESENTATION: Record<string, AgentKindPresentation> = {
   devin: { label: 'Devin', icon: 'robot' },
   desktop_agent: { label: 'Desktop Agent', icon: 'pc-display' },
   custom: { label: 'Custom Agent', icon: 'robot' },
+  api: { label: 'API Agent', icon: 'plug' },
 };
 
 /**

@@ -71,6 +71,7 @@ from preloop.services.policy.schema import (
 from preloop.services.policy_notices import (
     PolicyNotice,
     build_excerpt,
+    classifier_notice_fields,
     schedule_policy_match_hit,
     schedule_policy_notice,
 )
@@ -872,6 +873,7 @@ def _build_notice(
     runtime_session_id: Optional[Any] = None,
     classifier_excerpt: bool = False,
     excerpt: Optional[str] = None,
+    classifier: Any = None,
 ) -> Optional[PolicyNotice]:
     account_uuid = _uuid_or_none(account_id)
     if account_uuid is None:
@@ -890,6 +892,7 @@ def _build_notice(
         model_alias=model_alias,
         agent_ref=agent_ref,
         runtime_session_id=_uuid_or_none(runtime_session_id),
+        **classifier_notice_fields(classifier),
     )
 
 
@@ -1131,6 +1134,7 @@ def evaluate_model_io(
                     runtime_session_id=resolved_session,
                     classifier_excerpt=reads_classifier,
                     excerpt=hit_outcome.excerpt() if hit_outcome else None,
+                    classifier=hit_outcome,
                 )
                 if (
                     notice is not None
@@ -1739,6 +1743,9 @@ def _record_blocking_hit(
         runtime_session_id=runtime_session_id,
         audit_event_id=event_id or uuid4(),
         audit_fields=decision.audit_fields,
+        **classifier_notice_fields(
+            classifier_outcome if classifier_condition else None
+        ),
     )
     schedule_policy_match_hit(notice)
 

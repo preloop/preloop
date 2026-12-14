@@ -10600,6 +10600,131 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/flow-governor:
+    get:
+      tags:
+      - flows
+      summary: Read Flow Governor
+      description: 'Read the account''s governor policy and the flows it holds now.
+
+
+        The ``ETag`` header carries the policy revision (``"0"`` before the first
+
+        save); send it back as ``If-Match`` on ``PUT``.'
+      operationId: read_flow_governor_api_v1_flow_governor_get
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FlowGovernorResponse'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    put:
+      tags:
+      - flows
+      summary: Replace Flow Governor
+      description: "Replace the account's governor policy.\n\nRaises:\n    HTTPException:\
+        \ 403 without ``edit_flows``, 400 for a malformed\n        If-Match, 412 when\
+        \ it names another revision, 422 for an invalid\n        rule (validated by\
+        \ the request model)."
+      operationId: replace_flow_governor_api_v1_flow_governor_put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: If-Match
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: 'Optional precondition: the policy''s ETag (its revision in
+            quotes, for example "3"; "0" before the first save) or *. A stale value
+            is refused with 412.'
+          title: If-Match
+        description: 'Optional precondition: the policy''s ETag (its revision in quotes,
+          for example "3"; "0" before the first save) or *. A stale value is refused
+          with 412.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FlowGovernorPolicyDocument'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FlowGovernorResponse'
+        '400':
+          description: The If-Match header is malformed.
+        '412':
+          description: If-Match named another revision; nothing changed.
+        '422':
+          description: A rule is not valid.
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/flow-governor/evaluate:
+    post:
+      tags:
+      - flows
+      summary: Evaluate the governor now without recording anything
+      description: "Dry run: which governed flows would be held right now, and by\
+        \ what.\n\nReads the tracker exactly as a scheduled tick would, through the\
+        \ shared\nread cache, and evaluates only the governor rules (not the flows'\
+        \ own\nchecks). No execution is created. The caller must be allowed to run\
+        \ a\nflow for it to be evaluated: a named flow it may not run is a 403, and\n\
+        flows it may not run are left out of an account-wide evaluation.\n\nRaises:\n\
+        \    HTTPException: 404 for a flow that is not visible, 403 when the\n   \
+        \     caller may not run the named flow, 422 when it does not obey\n     \
+        \   the governor."
+      operationId: evaluate_flow_governor_api_v1_flow_governor_evaluate_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              anyOf:
+              - $ref: '#/components/schemas/GovernorEvaluateRequest'
+              - type: 'null'
+              title: Body
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GovernorEvaluateResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/connected-mcp-clients:
     get:
       tags:
@@ -29727,6 +29852,17 @@ paths:
         description: rule keeps the Attention list to notify hits. user and action
           include deny and require_approval hits. Rule and user lists are each capped
           at 100. Within that cap, per-user counts sum to the rule totals.
+      - name: include_blocks
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Also return recent blocks (the /policies/notices/blocks list),
+            so the Attention page needs one request for both
+          default: false
+          title: Include Blocks
+        description: Also return recent blocks (the /policies/notices/blocks list),
+          so the Attention page needs one request for both
       responses:
         '200':
           description: Successful Response
@@ -29734,6 +29870,52 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PolicyNoticeSummaryResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/policies/notices/blocks:
+    get:
+      tags:
+      - Policies
+      summary: List recent policy blocks
+      description: 'Return deny hits from the last ``days`` days, grouped for Attention.
+
+
+        One row per rule, classifier category and agent with its count, last
+
+        seen time and classifier timing. Excerpts are left out.'
+      operationId: get_policy_blocks_api_v1_policies_notices_blocks_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: days
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 90
+          minimum: 1
+          description: Window length in days
+          default: 7
+          title: Days
+        description: Window length in days
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PolicyBlockListResponse'
         '422':
           description: Validation Error
           content:
@@ -38085,6 +38267,39 @@ components:
       - period_end
       title: AccountRuntimeSessionListResponse
       description: Account-scoped runtime session explorer list response.
+    ActiveHold:
+      properties:
+        flow_id:
+          type: string
+          title: Flow Id
+        flow_name:
+          type: string
+          title: Flow Name
+        held_by:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Held By
+          description: Id of the rule that holds it.
+        held_since:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Held Since
+          description: 'When the hold began (ISO 8601): the first held tick.'
+        governor:
+          additionalProperties: true
+          type: object
+          title: Governor
+          description: 'The latest hold: rule_type, measured, threshold, repository.'
+      type: object
+      required:
+      - flow_id
+      - flow_name
+      - held_by
+      - held_since
+      title: ActiveHold
+      description: A flow the governor is holding now.
     AdminUserCreate:
       properties:
         username:
@@ -46104,6 +46319,75 @@ components:
       - pull_requests
       title: CiHealthView
       description: '``GET /flows/{flow_id}/ci-health``: the console CI health card.'
+    CiQueueCheck:
+      properties:
+        id:
+          type: string
+          pattern: ^[a-z0-9][a-z0-9_-]{0,39}$
+          title: Id
+          description: Name of the check in the decision document, for example 'stale_prs'.
+            Lower case letters, digits, '-' and '_'.
+        repositories:
+          items:
+            type: string
+            maxLength: 200
+            minLength: 1
+          type: array
+          maxItems: 10
+          title: Repositories
+          description: owner/name of the repositories to read. Empty means every repository
+            of the flow's projects. Each one must belong to the flow's projects.
+        min_count:
+          type: integer
+          maximum: 50.0
+          minimum: 1.0
+          title: Min Count
+          description: The check matches when at least this many items are found.
+          default: 1
+        max_items:
+          type: integer
+          maximum: 50.0
+          minimum: 1.0
+          title: Max Items
+          description: Most items passed to the run; the rest set truncated.
+          default: 25
+        type:
+          type: string
+          const: ci_queue
+          title: Type
+        max_queued:
+          anyOf:
+          - type: integer
+            maximum: 100.0
+            minimum: 1.0
+          - type: 'null'
+          title: Max Queued
+          description: Match when at least this many runs are queued.
+        max_oldest_minutes:
+          anyOf:
+          - type: integer
+            maximum: 10080.0
+            minimum: 1.0
+          - type: 'null'
+          title: Max Oldest Minutes
+          description: Match when the oldest queued run has waited this long.
+        workflows:
+          items:
+            type: string
+            maxLength: 200
+            minLength: 1
+          type: array
+          maxItems: 20
+          title: Workflows
+          description: Only these workflow names; empty means all.
+      additionalProperties: false
+      type: object
+      required:
+      - id
+      - type
+      title: CiQueueCheck
+      description: 'Queued CI runs: too many of them, or the oldest waiting too long
+        (#2542).'
     CiResultExportCreate:
       properties:
         pr_number:
@@ -57392,6 +57676,88 @@ components:
         ``config`` is empty and every execution of the flow is governed by the
 
         account-wide policy (tool rules, enabled tools) and ``account_defaults``.'
+    FlowGovernorPolicyDocument:
+      properties:
+        enabled:
+          type: boolean
+          title: Enabled
+          description: Off means no flow is held, whatever its pre-check says.
+          default: false
+        escalate_after_hours:
+          anyOf:
+          - type: integer
+            maximum: 8760.0
+            minimum: 1.0
+          - type: 'null'
+          title: Escalate After Hours
+          description: A hold lasting longer than this raises one attention item.
+            Null turns escalation off.
+          default: 6
+        rules:
+          items:
+            oneOf:
+            - $ref: '#/components/schemas/OpenPullRequestsCheck'
+            - $ref: '#/components/schemas/DefaultBranchCiCheck'
+            - $ref: '#/components/schemas/CiQueueCheck'
+            discriminator:
+              propertyName: type
+              mapping:
+                ci_queue: '#/components/schemas/CiQueueCheck'
+                default_branch_ci: '#/components/schemas/DefaultBranchCiCheck'
+                open_pull_requests: '#/components/schemas/OpenPullRequestsCheck'
+          type: array
+          maxItems: 8
+          title: Rules
+          description: A governed flow is held while any rule matches.
+      additionalProperties: false
+      type: object
+      title: FlowGovernorPolicyDocument
+      description: The policy as the API reads and writes it.
+    FlowGovernorResponse:
+      properties:
+        enabled:
+          type: boolean
+          title: Enabled
+          description: Off means no flow is held, whatever its pre-check says.
+          default: false
+        escalate_after_hours:
+          anyOf:
+          - type: integer
+            maximum: 8760.0
+            minimum: 1.0
+          - type: 'null'
+          title: Escalate After Hours
+          description: A hold lasting longer than this raises one attention item.
+            Null turns escalation off.
+          default: 6
+        rules:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Rules
+          description: A governed flow is held while any rule matches.
+        revision:
+          type: integer
+          title: Revision
+          description: 0 when the account never saved a policy. Send it as If-Match.
+        updated_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Updated At
+        active_holds:
+          items:
+            $ref: '#/components/schemas/ActiveHold'
+          type: array
+          title: Active Holds
+      additionalProperties: false
+      type: object
+      required:
+      - revision
+      title: FlowGovernorResponse
+      description: The account's policy, its revision and the holds it causes now.
     FlowModelHealth:
       properties:
         status:
@@ -57503,9 +57869,11 @@ components:
             - $ref: '#/components/schemas/DefaultBranchCiCheck'
             - $ref: '#/components/schemas/FailedCiRunsCheck'
             - $ref: '#/components/schemas/IssuesCheck'
+            - $ref: '#/components/schemas/CiQueueCheck'
             discriminator:
               propertyName: type
               mapping:
+                ci_queue: '#/components/schemas/CiQueueCheck'
                 default_branch_ci: '#/components/schemas/DefaultBranchCiCheck'
                 failed_ci_runs: '#/components/schemas/FailedCiRunsCheck'
                 issues: '#/components/schemas/IssuesCheck'
@@ -60291,6 +60659,94 @@ components:
       - repo
       title: GithubSource
       description: Documented GitHub marketplace source.
+    GovernorEvaluateRequest:
+      properties:
+        flow_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Flow Id
+          description: One flow; omitted means every flow that obeys the governor.
+        policy:
+          anyOf:
+          - $ref: '#/components/schemas/FlowGovernorPolicyDocument'
+          - type: 'null'
+          description: An unsaved draft to evaluate instead of the stored policy.
+      type: object
+      title: GovernorEvaluateRequest
+      description: 'What to evaluate: one flow or every governed flow, saved or draft
+        policy.'
+    GovernorEvaluateResponse:
+      properties:
+        policy_revision:
+          type: integer
+          title: Policy Revision
+        flows:
+          items:
+            $ref: '#/components/schemas/GovernorFlowResult'
+          type: array
+          title: Flows
+        truncated:
+          type: boolean
+          title: Truncated
+          description: More governed flows exist than one dry run evaluates (100);
+            evaluate the rest by flow_id.
+          default: false
+      type: object
+      required:
+      - policy_revision
+      - flows
+      title: GovernorEvaluateResponse
+      description: Dry run of the governor; nothing was recorded.
+    GovernorFlowResult:
+      properties:
+        flow_id:
+          type: string
+          title: Flow Id
+        flow_name:
+          type: string
+          title: Flow Name
+        action:
+          type: string
+          enum:
+          - held
+          - pass
+          - error
+          title: Action
+        held_by:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Held By
+        summary:
+          type: string
+          title: Summary
+          default: ''
+        error_message:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error Message
+        rules:
+          additionalProperties: true
+          type: object
+          title: Rules
+          description: Result of each rule that was read.
+        governor:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Governor
+          description: The hold document a held tick would record.
+      type: object
+      required:
+      - flow_id
+      - flow_name
+      - action
+      title: GovernorFlowResult
+      description: Whether one flow would be held right now.
     GrantSample:
       properties:
         available:
@@ -68060,6 +68516,103 @@ components:
       - block
       title: PluginReportResult
       description: Response of ``POST /claude-org/devices/report``.
+    PolicyBlockListResponse:
+      properties:
+        days:
+          type: integer
+          title: Days
+          description: Window length in days
+        blocks:
+          items:
+            $ref: '#/components/schemas/PolicyBlockSummaryResponse'
+          type: array
+          title: Blocks
+      type: object
+      required:
+      - days
+      - blocks
+      title: PolicyBlockListResponse
+      description: Recent classifier and sensitive-data blocks.
+    PolicyBlockSummaryResponse:
+      properties:
+        rule_id:
+          type: string
+          title: Rule Id
+          description: Rule id
+        rule_description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Rule Description
+          description: Rule description
+        target:
+          type: string
+          title: Target
+          description: Where the rule matched
+        classifier_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Classifier Name
+          description: Classifier behind the block, when one ran
+        category:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Category
+          description: Top flagged category
+        agent_ref:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Agent Ref
+          description: Runtime principal
+        count:
+          type: integer
+          title: Count
+          description: Blocks in the window
+        last_hit_id:
+          type: string
+          format: uuid
+          title: Last Hit Id
+          description: Newest block id (card fingerprint)
+        last_hit_at:
+          type: string
+          format: date-time
+          title: Last Hit At
+          description: Newest block time (UTC)
+        last_latency_ms:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Last Latency Ms
+          description: Classifier scan time of the newest block
+        last_cache_hit:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Last Cache Hit
+          description: Whether the newest block's verdict was cached
+        avg_latency_ms:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Avg Latency Ms
+          description: Mean classifier scan time over the window
+      type: object
+      required:
+      - rule_id
+      - target
+      - count
+      - last_hit_id
+      - last_hit_at
+      title: PolicyBlockSummaryResponse
+      description: 'Deny hits sharing one rule, target, classifier category and agent.
+
+
+        Metadata only: no excerpt, so it shows nothing beyond the rule list a
+
+        policy viewer can already read.'
     PolicyDiffItem:
       properties:
         path:
@@ -68431,6 +68984,18 @@ components:
           - type: 'null'
           title: Last Username
           description: Newest hit's username
+        last_latency_ms:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Last Latency Ms
+          description: Classifier scan time of the newest hit, when one ran
+        last_cache_hit:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Last Cache Hit
+          description: Whether the newest hit's classifier verdict was cached
       type: object
       required:
       - rule_id
@@ -68480,6 +69045,13 @@ components:
             $ref: '#/components/schemas/PolicyNoticeBreakdownResponse'
           type: array
           title: Agents
+        blocks:
+          items:
+            $ref: '#/components/schemas/PolicyBlockSummaryResponse'
+          type: array
+          title: Blocks
+          description: Deny hits grouped by rule, target, category and agent; only
+            filled when include_blocks=true
       type: object
       required:
       - days

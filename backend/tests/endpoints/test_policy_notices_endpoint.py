@@ -165,3 +165,153 @@ def test_summary_rejects_unknown_group_by(client: TestClient) -> None:
 def test_summary_window_is_bounded(client: TestClient) -> None:
     assert client.get("/api/v1/policies/notices/summary?days=0").status_code == 422
     assert client.get("/api/v1/policies/notices/summary?days=91").status_code == 422
+
+
+def _block(
+    db: Session,
+    account_id,
+    rule_id: str,
+    at: datetime,
+    *,
+    category: str = "program_name",
+    agent_ref: str = "managed_agent:agent-1",
+    target: str = "model.request",
+    latency_ms: int = 40,
+    cache_hit: bool = False,
+) -> str:
+    hit = crud_policy_notice_hit.record(
+        db,
+        account_id=account_id,
+        user_id=None,
+        target=target,
+        rule_id=rule_id,
+        rule_description="Block secrets",
+        text_sha256="e" * 64,
+        excerpt="classifier program_secrets: program_name (0.93)",
+        now=at,
+        action="deny",
+        agent_ref=agent_ref,
+        classifier_name="program_secrets",
+        classifier_category=category,
+        classifier_latency_ms=latency_ms,
+        classifier_cache_hit=cache_hit,
+    )
+    db.flush()
+    return str(hit.id)
+
+
+def test_blocks_group_deny_hits_with_classifier_timing(
+    client: TestClient, db_session: Session, test_user: User
+) -> None:
+    """Deny hits are listed with count, category, agent and verdict latency."""
+    now = datetime.now(timezone.utc)
+    account = test_user.account_id
+    _block(db_session, account, "deny-a", now - timedelta(hours=3), latency_ms=60)
+    latest = _block(
+        db_session,
+        account,
+        "deny-a",
+        now - timedelta(hours=1),
+        latency_ms=20,
+        cache_hit=True,
+    )
+    _block(db_session, account, "deny-a", now - timedelta(hours=2), category="infra")
+    _record(db_session, account, None, "notify-only", now)
+
+    response = client.get("/api/v1/policies/notices/blocks")
+
+    assert response.status_code == 200
+    blocks = response.json()["blocks"]
+    assert [row["rule_id"] for row in blocks] == ["deny-a", "deny-a"]
+    first = blocks[0]
+    assert first["category"] == "program_name"
+    assert first["classifier_name"] == "program_secrets"
+    assert first["agent_ref"] == "managed_agent:agent-1"
+    assert first["count"] == 2
+    assert first["last_hit_id"] == latest
+    assert first["last_latency_ms"] == 20
+    assert first["last_cache_hit"] is True
+    assert first["avg_latency_ms"] == 40
+    assert "excerpt" not in first and "last_excerpt" not in first
+    assert blocks[1]["category"] == "infra"
+
+
+def test_blocks_are_scoped_to_the_account_and_window(
+    client: TestClient, db_session: Session, test_user: User
+) -> None:
+    other = crud_account.create(
+        db_session, obj_in={"organization_name": "Other", "is_active": True}
+    )
+    now = datetime.now(timezone.utc)
+    _block(db_session, other.id, "deny-elsewhere", now)
+    _block(db_session, test_user.account_id, "deny-old", now - timedelta(days=9))
+
+    response = client.get("/api/v1/policies/notices/blocks")
+
+    assert response.status_code == 200
+    assert response.json()["blocks"] == []
+
+
+def test_summary_carries_newest_hit_classifier_timing(
+    client: TestClient, db_session: Session, test_user: User
+) -> None:
+    """Policy viewers see verdict latency and cache hit without audit access."""
+    record_policy_notice(
+        db_session,
+        PolicyNotice(
+            account_id=test_user.account_id,
+            user_id=None,
+            target="model.response",
+            rule_id="notify-timed",
+            rule_description=None,
+            text_sha256="d" * 64,
+            excerpt=None,
+            classifier_name="program_secrets",
+            classifier_latency_ms=12,
+            classifier_cache_hit=True,
+        ),
+        deliver=lambda _db, _hit: {},
+    )
+
+    response = client.get("/api/v1/policies/notices/summary")
+
+    row = response.json()["rules"][0]
+    assert row["last_latency_ms"] == 12
+    assert row["last_cache_hit"] is True
+
+
+def test_blocks_split_by_agent_and_target(
+    client: TestClient, db_session: Session, test_user: User
+) -> None:
+    """Counts stay per agent and per target so each card's wording is true."""
+    now = datetime.now(timezone.utc)
+    account = test_user.account_id
+    for agent in ("agent-a", "agent-a", "agent-b"):
+        _block(
+            db_session, account, "deny-tool", now, agent_ref=agent, target="tool.args"
+        )
+    _block(
+        db_session, account, "deny-tool", now, agent_ref="agent-a", target="tool.result"
+    )
+
+    blocks = client.get("/api/v1/policies/notices/blocks").json()["blocks"]
+
+    counts = {(row["agent_ref"], row["target"]): row["count"] for row in blocks}
+    assert counts == {
+        ("agent-a", "tool.args"): 2,
+        ("agent-b", "tool.args"): 1,
+        ("agent-a", "tool.result"): 1,
+    }
+
+
+def test_summary_includes_blocks_only_when_asked(
+    client: TestClient, db_session: Session, test_user: User
+) -> None:
+    """Attention reads notices and blocks in one request."""
+    _block(db_session, test_user.account_id, "deny-a", datetime.now(timezone.utc))
+
+    plain = client.get("/api/v1/policies/notices/summary").json()
+    both = client.get("/api/v1/policies/notices/summary?include_blocks=true").json()
+
+    assert plain["blocks"] == []
+    assert [row["rule_id"] for row in both["blocks"]] == ["deny-a"]

@@ -35,6 +35,8 @@ def _object(description: str) -> Dict[str, str]:
     return {"type": "object", "description": description}
 
 
+CODEX_EXEC_TOOLS = ("exec_command", "functions.exec_command")
+
 NATIVE_TOOLS: List[Dict[str, Any]] = [
     {
         "name": "Bash",
@@ -161,14 +163,18 @@ NATIVE_TOOLS: List[Dict[str, Any]] = [
             "command": _string("Shell command to execute"),
         },
     },
-    {
-        "name": "exec_command",
-        "adapters": [ADAPTER_CODEX_CLI],
-        "description": "Run a shell command inside Codex CLI.",
-        "parameters": {
-            "command": _string("Shell command to execute"),
-        },
-    },
+    *(
+        {
+            "name": name,
+            "adapters": [ADAPTER_CODEX_CLI],
+            "description": "Run a shell command inside Codex CLI.",
+            "parameters": {
+                "cmd": _string("Shell command to execute"),
+                "command": _string("Alternative command field in older hooks"),
+            },
+        }
+        for name in CODEX_EXEC_TOOLS
+    ),
     {
         "name": "apply_patch",
         "adapters": [ADAPTER_CODEX_CLI],

@@ -329,8 +329,8 @@ def test_missing_inventory_still_allows_long_queue_recovery() -> None:
     assert len(api.mutations) == 2
 
 
-def test_workflow_uses_trusted_code_and_preserves_partial_rerun_routes() -> None:
-    """Failed-job recovery reuses the picker output from the first attempt."""
+def test_workflow_uses_trusted_code_and_overrides_cached_routes() -> None:
+    """A failed-only rerun must ignore cached routes at every consumer."""
     workflow = yaml.safe_load(
         (REPO_ROOT / ".github/workflows/ci-hosted-recovery.yml").read_text()
     )
@@ -338,6 +338,7 @@ def test_workflow_uses_trusted_code_and_preserves_partial_rerun_routes() -> None
     assert workflow["jobs"]["recover"]["permissions"] == {
         "contents": "read",
         "actions": "write",
+        "checks": "read",
         "pull-requests": "read",
     }
     watcher = workflow["jobs"]["recover"]
@@ -348,7 +349,11 @@ def test_workflow_uses_trusted_code_and_preserves_partial_rerun_routes() -> None
     assert "run_attempt == 1" in watcher["if"]
     runner = load_ci_jobs()["test-backend"]["runs-on"]
     assert "needs.pick-runner.outputs.routes" in runner
-    assert "github.run_attempt" not in runner
+    for job_def in load_ci_jobs().values():
+        for expr in [job_def.get("runs-on"), *job_def.get("with", {}).values()]:
+            if ".outputs.routes" in str(expr):
+                assert "fromJSON(github.run_attempt == 1 && needs." in expr
+                assert "ubuntu-24.04" in expr or "fromJSON('[]')" in expr
 
 
 def test_hosted_only_run_does_not_read_runner_inventory() -> None:
@@ -667,3 +672,102 @@ def test_workflow_job_relay_passes_only_ids_to_the_recovery_script() -> None:
     assert "github.event.client_payload.job_id" in step["env"]["CI_JOB_ID"]
     assert "github.event.client_payload.run_id" in step["env"]["CI_RUN_ID"]
     assert step["run"] == "python3 scripts/ci_hosted_recovery.py"
+
+
+@pytest.mark.parametrize("online", [True, False])
+def test_lost_fast_runner_with_cancelled_step_and_failed_gate(online: bool) -> None:
+    api = FakeGitHub([run(status="completed", conclusion="failure")])
+    api.runners = [{"id": 10, "status": "online"}] if online else []
+    api.jobs = [
+        job(
+            name="Lint & Format",
+            labels=["self-hosted", "preloop-ci"],
+            runner_id=10,
+            status="completed",
+            conclusion="cancelled",
+            steps=[{"status": "in_progress"}],
+        ),
+        job(
+            name="CI Fast",
+            labels=["ubuntu-24.04"],
+            status="completed",
+            conclusion="failure",
+            steps=[{"name": "Require complete fast checks", "conclusion": "failure"}],
+        ),
+    ]
+    recovery.recover(api, 123)
+    assert api.mutations == ([] if online else ["actions/runs/123/rerun-failed-jobs"])
+
+
+def test_recovery_leaves_active_review_intact() -> None:
+    api = FakeGitHub()
+    api.jobs.append(
+        job(name="review / trigger", labels=["ubuntu-24.04"], status="in_progress")
+    )
+    assert "review in progress" in recovery.recover(api, 123)
+    assert not api.mutations
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [[], [{"status": "in_progress"}, {"conclusion": "failure", "name": "Lint"}]],
+)
+def test_cancelled_job_without_clear_loss_is_not_retried(steps: list[dict]) -> None:
+    lost = job(
+        labels=["self-hosted", "preloop-ci"],
+        runner_id=10,
+        status="completed",
+        conclusion="cancelled",
+        steps=steps,
+    )
+    assert not recovery.infrastructure_failure(lost, set())
+
+
+@pytest.mark.parametrize("kind", ["timeout", "manual", "mixed", "unknown", "online"])
+def test_cancelled_workflow_requires_all_offline_job_timeouts(kind: str) -> None:
+    api = FakeGitHub([run(status="completed", conclusion="cancelled")])
+    api.jobs = [
+        job(
+            id=456,
+            name="Requirements Resolve",
+            labels=["self-hosted", "preloop-ci"],
+            status="completed",
+            conclusion="cancelled",
+            runner_id=10,
+            steps=[{"status": "in_progress"}],
+        )
+    ]
+    if kind == "online":
+        api.runners = [{"id": 10, "status": "online"}]
+    if kind == "mixed":
+        api.jobs.append(job(id=457, status="completed", conclusion="cancelled"))
+    request = api.request
+
+    def annotated(path: str, **kwargs: Any) -> Any:
+        if path == "check-runs/456/annotations":
+            if kind == "unknown":
+                return []
+            message = "The job has exceeded the maximum execution time of 10m0s"
+            return [
+                {
+                    "message": "The operation was canceled."
+                    if kind == "manual"
+                    else message
+                }
+            ]
+        return request(path, **kwargs)
+
+    api.request = annotated
+    recovery.recover(api, 123)
+    assert api.mutations == (
+        ["actions/runs/123/rerun-failed-jobs"] if kind == "timeout" else []
+    )
+
+
+def test_fast_dependency_names_match_workflow() -> None:
+    jobs = load_ci_jobs()
+    assert recovery.FAST_DEPENDENCIES == {
+        jobs[name]["name"] for name in jobs["fast"]["needs"]
+    }
+    assert jobs["fast"]["name"] == "CI Fast"
+    assert jobs["fast"]["steps"][0]["name"] == "Require complete fast checks"

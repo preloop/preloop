@@ -3159,6 +3159,7 @@ class OpenAIGatewayService:
                         self._extract_finish_reason(response_dict)
                     ),
                     usage=usage,
+                    tool_calls=self._extract_tool_calls(response_dict),
                 )
             enforce_response_policy(
                 self,
@@ -8959,12 +8960,22 @@ class OpenAIGatewayService:
                 kwargs["tools"] = self._normalize_anthropic_tools(payload["tools"])
             else:
                 kwargs["tools"] = self._normalize_openai_tools(payload["tools"])
-        if payload.get("tool_choice") is not None:
-            kwargs["tool_choice"] = self._normalize_openai_tool_choice(
-                payload["tool_choice"]
-            )
-        if payload.get("parallel_tool_calls") is not None:
-            kwargs["parallel_tool_calls"] = payload["parallel_tool_calls"]
+        tool_choice = payload.get("tool_choice")
+        parallel_tool_calls = payload.get("parallel_tool_calls")
+        if provider == "anthropic" and isinstance(tool_choice, dict):
+            choice_type = tool_choice.get("type")
+            if choice_type in ("auto", "any", "tool"):
+                disable_parallel = tool_choice.get("disable_parallel_tool_use")
+                if isinstance(disable_parallel, bool):
+                    parallel_tool_calls = not disable_parallel
+            if choice_type == "tool" and tool_choice.get("name"):
+                tool_choice = {"type": "function", "name": tool_choice["name"]}
+            elif choice_type in ("auto", "any", "none"):
+                tool_choice = "required" if choice_type == "any" else choice_type
+        if tool_choice is not None:
+            kwargs["tool_choice"] = self._normalize_openai_tool_choice(tool_choice)
+        if parallel_tool_calls is not None:
+            kwargs["parallel_tool_calls"] = parallel_tool_calls
 
         for source_key, target_key in (
             ("temperature", "temperature"),
