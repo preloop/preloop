@@ -22,6 +22,49 @@ from preloop.services.secret_service import (
 
 logger = logging.getLogger(__name__)
 
+#: ``SeatTokenRejectedError`` codes mapped to the reason recorded on the login.
+_REJECTION_REASONS = {
+    "token_rejected_upstream": "token_rejected",
+    "no_organization": "no_organization",
+    "profile_malformed": "profile_malformed",
+}
+
+
+class IdentityLookupDeferredError(Exception):
+    """The stored login cannot be checked yet; retry once it is renewed.
+
+    Attributes:
+        reason: A code from ``subscriptions.IDENTITY_FAILURE_REASONS``.
+    """
+
+    def __init__(self, reason: str) -> None:
+        """Keep only the bounded reason code.
+
+        Args:
+            reason: Why the lookup was skipped.
+        """
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _expired(payload: dict[str, Any], now: datetime) -> bool:
+    """Whether a login's recorded access-token expiry has passed.
+
+    A copied Claude Code login is renewed on its machine, not here, so a stored
+    copy whose expiry has passed is always rejected upstream.
+
+    Args:
+        payload: The decrypted credential payload.
+        now: The current time.
+
+    Returns:
+        True when ``expires`` is an epoch-millisecond time at or before ``now``.
+    """
+    expires = payload.get("expires")
+    if isinstance(expires, bool) or not isinstance(expires, (int, float)):
+        return False
+    return expires <= now.timestamp() * 1000
+
 
 def _label(value: Any, limit: int) -> str | None:
     if (
@@ -49,8 +92,24 @@ def _claims(token: Any) -> dict[str, Any]:
     return body if isinstance(body, dict) else {}
 
 
-def resolve_payload(provider: str, payload: dict[str, Any]) -> ProviderIdentity | None:
-    """Read only allowlisted identifiers and a known plan from a current login."""
+def resolve_payload(
+    provider: str, payload: dict[str, Any], now: datetime | None = None
+) -> ProviderIdentity | None:
+    """Read only allowlisted identifiers and a known plan from a current login.
+
+    Args:
+        provider: ``anthropic`` or ``openai``.
+        payload: The decrypted credential payload.
+        now: The current time, for the expiry check.
+
+    Returns:
+        The identity, or None when the payload names none.
+
+    Raises:
+        IdentityLookupDeferredError: The stored Claude access token has expired.
+        SeatTokenRejectedError: Anthropic rejected the token or named no account.
+        ModelGatewayAPIError: Anthropic could not be asked.
+    """
     if provider == "openai":
         account = _label(payload.get("account_id"), 128)
         if not account:
@@ -82,6 +141,8 @@ def resolve_payload(provider: str, payload: dict[str, Any]) -> ProviderIdentity 
         or not token.isprintable()
     ):
         return None
+    if _expired(payload, now or datetime.now(timezone.utc)):
+        raise IdentityLookupDeferredError("token_expired")
     profile = claude_profile.fetch_profile(token)
     if not _label(profile.organization_uuid, 128) or not _label(
         profile.account_uuid, 128
@@ -98,7 +159,20 @@ def resolve_payload(provider: str, payload: dict[str, Any]) -> ProviderIdentity 
 
 
 def resolve_login(db: Session, account_id: UUID, key: UUID, now: datetime) -> bool:
-    """Release the credential lock and connection before contacting the provider."""
+    """Release the credential lock and connection before contacting the provider.
+
+    A failed lookup records a bounded reason code on the login row; tokens and
+    provider response bodies are never stored or logged.
+
+    Args:
+        db: Session for this attempt.
+        account_id: Account that owns the login.
+        key: The login's secret reference id.
+        now: The attempt time, which also reserves the attempt.
+
+    Returns:
+        True when an attempt was made, False when the login was not due.
+    """
     secret = subscriptions.claim_identity(db, account_id, key, now)
     if secret is None:
         db.rollback()
@@ -111,13 +185,28 @@ def resolve_login(db: Session, account_id: UUID, key: UUID, now: datetime) -> bo
     except (ValueError, RecursionError):
         payload = None
     db.commit()
-    identity = None
+    identity, reason, counted = None, "unreadable_payload", True
     if isinstance(payload, dict):
+        reason = "no_identity"
         try:
-            identity = resolve_payload(provider, payload)
-        except (claude_profile.SeatTokenRejectedError, ModelGatewayAPIError):
-            pass
-    subscriptions.finish_identity(db, account_id, key, now, identity)
+            identity = resolve_payload(provider, payload, now)
+        except IdentityLookupDeferredError as exc:
+            reason, counted = exc.reason, False
+        except claude_profile.SeatTokenRejectedError as exc:
+            code = exc.args[0] if exc.args else ""
+            reason = _REJECTION_REASONS.get(code, "token_rejected")
+        except ModelGatewayAPIError:
+            reason = "provider_unavailable"
+    if identity is None:
+        # The reason is a bounded code; tokens and response bodies never reach it.
+        logger.info(
+            "Subscription identity unresolved (%s)",
+            reason,
+            extra={"secret_reference_id": str(key)},
+        )
+    subscriptions.finish_identity(
+        db, account_id, key, now, identity, reason, counted=counted
+    )
     db.commit()
     return True
 

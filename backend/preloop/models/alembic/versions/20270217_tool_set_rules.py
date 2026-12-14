@@ -4,7 +4,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "20270217_tool_set_rules"
-down_revision = "20270217_flow_governor_policy"
+down_revision = "20270217_login_identity_reason"
 branch_labels = None
 depends_on = None
 
