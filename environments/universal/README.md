@@ -3,7 +3,11 @@
 `Dockerfile` here builds `preloop-codex-universal`, the hosted Codex image
 recipe. It extends `ghcr.io/openai/codex-universal` pinned by digest and adds
 one apt layer: `perl`, `cpanm`, `perlver` (`Perl::MinimumVersion`),
-`perlcritic`, `prove`, and `shellcheck`. Python, Java, Go, Rust, and
+`perlcritic`, `prove`, `poppler-utils`, and `shellcheck`. Hosted reviewers can
+use `pdfinfo` to count pages, `pdftotext -layout` to extract text, and
+`pdftoppm -png` to inspect rendered pages. Limit rendering to the pages under
+review and write outputs to a temporary directory. The offline build gate
+checks all three operations on a one-page fixture. Python, Java, Go, Rust, and
 TypeScript come from the base image. The image sets no `WORKDIR`,
 `ENTRYPOINT`, or `CMD`.
 

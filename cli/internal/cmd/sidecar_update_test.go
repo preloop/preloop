@@ -639,3 +639,10 @@ func TestReregisterRetriesABootstrapThatRacesTheTeardown(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexPinSupportsDaemonThreadIDs(t *testing.T) {
+	// 0.2.1 only reports the combined reachable_session_ids list.
+	if newerPlugin("0.2.2", runtimePins[codexAgentControlSidecarSpec().PackageName]) {
+		t.Fatal("live thread steering requires Codex plugin 0.2.2 or newer")
+	}
+}
