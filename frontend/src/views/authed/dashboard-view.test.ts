@@ -49,6 +49,7 @@ describe('DashboardView', () => {
   let budgetPoliciesResponse: any[];
   let budgetPoliciesFail = false;
   /** Set by a test that wants to hold the secondary pass open. */
+  let agentsGate: Promise<void> | null;
   let aiModelsGate: Promise<void> | null;
   /** Holds `GET /api/v1/tools` so Next steps and the Tools tab can wait. */
   let toolsGate: Promise<void> | null;
@@ -97,6 +98,7 @@ describe('DashboardView', () => {
   let discoveredTotal: number;
 
   beforeEach(() => {
+    agentsGate = null;
     aiModelsGate = null;
     toolsGate = null;
     flowsGate = null;
@@ -562,6 +564,7 @@ describe('DashboardView', () => {
         }
 
         if (url.startsWith('/api/v1/agents')) {
+          if (agentsGate) await agentsGate;
           return json(agentsResponse);
         }
 
@@ -4680,6 +4683,21 @@ describe('DashboardView', () => {
       const element = await mountSettled();
       expect(element.shadowRoot?.querySelector('.welcome-container')).to.not
         .exist;
+    });
+
+    it('keeps explicitly opened setup mounted when the agent list arrives', async () => {
+      let release = (): void => {};
+      agentsGate = new Promise<void>((resolve) => (release = resolve));
+      const element = await mountDashboard();
+      const root = element.shadowRoot!;
+      root.querySelector<HTMLElement>('.open-setup')!.click();
+      await element.updateComplete;
+      const wizard = root.querySelector('preloop-deploy-wizard');
+      expect(Boolean(wizard)).to.be.true;
+      release();
+      await waitUntil(() => element['managedAgents'].length > 0);
+      await element.updateComplete;
+      expect(root.querySelector('preloop-deploy-wizard') === wizard).to.be.true;
     });
 
     it('reopens setup after dismissal on a populated account', async () => {

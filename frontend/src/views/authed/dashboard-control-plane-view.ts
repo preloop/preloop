@@ -2167,7 +2167,7 @@ export class DashboardView extends AuthedElement {
       this.guideResolved = true;
       if (this.legacyWelcomeWritePending) {
         this.legacyWelcomeWritePending = false;
-        if (!this.guideOnServer) this.dismissWelcomeCard();
+        if (!this.guideOnServer && !this.setupOpen) this.dismissWelcomeCard();
       }
     }
   }
@@ -2712,7 +2712,11 @@ export class DashboardView extends AuthedElement {
       rows: this.managedAgents.map(overviewAgentIdentity),
       total: this.totalAgentsCount,
     });
-    if (this.managedAgents.length > 0 && !this.welcomeDismissed) {
+    if (
+      !this.setupOpen &&
+      this.managedAgents.length > 0 &&
+      !this.welcomeDismissed
+    ) {
       this.dismissWelcomeCard({ remember: false });
     }
   }
