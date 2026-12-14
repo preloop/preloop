@@ -1,3 +1,5 @@
+import '../../../components/preloop-invite-dialog';
+import { renderRoles, roleStyles } from '../../../components/role-picker';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 import { EditPermissions } from '../../../controllers/edit-permissions';
@@ -65,6 +67,8 @@ export class UserManagementView extends LitElement {
   @state()
   private isCreateModalOpen = false;
 
+  @state() private inviting = false;
+
   @state()
   private isEditModalOpen = false;
 
@@ -120,6 +124,7 @@ export class UserManagementView extends LitElement {
   static styles = [
     unsafeCSS(consoleStyles),
     consoleDialogStyles,
+    roleStyles,
     css`
       /* No page padding here: the shell pays the side inset
          (styles/console-styles.css, "The page box"). */
@@ -129,8 +134,20 @@ export class UserManagementView extends LitElement {
 
       .user-actions {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: var(--sl-spacing-medium);
+      }
+      .people-options {
+        margin-top: var(--sl-spacing-large);
+        font-size: var(--console-text-body);
+      }
+      .people-options summary {
+        cursor: pointer;
+        font-weight: 600;
+      }
+      .people-options .role-list {
+        margin-top: var(--sl-spacing-small);
       }
       .artifact-policy {
         margin-top: var(--sl-spacing-large);
@@ -210,23 +227,6 @@ export class UserManagementView extends LitElement {
       .form-grid {
         display: grid;
         gap: 1rem;
-      }
-
-      .role-list {
-        display: flex;
-        flex-direction: column;
-        gap: 0.5rem;
-        max-height: 300px;
-        overflow-y: auto;
-      }
-
-      .role-item {
-        display: flex;
-        align-items: center;
-        gap: 0.5rem;
-        padding: 0.5rem;
-        border-radius: 4px;
-        background: var(--sl-color-neutral-50);
       }
 
       .error {
@@ -728,16 +728,17 @@ export class UserManagementView extends LitElement {
               : nothing
           }
           <sl-tooltip
-            content=${!this.editPermissions.allows('manage_users') ? 'Requires manage_users' : ''}
-            ><sl-button
-              ?disabled=${!this.editPermissions.allows('manage_users')}
-              variant="primary"
-              @click=${this.openCreateModal}
-            >
-              <sl-icon slot="prefix" name="person-plus"></sl-icon>
-              Add user
-            </sl-button></sl-tooltip
+            content=${this.editPermissions.allows('invite_users') ? '' : 'Requires invite_users'}
           >
+            <sl-button
+              variant="primary"
+              ?disabled=${!this.editPermissions.allows('invite_users')}
+              @click=${() => (this.inviting = true)}
+            >
+              <sl-icon slot="prefix" name="envelope-plus"></sl-icon>
+              Invite people
+            </sl-button>
+          </sl-tooltip>
         </div>
       </view-header>
 
@@ -778,7 +779,14 @@ export class UserManagementView extends LitElement {
           </table>
         </div>
       </sl-card>
-
+      ${
+        this.advancedRolesEnabled
+          ? html`<details class="people-options">
+              <summary>Roles and permissions</summary>
+              ${renderRoles(this.roles)}
+            </details>`
+          : nothing
+      }
       ${
         this.subaccounts.length > 0
           ? html`<subaccount-access-dialog></subaccount-access-dialog>`
@@ -805,6 +813,26 @@ export class UserManagementView extends LitElement {
                 >
               </details>
             </section>`
+          : nothing
+      }
+
+      <preloop-invite-dialog
+        ?open=${this.inviting}
+        @close=${() => (this.inviting = false)}
+      ></preloop-invite-dialog>
+
+      ${
+        this.editPermissions.allows('manage_users')
+          ? html` <details class="people-options">
+              <summary>Set up a user without email delivery</summary>
+              <p>
+                Use this when invitations cannot be delivered. You set the
+                username and password and share them securely.
+              </p>
+              <sl-button @click=${this.openCreateModal}
+                >Create user directly</sl-button
+              >
+            </details>`
           : nothing
       }
 
@@ -920,32 +948,12 @@ export class UserManagementView extends LitElement {
         @sl-request-close=${() => (this.isRoleModalOpen = false)}
       >
         ${this.renderDialogError()}
-        <div class="role-list">
-          ${this.roles.map((role) => {
-            const isAssigned = this.userRoles.some((r) => r.id === role.id);
-            return html`
-              <div class="role-item">
-                <sl-checkbox
-                  ?disabled=${!this.editPermissions.allows('assign_roles')}
-                  ?checked=${isAssigned}
-                  @sl-change=${(e: any) =>
-                    this.handleToggleRole(role.id, e.target.checked, e.target)}
-                >
-                  ${roleLabel(role.name)}
-                </sl-checkbox>
-                ${
-                  role.description
-                    ? html`<span
-                        style="font-size: 0.875rem; color: var(--sl-color-neutral-600);"
-                      >
-                        ${role.description}
-                      </span>`
-                    : ''
-                }
-              </div>
-            `;
-          })}
-        </div>
+        ${renderRoles(this.roles, {
+          ids: this.userRoles.map((role) => role.id),
+          disabled: !this.editPermissions.allows('assign_roles'),
+          toggle: (id, checked, box) =>
+            void this.handleToggleRole(id, checked, box),
+        })}
         <sl-button
           slot="footer"
           variant="primary"

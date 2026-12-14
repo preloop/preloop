@@ -36712,6 +36712,44 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/invitations/accept/sso:
+    post:
+      tags:
+      - Invitations
+      summary: Accept Sso Invitation
+      description: Join without adding a password. SSO sign-in is a separate step.
+      operationId: accept_sso_invitation_api_v1_invitations_accept_sso_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InvitationSsoAccept'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Accept Sso Invitation Api V1 Invitations Accept Sso
+                  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
 components:
   schemas:
     AIModelAgentLink:
@@ -63332,6 +63370,10 @@ components:
         is_valid:
           type: boolean
           title: Is Valid
+        sso_available:
+          type: boolean
+          title: Sso Available
+          default: false
         error_message:
           anyOf:
           - type: string
@@ -63416,6 +63458,17 @@ components:
       - expires_at
       title: InvitationResponse
       description: Invitation metadata; redemption credentials are delivered by email.
+    InvitationSsoAccept:
+      properties:
+        token:
+          type: string
+          title: Token
+      additionalProperties: false
+      type: object
+      required:
+      - token
+      title: InvitationSsoAccept
+      description: Redeem an invitation without adding a password before SSO sign-in.
     IssueCostExecutionRow:
       properties:
         execution_id:

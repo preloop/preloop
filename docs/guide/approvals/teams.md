@@ -114,17 +114,14 @@ Use team roles when you want a permission change to apply to a group instead of 
 
 ### Invitations
 
-From **Settings > Invitations**, you can invite a user by email and optionally pre-select the teams they should join after accepting the invitation.
-
-This is useful for onboarding because it lets you:
-
-- invite the user once
-- place them into the right teams immediately
-- give them inherited permissions through those teams
+Choose **Invite people** on **Users** or **Invitations** under **People & access**.
+Enter one or more email addresses and select the teams to join on acceptance.
+With role-based access enabled, choose a [role](../users/roles.md) in the same
+form. Each person gets that role plus any permissions inherited from the teams.
 
 <figure>
-  <img src="../../../assets/screenshots/settings/invitations-send-modal.png" alt="Invite team members modal with optional teams" style="width: 100%; border-radius: 12px;">
-  <figcaption>Invitations can pre-assign a new user to one or more teams during onboarding.</figcaption>
+  <img src="../../../assets/screenshots/settings/invitations-send-modal.png" alt="Invite people with Member (Executor) selected and Support as the optional team" style="width: 100%; border-radius: 12px;">
+  <figcaption>Expand Can / cannot to check a role before sending invitations.</figcaption>
 </figure>
 
 ---

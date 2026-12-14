@@ -3,7 +3,7 @@
 import logging
 from datetime import datetime, timezone
 from typing import Any, Annotated, Optional
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
@@ -17,6 +17,7 @@ from preloop.schemas.invitation import (
     InvitationListResponse,
     InvitationPublicInfo,
     InvitationResponse,
+    InvitationSsoAccept,
 )
 from preloop.utils.email import (
     EMAIL_NOT_CONFIGURED,
@@ -25,6 +26,8 @@ from preloop.utils.email import (
 )
 from preloop.models.crud import (
     crud_account,
+    crud_account_sso_connection,
+    crud_account_verified_domain,
     crud_person,
     crud_user,
     crud_user_invitation,
@@ -33,6 +36,7 @@ from preloop.models.crud import (
 from preloop.services.multiuser import email_exists
 from preloop.models.db.session import get_db_session
 from preloop.models import models
+from preloop.plugins.base import get_plugin_manager
 
 from preloop.utils.permissions import require_permission
 from preloop.services import multiuser
@@ -531,7 +535,24 @@ def resend_invitation(
     return delivery
 
 
-# Public endpoint (no authentication required)
+def _sso_available(db: Session, invitation: models.UserInvitation) -> bool:
+    """Check that the invitation's own account can route this email to SSO."""
+    features = get_plugin_manager().get_enabled_features()["features"]
+    if features.get("enterprise_sso") is not True:
+        return False
+
+    domain = invitation.email.rpartition("@")[2]
+    claim = crud_account_verified_domain.get_verified(db, domain=domain)
+    if not claim or claim.account_id != invitation.account_id:
+        return False
+    return any(
+        connection.enabled and connection.protocol in ("oidc", "saml")
+        for connection in crud_account_sso_connection.list_for_account(
+            db, account_id=invitation.account_id
+        )
+    )
+
+
 @public_router.get("/invitations/public/{token}", response_model=InvitationPublicInfo)
 def get_invitation_info(
     token: str,
@@ -596,7 +617,6 @@ def get_invitation_info(
     role_names = []
     if invitation.role_ids and multiuser.access_control() is not None:
         from preloop.models.crud import crud_role
-        from uuid import UUID
 
         role_ids = [
             UUID(rid.strip()) for rid in invitation.role_ids.split(",") if rid.strip()
@@ -614,7 +634,6 @@ def get_invitation_info(
     team_names = []
     if invitation.team_ids:
         from preloop.models.crud import crud_team
-        from uuid import UUID
 
         team_ids = [
             UUID(tid.strip()) for tid in invitation.team_ids.split(",") if tid.strip()
@@ -629,6 +648,7 @@ def get_invitation_info(
         organization_name=account.organization_name if account else None,
         expires_at=invitation.expires_at,
         is_valid=True,
+        sso_available=_sso_available(db, invitation),
         role_names=role_names,
         team_names=team_names,
     )
@@ -654,7 +674,23 @@ def accept_invitation(
     Raises:
         HTTPException: If invitation invalid, expired, or username already exists
     """
-    invitation = crud_user_invitation.get_by_token(db=db, token=accept_data.token)
+    return _accept_invitation(db, accept_data.token, accept_data)
+
+
+@public_router.post("/invitations/accept/sso", status_code=status.HTTP_201_CREATED)
+def accept_sso_invitation(
+    accept_data: InvitationSsoAccept,
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Join without adding a password. SSO sign-in is a separate step."""
+    return _accept_invitation(db, accept_data.token, None)
+
+
+def _accept_invitation(
+    db: Session, token: str, credentials: InvitationAccept | None
+) -> dict[str, Any]:
+    """Redeem inbox proof once, applying the same seats, roles and teams for SSO."""
+    invitation = crud_user_invitation.get_by_token(db=db, token=token)
 
     if not invitation:
         raise HTTPException(
@@ -677,8 +713,11 @@ def accept_invitation(
             detail=f"This invitation has status: {invitation.status}",
         )
 
-    # Check if username is already taken
-    existing_user = crud_user.get_by_username(db=db, username=accept_data.username)
+    if credentials is None and not _sso_available(db, invitation):
+        raise HTTPException(status_code=400, detail="Single sign-on is unavailable")
+
+    username = credentials.username if credentials else f"sso-{uuid4().hex}"
+    existing_user = crud_user.get_by_username(db=db, username=username)
     if existing_user:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -717,15 +756,17 @@ def accept_invitation(
     # Create the new user
     user_dict = {
         "account_id": invitation.account_id,
-        "username": accept_data.username,
+        "username": username,
         "email": invitation.email,
         "email_verified": True,  # Email is verified through invitation
-        "full_name": accept_data.full_name,
+        "full_name": credentials.full_name if credentials else None,
         "hashed_password": (
-            None if person is not None else get_password_hash(accept_data.password)
+            get_password_hash(credentials.password)
+            if person is None and credentials is not None
+            else None
         ),
         "is_active": True,
-        "user_source": "local",
+        "user_source": "local" if credentials else "sso",
         # Accepting an invitation is joining an account somebody else already
         # chose a plan for. Stamping it here keeps the first-login plan choice
         # off a colleague's first console visit, and stops their console

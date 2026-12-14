@@ -55,6 +55,7 @@ describe('TeamManagementView', () => {
           });
         }
 
+        if (url.endsWith('/roles') && url.includes('/teams/')) return json([]);
         if (url.includes('/api/v1/teams') && method === 'GET') {
           if (opts.teamsFail) {
             return json({ detail: 'boom' }, 500);

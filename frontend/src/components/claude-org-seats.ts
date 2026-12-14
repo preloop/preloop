@@ -1,3 +1,5 @@
+import { roleGuide, roleStyles } from './role-picker';
+import { orderedRoles, roleTitle } from '../utils/role-label';
 import {
   LitElement,
   html,
@@ -74,7 +76,7 @@ export class ClaudeOrgSeats extends LitElement {
     try {
       if ((await getFeatures()).features?.rbac) {
         const { roles } = await getRoles();
-        if (this.connection.id === id) this.roles = roles;
+        if (this.connection.id === id) this.roles = orderedRoles(roles);
       }
     } catch (error) {
       if (this.connection.id === id) this.error = this.errorText(error);
@@ -191,8 +193,8 @@ export class ClaudeOrgSeats extends LitElement {
             });
           }}
         >
-          <sl-option value="default">Default member role</sl-option>
-          ${this.roles.map((role) => html`<sl-option value=${role.id}>${role.name}</sl-option>`)}
+          <sl-option value="default">Account default</sl-option>
+          ${this.roles.map((role) => html`<sl-option value=${role.id}>${roleTitle(role)}</sl-option>`)}
         </sl-select>
         <sl-input
           size="small"
@@ -203,6 +205,7 @@ export class ClaudeOrgSeats extends LitElement {
           @sl-change=${(event: Event) => this.save({ seat_invitation_domains: parseDomains((event.target as HTMLInputElement).value) })}
         ></sl-input>
       </div>
+      ${roleGuide(this.roles)}
       ${this.error || this.loadError ? html`<p role="alert">${this.error || this.loadError}</p>` : nothing}
       ${this.message ? html`<p role="status">${this.message}</p>` : nothing}
       ${
@@ -273,6 +276,7 @@ export class ClaudeOrgSeats extends LitElement {
   }
 
   static styles = [
+    roleStyles,
     unsafeCSS(consoleStyles),
     css`
       :host {

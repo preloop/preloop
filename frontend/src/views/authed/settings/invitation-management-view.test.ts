@@ -180,6 +180,7 @@ describe('InvitationManagementView', () => {
       'preloop-invite-dialog'
     ) as any;
     await dialog.updateComplete;
+    await waitUntil(() => !dialog.isLoading);
     dialog.emailsText = 'invitee@example.com';
     await dialog.handleSendInvitations();
     await element.updateComplete;
