@@ -855,6 +855,10 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert tool_identity.down_revision == client_usage.revision
     tool_sets = script.get_revision("20270216_tool_sets")
     assert tool_sets.down_revision == tool_identity.revision
+    run_monitor = script.get_revision("20270217_run_monitor")
+    assert run_monitor.down_revision == tool_sets.revision
+    notice_classifier = script.get_revision("20270218_notice_hit_classifier")
+    assert notice_classifier.down_revision == run_monitor.revision
     governor_policy = script.get_revision("20270217_flow_governor_policy")
-    assert governor_policy.down_revision == tool_sets.revision
+    assert governor_policy.down_revision == notice_classifier.revision
     assert script.get_heads() == [governor_policy.revision]

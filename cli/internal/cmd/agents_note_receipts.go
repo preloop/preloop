@@ -28,15 +28,15 @@ func noteReceiptIDs(block string) []string {
 }
 
 // Receipt errors never alter the tool decision or prevent a hook from exiting.
-func sendNoteReceipt(source, sessionID, block, reason string) {
-	sendNoteReceiptIDs(source, sessionID, noteReceiptIDs(block), reason)
+func (route permissionRoute) sendNoteReceipt(source, sessionID, block, reason string) {
+	route.sendNoteReceiptIDs(source, sessionID, noteReceiptIDs(block), reason)
 }
 
-func sendNoteReceiptIDs(source, sessionID string, ids []string, reason string) {
+func (route permissionRoute) sendNoteReceiptIDs(source, sessionID string, ids []string, reason string) {
 	if len(ids) == 0 {
 		return
 	}
-	cred, err := resolvePermissionHookCredential(source)
+	cred, err := route.credential(source)
 	if err != nil {
 		return
 	}
@@ -64,7 +64,7 @@ func sendNoteReceiptIDs(source, sessionID string, ids []string, reason string) {
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
 }
 
-func receiptDroppedBlocks(source, sessionID string, before []string, after string) {
+func (route permissionRoute) receiptDroppedBlocks(source, sessionID string, before []string, after string) {
 	delivered := map[string]bool{}
 	for _, id := range noteReceiptIDs(after) {
 		delivered[id] = true
@@ -75,10 +75,10 @@ func receiptDroppedBlocks(source, sessionID string, before []string, after strin
 			dropped = append(dropped, id)
 		}
 	}
-	sendNoteReceiptIDs(source, sessionID, dropped, "spool_dropped")
+	route.sendNoteReceiptIDs(source, sessionID, dropped, "spool_dropped")
 }
 
-func receiptSpoolDrops(source, sessionID string, entries []operatorNoteSpoolEntry) {
+func (route permissionRoute) receiptSpoolDrops(source, sessionID string, entries []operatorNoteSpoolEntry) {
 	blocks := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		// Older spool entries have no metadata; the caller supplies its own key.
@@ -86,5 +86,5 @@ func receiptSpoolDrops(source, sessionID string, entries []operatorNoteSpoolEntr
 			blocks = append(blocks, entry.Note)
 		}
 	}
-	sendNoteReceipt(source, sessionID, strings.Join(blocks, "\n"), "spool_dropped")
+	route.sendNoteReceipt(source, sessionID, strings.Join(blocks, "\n"), "spool_dropped")
 }

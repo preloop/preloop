@@ -37,8 +37,10 @@ import { shellQuote } from './shell';
 import { governorHeldLine, type GovernorPolicy } from './flow-governor';
 import {
   classifierUnavailableItems,
+  policyBlockItems,
   policyNoticeItems,
   type AttentionClassifierStatus,
+  type AttentionPolicyBlock,
   type AttentionPolicyNotice,
   type AttentionPolicyNoticeEvidence,
 } from './attention-policy';
@@ -358,6 +360,8 @@ export interface AttentionInputs {
   policyNotices?: AttentionPolicyNotice[];
   /** Classifiers with requests blocked as unavailable in the last hour. */
   classifierStatus?: AttentionClassifierStatus[];
+  /** Classifier and sensitive-data blocks of the last seven days. */
+  policyBlocks?: AttentionPolicyBlock[];
   mcpFindings?: MCPFinding[];
   /**
    * Resolved requests, for the "Answered, not picked up" lane. Only human
@@ -1856,6 +1860,7 @@ export function deriveAttentionItems(inputs: AttentionInputs): AttentionResult {
       })),
     ...policyNoticeItems(inputs.policyNotices || []),
     ...classifierUnavailableItems(inputs.classifierStatus || []),
+    ...policyBlockItems(inputs.policyBlocks || []),
     ...(inputs.extensionItems || [])
       .filter((item) => /^\/console(?:[/?#][^\\\x00-\x20]*)?$/.test(item.href))
       .map((item): AttentionItem => ({

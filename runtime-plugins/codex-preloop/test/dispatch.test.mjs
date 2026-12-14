@@ -847,3 +847,96 @@ test("Codex validates the default for new Talk sessions and preserves an owned c
     assert.equal(response.reply_text, "ok: continue");
   } finally { sidecar.stop(); }
 });
+
+function liveCommand(overrides = {}) {
+  return {
+    type: "command", name: "send_message",
+    payload: {
+      text: "hello", target_session_id: "runtime-uuid", session_mode: "existing",
+      session_source_id: "tui-thread", metadata: { daemon_thread_id: "tui-thread" },
+      ...overrides,
+    },
+  };
+}
+
+function liveSidecar(loaded = ["tui-thread"]) {
+  const state = { texts: [], runs: 0, starts: [], resumes: [] };
+  const server = fakeAppServer(loaded);
+  server.refresh = async () => [...loaded];
+  const sidecar = new PreloopCodexSidecar(undefined, makeEchoFactory(state), undefined, undefined, server);
+  sidecar.configure(baseConfig);
+  return { sidecar, state, server };
+}
+
+test("daemon presence separates SDK and launcher threads and clears on heartbeat", async (t) => {
+  const loaded = ["tui-thread", "launcher", "thread-1"];
+  const { sidecar } = liveSidecar(loaded);
+  const frames = [];
+  sidecar.sendEnvelope = (frame) => frames.push(frame);
+  await sidecar.dispatch({ type: "command", name: "send_message", payload: { start_new_session: true, text: "new" } });
+  sidecar.launcher.lastSessionId = "launcher";
+  sidecar.launcher.hasLauncher = () => true;
+  sidecar.launcher.mode = "local";
+  sidecar.launcher.notifyStatus = () => {};
+  sidecar.broadcastMode();
+  const caps = sidecar.capabilitiesPayload(baseConfig);
+  assert.deepEqual(caps.daemon_thread_ids, ["tui-thread"]);
+  assert.deepEqual(new Set(caps.reachable_session_ids), new Set(loaded));
+  assert.deepEqual(frames.at(-1).payload.daemon_thread_ids, ["tui-thread"]);
+  let heartbeat;
+  t.mock.method(globalThis, "setInterval", (callback) => { heartbeat = callback; });
+  sidecar.startHeartbeat(baseConfig);
+  loaded.length = 0;
+  heartbeat();
+  assert.equal(frames.at(-1).name, "heartbeat");
+  assert.deepEqual(frames.at(-1).payload.daemon_thread_ids, []);
+  for (const id of ["launcher", "thread-1"]) {
+    loaded.push(id);
+    await assert.rejects(sidecar.dispatch(liveCommand({
+      session_source_id: id, metadata: { daemon_thread_id: id },
+    })), /daemon/);
+  }
+});
+
+test("daemon-bound commands require the exact native thread, never the runtime UUID", async () => {
+  const { sidecar, server, state } = liveSidecar(["runtime-uuid", "tui-thread"]);
+  const result = await sidecar.dispatch(liveCommand());
+  assert.equal(result.session_id, "tui-thread");
+  await sidecar.dispatch(liveCommand({ interrupt: true }));
+  assert.deepEqual(server.calls.interrupts, ["tui-thread"]);
+  for (const change of [
+    { session_source_id: undefined },
+    { session_source_id: "other" },
+    { metadata: { daemon_thread_id: null } },
+    { metadata: { daemon_thread_id: "" } },
+    { start_new_session: true },
+    { session_mode: "new" },
+    { spawn_worktree: true },
+  ]) {
+    await assert.rejects(sidecar.dispatch(liveCommand(change)), /daemon/);
+  }
+  assert.equal(server.calls.turns.length, 1);
+  assert.equal(state.runs, 0);
+});
+
+test("daemon-bound commands fail closed when a cached thread disappears", async () => {
+  const { sidecar, server, state } = liveSidecar();
+  server.refresh = async () => [];
+  for (const interrupt of [false, true]) {
+    await assert.rejects(sidecar.dispatch(liveCommand({ interrupt })), /daemon/);
+  }
+  assert.deepEqual(server.calls, { turns: [], interrupts: [] });
+  assert.equal(state.runs, 0);
+  const offline = makeSidecar();
+  await assert.rejects(offline.sidecar.dispatch(liveCommand()), /daemon/);
+  assert.deepEqual(offline.state.resumes, []);
+});
+
+test("daemon-bound commands respect approval hooks and recheck after preparation", async () => {
+  const { sidecar, server } = liveSidecar();
+  sidecar.requireApprovalHook = async () => { throw new Error("hook inactive"); };
+  await assert.rejects(sidecar.dispatch(liveCommand()), /hook inactive/);
+  sidecar.requireApprovalHook = async () => { server.refresh = async () => []; };
+  await assert.rejects(sidecar.dispatch(liveCommand()), /daemon/);
+  assert.deepEqual(server.calls.turns, []);
+});

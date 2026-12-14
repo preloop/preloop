@@ -142,6 +142,7 @@ preloop agents status <agent> --json     # allowlisted status, no credentials
 preloop agents pause [agent]             # pause CLI approval hooks on this machine
 preloop agents resume [agent]            # end that pause
 preloop agents list                      # managed agents in the account
+preloop agents create --name "nightly-eval" [--kind api|custom] [--no-key]  # register an API/automation agent and print its id and API key once
 preloop agents refresh [agent]           # refresh managed model config from the account catalog
 preloop agents sync-credentials [agent]  # reconcile a local Claude Code or Codex CLI login with Preloop's copy
 preloop agents merge <survivor> <duplicate> [-y]   # merge a duplicate agent record into another
@@ -296,9 +297,68 @@ backup and removes Preloop hooks. The third clears enrollment state and
 archives the remote entry if it still exists, keeping account models and MCP
 servers. Reload Cursor after restoring its files.
 
+### Bind a permission hook to one profile
+
+By default, the permission hook selects the newest matching agent credential.
+For separate profiles using the same harness, append `--credential-file` and
+the absolute path of the intended profile's private `permission_hook.json` to
+its existing permission hook command. Keep the existing source and event flags.
+For example, a Codex PreToolUse hook could run
+
+```bash
+preloop agents permission-hook --source codex_cli --hook-event PreToolUse --credential-file /home/jane/.preloop/agents/desktop/permission_hook.json
+```
+
+Use a regular file owned by the account running the hook, with mode 0600
+on Linux and macOS. On Windows, the current user must own the file and its
+access list may grant access only to that user, SYSTEM and local Administrators.
+The file must contain the matching `source`, a `token`,
+and an explicit HTTPS `base_url` (HTTP is accepted for loopback only).
+Keep it outside the checkout. The command line should contain only the
+path, never the token. Check the command after regenerating hooks.
+
+A missing or invalid file denies the operation without trying other credentials.
+Pinned checks ignore ambient pauses and `--fail-open`, use separate operator
+note storage and receipts, and skip automatic subscription sync and spawn
+registration. The flag cannot replace a required flow credential.
+It applies only to the selected permission hook. Other hooks and agents keep
+their existing configuration.
+
 ### If approvals cannot reach Preloop
 
 When an approval hook cannot reach Preloop, every tool call is refused, or it waits until the hook gives up. The agent cannot run a tool, so it cannot repair the hook.
+
+#### Diagnose a connection failure
+
+Check the executable in the agent's configured hook command. Onboarding can
+record an absolute path. Run that exact executable with `version` and compare
+it with `preloop version` in your shell.
+
+By default the CLI allows 10 seconds for each TLS handshake. If it times out before a
+connection is available to send the permission check, the CLI tries once
+more within the original request deadline. For example, a 300-second
+approval wait gives both attempts a shared 315-second HTTP budget.
+A connection timeout blocks the operation without expiring an approval.
+Increasing the approval wait does not extend the handshake timeout.
+
+To change the TLS budget for a single profile, add
+`"tls_handshake_timeout_seconds": 15` to its private `permission_hook.json`.
+Use a positive whole number of seconds. For a temporary override, append
+`--tls-handshake-timeout 15s` to the permission hook command. This positive
+Go duration takes precedence over the file. Refreshing credentials keeps
+valid settings and clears invalid timeouts. Neither option changes
+`timeout_seconds` or extends the overall HTTP or host deadline. A longer
+handshake leaves less time for a human decision.
+
+To diagnose intermittent failures, set `PRELOOP_HOOK_TIMINGS=1` in the
+environment inherited by the hook. Each attempt writes phase durations
+to stderr. The fields measure DNS lookup, TCP connection, TLS handshake
+and time from sending the request to the first response byte. A dash
+means the phase was unobserved. An unfinished phase shows elapsed time
+when the attempt ended. Share only the timing lines, the UTC timestamp
+and the hook version. Remove the variable when finished.
+
+#### Temporarily pause approvals
 
 Run this in a normal terminal, outside the agent:
 
@@ -753,6 +813,8 @@ preloop herdr enable|disable [--observe] [--prompt]
 preloop herdr status [--json]
 ```
 
+For [an existing custom Codex registration](integrations/agent-control-runtime-adapters.md#an-existing-custom-codex-profile), set `CODEX_HOME` to the profile's absolute path and run `preloop agents control enable "Codex CLI" --agent-id "$AGENT_ID" --credential-file "$CREDENTIAL_FILE"`. Supply the agent UUID and the absolute path to its private approval credential. Only one Codex sidecar service can run per OS user. Set the same `CODEX_HOME` for `sidecar enable` when refreshing the service.
+
 See [Codex CLI](codex-cli.md), [Cursor CLI](cursor-cli.md), [Spawning workers](spawning-workers.md) and [herdr](herdr.md).
 
 ## Version and updates
@@ -766,6 +828,14 @@ preloop update --version 1.2.3 | --pre | -y
 ```
 
 The CLI checks for updates at most once per day. With `PRELOOP_DISABLE_TELEMETRY=true` the check-in is disabled entirely: update notices are suppressed too, since they ride on the check-in response.
+
+After installation, an interactive update checks local agents for missing
+full onboarding, tool approvals and remote control. Older installations with
+no recorded decision may receive an offer. Choose **y** to review setup
+(or enable remote control when it is the only offer), **n** to decline the
+listed features for that agent, or **Enter** to defer. Updates respect
+explicit declines. With `--yes` or without a terminal, the CLI prints setup
+commands and leaves new capabilities disabled.
 
 ## Named workers
 

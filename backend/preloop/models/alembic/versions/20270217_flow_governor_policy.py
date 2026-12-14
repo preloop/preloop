@@ -5,7 +5,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "20270217_flow_governor_policy"
-down_revision = "20270216_tool_sets"
+down_revision = "20270218_notice_hit_classifier"
 branch_labels = None
 depends_on = None
 

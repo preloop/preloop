@@ -4274,6 +4274,8 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         *,
         execution_id: Any,
         commit: bool = True,
+        monitor_config: dict[str, Any] | None = None,
+        worker_id: str | None = None,
     ) -> bool:
         """Serialize launch admission against halt activation and queued leasing.
 
@@ -4307,27 +4309,68 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 db.commit()
             return False
         moment = datetime.now(timezone.utc)
+        updates: dict[Any, Any] = {
+            FlowExecution.launch_requested_at: func.coalesce(
+                FlowExecution.launch_requested_at, moment
+            ),
+            FlowExecution.status: "STARTING",
+        }
+        if monitor_config is not None:
+            # Even a retry or confirmation nudge retains the first launch.
+            updates[FlowExecution.monitor_config] = func.coalesce(
+                FlowExecution.monitor_config, cast(monitor_config, JSONB)
+            )
         count = (
             db.query(models.FlowExecution)
             .filter(
                 models.FlowExecution.id == execution_id,
                 models.FlowExecution.stop_requested_at.is_(None),
+                FlowExecution.orchestrator_worker_id == worker_id
+                if worker_id
+                else true(),
                 models.FlowExecution.status.notin_(
                     sorted(self.TERMINAL_EXECUTION_STATUSES)
                 ),
             )
-            .update(
-                {
-                    models.FlowExecution.launch_requested_at: func.coalesce(
-                        models.FlowExecution.launch_requested_at, moment
-                    ),
-                    models.FlowExecution.status: "STARTING",
-                },
-                synchronize_session=False,
-            )
+            .update(updates, synchronize_session=False)
         )
         if commit:
             db.commit()
+        return bool(count)
+
+    def lock_owned_execution(
+        self, db: Session, *, execution_id: Any, worker_id: str
+    ) -> bool:
+        """Fence a status write until its transaction commits."""
+        return (
+            db.query(FlowExecution.id)
+            .filter(
+                FlowExecution.id == execution_id,
+                FlowExecution.orchestrator_worker_id == worker_id,
+            )
+            .with_for_update()
+            .first()
+            is not None
+        )
+
+    def claim_external_effect(
+        self, db: Session, *, execution_id: Any, worker_id: str | None
+    ) -> bool:
+        """Reserve the one non-replayable backport or hosted publication."""
+        count = (
+            db.query(FlowExecution)
+            .filter(
+                FlowExecution.id == execution_id,
+                FlowExecution.orchestrator_worker_id == worker_id,
+                FlowExecution.external_effect_claimed_at.is_(None),
+                FlowExecution.stop_requested_at.is_(None),
+                FlowExecution.status.notin_(sorted(self.TERMINAL_EXECUTION_STATUSES)),
+            )
+            .update(
+                {FlowExecution.external_effect_claimed_at: datetime.now(timezone.utc)}
+            )
+        )
+        db.commit()
         return bool(count)
 
     def cancel_unstarted_stop(self, db: Session, *, execution_id: Any) -> bool:

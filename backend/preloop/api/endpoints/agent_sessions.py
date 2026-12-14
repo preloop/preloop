@@ -25,6 +25,9 @@ from preloop.schemas.agent_sessions import (
 from preloop.services import session_progress_log
 from preloop.services.agent_control_dispatch import (
     control_offline_reason,
+    native_control_session,
+    native_session_id,
+    is_ended_subagent,
     session_managed_agent,
 )
 from preloop.services.member_scope import own_work_user_id
@@ -35,16 +38,11 @@ router = APIRouter()
 _MAX_LIMIT = 100
 
 
-#: Kinds whose ended session the server resumes on the next prompt (see
-#: ``resolve_session_control_mode``). Their harness process exiting, for
-#: example when the sidecar restarts, does not end the conversation.
-_RESUMABLE_SOURCE_TYPES = frozenset({"claude_code", "codex"})
-
 #: Longest title derived from a session's first prompt.
 _PROMPT_TITLE_LEN = 120
 
 
-def _session_status(session: Any) -> AgentSessionStatus:
+def _session_status(session: Any, agent: Any = None) -> AgentSessionStatus:
     """Map a runtime session's turn state to the list status.
 
     ``ended`` means the session cannot take another prompt. A Claude Code or
@@ -52,7 +50,10 @@ def _session_status(session: Any) -> AgentSessionStatus:
     is ``idle``.
     """
     if session.ended_at is not None or session.turn_state == "ended":
-        if session.session_source_type in _RESUMABLE_SOURCE_TYPES:
+        if native_control_session(agent, session) and (
+            session.session_source_type != "custom"
+            or (not is_ended_subagent(session) and native_session_id(session, agent))
+        ):
             return "idle"
         return "ended"
     if session.turn_state == "working":
@@ -183,7 +184,7 @@ def list_agent_sessions(
                 ),
                 agent_name=agent.display_name if agent is not None else None,
                 title=session.title or _prompt_title(prompts.get(str(session.id))),
-                status=_session_status(session),
+                status=_session_status(session, agent),
                 live=live,
                 last_activity_at=session.last_activity_at or session.started_at,
                 last_exchange_at=last_exchange,
