@@ -1266,7 +1266,47 @@ class TestMCPCallTool:
                 audit.log_tool_call_async.call_args.kwargs["rule_matched"]
                 == "Remote rule"
             )
+        activity = dynamic_mcp._persist_tool_call_activity.call_args.kwargs
+        assert activity["server_name"] == (
+            "preloop-mcp" if builtin_enabled else "Remote"
+        )
         assert audit.log_tool_call_async.call_args.kwargs["tool_name"] == name
+
+    async def test_builtin_replay_skips_shadowed_member_connection(
+        self,
+        dynamic_mcp: DynamicFastMCP,
+        user_context: UserContext,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A missing upstream connection cannot block an approved builtin."""
+        from preloop.services import dynamic_fastmcp as gateway
+        from preloop.services.member_connections import SignInRequiredError
+
+        @dynamic_mcp.tool
+        async def get_issue(issue: str) -> str:
+            """Return the approved built-in result."""
+            return issue
+
+        dynamic_mcp.set_user_context_provider(lambda: user_context)
+        server_id = str(uuid4())
+        dynamic_mcp._proxied_tool_servers["get_issue"] = server_id
+        prepare = AsyncMock(side_effect=SignInRequiredError(server_id, "Remote"))
+        monkeypatch.setattr(gateway, "_prepare_grant_dispatch", prepare)
+        monkeypatch.setattr(
+            dynamic_mcp, "_halt_dispatch_denial", AsyncMock(return_value=None)
+        )
+        monkeypatch.setattr(
+            dynamic_mcp, "_approval_replay_denial", AsyncMock(return_value=None)
+        )
+        monkeypatch.setattr(dynamic_mcp, "_record_attributed_refusal", MagicMock())
+
+        result = await dynamic_mcp.call_registered_tool_without_policy(
+            "get_issue", {"issue": "ABC-1"}, account_id=user_context.account_id
+        )
+
+        assert not result.is_error, result.content[0].text
+        assert result.content[0].text == "ABC-1"
+        prepare.assert_not_awaited()
 
     async def test_call_tool_no_user_context(self, dynamic_mcp):
         """Test calling tool with no user context."""

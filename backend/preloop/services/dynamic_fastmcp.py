@@ -3087,7 +3087,7 @@ async def proxied_tool_wrapper({params_str}):
         correlation_id = str(uuid.uuid4())
         _correlation_id_var.set(correlation_id)
         _tool_outcome_var.set(None)
-        scope_server_name = None
+        scope_server_name = self._catalogue_server_name(user_context, name)
 
         async def _refuse(
             text: str, identity: dict[str, str] | None = None
@@ -3117,6 +3117,7 @@ async def proxied_tool_wrapper({params_str}):
                     user_context,
                     tool_name=name,
                     client_tool_name=name,
+                    server_name=scope_server_name,
                     status=TOOL_CALL_STATUS_REFUSED,
                     audit_fields=audit_fields,
                     summary=text,
@@ -3443,6 +3444,7 @@ async def proxied_tool_wrapper({params_str}):
                     return await _refuse(f"Access denied: {grant.deny_reason}")
 
         snapshot = _grant_dispatch_var.get(None)
+        scope_server_name = snapshot.server_name if snapshot else BUILTIN_SERVER_NAME
         if (
             getattr(user_context, "credential_type", "legacy") == "restricted_runtime"
             and snapshot is not None
@@ -3459,7 +3461,6 @@ async def proxied_tool_wrapper({params_str}):
         # detector bindings (pii.found, pii.types_found, pii.paths) next to
         # args. No rule in scope means no detector runs. A replayed call
         # (post-approval) was scanned on its first pass and is not rescanned.
-        scope_server_name = snapshot.server_name if snapshot else BUILTIN_SERVER_NAME
         scope_agent_id = getattr(user_context, "managed_agent_id", None)
         sensitive_config = None
         sensitive_detectors = None
@@ -3922,6 +3923,7 @@ async def proxied_tool_wrapper({params_str}):
                             user_context,
                             tool_name=name,
                             client_tool_name=client_tool_name,
+                            server_name=scope_server_name,
                             status=activity_status,
                             summary=activity_summary,
                             arguments=arguments,
@@ -4233,12 +4235,14 @@ async def proxied_tool_wrapper({params_str}):
             audit_result="upstream_error",
             error_code="insufficient_scope",
             upstream_identity=snapshot.identity,
+            server_name=snapshot.server_name,
         )
         await asyncio.to_thread(
             self._persist_tool_call_activity,
             user_context,
             tool_name=snapshot.tool_name,
             client_tool_name=snapshot.tool_name,
+            server_name=snapshot.server_name,
             status="failed",
             summary="Upstream refused the call: insufficient_scope",
             arguments=arguments,
@@ -4387,6 +4391,7 @@ async def proxied_tool_wrapper({params_str}):
         summary: Optional[str],
         arguments: Optional[dict[str, Any]],
         correlation_id: Optional[str],
+        server_name: str | None = BUILTIN_SERVER_NAME,
         elapsed_ms: Optional[int] = None,
         storage_config: Any = None,
         audit_fields: Optional[dict[str, Any]] = None,
@@ -4425,31 +4430,31 @@ async def proxied_tool_wrapper({params_str}):
             emit_account_event,
         )
 
-        server_name = self._proxied_tool_server_names.get(
-            client_tool_name, "preloop-mcp"
-        )
         # Error and result text can carry values; apply the account's redact
         # rules before the row is written (#1123).
-        bounded_summary = _bounded_summary(
-            apply_storage_redaction(
-                user_context.account_id,
-                summary,
-                scope=StorageScope(
-                    tool_name=client_tool_name,
-                    server_name=server_name,
-                    managed_agent_id=getattr(user_context, "managed_agent_id", None),
-                ),
-                config=storage_config,
+        scope_agent_id = getattr(user_context, "managed_agent_id", None)
+        bounded_summary = None
+        if server_name is not None:
+            bounded_summary = _bounded_summary(
+                apply_storage_redaction(
+                    user_context.account_id,
+                    summary,
+                    scope=StorageScope(
+                        tool_name=client_tool_name,
+                        server_name=server_name,
+                        managed_agent_id=scope_agent_id,
+                    ),
+                    config=storage_config,
+                )
             )
-        )
         arguments_summary = _summarize_arguments(arguments)
         # An unsalted hash of the arguments can be confirmed offline from a
         # guessed value, so a call under a reference-only rule keeps none.
-        reference_only = _reference_only_in_scope(
+        reference_only = server_name is None or _reference_only_in_scope(
             user_context.account_id,
             tool_name=client_tool_name,
             server_name=server_name,
-            managed_agent_id=getattr(user_context, "managed_agent_id", None),
+            managed_agent_id=scope_agent_id,
             config=storage_config,
         )
         arguments_hash = None if reference_only else _hash_arguments(arguments)
@@ -4473,7 +4478,11 @@ async def proxied_tool_wrapper({params_str}):
         from preloop.services.fleet_work_refs import classify_tool_call
 
         # Verb, object reference and repository only, never the arguments.
-        work_ref = classify_tool_call(server_name, client_tool_name, arguments)
+        work_ref = (
+            classify_tool_call(server_name, client_tool_name, arguments)
+            if server_name is not None
+            else None
+        )
         if work_ref is not None:
             metadata["work_ref"] = work_ref
         if elapsed_ms is not None:
@@ -4791,6 +4800,21 @@ async def proxied_tool_wrapper({params_str}):
             return name[len(prefix) :]
         return name
 
+    @staticmethod
+    def _catalogue_server_name(
+        caller: UserContext, name: str, *, proxied_only: bool = False
+    ) -> str | None:
+        """Return the caller's known server scope for an early refusal."""
+        servers = getattr(caller, "mcp_proxy_server_names", None)
+        if servers is not None:
+            if name in servers:
+                return servers[name]
+            if not proxied_only and any(
+                tool.name == name for tool in (caller.mcp_tools_cache or ())
+            ):
+                return BUILTIN_SERVER_NAME
+        return None
+
     def _audit_refused_tool_call(
         self,
         user_context: UserContext,
@@ -4827,39 +4851,36 @@ async def proxied_tool_wrapper({params_str}):
             if not audit_service:
                 return
             account_id = user_context.account_id
-            server_name = server_name or self._proxied_tool_server_names.get(
-                client_tool_name, BUILTIN_SERVER_NAME
-            )
             scope_agent_id = getattr(user_context, "managed_agent_id", None)
-            tool_args: Any
-            try:
-                if storage_module.has_cached_config(account_id):
-                    config = storage_module.cached_config(account_id)
-                else:
-                    # Strict read: ``resolve_config`` would degrade to "no
-                    # rules" and store raw values on a failed read.
-                    config = storage_module._load_config(account_id)
-                    storage_module.prime_cache(account_id, config)
-                tool_args = apply_storage_redaction(
-                    account_id,
-                    redact_dict(arguments or {}),
-                    scope=StorageScope(
-                        target="tool.args",
-                        tool_name=client_tool_name,
-                        server_name=server_name,
-                        managed_agent_id=scope_agent_id,
-                    ),
-                    config=config,
-                )
-            except Exception:
-                logger.warning(
-                    "Sensitive data policy unavailable; refused call audited "
-                    "with argument names only"
-                )
-                tool_args = {
-                    "arguments_withheld": True,
-                    "arg_keys": sorted(str(k) for k in (arguments or {})),
-                }
+            # Without a known route we cannot tell which server's policy applies.
+            tool_args: Any = {
+                "arguments_withheld": True,
+                "arg_keys": sorted(str(k) for k in (arguments or {})),
+            }
+            if server_name is not None:
+                try:
+                    if storage_module.has_cached_config(account_id):
+                        config = storage_module.cached_config(account_id)
+                    else:
+                        # A strict read keeps values out of the audit if policy fails to load.
+                        config = storage_module._load_config(account_id)
+                        storage_module.prime_cache(account_id, config)
+                    tool_args = apply_storage_redaction(
+                        account_id,
+                        redact_dict(arguments or {}),
+                        scope=StorageScope(
+                            target="tool.args",
+                            tool_name=client_tool_name,
+                            server_name=server_name,
+                            managed_agent_id=scope_agent_id,
+                        ),
+                        config=config,
+                    )
+                except Exception:
+                    logger.warning(
+                        "Sensitive data policy unavailable; refused call audited "
+                        "with argument names only"
+                    )
             audit_fields = dict(
                 account_id=uuid.UUID(str(account_id)),
                 user_id=uuid.UUID(str(user_context.user_id))
@@ -4902,6 +4923,7 @@ async def proxied_tool_wrapper({params_str}):
         *,
         account_id: Optional[str] = None,
         upstream_identity: dict[str, str] | None = None,
+        server_name: str | None = None,
     ) -> None:
         """Persist a refused row when this request already has a session.
 
@@ -4914,6 +4936,10 @@ async def proxied_tool_wrapper({params_str}):
             return
         owner = account_id or getattr(user_context, "account_id", None)
         client_tool_name = self._client_visible_registered_name(name, owner)
+        if server_name is None:
+            server_name = self._catalogue_server_name(
+                user_context, client_tool_name, proxied_only=name != client_tool_name
+            )
         correlation_id = _correlation_id_var.get(None) or str(uuid.uuid4())
         audit_fields = self._audit_refused_tool_call(
             user_context,
@@ -4922,12 +4948,14 @@ async def proxied_tool_wrapper({params_str}):
             reason=text,
             upstream_identity=upstream_identity,
             correlation_id=correlation_id,
+            server_name=server_name,
         )
         try:
             self._persist_tool_call_activity(
                 user_context,
                 tool_name=name,
                 client_tool_name=client_tool_name,
+                server_name=server_name,
                 status=TOOL_CALL_STATUS_REFUSED,
                 audit_fields=audit_fields,
                 summary=text,
@@ -5148,8 +5176,7 @@ async def proxied_tool_wrapper({params_str}):
         arguments: dict,
     ) -> Optional[str]:
         """Recheck MCP policy and bind an async grant to its original route."""
-        prefix = f"account_{account_id.replace('-', '_')}_"
-        client_name = name[len(prefix) :] if name.startswith(prefix) else name
+        client_name = self._client_visible_registered_name(name, account_id)
         try:
             from preloop.models.db.session import get_async_db_session
             from preloop.models.crud.approval_request import get_approval_request_async
@@ -5159,13 +5186,7 @@ async def proxied_tool_wrapper({params_str}):
             from preloop.services.policy_evaluator import evaluate_policy_async
 
             async with get_async_db_session() as db:
-                builtin = name == client_name and any(
-                    tool["name"] == name for tool in BUILTIN_TOOLS
-                )
-                if builtin or (
-                    name == client_name
-                    and client_name not in self._proxied_tool_servers
-                ):
+                if name == client_name:
                     from preloop.services.tool_set_access import (
                         builtin_enabled_for_replay,
                     )
@@ -5310,6 +5331,7 @@ async def proxied_tool_wrapper({params_str}):
         user_context = self._get_current_user_context()
         client_name = self._client_visible_registered_name(name, account_id)
         builtin = client_name == name
+        server_name = BUILTIN_SERVER_NAME if builtin else None
         if user_context:
             if denial := await self._tool_set_refusal(
                 user_context, client_name, consider_builtin=builtin
@@ -5327,7 +5349,11 @@ async def proxied_tool_wrapper({params_str}):
             ):
                 denial = "Access denied: approved tool is no longer available"
                 await asyncio.to_thread(
-                    self._record_attributed_refusal, name, arguments, denial
+                    self._record_attributed_refusal,
+                    name,
+                    arguments,
+                    denial,
+                    server_name=server_name,
                 )
                 return _tool_error_result(denial)
         if getattr(user_context, "credential_type", "legacy") == "restricted_runtime":
@@ -5345,12 +5371,12 @@ async def proxied_tool_wrapper({params_str}):
                 arguments,
                 denial,
                 account_id=account_id,
+                server_name=server_name,
             )
             return _tool_error_result(denial)
         _approved_mcp_route.set(None)
         _approved_identity.set(None)
-        client_name = self._client_visible_registered_name(name, account_id)
-        if client_name in self._proxied_tool_servers:
+        if not builtin and client_name in self._proxied_tool_servers:
             try:
                 replay_snapshot, replay_grant = await _prepare_grant_dispatch(
                     account_id, client_name, caller=user_context
@@ -5389,6 +5415,8 @@ async def proxied_tool_wrapper({params_str}):
                         f"Access denied: {replay_grant.deny_reason}"
                     )
             _grant_dispatch_var.set(replay_snapshot)
+            if replay_snapshot:
+                server_name = replay_snapshot.server_name
         denial = await self._approval_replay_denial(account_id, name, arguments or {})
         if denial:
             return _tool_error_result(denial)
@@ -5401,6 +5429,7 @@ async def proxied_tool_wrapper({params_str}):
                 arguments,
                 replay_error,
                 account_id=account_id,
+                server_name=server_name,
             )
             return _tool_error_result(replay_error)
         translation_token = None
@@ -5426,6 +5455,7 @@ async def proxied_tool_wrapper({params_str}):
                 arguments,
                 replay_error,
                 account_id=account_id,
+                server_name=server_name,
             )
             return _tool_error_result(replay_error)
         finally:

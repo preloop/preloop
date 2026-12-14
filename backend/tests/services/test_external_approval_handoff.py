@@ -398,8 +398,16 @@ async def test_async_status_replays_once_and_withholds_comments(
     }
     status_server = initialize_mcp_with_tools()
     tool = await status_server.get_tool("get_approval_status")
+    config = models.ToolConfiguration(
+        id=uuid4(),
+        tool_source="mcp",
+        mcp_server_id=UUID(server.id),
+        tool_name="safe_tool",
+        upstream_name="safe_tool",
+    )
     approval = models.ApprovalRequest(
-        tool_configuration_id=uuid4(),
+        tool_configuration_id=config.id,
+        tool_configuration=config,
         id=uuid4(),
         account_id=UUID(user_context.account_id),
         status="approved",
@@ -457,13 +465,7 @@ async def test_async_status_replays_once_and_withholds_comments(
     )
     monkeypatch.setattr(
         "preloop.models.crud.tool_configuration.get_tool_config_by_id_async",
-        AsyncMock(
-            return_value=SimpleNamespace(
-                mcp_server_id=UUID(server.id),
-                tool_name="safe_tool",
-                upstream_name="safe_tool",
-            )
-        ),
+        AsyncMock(return_value=config),
     )
     monkeypatch.setattr(
         "preloop.services.policy_evaluator.evaluate_policy_async",

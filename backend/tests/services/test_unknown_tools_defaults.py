@@ -353,10 +353,11 @@ async def test_replay_rechecks_default_deny(monkeypatch: pytest.MonkeyPatch) -> 
             )
         ),
     )
+    internal_name = f"account_{str(account_id).replace('-', '_')}_docs_fetch"
     token = _approved_id_var.set(str(uuid4()))
     try:
         assert "blocks approval replay" in await server._approval_replay_denial(
-            str(account_id), "docs_fetch", {}
+            str(account_id), internal_name, {}
         )
         evaluator.evaluate_policy_async.return_value = evaluator.PolicyDecision(
             "require_approval",
@@ -367,11 +368,11 @@ async def test_replay_rechecks_default_deny(monkeypatch: pytest.MonkeyPatch) -> 
             rule_context={"registry_approval_request_id": str(uuid4())},
         )
         assert "registry approval is pending" in await server._approval_replay_denial(
-            str(account_id), "docs_fetch", {}
+            str(account_id), internal_name, {}
         )
         request.status = "declined"
         assert "grant is invalid" in await server._approval_replay_denial(
-            str(account_id), "docs_fetch", {}
+            str(account_id), internal_name, {}
         )
     finally:
         _approved_id_var.reset(token)
@@ -611,7 +612,7 @@ async def test_replay_includes_original_subject_scopes(
     token = _approved_id_var.set(str(uuid4()))
     try:
         assert "blocks approval replay" in await mcp._approval_replay_denial(
-            str(account_id), "fetch", {}
+            str(account_id), f"account_{str(account_id).replace('-', '_')}_fetch", {}
         )
     finally:
         _approved_id_var.reset(token)
@@ -693,11 +694,11 @@ async def test_legacy_replay_resolves_only_an_unambiguous_route(
     monkeypatch.setattr(evaluator, "_log_policy_decision_async", MagicMock())
     mcp = DynamicFastMCP("legacy-replay")
     mcp._proxied_tool_servers[tool_name] = str(servers[0].id)
+    account_id = str(test_user.account_id)
+    internal_name = f"account_{account_id.replace('-', '_')}_{tool_name}"
     token = _approved_id_var.set(str(uuid4()))
     try:
-        denial = await mcp._approval_replay_denial(
-            str(test_user.account_id), tool_name, {}
-        )
+        denial = await mcp._approval_replay_denial(account_id, internal_name, {})
         if collision:
             assert "route changed" in denial
         else:
