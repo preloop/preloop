@@ -609,9 +609,20 @@ export class AppServerDriver implements CodexClient {
     return ids;
   }
 
-  private setReachable(ids: string[]): void {
+  private setReachable(ids: string[], reason = "Codex thread is no longer loaded"): void {
     const changed =
       ids.length !== this.reachable.length || ids.some((id, i) => id !== this.reachable[i]);
+    for (const id of this.reachable) {
+      if (ids.includes(id)) continue;
+      this.cwds.delete(id);
+      const state = this.threads.get(id);
+      if (state) {
+        state.subscribed = false;
+        state.activeTurnId = undefined;
+        for (const waiter of state.waiters) waiter.reject(new Error(reason));
+        this.threads.delete(id);
+      }
+    }
     this.reachable = ids;
     if (changed) this.options.onReachableChanged?.([...ids]);
   }
@@ -628,10 +639,15 @@ export class AppServerDriver implements CodexClient {
         if (typeof id !== "string") continue;
         const read = asObject(await this.request("thread/read", { threadId: id }));
         const thread = asObject(read?.thread);
-        if (thread && thread.ephemeral === false) {
+        // The thread may unload between the list and the read. A TUI can
+        // report source "vscode", so source alone cannot identify it.
+        if (thread?.id === id && thread.ephemeral === false &&
+            asObject(thread.status)?.type !== "notLoaded" &&
+            thread.source !== "exec" && !asObject(thread.source)?.subAgent) {
           ids.push(id);
           const cwd = asString(thread.cwd);
           if (cwd) this.cwds.set(id, cwd);
+          else this.cwds.delete(id);
         }
       }
       cursor = asString(page?.nextCursor) ?? null;
@@ -679,6 +695,7 @@ export class AppServerDriver implements CodexClient {
   private disconnect(reason: string): void {
     const transport = this.transport;
     this.transport = undefined;
+    this.setReachable([], reason);
     transport?.close();
     for (const [, pending] of this.pending) {
       clearTimeout(pending.timer);
@@ -833,6 +850,9 @@ export class AppServerDriver implements CodexClient {
     const result = asObject(
       await this.request("thread/resume", { threadId, excludeTurns: true }),
     );
+    if (this.threads.get(threadId) !== state || !this.isReachable(threadId)) {
+      throw new Error("Codex thread unloaded during subscription");
+    }
     state.subscribed = true;
     const status = asObject(asObject(result?.thread)?.status);
     if (status?.type !== "active") {
@@ -874,7 +894,8 @@ export class AppServerDriver implements CodexClient {
     options: AppServerTurnOptions = {},
   ): Promise<CodexTurn & { turnId: string; steered: boolean }> {
     await this.subscribe(threadId);
-    const state = this.threads.get(threadId)!;
+    const state = this.threads.get(threadId);
+    if (!state?.subscribed) throw new Error("Codex thread subscription lost");
     const input: JsonObject[] = [{ type: "text", text, text_elements: [] }];
     for (const image of options.images ?? []) input.push({ type: "localImage", path: image });
     let turnId: string;
@@ -911,6 +932,10 @@ export class AppServerDriver implements CodexClient {
         if (seen.error) reject(new Error(seen.error));
         else resolve({ finalResponse: seen.text, usage: seen.usage,
           ...(seen.interrupted ? { interrupted: true } : {}) });
+        return;
+      }
+      if (!state.subscribed) {
+        reject(new Error("Codex thread subscription lost"));
         return;
       }
       state.waiters.push({ turnId, resolve, reject });

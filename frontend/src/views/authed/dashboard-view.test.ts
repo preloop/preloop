@@ -3482,6 +3482,8 @@ describe('DashboardView', () => {
       // reads the user's guide state once (GET /guide/me): 35. The
       // classifier-unavailable cards read /policies/classifiers/status
       // once (#2760): 36. Independent agent attribution adds one: 37.
+      // The flow governor's active holds feed one attention rule (#2542):
+      // 38.
       const pageUrls = fetchStub
         .getCalls()
         .map((call) => String(call.args[0]))
@@ -3492,7 +3494,7 @@ describe('DashboardView', () => {
             !url.startsWith('/api/v1/roles') &&
             !url.startsWith('/api/v1/users')
         );
-      expect(pageUrls.length, pageUrls.join('\n')).to.equal(37);
+      expect(pageUrls.length, pageUrls.join('\n')).to.equal(38);
       // AC 17: one guide read, and a cold load with an empty browser writes
       // nothing.
       expect(

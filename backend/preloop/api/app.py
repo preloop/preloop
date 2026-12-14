@@ -1302,6 +1302,10 @@ def _register_control_plane_routes(
 
     app.include_router(tool_sets.router, prefix="/api/v1")
 
+    from preloop.api.endpoints import flow_governor
+
+    app.include_router(flow_governor.router, prefix="/api/v1")
+
     app.include_router(connected_mcp_clients.router, prefix="/api/v1")
     app.include_router(
         mcp_servers.router,

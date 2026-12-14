@@ -427,9 +427,19 @@ func runRuntimeReconciliation(cmd *cobra.Command) error {
 			errs = append(errs, fmt.Errorf("%s: %w", name, err))
 		}
 	}
+	agents, _ := discoverAgentsWithAuth(io.Discard, false, false)
+	controlHandled := map[string]bool{}
 	for _, s := range sidecarSpecs() {
+		agent := sidecarUpdateAgent(s, agents)
+		if declinedOnboardingCapability(agent, "control") {
+			// A stale configuration file must never undo an opt-out.
+			continue
+		}
 		action, err := refreshSidecar(cmd, s)
 		record(s.DisplayName, action, err)
+		if strings.Contains(action, "restart deferred") || strings.Contains(action, "installed service") {
+			controlHandled[agent.Name] = true
+		}
 	}
 	action, err := refreshOpenCode(cmd.Context())
 	record("OpenCode", action, err)
@@ -441,6 +451,7 @@ func runRuntimeReconciliation(cmd *cobra.Command) error {
 		changes = append(changes, "no changes")
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), "Runtime plugins:", strings.Join(changes, "; "))
+	offerUpdateOnboarding(cmd, agents, controlHandled)
 	return errors.Join(errs...)
 }
 

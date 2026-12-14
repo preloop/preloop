@@ -5,7 +5,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import UUID
 
 revision = "20270218_member_connections"
-down_revision = "20270216_tool_sets"
+down_revision = "20270217_flow_governor_policy"
 branch_labels = None
 depends_on = None
 

@@ -2062,6 +2062,45 @@ def _export_item(model_cls: Type[_ExportModel], **fields: Any) -> _ExportModel:
         return model_cls.model_construct(**fields)
 
 
+#: Approval timeout bounds the policy schema accepts, in seconds.
+_WORKFLOW_TIMEOUT_MIN = 30
+_WORKFLOW_TIMEOUT_MAX = 86400
+
+
+def _export_workflow_timeout(workflow: Any) -> Optional[int]:
+    """Return a workflow timeout the policy schema accepts.
+
+    Workflows created through the configuration API before the policy
+    schema bounded ``timeout_seconds`` can hold values outside 30s-24h.
+    Exporting them verbatim produced a document that failed validation,
+    so export -> validate -> apply could not round-trip. The value is
+    clamped to the nearest valid bound here, on read, with a warning; the
+    stored row is untouched until an operator applies the exported policy,
+    so no running workflow changes behaviour behind anyone's back.
+
+    Args:
+        workflow: Stored approval workflow row.
+
+    Returns:
+        The stored timeout, clamped into the schema range, or ``None``.
+    """
+    value = workflow.timeout_seconds
+    if value is None:
+        return None
+    clamped = max(_WORKFLOW_TIMEOUT_MIN, min(_WORKFLOW_TIMEOUT_MAX, int(value)))
+    if clamped != value:
+        logger.warning(
+            "Approval workflow %r timeout_seconds %s is outside [%s, %s]; "
+            "exported as %s",
+            workflow.name,
+            value,
+            _WORKFLOW_TIMEOUT_MIN,
+            _WORKFLOW_TIMEOUT_MAX,
+            clamped,
+        )
+    return clamped
+
+
 def export_current_policy(
     db: Session,
     account_id: Union[str, UUID],
@@ -2166,7 +2205,7 @@ def export_current_policy(
             name=policy.name,
             description=policy.description,
             blocking_wait_seconds=getattr(policy, "blocking_wait_seconds", 100),
-            timeout_seconds=policy.timeout_seconds,
+            timeout_seconds=_export_workflow_timeout(policy),
             close_on_decline=policy.close_on_decline,
             timeout_decision=policy.timeout_decision or "decline",
             require_reason=policy.require_reason,

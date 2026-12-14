@@ -232,15 +232,19 @@ def _create_note(
         from preloop.services.agent_control_dispatch import (
             resolve_session_control_mode,
             resume_command,
+            native_control_session,
+            session_managed_agent,
         )
 
         session = crud_runtime_session.get_account_session(
             db, account_id=account_id, runtime_session_id=runtime_session_id
         )
-        if session is not None and session.session_source_type in {
-            "claude_code",
-            "codex",
-        }:
+        custom_agent = (
+            session_managed_agent(db, account_id=account_id, session=session)
+            if session is not None and session.session_source_type == "custom"
+            else None
+        )
+        if session is not None and native_control_session(custom_agent, session):
             decision = resolve_session_control_mode(
                 db, account_id=account_id, session=session
             )
@@ -249,6 +253,7 @@ def _create_note(
             if (
                 decision.mode == "command"
                 and not decision.queued
+                and not decision.daemon_thread_id
                 and decision.agent is not None
             ):
                 return _resume_note_target(
@@ -265,7 +270,7 @@ def _create_note(
             # ``session_owner_unknown`` only means nothing confirmed the run
             # recently. A note needs no owner: it waits for the run's next hook
             # or expires, so a quiet worker can still be steered.
-            if decision.reason_code not in {
+            if not decision.daemon_thread_id and decision.reason_code not in {
                 "session_owner_unknown",
                 "terminal_session",
                 "turn_in_progress",
@@ -276,7 +281,7 @@ def _create_note(
                     {
                         "code": "session_unavailable",
                         "message": decision.reason,
-                        "resume_command": resume_command(session),
+                        "resume_command": resume_command(session, decision.agent),
                     },
                 )
 

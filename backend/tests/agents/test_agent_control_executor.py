@@ -1,12 +1,14 @@
 """Tests for AgentControlExecutor persistent flow dispatch."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
+from sqlalchemy.orm import Session
 
 from preloop.agents.agent_control import (
     AgentControlExecutor,
@@ -119,6 +121,7 @@ async def test_start_dispatches_and_binds(
 
     async def fake_dispatch(*args: Any, **kwargs: Any) -> SimpleNamespace:
         captured.update(kwargs)
+        kwargs["bind_command"]("cmd-example-1", None)
         return SimpleNamespace(
             command_id="cmd-example-1",
             local_delivery=True,
@@ -168,6 +171,8 @@ async def test_start_dispatches_and_binds(
     bind_kwargs = connected_patches.bind.call_args.kwargs
     assert bind_kwargs["command_id"] == "cmd-example-1"
     assert bind_kwargs["session_reference"] == reference
+    assert bind_kwargs["commit"] is False
+    assert bind_kwargs["history_session_id"] == connected_patches.history.id
 
 
 @pytest.mark.asyncio
@@ -504,7 +509,7 @@ async def test_stop_uses_session_reference_when_bind_is_missing(
 
 
 @pytest.mark.asyncio
-async def test_start_returns_reference_when_bind_fails(
+async def test_start_rolls_back_before_delivery_when_binding_fails(
     monkeypatch: pytest.MonkeyPatch, connected_patches
 ) -> None:
     agent = _agent()
@@ -513,27 +518,92 @@ async def test_start_returns_reference_when_bind_fails(
         "preloop.agents.agent_control.crud_managed_agent.get_for_account",
         lambda *args, **kwargs: agent,
     )
+    deliver = AsyncMock()
+    publish = AsyncMock()
+    monkeypatch.setattr(
+        "preloop.api.endpoints.agent_control.agent_control_manager.send_to_agent",
+        deliver,
+    )
+    monkeypatch.setattr("preloop.api.endpoints.agent_control._publish_command", publish)
+    create = MagicMock()
+    monkeypatch.setattr(
+        "preloop.services.agent_control_dispatch.crud_agent_control_command.create_command",
+        create,
+    )
+    connected_patches.bind.return_value = None
+    with pytest.raises(AgentStartError, match="Could not bind"):
+        await executor.start({"prompt": "Review changes"})
+    assert create.call_args.kwargs["commit"] is False
+    executor.db.rollback.assert_called_once()
+    deliver.assert_not_awaited()
+    publish.assert_not_awaited()
 
-    async def fake_dispatch(*args: Any, **kwargs: Any) -> SimpleNamespace:
-        return SimpleNamespace(
-            command_id="cmd-bind-fail",
-            local_delivery=True,
-            subject=None,
-        )
+
+@pytest.mark.asyncio
+async def test_interrupted_delivery_keeps_one_durable_command(
+    monkeypatch: pytest.MonkeyPatch,
+    db_session: Session,
+) -> None:
+    """The successor can use the persisted reference even if delivery is cancelled."""
+    from preloop.models import crud
+    from preloop.models.models.flow_execution import AGENT_CONTROL_BINDING_KEY
+    from preloop.models.schemas.flow_execution import FlowExecutionCreate
+    from tests.models.crud.test_flow_execution_agent_control import (
+        _make_account,
+        _make_flow,
+    )
+
+    account = _make_account(db_session)
+    flow = _make_flow(db_session, account.id)
+    agent = crud.crud_managed_agent.upsert_external_agent(
+        db_session,
+        account_id=account.id,
+        session_source_type="codex",
+        session_source_id=str(uuid4()),
+        agent_kind="codex",
+        display_name="Example",
+    )
+    agent.others_may_start_sessions = "allow"
+    agent.control_last_heartbeat_at = datetime.now(UTC)
+    execution = crud.crud_flow_execution.create(
+        db_session, obj_in=FlowExecutionCreate(flow_id=flow.id, status="STARTING")
+    )
+    db_session.commit()
+    monkeypatch.setattr(
+        "preloop.agents.agent_control.agent_has_control_config", lambda *a, **kw: True
+    )
+    executor = AgentControlExecutor(
+        "codex",
+        {"execution_path": "persistent", "target_agent_id": str(agent.id)},
+        db=db_session,
+        account_id=account.id,
+        flow=flow,
+        execution=execution,
+    )
+    attempted: list[str] = []
+
+    async def interrupt(**kwargs: Any) -> None:
+        attempted.append(kwargs["envelope"].message_id)
+        raise asyncio.CancelledError
 
     monkeypatch.setattr(
-        "preloop.agents.agent_control.dispatch_operator_message",
-        fake_dispatch,
+        "preloop.api.endpoints.agent_control.agent_control_manager.send_to_agent",
+        interrupt,
     )
-    connected_patches.bind.side_effect = RuntimeError("bind failed")
-    reference = await executor.start(
-        {
-            "prompt": "Review https://github.com/example/repo/pull/1",
-            "execution_id": str(executor.execution.id),
-            "account_id": agent.account_id,
-        }
+    with pytest.raises(asyncio.CancelledError):
+        await executor.start({"prompt": "Review changes"})
+    db_session.rollback()
+    stored = crud.crud_flow_execution.get(db_session, id=execution.id, refresh=True)
+    reference = f"control:{agent.id}:{attempted[0]}"
+    assert stored.agent_session_reference == reference
+    assert (
+        stored.trigger_event_details[AGENT_CONTROL_BINDING_KEY]["command_id"]
+        == attempted[0]
     )
-    assert reference == f"control:{agent.id}:cmd-bind-fail"
+    assert executor._load_command(reference).status == "pending"
+    with pytest.raises(AgentStartError, match="already dispatched"):
+        await executor.start({"prompt": "Review changes"})
+    assert len(attempted) == 1
 
 
 @pytest.mark.asyncio
@@ -754,11 +824,14 @@ async def test_employee_gateway_is_scoped_and_history_is_redacted(
         account_id=agent.account_id,
         limits={"max_turns": 5, "max_total_tokens": 32000, "max_usd": 1},
     )
-    dispatch = AsyncMock(
-        return_value=SimpleNamespace(
+
+    async def deliver(*args: Any, **kwargs: Any) -> SimpleNamespace:
+        kwargs["bind_command"]("employee-command", None)
+        return SimpleNamespace(
             command_id="employee-command", local_delivery=True, subject=None
         )
-    )
+
+    dispatch = AsyncMock(side_effect=deliver)
     monkeypatch.setattr(
         "preloop.agents.agent_control.crud_managed_agent.get_for_account",
         lambda *args, **kwargs: agent,

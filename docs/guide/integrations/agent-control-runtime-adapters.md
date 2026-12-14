@@ -28,6 +28,21 @@ MCP firewall and model gateway traffic are unchanged. Agent Control adds presenc
 
 ---
 
+## An existing custom Codex profile
+
+On Linux or macOS, sign in to the same Preloop instance and copy the managed agent UUID from Agents. Use a private, owner-only credential file containing the profile's durable Codex agent key. The selected home must contain its existing `config.toml`.
+
+```bash
+export CODEX_HOME="$HOME/.codex-work"
+preloop agents control enable "Codex CLI" \
+  --agent-id "$AGENT_ID" \
+  --credential-file "$HOME/.preloop/work/permission_hook.json"
+```
+
+The CLI verifies the credential against that registration and writes a private copy to `$CODEX_HOME/preloop-control.json`. The service retains the profile across restarts. Look for **Agent Control online** on that agent and send a harmless prompt in Talk. Live steering requires an active thread in the profile's shared Codex daemon.
+
+Each OS user can run one Codex sidecar service. Keep the same absolute `CODEX_HOME` when refreshing it. Finish any active work and run `preloop codex sidecar disable` before switching profiles or repeating setup after rotating the credential. Disabling keeps the local control file.
+
 ## The `preloop.control` Contract
 
 Managed onboarding writes a configuration block (YAML for Hermes, JSON for OpenClaw) with fields such as:
