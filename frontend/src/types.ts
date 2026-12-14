@@ -3001,6 +3001,11 @@ export type ApprovalRuleContextSource =
  * this call, an expression simply evaluated true.
  */
 export interface ApprovalRuleContext {
+  upstream_identity?: {
+    mode: string;
+    user_id?: string;
+    connection_id?: string;
+  };
   code_inspection?: {
     complete: boolean;
     requests: { method: string; path: string; resolved: boolean }[];

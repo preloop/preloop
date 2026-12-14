@@ -1677,7 +1677,7 @@ class FlowExecutionOrchestrator:
 
         Returns None if we can't get a valid client (e.g., no project configured).
         """
-        if self._read_only_review_mode():
+        if self._read_only_review_mode() or self._jira_audit():
             return None
         if self._tracker_client is not None:
             logger.debug("[CommitStatus] Using cached tracker client")
@@ -3366,6 +3366,19 @@ class FlowExecutionOrchestrator:
         flow = getattr(self, "flow", None)
         return getattr(flow, "git_clone_config", None) if flow is not None else None
 
+    def _jira_audit(self) -> Optional[Dict[str, Any]]:
+        """Identify the read-only, controller-pinned Jira audit envelope."""
+        trigger = self.trigger_event_data or {}
+        payload = trigger.get("payload")
+        audit = payload.get("lifecycle") if isinstance(payload, dict) else None
+        if (
+            trigger.get("source") == "jira"
+            and isinstance(audit, dict)
+            and audit.get("provider") == "jira_bitbucket"
+        ):
+            return audit
+        return None
+
     def _apply_repository_binding(self) -> None:
         """Resolve the repository binding for this execution, if any.
 
@@ -3385,6 +3398,18 @@ class FlowExecutionOrchestrator:
             trigger_source=trigger.get("source"),
             trigger_project_id=self._resolve_trigger_project_id(),
         )
+        audit = self._jira_audit()
+        if audit:
+            binding = self._repository_binding
+            if (
+                not binding
+                or binding.tracker_type != "bitbucket"
+                or binding.project_id != audit.get("bound_project_id")
+                or binding.repository != audit.get("repository")
+                or binding.git_clone_config.get("create_pull_request")
+            ):
+                raise ValueError("audit_repository_mismatch")
+            binding.git_clone_config["repositories"][0]["pin_sha"] = audit["merge_sha"]
 
     def _resolve_trigger_project_id(
         self, *, allow_first_project_fallback: bool = True
@@ -11425,6 +11450,18 @@ class FlowExecutionOrchestrator:
             self._emit_execution_finished_webhook(
                 status, getattr(self.execution_log, "failure_category", None)
             )
+            # Flows chained on this flow's result (#1417). Never raises and
+            # never touches the status or result that were just stored.
+            try:
+                from preloop.services.flow_chain_trigger import (
+                    chain_execution_finished,
+                )
+
+                await chain_execution_finished(
+                    self.db, self.execution_log, self.flow, status
+                )
+            except Exception:
+                logger.error("Chained flow triggers could not be evaluated")
             try:
                 from preloop.services.issue_lifecycle_runtime import (
                     lifecycle_execution_finished,

@@ -103,6 +103,7 @@ The console form has these fields:
 
 - **Server Name**: a descriptive name (e.g., "Deployment Server")
 - **Server URL**: the MCP server endpoint
+- **Tool layout** appears when a catalog server offers multiple endpoints. For PostHog, choose **Separate read and write tools** to save the endpoint URL with `?split_writes=true`.
 - **Transport**: HTTP Streaming (fixed in the console; the API field `transport` defaults to `http-streaming`)
 - **Authentication Type**: None, Bearer Token or OAuth 2.0
 
@@ -805,7 +806,7 @@ For self-hosted callback, network, and migration settings, see the
 
 ## Review signed-in clients
 
-Open **Tools → Connect an agent → Connected clients** to see inbound MCP
+Open **Tools → Connected clients** to see inbound MCP
 sign-ins, the associated users, first and last observed use, and tool-call
 counts. Usage starts when the instance begins recording it. Existing grants
 may show no observed use yet. **Revoke** ends that client's authorization for

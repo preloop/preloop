@@ -33,6 +33,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   paths to `{{inputs.<name>}}` prompt placeholders with defaults, and the
   unmapped body is passed as untrusted data. Flows without these keys are
   unchanged. See [Trigger a flow from a webhook](docs/webhook-triggers.md).
+- Flows can be triggered by another flow's result (#1417): a "Flow result"
+  trigger starts a flow when a chosen upstream flow of the same account
+  succeeds or fails, optionally only when one field of its schema-validated
+  result matches a condition. The chained run receives the result as its
+  payload and is a child of the upstream run, under the same depth, cycle and
+  tree budget rules as `run_flow`.
 - Account flow governor (#2542): one rule set per account that holds every
   flow whose pre-check says `governor: obey` while the default branch is
   red, too many pull requests by the listed authors are open, or CI is

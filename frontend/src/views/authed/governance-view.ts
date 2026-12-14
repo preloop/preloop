@@ -1,3 +1,4 @@
+import { auditActor, auditHref } from '../../utils/audit-link';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -379,7 +380,12 @@ export class GovernanceView extends LitElement {
   /** Email links carry the run, the section and the unsubscribe intent. */
   private readQuery(): void {
     const params = new URLSearchParams(window.location.search);
-    this.runId = params.get('run_id') ?? this.runId;
+    const saved = history.state?.weeklyFilters;
+    this.kind = saved?.kind ?? '';
+    this.severity = saved?.severity ?? '';
+    this.userId = auditActor(saved?.userId);
+    this.runId = saved?.runId ?? params.get('run_id') ?? this.runId;
+    this.runOffset = saved?.runOffset ?? 0;
     const section = params.get('section') ?? '';
     this.valueSectionLink = section === 'valuable_work';
     this.section = section in SECTIONS ? section : '';
@@ -525,6 +531,9 @@ export class GovernanceView extends LitElement {
         if (row.user_id)
           developers[row.user_id] =
             row.user_name || `Member ${row.user_id.slice(0, 8)}`;
+      if (this.userId && !developers[this.userId]) {
+        developers[this.userId] = `Member ${this.userId.slice(0, 8)}`;
+      }
       this.developers = developers;
       if (this.dismissedOpen && !this.findingId) {
         const dismissed = await getGovernanceFindings(this.filters(true));
@@ -551,6 +560,17 @@ export class GovernanceView extends LitElement {
       offset: dismissed ? this.dismissedOffset : this.offset,
     };
   }
+  /** Keep list selections on this history entry, separate from evidence URLs. */
+  private rememberFilters(): void {
+    const { kind, severity, userId, runId, runOffset } = this;
+    history.replaceState(
+      {
+        ...history.state,
+        weeklyFilters: { kind, severity, userId, runId, runOffset },
+      },
+      ''
+    );
+  }
   private changeFilter(event: Event): void {
     const target = event.target as HTMLInputElement;
     if (target.name === 'kind') this.kind = target.value;
@@ -563,6 +583,7 @@ export class GovernanceView extends LitElement {
     this.offset = 0;
     this.dismissedOffset = 0;
     this.dismissed = [];
+    this.rememberFilters();
     void this.load();
   }
   private toggleDismissed(event: Event): void {
@@ -894,6 +915,7 @@ export class GovernanceView extends LitElement {
                             @click=${() => {
                               this.runId = run.id;
                               this.offset = 0;
+                              this.rememberFilters();
                               void this.load();
                             }}
                           >
@@ -935,6 +957,7 @@ export class GovernanceView extends LitElement {
             this.runOffset -= 25;
             this.runId = '';
             this.offset = 0;
+            this.rememberFilters();
             void this.load();
           }}
           >Newer runs</sl-button
@@ -944,6 +967,7 @@ export class GovernanceView extends LitElement {
             this.runOffset += 25;
             this.runId = '';
             this.offset = 0;
+            this.rememberFilters();
             void this.load();
           }}
           >Older runs</sl-button
@@ -1153,7 +1177,20 @@ export class GovernanceView extends LitElement {
                       </blockquote>
                       <p class="muted">
                         ${evidenceSource(evidence.source)}
-                        ${evidence.audit_event_id ? html`<a href=${`/console/audit?event=${encodeURIComponent(evidence.audit_event_id)}`}>Open in audit</a>` : nothing}
+                        ${
+                          evidence.audit_event_id &&
+                          hasPermission(this.permissions, 'view_audit_logs')
+                            ? html`<a
+                                href=${auditHref({
+                                  event: evidence.audit_event_id,
+                                  userId: row.user_id,
+                                  since: week?.window_start,
+                                  until: week?.window_end,
+                                })}
+                                >Open in audit</a
+                              >`
+                            : nothing
+                        }
                       </p>`
             )
           : html`<p>No excerpts recorded.</p>`
@@ -1245,12 +1282,20 @@ export class GovernanceView extends LitElement {
                           <option value="">All kinds</option>
                           ${
                             hasPermission(this.permissions, 'view_policies')
-                              ? html`<option value="violation">
+                              ? html`<option
+                                    value="violation"
+                                    ?selected=${this.kind === 'violation'}
+                                  >
                                     Violations
                                   </option>
-                                  <option value="anomaly">Anomalies</option>`
+                                  <option
+                                    value="anomaly"
+                                    ?selected=${this.kind === 'anomaly'}
+                                  >
+                                    Anomalies
+                                  </option>`
                               : nothing
-                          }${this.canCost ? html`<option value="inefficiency">Inefficiencies</option>` : nothing}
+                          }${this.canCost ? html`<option value="inefficiency" ?selected=${this.kind === 'inefficiency'}>Inefficiencies</option>` : nothing}
                         </select></label
                       >
                       <label
@@ -1272,7 +1317,7 @@ export class GovernanceView extends LitElement {
                           @change=${this.changeFilter}
                         >
                           <option value="">All developers</option>
-                          ${Object.entries(this.developers).map(([id, name]) => html`<option value=${id}>${name}</option>`)}
+                          ${Object.entries(this.developers).map(([id, name]) => html`<option value=${id} ?selected=${id === this.userId}>${name}</option>`)}
                         </select></label
                       >
                       <label
@@ -1299,7 +1344,7 @@ export class GovernanceView extends LitElement {
                                 event.preventDefault();
                                 this.section = '';
                                 history.replaceState(
-                                  null,
+                                  history.state,
                                   '',
                                   `/console/governance${this.runId ? `?run_id=${encodeURIComponent(this.runId)}` : ''}`
                                 );

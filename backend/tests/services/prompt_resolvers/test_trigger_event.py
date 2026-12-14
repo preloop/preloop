@@ -1,5 +1,6 @@
 """Tests for trigger event resolver."""
 
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -58,6 +59,28 @@ class TestTriggerEventResolver:
 
         result = await resolver.resolve("payload.commit.sha", context)
         assert result == "abc123"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"issue": 42, "pr": 99, "title": "demo"},
+            {"pull_request": "99", "issue": None},
+            {"issue": [42], "pull_request": False},
+        ],
+    )
+    async def test_resolve_manual_payload_with_non_object_tracker_keys(
+        self, payload: dict[str, Any]
+    ) -> None:
+        """Resolve manual input as supplied when tracker keys hold non-objects."""
+        context = ResolverContext(
+            db=MagicMock(),
+            trigger_event_data={"source": "manual", "payload": payload},
+            flow_id="flow-1",
+            execution_id="exec-1",
+        )
+
+        assert await TriggerEventResolver().resolve("payload", context) == payload
 
     @pytest.mark.asyncio
     async def test_resolve_no_trigger_event_data(self):
@@ -240,18 +263,23 @@ class TestCrossTrackerObjectAttributes:
         )
 
     @pytest.mark.asyncio
-    async def test_github_issue_number_aliases_as_iid(self):
+    @pytest.mark.parametrize("extra_payload", [{}, {"pull_request": 99}])
+    async def test_github_issue_number_aliases_as_iid(
+        self, extra_payload: dict[str, Any]
+    ) -> None:
+        """Resolve a GitHub issue even when a sibling PR key holds a scalar."""
         resolver = TriggerEventResolver()
         context = ResolverContext(
             db=MagicMock(),
             trigger_event_data={
                 "source": "github",
                 "payload": {
+                    **extra_payload,
                     "issue": {
                         "title": "Add login",
                         "body": "Please implement OAuth",
                         "number": 12,
-                    }
+                    },
                 },
             },
             flow_id="flow-1",
@@ -262,6 +290,9 @@ class TestCrossTrackerObjectAttributes:
             await resolver.resolve("payload.object_attributes.number", context) == "12"
         )
         assert await resolver.resolve("payload.object_attributes.iid", context) == "12"
+        assert (
+            await resolver.resolve("payload.subject.link_text", context) == "Closes #12"
+        )
 
     @pytest.mark.asyncio
     async def test_gitlab_note_lifts_issue_iid(self):

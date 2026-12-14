@@ -184,6 +184,8 @@ nav:
       - Teams in approval workflows: guide/approvals/teams.md
       - Built-in tools: guide/tools/builtin.md
       - External MCP tools: guide/tools/external-mcp.md
+      - Upstream connection modes: guide/tools/upstream-connection-modes.md
+      - Connect your upstream account: guide/tools/member-connections.md
       - Tool sets: guide/tools/tool-sets.md
       - Inspect execute tool calls: guide/tools/code-call-inspection.md
       - Read-only production access: guide/examples/production-access/README.md

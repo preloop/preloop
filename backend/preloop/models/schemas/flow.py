@@ -981,6 +981,118 @@ class CallableFlowEntry(BaseModel):
 _callable_flows_adapter: TypeAdapter = TypeAdapter(List[CallableFlowEntry])
 
 
+#: Trigger source and event type of a flow chained on another flow (#1417).
+FLOW_EXECUTION_TRIGGER_SOURCE = "flow_execution"
+FLOW_EXECUTION_FINISHED_EVENT = "flow_execution_finished"
+FLOW_EXECUTION_TRIGGER_STATUSES = ("succeeded", "failed")
+FLOW_EXECUTION_MATCH_ORDERING_OPS = ("gt", "gte", "lt", "lte")
+FLOW_EXECUTION_MATCH_IN_MAX = 50
+
+
+def _is_match_scalar(value: Any) -> bool:
+    """Whether ``value`` is a JSON scalar a match condition may compare to.
+
+    Null is refused: the path resolver reads a JSON null the same as a
+    missing key, and a missing key never matches, so a condition on null
+    could be saved but never start anything.
+    """
+    return isinstance(value, (str, int, float, bool))
+
+
+class FlowExecutionMatch(BaseModel):
+    """One condition on a field of the upstream flow's result document."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(
+        min_length=1,
+        max_length=200,
+        description="Dotted path into the upstream result, such as 'verdict'.",
+    )
+    op: Literal["eq", "ne", "in", "gt", "gte", "lt", "lte"] = Field(
+        description="Comparison applied to the value found at the path."
+    )
+    value: Any = Field(
+        default=None,
+        description=(
+            "A string, number or boolean. For 'in', a list of 1 to 50 "
+            "such scalars. For gt, gte, lt and lte, a number."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _check_value(self) -> "FlowExecutionMatch":
+        """Reject a value whose shape the operator cannot compare."""
+        value = self.value
+        if self.op == "in":
+            if (
+                not isinstance(value, list)
+                or not 1 <= len(value) <= FLOW_EXECUTION_MATCH_IN_MAX
+                or not all(_is_match_scalar(item) for item in value)
+            ):
+                raise ValueError(
+                    "match.value for 'in' must be a list of 1 to "
+                    f"{FLOW_EXECUTION_MATCH_IN_MAX} strings, numbers or booleans"
+                )
+        elif self.op in FLOW_EXECUTION_MATCH_ORDERING_OPS:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"match.value for '{self.op}' must be a number")
+        elif not _is_match_scalar(value):
+            raise ValueError("match.value must be a string, number or boolean")
+        return self
+
+
+class FlowExecutionTrigger(BaseModel):
+    """``trigger_config.flow_execution``: run when an upstream flow finishes.
+
+    ``extra='forbid'`` for the same reason as the allowlist entry: a
+    misspelled key is a condition that silently does not apply.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    upstream_flow: Optional[str] = Field(
+        default=None,
+        min_length=1,
+        max_length=255,
+        description=(
+            "Write only: id, name or preset slug of the upstream flow, "
+            "resolved inside the account and stored as upstream_flow_id."
+        ),
+    )
+    upstream_flow_id: Optional[str] = Field(
+        default=None,
+        description="Id of the upstream flow, as stored and returned.",
+    )
+    on_status: List[str] = Field(
+        description=(
+            "Upstream outcomes that start this flow: a non-empty subset of "
+            "'succeeded' and 'failed'."
+        ),
+    )
+    match: Optional[FlowExecutionMatch] = Field(
+        default=None,
+        description=(
+            "Optional condition on one field of the upstream result. Needs "
+            "an enforced result schema on the upstream flow."
+        ),
+    )
+
+    @field_validator("on_status")
+    @classmethod
+    def _check_on_status(cls, value: List[str]) -> List[str]:
+        """Require a non-empty subset of the two statuses, without repeats."""
+        seen: List[str] = []
+        for item in value:
+            if item not in FLOW_EXECUTION_TRIGGER_STATUSES:
+                raise ValueError("on_status may only contain 'succeeded' and 'failed'")
+            if item not in seen:
+                seen.append(item)
+        if not seen:
+            raise ValueError("on_status must name at least one status")
+        return seen
+
+
 def validate_callable_flows_shape(
     value: Optional[List[Any]],
 ) -> Optional[List[CallableFlowEntry]]:

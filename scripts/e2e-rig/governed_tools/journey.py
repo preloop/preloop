@@ -1,0 +1,529 @@
+"""Opt-in acceptance tests. Run serially against a disposable test instance."""
+
+import asyncio
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import ssl
+import time
+from collections.abc import AsyncIterator, Callable
+from pathlib import Path
+from urllib.parse import urlencode, urlsplit
+
+import httpx
+import pytest
+import pytest_asyncio
+import uvicorn
+from mcp.shared.exceptions import MCPError
+from playwright.async_api import async_playwright
+
+from stack import API, FAKE, URL, Stack
+from upstreams import Upstreams
+
+pytestmark = pytest.mark.asyncio
+
+
+@pytest_asyncio.fixture
+async def stack(request: pytest.FixtureRequest) -> AsyncIterator[Stack]:
+    """Start the fakes and retain only synthetic evidence outside the checkout."""
+    assert os.environ.get("PRELOOP_DISABLE_TELEMETRY") == "true"
+    evidence = Path(os.environ["JOURNEY_EVIDENCE"]).resolve()
+    assert not evidence.is_relative_to(Path(__file__).resolve().parents[3])
+    evidence.mkdir(parents=True, exist_ok=True)
+    fake = Upstreams(FAKE, URL)
+    server = uvicorn.Server(
+        uvicorn.Config(
+            fake.app,
+            host=os.getenv("JOURNEY_BIND", "127.0.0.1"),
+            port=int(os.getenv("JOURNEY_PORT", urlsplit(FAKE).port or 19371)),
+            log_level="error",
+            access_log=False,
+        )
+    )
+    running = asyncio.create_task(server.serve())
+    try:
+        while not server.started:
+            if running.done():
+                await running
+                raise RuntimeError("Fake failed to start")
+            await asyncio.sleep(0.05)
+        async with (
+            httpx.AsyncClient(base_url=API, timeout=40) as http,
+            async_playwright() as pw,
+        ):
+            browser = await pw.chromium.launch()
+            page = await browser.new_page(color_scheme="dark")
+            page.set_default_timeout(15000)
+            s = Stack(http, page, fake)
+            s.owner = await s.member(register=True)
+            await page.context.add_init_script(
+                f"if(location.origin === {json.dumps(URL)}) "
+                f"localStorage.setItem('accessToken',{json.dumps(s.owner.session)})"
+            )
+            try:
+                yield s
+            finally:
+                for task in s.tasks:
+                    task.cancel()
+                await asyncio.gather(*s.tasks, return_exceptions=True)
+                name = request.node.name
+                rows = (await s.api("audit-logs?limit=100"))["logs"]
+                events = [
+                    {
+                        "id": r["id"],
+                        "action": r["action"],
+                        "resource": r["resource_id"],
+                        "status": r["status"],
+                        "details": {
+                            k: v
+                            for k, v in (r["details"] or {}).items()
+                            if k
+                            in {
+                                "tool_name",
+                                "tool_args",
+                                "policy_decision",
+                                "error_code",
+                                "error_reason",
+                                "rule_matched",
+                                "reason_code",
+                                "tool_set",
+                                "tool_set_rule",
+                                "upstream_identity",
+                                "api_key_id",
+                            }
+                        },
+                    }
+                    for r in rows
+                    if r["action"] in {"tool_call", "policy_decision"}
+                    or "approval" in r["action"]
+                ]
+                (evidence / (name + ".json")).write_text(
+                    json.dumps(
+                        {
+                            "calls": fake.calls,
+                            "requests": fake.requests,
+                            "audit": events,
+                        },
+                        indent=2,
+                    )
+                )
+                if "/console/" not in page.url:
+                    await page.goto(URL + "/console/tools")
+                    await page.wait_for_load_state("domcontentloaded")
+                    await asyncio.sleep(1)
+                await page.screenshot(path=evidence / (name + ".png"))
+                await browser.close()
+    finally:
+        server.should_exit = True
+        await running
+
+
+async def test_01_default(stack: Stack) -> None:
+    """A newly connected server lists and runs tools by default."""
+    await stack.add("u1")
+    assert "echo" in await stack.names()
+    await stack.allowed("u1", "echo", {"text": "default"}, "echo")
+
+
+async def test_02_decisions(stack: Stack) -> None:
+    """Approve once and decline once in the console."""
+    await stack.add("u1")
+    await stack.rule()
+    for approve in (True, False):
+        args = {"text": "approved" if approve else "declined"}
+        rid, task = await stack.held("echo", args)
+        await stack.decide(rid, approve)
+        await task
+        await stack.audit("echo", "executed" if approve else "declined", args=args)
+        assert stack.fake.calls == [
+            dict(server="u1", identity="echo", name="echo", args={"text": "approved"})
+        ]
+
+
+async def test_03_rename(stack: Stack) -> None:
+    """A renamed prefix must retain the original server rule."""
+    sid = await stack.add("u1")
+    await stack.rule()
+    await stack.api("mcp-servers/" + sid, {"tool_prefix": "new"}, method="PUT")
+    assert "new_echo" in await stack.names()
+    rid, task = await stack.held("new_echo", {"text": "rename"})
+    await stack.decide(rid, False)
+    await task
+    await stack.audit("new_echo", "declined")
+    assert not stack.fake.calls
+
+
+async def test_04_long_argument(stack: Stack) -> None:
+    """Replace the catch-all with a prefix rule created from an actual past call."""
+    await stack.add("u1")
+    await stack.require_editor()
+    path = await stack.rule()
+    original = (await stack.api(path))[0]
+    prefix = "report-"
+    text = prefix + "x" * (5000 - len(prefix))
+    rid, task = await stack.held("echo", {"text": text})
+    await stack.decide(rid, False)
+    await task
+    await stack.page.goto(URL + "/console/policies?from_approval=" + rid)
+    dialog = stack.page.get_by_test_id("rule-dialog")
+    arg = dialog.locator(".call-argument").filter(has_text="text")
+    await arg.locator("sl-checkbox code").click()
+    await arg.locator("sl-select").click()
+    await arg.locator('sl-option[value="startsWith"]').click()
+    await arg.locator("textarea").fill(prefix)
+    await dialog.locator('sl-button[slot="footer"][variant="primary"]').click()
+    await dialog.wait_for(state="hidden")
+    saved = [r for r in await stack.api(path) if r["id"] != original["id"]]
+    assert len(saved) == 1 and "startsWith" in saved[0]["condition_expression"]
+    await stack.api("access-rules/" + original["id"], method="DELETE")
+    await stack.allowed("u1", "echo", {"text": "other"}, "echo")
+    args = {"text": prefix + "different"}
+    rid, task = await stack.held("echo", args)
+    assert (await stack.api("approval-requests/" + rid))["rule_context"][
+        "rule_id"
+    ] == saved[0]["id"]
+    await stack.decide(rid, False)
+    await task
+    await stack.audit("echo", "declined", args=args)
+    assert len(stack.fake.calls) == 1
+
+
+async def test_05_code(stack: Stack) -> None:
+    """Verify the fetch profile and the code.writes preset including uncertainty."""
+    await stack.add("u3")
+    assert {"execute", "search"} <= await stack.names()
+    await stack.rule("u3", "execute", code=True)
+    for code, write in [
+        ('async () => fetch("/items", {method:"GET"})', False),
+        ('async () => fetch("/items", {method:"POST"})', True),
+        (
+            'async () => { const result = await fetch("/items"); '
+            "return result.map(x => x.name); }",
+            False,
+        ),
+        ('async () => fetch("/items", {method: atob("UE9TVA==")})', True),
+    ]:
+        args = {"code": code}
+        if write:
+            rid, task = await stack.held("execute", args)
+            await stack.decide(rid, False)
+            await task
+            await stack.audit("execute", "declined", args=args)
+        else:
+            await stack.allowed("u3", "execute", args, "none")
+    assert len(stack.fake.calls) == 2
+
+
+async def test_06_query(stack: Stack) -> None:
+    """Two URLs on the same host must retain separate catalogues."""
+    await stack.require_editor()
+    for region in ("east", "west"):
+        await stack.add(region)
+    assert {"east_only", "west_only"} <= await stack.names()
+    for region, sid in stack.servers.items():
+        tools = await stack.api(f"mcp-servers/{sid}/tools")
+        assert [t["name"] for t in tools] == [region + "_only"]
+        await stack.allowed(region, region + "_only", {"text": region}, "none")
+
+
+async def test_07_tool_sets(stack: Stack) -> None:
+    """Check both endpoints, REST, precedence and disabling a bound set."""
+    await stack.require("tool-sets/callers")
+    sid = await stack.add("u1")
+    await stack.add("u3")
+    unbound = await stack.api(
+        "auth/api-keys", {"name": "unbound", "purpose": "mcp_client"}
+    )
+    config = {
+        "name": "S1",
+        "slug": "s1",
+        "include_builtins": False,
+        "members": [{"mcp_server_id": sid}],
+    }
+    set_id = (await stack.api("tool-sets", config))["id"]
+    await stack.api("tool-sets", dict(config, name="Other", slug="other"))
+    await stack.api(
+        "tool-sets/keys/" + stack.owner.key_id, {"tool_set_id": set_id}, method="PUT"
+    )
+    assert await stack.names() == {"echo"}
+    assert await stack.names(endpoint="/sets/s1") == {"echo"}
+    with pytest.raises(MCPError) as error:
+        await stack.names(endpoint="/sets/other")
+    assert error.value.code == -32004
+    response = await stack.http.post(
+        "/api/v1/tools/execute/exec",
+        headers={"Authorization": "Bearer " + stack.owner.key},
+        json={"code": "read"},
+    )
+    assert response.status_code == 200
+    payload = next(
+        (
+            line[5:]
+            for line in response.text.splitlines()
+            if line.startswith("data:") and '"result"' in line
+        ),
+        response.text,
+    )
+    refusal = json.loads(payload)["result"]
+    assert refusal["isError"] and "tool_set_denied" in refusal["content"][0]["text"]
+    row = await stack.audit("execute", "declined", reason="tool_set_denied")
+    assert row["details"]["api_key_id"] == stack.owner.key_id
+    assert not stack.fake.calls
+    assert {"echo", "execute", "search"} <= await stack.names(unbound["key"])
+    await stack.allowed("u3", "execute", {"code": "read"}, "none", unbound["key"])
+    path = "tool-sets/" + set_id
+    rule = {"mcp_server_id": sid, "tool_name": "echo", "decision": "deny"}
+    await stack.api(path, dict(config, rules=[rule]), method="PUT")
+    assert "tool_set_denied" in await stack.call("echo", {"text": "deny"})
+    await stack.audit("echo", "declined", reason="tool_set_denied")
+    await stack.rule()
+    selection = await stack.api(
+        path, dict(config, rules=[dict(rule, decision="allow")]), method="PUT"
+    )
+    assert selection["rules"] == [dict(rule, decision="allow")]
+    rid, task = await stack.held("echo", {"text": "account"})
+    await stack.decide(rid, False)
+    await task
+    await stack.audit("echo", "declined", args={"text": "account"})
+    await stack.api(path, dict(config, enabled=False), method="PUT")
+    assert not await stack.names()
+    assert len(stack.fake.calls) == 1
+
+
+async def test_08_members(stack: Stack) -> None:
+    """Exercise personal, missing, machine and shared grants in one account."""
+    sid = await stack.add("u2")
+    a, b, c = stack.owner, await stack.member(), await stack.member()
+    await stack.sign_in(a, "Alice")
+    await stack.sign_in(b, "Bob")
+    for n in range(20):
+        for caller, identity in ((a, "Alice"), (b, "Bob")):
+            row = await stack.allowed(
+                "u2", "who", {"text": f"{identity}-{n}"}, identity, caller.key
+            )
+            assert row["details"]["upstream_identity"]["user_id"] == caller.id
+    before = len(stack.fake.requests)
+    result = await stack.call("who", {"text": "missing"}, c.key)
+    assert URL + "/console/tools?connect=" + sid in result
+    assert len(stack.fake.requests) == before
+    await stack.audit("who", "declined", reason="sign_in_required")
+    agent = (await stack.api("agents", {"display_name": "Example worker"}))["id"]
+    credential = await stack.api(f"agents/{agent}/credentials", {"name": "worker"})
+    path = f"upstream-connections/{sid}/assignments/agent/{agent}"
+    await stack.api(path, {"mode": "service"}, method="PUT")
+    await stack.sign_in(a, "Service", path)
+    service = await stack.allowed(
+        "u2", "who", {"text": "machine"}, "Service", credential["token"]
+    )
+    assert service["details"]["upstream_identity"]["mode"] == "service"
+    await stack.api(
+        "mcp-servers/" + sid,
+        {"connection_mode": "shared"},
+        method="PUT",
+        expected=(422,),
+    )
+    assert (await stack.api("mcp-servers/" + sid))["connection_mode"] == "per_member"
+    await stack.sign_in(a, "Shared", action="shared-authorize-token")
+    assert (await stack.api("mcp-servers/" + sid))["connection_mode"] == "shared"
+    await stack.allowed("u2", "who", {"text": "after switch"}, "Shared", c.key)
+
+
+async def test_09_excluded_member(stack: Stack) -> None:
+    """An assignment must stop dispatch before any member credential is used."""
+    await stack.require("tool-sets/callers")
+    await stack.add("u2")
+    sid = await stack.add("u1")
+    b = await stack.member()
+    await stack.sign_in(stack.owner, "Alice")
+    await stack.sign_in(b, "Bob")
+    await stack.allowed("u2", "who", {"text": "before"}, "Bob", b.key)
+    group = await stack.api(
+        "tool-sets",
+        {
+            "name": "S1",
+            "slug": "s1",
+            "include_builtins": False,
+            "members": [{"mcp_server_id": sid}],
+        },
+    )
+    await stack.api(
+        "tool-sets/principals/users/" + b.id, {"tool_set_id": group["id"]}, method="PUT"
+    )
+    start = len(stack.fake.requests)
+    result = await stack.call("who", {"text": "after"}, b.key)
+    assert "tool_set_denied" in result
+    row = await stack.audit("who", "declined", reason="tool_set_denied")
+    assert row["details"]["api_key_id"] == b.key_id
+    assert not row["details"].get("upstream_identity")
+    assert not stack.fake.requests[start:] and len(stack.fake.calls) == 1
+
+
+async def test_10_restart(stack: Stack, restart_api: Callable[[], None]) -> None:
+    """Replay once, then prove exclusions and revoked grants prevent stale approvals."""
+    await stack.require("tool-sets/callers")
+    sid = await stack.add("u2")
+    b = await stack.member()
+    await stack.sign_in(b, "Bob")
+    await stack.rule("u2", "who", workflow={"async_approval_enabled": True})
+    poll = {"tool_name": "get_approval_status"}
+    config = {
+        "name": "S1",
+        "slug": "s1",
+        "include_builtins": False,
+        "members": [poll, {"mcp_server_id": sid}],
+    }
+    group = await stack.api("tool-sets", config)
+    await stack.api(
+        "tool-sets/keys/" + b.key_id, {"tool_set_id": group["id"]}, method="PUT"
+    )
+    assert {"get_approval_status", "who"} <= await stack.names(b.key)
+    pending = {}
+    for case in ("valid", "restricted", "revoked"):
+        rid, task = await stack.held("who", {"text": case}, b.key)
+        assert rid in await asyncio.wait_for(task, 10)
+        await stack.audit("who", "pending_approval", args={"text": case})
+        pending[case] = rid
+    await asyncio.to_thread(restart_api)
+    for case, rid in pending.items():
+        await stack.decide(rid, True)
+        if case == "restricted":
+            await stack.api(
+                "tool-sets/" + group["id"], dict(config, members=[poll]), method="PUT"
+            )
+        if case == "revoked":
+            await stack.api("tool-sets/" + group["id"], config, method="PUT")
+            await stack.api(
+                "upstream-connections/" + sid, method="DELETE", token=b.session
+            )
+        for _ in range(2):
+            await stack.call("get_approval_status", {"request_id": rid}, b.key)
+        assert stack.fake.calls == [
+            dict(server="u2", name="who", identity="Bob", args={"text": "valid"})
+        ]
+        replay = await stack.audit(
+            rid,
+            "executed" if case == "valid" else "failed",
+            action="approval_tool_executed",
+        )
+        if case == "valid":
+            assert replay["details"]["upstream_identity"]["user_id"] == b.id
+        if case == "revoked":
+            await stack.audit(
+                "who", "declined", args={"text": case}, reason="sign_in_required"
+            )
+        if case == "restricted":
+            await stack.audit("who", "declined", reason="tool_set_denied")
+
+
+async def test_11_chat(stack: Stack) -> None:
+    """Pair an approver and send a signed click using the delivered card itself."""
+    await stack.add("u1")
+    suffix = secrets.token_hex(6).upper()
+    workspace, channel = "T" + suffix, "C" + suffix
+    secret = secrets.token_hex(24)
+    ca = ssl.create_default_context(cafile=os.environ["JOURNEY_CHAT_CA"])
+    async with httpx.AsyncClient(
+        base_url=os.environ["JOURNEY_CHAT"], verify=ca
+    ) as provider:
+        assert (await provider.get("/cards/" + channel)).json() == []
+        conn = await stack.api(
+            "chat/connections",
+            {
+                "provider": "slack",
+                "workspace_id": workspace,
+                "verification_secret": secret,
+                "bot_token": secrets.token_hex(16),
+                "bot_user_id": "UBOT",
+            },
+        )
+        cid = conn["id"]
+
+        async def send(body: bytes, kind: str) -> None:
+            """Sign the unmodified provider payload exactly as in the ingress tests."""
+            stamp = str(int(time.time()))
+            signature = hmac.new(
+                secret.encode(), f"v0:{stamp}:".encode() + body, hashlib.sha256
+            )
+            res = await stack.http.post(
+                "/api/v1/chat/ingress/" + cid,
+                content=body,
+                headers={
+                    "Content-Type": kind,
+                    "X-Slack-Request-Timestamp": stamp,
+                    "X-Slack-Signature": "v0=" + signature.hexdigest(),
+                },
+            )
+            res.raise_for_status()
+
+        proof = await stack.api(f"chat/connections/{cid}/link-code", {})
+        event = {
+            "type": "message",
+            "channel_type": "im",
+            "channel": "DEXAMPLE",
+            "user": "UEXAMPLE",
+            "text": "link " + proof["code"],
+        }
+        await send(
+            json.dumps(
+                {
+                    "team_id": workspace,
+                    "event_id": "E" + suffix,
+                    "api_app_id": "AEXAMPLE",
+                    "event": event,
+                }
+            ).encode(),
+            "application/json",
+        )
+        for _ in range(60):
+            rows = (await stack.api("chat/connections"))["connections"]
+            if any(
+                row["id"] == cid and row["linked"] and row["worker_ready"]
+                for row in rows
+            ):
+                break
+            await asyncio.sleep(0.5)
+        else:
+            pytest.fail("The chat worker did not link the signed-in approver")
+        destination = {"connection_id": cid, "channel_id": channel, "dms": False}
+        await stack.rule(workflow={"channel_configs": {"slack_bot": destination}})
+        args = {"text": "chat"}
+        rid, task = await stack.held("echo", args)
+        for _ in range(60):
+            cards = (await provider.get("/cards/" + channel)).json()
+            if cards:
+                break
+            await asyncio.sleep(0.5)
+        assert len(cards) == 1 and rid in json.dumps(cards)
+        card = cards[0]
+        (button,) = [
+            b
+            for block in card["blocks"]
+            for b in block.get("elements", [])
+            if b.get("action_id") == "approve"
+        ]
+        assert not stack.fake.calls
+        click = {
+            "type": "block_actions",
+            "team": {"id": workspace},
+            "api_app_id": "AEXAMPLE",
+            "user": {"id": "UEXAMPLE"},
+            "trigger_id": suffix,
+            "actions": [button],
+            "channel": {"id": channel},
+            "container": {
+                "type": "message",
+                "channel_id": channel,
+                "message_ts": card["ts"],
+            },
+        }
+        await send(
+            urlencode({"payload": json.dumps(click)}).encode(),
+            "application/x-www-form-urlencoded",
+        )
+        await asyncio.wait_for(task, 40)
+        await stack.audit("echo", "executed", args=args)
+        assert stack.fake.calls == [
+            dict(server="u1", identity="echo", name="echo", args=args)
+        ]

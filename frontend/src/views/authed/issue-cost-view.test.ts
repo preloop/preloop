@@ -245,6 +245,36 @@ describe('IssueCostView', () => {
     localStorage.removeItem('accessToken');
   });
 
+  it('restores embedded issue filters and reports flow changes to Spend', async () => {
+    const initial = location.href;
+    try {
+      history.replaceState(
+        history.state,
+        '',
+        '/console/cost/spend?tab=issues&flow=flow-1&issue_project=project-1'
+      );
+      const changed = sinon.spy();
+      const el = await fixture<IssueCostView>(
+        html`<issue-cost-view
+          embedded
+          .flowId=${'flow-1'}
+          @issue-flow-change=${changed}
+        ></issue-cost-view>`
+      );
+      await waitUntil(() => el.report !== null);
+      expect(el.filter().flowId).to.equal('flow-1');
+      expect(el.filter().projectId).to.equal('project-1');
+      const flow = el.shadowRoot!.querySelector(
+        'sl-select[aria-label="Flow"]'
+      ) as HTMLSelectElement;
+      flow.value = '';
+      flow.dispatchEvent(new CustomEvent('sl-change'));
+      expect(changed.firstCall.args[0].detail).to.equal('');
+    } finally {
+      history.replaceState(history.state, '', initial);
+    }
+  });
+
   it('uses flow summaries without execution statistics for the filter', async () => {
     const element = await fixture<IssueCostView>(
       html`<issue-cost-view></issue-cost-view>`

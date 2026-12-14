@@ -133,6 +133,34 @@ class TestAuditLogEndpoints:
         assert len(data["logs"]) == 5
         assert data["total"] >= 10
 
+    def test_grouped_actor_filter(
+        self, audit_client: TestClient, db_session: Session, audit_user: User
+    ) -> None:
+        """Filter primary rows and totals before pagination, retaining account scope."""
+        for actor in (audit_user.id, None):
+            crud_audit_log.log_action(
+                db_session,
+                account_id=audit_user.account_id,
+                user_id=actor,
+                action="authentication",
+                resource_type="user",
+                status="success",
+            )
+        path = "/api/v1/audit-logs/grouped"
+        response = audit_client.get(
+            path,
+            params={
+                "user_id": str(audit_user.id),
+                "limit": 1,
+                "event_type": "authentication",
+            },
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["total"] == 1
+        assert data["groups"][0]["primary_event"]["user_id"] == str(audit_user.id)
+        assert audit_client.get(path, params={"user_id": "invalid"}).status_code == 422
+
     def test_list_grouped_audit_logs_includes_session_events_and_tool_metadata(
         self, audit_client: TestClient, db_session: Session, audit_user: User
     ):
