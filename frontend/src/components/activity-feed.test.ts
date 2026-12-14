@@ -1267,6 +1267,7 @@ describe('activity-feed', () => {
             'tool_call',
             {
               id: 'expand-1',
+              user_id: '00000000-0000-4000-8000-000000000001',
               resource_id: 'Bash',
               details: {
                 managed_agent_name: 'Claude Code',
@@ -1299,6 +1300,10 @@ describe('activity-feed', () => {
       const el = await fixture<ActivityFeed>(
         html`<activity-feed></activity-feed>`
       );
+      el.auditWindow = {
+        since: NOW,
+        until: new Date(Date.parse(NOW) + 60000).toISOString(),
+      };
       await waitUntil(() => rowText(el).length === 2, 'two rows');
       const toggles = () =>
         Array.from(
@@ -1328,9 +1333,13 @@ describe('activity-feed', () => {
         'Open session',
         'Open in audit',
       ]);
-      expect(links[1].getAttribute('href')).to.equal(
-        '/console/audit?event=expand-1'
-      );
+      expect(
+        Object.fromEntries(new URL(links[1].href).searchParams)
+      ).to.deep.equal({
+        event: 'expand-1',
+        user_id: '00000000-0000-4000-8000-000000000001',
+        ...el.auditWindow,
+      });
 
       // One at a time: opening the approval closes the tool call.
       toggles()[1].click();
