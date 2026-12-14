@@ -364,6 +364,41 @@ async def test_kill_switch_refusal_is_audited(monkeypatch, user_context):
     assert kwargs["rule_matched"] == kwargs["error_reason"]
 
 
+@pytest.mark.parametrize("catalogue_loaded", [True, False])
+async def test_halted_builtin_collision_does_not_audit_under_proxy_scope(
+    monkeypatch: pytest.MonkeyPatch, user_context: UserContext, catalogue_loaded: bool
+) -> None:
+    """A shadowed proxy cannot supply the scope of a refused built-in call."""
+    mcp, audit, persist = _refusal_setup(
+        monkeypatch, user_context, tools=("get_issue",)
+    )
+    mcp._proxied_tool_server_names["get_issue"] = "Remote"
+    if catalogue_loaded:
+        user_context.mcp_proxy_server_names = {}
+        user_context.mcp_tools_cache = [Tool(name="get_issue", parameters={})]
+    redact = MagicMock(return_value={"issue": "redacted"})
+    monkeypatch.setattr(f"{MOD}.apply_storage_redaction", redact)
+    monkeypatch.setattr(
+        f"{MOD}.kill_switch_service.tools_halted", lambda db, account_id: True
+    )
+
+    result = await mcp.call_tool("get_issue", {"issue": "ABC-1"})
+
+    assert result.is_error
+    kwargs = _assert_declined(audit, persist, "get_issue")
+    if catalogue_loaded:
+        assert redact.call_args.kwargs["scope"].server_name == "preloop-mcp"
+        assert kwargs["tool_args"] == {"issue": "redacted"}
+        assert persist.call_args.kwargs["server_name"] == "preloop-mcp"
+    else:
+        redact.assert_not_called()
+        assert kwargs["tool_args"] == {
+            "arguments_withheld": True,
+            "arg_keys": ["issue"],
+        }
+        assert persist.call_args.kwargs["server_name"] is None
+
+
 async def test_kill_switch_check_failure_is_audited(monkeypatch, user_context):
     mcp, audit, persist = _refusal_setup(monkeypatch, user_context)
 
@@ -405,6 +440,11 @@ async def test_missing_justification_refusal_is_audited(monkeypatch, user_contex
         managed_agent_id=None,
     )
     mcp, audit, persist = _refusal_setup(monkeypatch, user_context, configs=[config])
+    user_context.mcp_proxy_server_names = {"safe_tool": "Remote"}
+    monkeypatch.setattr(
+        f"{MOD}._resolve_proxied_tool_server",
+        MagicMock(return_value=SimpleNamespace(connection_mode="shared")),
+    )
     result = await mcp.call_tool("safe_tool", {"scope": "daily"})
     assert result.is_error
     assert "Justification required" in result.content[0].text

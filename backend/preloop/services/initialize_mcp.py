@@ -2581,6 +2581,12 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                         # release the FOR UPDATE lock immediately.
                         tool_name = approval_request.tool_name
                         tool_args = approval_request.tool_args or {}
+                        is_proxied = (
+                            getattr(
+                                approval_request.tool_configuration, "tool_source", None
+                            )
+                            == "mcp"
+                        )
                         # A reference-only approval holds a reference record,
                         # not arguments. The sealed original (deleted at
                         # decision) is used when still present; otherwise the
@@ -2597,7 +2603,8 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                             replay_arguments,
                         )
 
-                        tool_args = replay_arguments(tool_name, tool_args)
+                        if not is_proxied:
+                            tool_args = replay_arguments(tool_name, tool_args)
                         req_id = approval_request.id
                         # ask_user replay: the approver's comment IS the
                         # human's answer — capture it before releasing the
@@ -2620,7 +2627,11 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                         safe_account_id = str(approval_request.account_id).replace(
                             "-", "_"
                         )
-                        internal_name = f"account_{safe_account_id}_{tool_name}"
+                        internal_name = (
+                            f"account_{safe_account_id}_{tool_name}"
+                            if is_proxied
+                            else tool_name
+                        )
 
                         # Execute the tool OUTSIDE the locked transaction
                         import time as _time
@@ -2666,38 +2677,11 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                                 else None
                             )
                             try:
-                                # Namespaced name for a proxied (external MCP)
-                                # tool, original name for a built-in one. The
-                                # namespaced call of a built-in tool does not
-                                # raise "not found": the access check answers
-                                # "not available", so pick the name up front.
-                                proxied = getattr(
-                                    replay_server, "_registered_proxied_tools", None
+                                tool_result = await replay_server.call_registered_tool_without_policy(
+                                    internal_name,
+                                    tool_args,
+                                    account_id=str(approval_request.account_id),
                                 )
-                                if (
-                                    isinstance(proxied, (set, frozenset))
-                                    and internal_name not in proxied
-                                ):
-                                    internal_name = tool_name
-                                try:
-                                    tool_result = await replay_server.call_registered_tool_without_policy(
-                                        internal_name,
-                                        tool_args,
-                                        account_id=str(approval_request.account_id),
-                                    )
-                                except Exception as name_err:
-                                    if "not found" in str(name_err).lower():
-                                        logger.info(
-                                            f"Tool '{internal_name}' not found, "
-                                            f"trying original name '{tool_name}'"
-                                        )
-                                        tool_result = await replay_server.call_registered_tool_without_policy(
-                                            tool_name,
-                                            tool_args,
-                                            account_id=str(approval_request.account_id),
-                                        )
-                                    else:
-                                        raise
                             finally:
                                 scope_replay.reset(scope_token)
                                 _correlation_id_var.reset(replay_correlation)

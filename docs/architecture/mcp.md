@@ -87,6 +87,10 @@ the same access rules and approval workflows. See
 The tool list is not static. It depends on the caller (API key or managed
 agent, see [Subject-Scoped Governance](../guide/concepts/subject-scoped-governance.md)),
 the connected trackers, the registered MCP servers, and per-tool enablement.
+If an available built-in and an external tool share a name, Preloop lists
+and calls the built-in under that name. Add a prefix to the external server
+to expose both. When the built-in is disabled, an available external tool
+can use the bare name and retains its own rules and approval workflow.
 
 ## Blocking and async approval
 

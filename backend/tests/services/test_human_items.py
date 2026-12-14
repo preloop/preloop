@@ -890,16 +890,28 @@ async def test_bridge_header_on_unflagged_account_keeps_ask_user() -> None:
 
 
 @pytest.mark.asyncio
-async def test_call_tool_lifts_item_arguments_off_ask_user() -> None:
+async def test_call_tool_lifts_item_arguments_off_ask_user(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Item keys never reach FastMCP validation of the registered signature."""
-    from preloop.services.dynamic_fastmcp import DynamicFastMCP
+    from preloop.services import dynamic_fastmcp as gateway
 
-    mcp = DynamicFastMCP("t")
-    mcp._api_key_scope_allowed = lambda _scope: True  # type: ignore[method-assign]
+    mcp, ctx = _mcp_and_ctx()
+    await _list_tools(mcp, ctx, FLAGGED, None)
+    monkeypatch.setattr(gateway, "get_db", lambda: iter([MagicMock()]))
+    monkeypatch.setattr(gateway.kill_switch_service, "tools_halted", lambda *a: False)
+    monkeypatch.setattr(
+        gateway.crud_tool_configuration, "get_multi_by_account", lambda *a, **k: []
+    )
+    monkeypatch.setattr(
+        gateway, "_load_sensitive_data_policy", MagicMock(side_effect=RuntimeError)
+    )
+    monkeypatch.setattr(mcp, "_audit_refused_tool_call", MagicMock())
+    monkeypatch.setattr(mcp, "_persist_tool_call_activity", MagicMock())
     args = {"question": "q", "kind": "act", "urgency": "now"}
     token = hi.ask_user_item_args.set(None)
     try:
-        # No user context: the call is refused after the arguments are read.
+        # Stop after the arguments are read, before the tool executes.
         await mcp.call_tool("ask_user", args)
         lifted = hi.ask_user_item_args.get()
     finally:
