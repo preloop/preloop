@@ -96,22 +96,22 @@ func codexPlist(entries map[string]string) string {
 // temp-dir files stand in for /etc/codex and ~/.codex.
 func TestCodexPolicyMCPAllowlistMarksUnlistedServer(t *testing.T) {
 	f := newCodexFixture(t)
+	// Exercise the identifier redaction seen with drive letters on Windows.
+	f.home = filepath.Join(f.home, "docs")
 	f.write(f.paths.Requirements, "[mcp_servers.docs.identity]\ncommand = \"docs-mcp\"\n")
 	f.user(".codex/config.toml", "[mcp_servers.docs]\ncommand = \"docs-mcp\"\n[mcp_servers.scratch]\ncommand = \"scratch-mcp\"\n")
 	p := f.policy("")
-	states := codexLoadStates(f.scan(p), "mcp_server")
+	// Inspect local names so report redaction cannot obscure which server
+	// received each policy state.
+	scan := newExtensionScan(f.home, "codex-cli", "salt", true)
+	scan.codexPolicy = p
+	extensions, _ := scan.collect(false)
+	states := codexLoadStates(extensions, "mcp_server")
 	if got, ok := states["docs"]; !ok || got != "" {
 		t.Fatalf("listed server: %q present=%v", got, ok)
 	}
-	// The collector reports an unrecognized server name as a salted hash.
-	delete(states, "docs")
-	if len(states) != 1 {
-		t.Fatalf("want exactly one other server, got %v", states)
-	}
-	for id, state := range states {
-		if state != excludedByOrg {
-			t.Fatalf("unlisted server %s load_state = %q", id, state)
-		}
+	if len(states) != 2 || states["scratch"] != excludedByOrg {
+		t.Fatalf("want only the unlisted server blocked, got %v", states)
 	}
 	if !slices.Contains(p.Blocks, codexBlockMCP) || p.Incomplete || p.Cloud != "not_inspected" {
 		t.Fatalf("policy = %+v", p)

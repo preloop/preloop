@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -110,7 +111,7 @@ func codexManagedPolicyPaths(goos, home, login string) codexPolicyPaths {
 			paths.Legacy = "/private" + paths.Legacy
 			paths.Plists = []string{"/Library/Managed Preferences/com.openai.codex.plist"}
 			if validCodexLogin(login) {
-				paths.Plists = append(paths.Plists, filepath.Join("/Library/Managed Preferences", login, "com.openai.codex.plist"))
+				paths.Plists = append(paths.Plists, path.Join("/Library/Managed Preferences", login, "com.openai.codex.plist"))
 			}
 		}
 		return paths
