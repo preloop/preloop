@@ -10675,6 +10675,64 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/effective-access/preview:
+    post:
+      tags:
+      - Tool sets
+      summary: Preview
+      description: Explain the runtime decision for a caller and tool. Writes nothing.
+      operationId: preview_api_v1_effective_access_preview_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PreviewRequest'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PreviewView'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/effective-access/choices:
+    get:
+      tags:
+      - Tool sets
+      summary: Choices
+      description: List the account's members, agents, clients and discovered tools.
+      operationId: choices_api_v1_effective_access_choices_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Choices'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/flow-governor:
     get:
       tags:
@@ -44879,6 +44937,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -44914,6 +44973,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -44925,6 +44985,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -45007,6 +45068,7 @@ components:
       properties:
         audio:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -45023,6 +45085,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -45033,6 +45096,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -45043,6 +45107,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -45077,6 +45142,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -46339,6 +46405,46 @@ components:
       - action
       title: CheckMatch
       description: A rule an example call matches, in evaluation order.
+    Choice:
+      properties:
+        kind:
+          type: string
+          title: Kind
+        id:
+          type: string
+          title: Id
+        name:
+          type: string
+          title: Name
+        detail:
+          type: string
+          title: Detail
+          default: ''
+      type: object
+      required:
+      - kind
+      - id
+      - name
+      title: Choice
+      description: A selectable subject or tool, by display name.
+    Choices:
+      properties:
+        subjects:
+          items:
+            $ref: '#/components/schemas/Choice'
+          type: array
+          title: Subjects
+        tools:
+          items:
+            $ref: '#/components/schemas/Choice'
+          type: array
+          title: Tools
+      type: object
+      required:
+      - subjects
+      - tools
+      title: Choices
+      description: Account-scoped subjects and tools an administrator can preview.
     CiAction:
       type: string
       enum:
@@ -49442,6 +49548,11 @@ components:
         tool_calls:
           type: integer
           title: Tool Calls
+        inherited_tool_sets:
+          items:
+            $ref: '#/components/schemas/InheritedSet'
+          type: array
+          title: Inherited Tool Sets
       type: object
       required:
       - client_id
@@ -63042,6 +63153,24 @@ components:
         budget figures — so gateway-metered and imported spend cannot be
 
         silently mixed.'
+    InheritedSet:
+      properties:
+        source:
+          type: string
+          title: Source
+        label:
+          type: string
+          title: Label
+        name:
+          type: string
+          title: Name
+      type: object
+      required:
+      - source
+      - label
+      - name
+      title: InheritedSet
+      description: A set that applies to a client through its member or teams.
     IntervalSchedule:
       properties:
         timezone:
@@ -68761,7 +68890,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -68778,7 +68906,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -70456,6 +70583,104 @@ components:
       type: object
       title: PresetGitSummary
       description: Only badges shown by the picker.
+    PreviewRequest:
+      properties:
+        subject:
+          $ref: '#/components/schemas/Subject'
+        tool_id:
+          type: string
+          maxLength: 600
+          minLength: 3
+          title: Tool Id
+        arguments:
+          additionalProperties: true
+          type: object
+          title: Arguments
+        tool_set_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Set Id
+        proposed:
+          anyOf:
+          - $ref: '#/components/schemas/SetInput'
+          - type: 'null'
+        assign:
+          type: boolean
+          title: Assign
+          default: false
+      type: object
+      required:
+      - subject
+      - tool_id
+      title: PreviewRequest
+      description: 'One caller, one tool, sample arguments and an optional proposal.
+
+
+        ``proposed`` replaces the saved settings of ``tool_set_id`` for this
+
+        preview only. ``assign`` previews the subject directly assigned to
+
+        ``tool_set_id`` (saved or proposed) in place of its current direct set.'
+    PreviewView:
+      properties:
+        outcome:
+          type: string
+          enum:
+          - allowed
+          - approval_required
+          - blocked
+          - indeterminate
+          title: Outcome
+        scope:
+          type: string
+          enum:
+          - saved
+          - proposed
+          title: Scope
+        controlling:
+          anyOf:
+          - $ref: '#/components/schemas/StageView'
+          - type: 'null'
+        stages:
+          items:
+            $ref: '#/components/schemas/StageView'
+          type: array
+          title: Stages
+        assignments:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Assignments
+        credential:
+          additionalProperties: true
+          type: object
+          title: Credential
+        approval_route:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Approval Route
+        unknowns:
+          items:
+            type: string
+          type: array
+          title: Unknowns
+      type: object
+      required:
+      - outcome
+      - scope
+      - controlling
+      - stages
+      - assignments
+      - credential
+      - approval_route
+      - unknowns
+      title: PreviewView
+      description: Decision explanation. Never contains arguments or credentials.
     PriceCatalogInfo:
       properties:
         source_url:
@@ -80036,6 +80261,33 @@ components:
       type: object
       title: SpendOutlierSettingsResponse
       description: The account's thresholds; defaults when never configured.
+    StageView:
+      properties:
+        key:
+          type: string
+          title: Key
+        label:
+          type: string
+          title: Label
+        outcome:
+          type: string
+          enum:
+          - pass
+          - approval
+          - block
+          - unknown
+          title: Outcome
+        detail:
+          type: string
+          title: Detail
+      type: object
+      required:
+      - key
+      - label
+      - outcome
+      - detail
+      title: StageView
+      description: One runtime check.
     StarterRuleResult:
       properties:
         id:
@@ -80431,6 +80683,26 @@ components:
       - done
       title: StoredRowRedactionStore
       description: Counts for one store. Never content.
+    Subject:
+      properties:
+        kind:
+          type: string
+          enum:
+          - member
+          - agent
+          - client
+          title: Kind
+        id:
+          type: string
+          maxLength: 600
+          minLength: 1
+          title: Id
+      type: object
+      required:
+      - kind
+      - id
+      title: Subject
+      description: A member id, an agent id, or ``<member id>:<client id>``.
     SubjectGovernanceConfig:
       properties:
         allowed_models:
@@ -83726,7 +83998,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

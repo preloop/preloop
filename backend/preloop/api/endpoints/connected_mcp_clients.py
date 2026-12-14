@@ -1,19 +1,28 @@
 """List and revoke MCP clients authorized by sign-in."""
 
 from datetime import datetime, timezone
+from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Response
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import get_current_active_user
 from preloop.models import models
-from preloop.models.crud import crud_user, oauth_mcp_connection
+from preloop.models.crud import crud_user, oauth_mcp_connection, tool_sets
 from preloop.models.db.session import get_db_session
 from preloop.services.harness_inventory import viewer_is_account_admin
 
 router = APIRouter(prefix="/connected-mcp-clients", tags=["Connected MCP clients"])
+
+
+class InheritedSet(BaseModel):
+    """A set that applies to a client through its member or teams."""
+
+    source: str
+    label: str
+    name: str
 
 
 class ConnectedClient(BaseModel):
@@ -27,6 +36,9 @@ class ConnectedClient(BaseModel):
     last_use: datetime | None
     tool_set_id: UUID | None = None
     tool_calls: int
+    #: Sets reaching this client through its member and teams. They apply even
+    #: when the client itself has no binding.
+    inherited_tool_sets: list[InheritedSet] = Field(default_factory=list)
 
     @field_validator("first_use", "last_use")
     @classmethod
@@ -44,11 +56,35 @@ def list_clients(
 ) -> list[ConnectedClient]:
     """List the caller's clients, or the account's clients for administrators."""
     own_id = None if viewer_is_account_admin(db, current_user) else current_user.id
-    return [
-        ConnectedClient.model_validate(row)
-        for row in oauth_mcp_connection.list_connections(
-            db, account_id=current_user.account_id, user_id=own_id
+    rows = oauth_mcp_connection.list_connections(
+        db, account_id=current_user.account_id, user_id=own_id
+    )
+    sources = {
+        user_id: tool_sets.assignment_sources(
+            db, current_user.account_id, user_id=user_id
         )
+        for user_id in {row["user_id"] for row in rows}
+    }
+    names = tool_sets.set_names(
+        db,
+        current_user.account_id,
+        {s.tool_set_id for found in sources.values() for s in found},
+    )
+    return [
+        ConnectedClient.model_validate(
+            {**row, "inherited_tool_sets": _inherited(sources[row["user_id"]], names)}
+        )
+        for row in rows
+    ]
+
+
+def _inherited(
+    sources: list[tool_sets.AssignmentSource], names: dict[UUID, str]
+) -> list[dict[str, Any]]:
+    """Label member and team sets without exposing other assignment details."""
+    return [
+        {"source": s.source, "label": s.label, "name": names.get(s.tool_set_id, "")}
+        for s in sources
     ]
 
 
