@@ -247,3 +247,14 @@ servers:
     docs_url: https://www.inngest.com/docs/ai-dev-tools/mcp
     match:
       hosts: [api.inngest.com]
+
+  - id: revenue-scout
+    name: Revenue Scout
+    description: Read saved prospect records and evidence in your Revenue Scout workspace.
+    url: https://revenuescout.ai/api/mcp
+    transport: http-streaming
+    auth_type: oauth
+    suggested_prefix: revenue_scout
+    docs_url: https://revenuescout.ai/product/agents
+    match:
+      hosts: [revenuescout.ai]
