@@ -318,6 +318,15 @@ def test_hit_excerpt_is_synthesised_and_written_once_per_session(
     )
     for item in hits + audits:
         assert CANARY not in repr(item)
+    # Verdict metadata rides on the hit so policy viewers see it (no audit).
+    first, repeat = hits
+    assert (first.classifier_name, first.classifier_category) == (
+        "program_secrets",
+        "program_name",
+    )
+    assert isinstance(first.classifier_latency_ms, int)
+    assert first.classifier_cache_hit is False
+    assert repeat.classifier_cache_hit is True
 
 
 def test_notify_classifier_hit_has_no_text(pool: ClassifierPool) -> None:

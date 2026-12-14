@@ -15,7 +15,26 @@ var agentsControlEnableCmd = &cobra.Command{
 	Args: cobra.ExactArgs(1), RunE: runAgentsControlEnable,
 }
 
+func init() {
+	flags := agentsControlEnableCmd.Flags()
+	flags.String("agent-id", "", "Bind a custom Codex registration by managed agent UUID (set CODEX_HOME)")
+	flags.String("credential-file", "", "Private Codex permission credential for --agent-id")
+	agentsControlEnableCmd.MarkFlagsRequiredTogether("agent-id", "credential-file")
+}
+
 func runAgentsControlEnable(cmd *cobra.Command, args []string) error {
+	if cmd.Flags().Changed("agent-id") || cmd.Flags().Changed("credential-file") {
+		id, _ := cmd.Flags().GetString("agent-id")
+		path, _ := cmd.Flags().GetString("credential-file")
+		if !isCodexCLIAgent(AgentConfig{Name: args[0]}) || !flowExecutionIDPattern.MatchString(id) || path == "" {
+			return fmt.Errorf("custom control requires Codex CLI, --agent-id UUID and --credential-file")
+		}
+		client, err := api.NewClient(FlagToken, FlagURL)
+		if err != nil {
+			return err
+		}
+		return enableCustomCodexControl(client, id, path, cmd.OutOrStdout())
+	}
 	discovered, err := discoverAgentsWithAuth(io.Discard, false, false)
 	if err != nil {
 		return err

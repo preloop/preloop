@@ -7,7 +7,6 @@ import json
 import os
 import re
 import subprocess
-from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -360,7 +359,7 @@ def test_queue_estimate_counts_all_hosted_platforms(
         return {"total_count": len(jobs), "jobs": jobs}
 
     monkeypatch.setattr(picker, "get", get)
-    assert picker.queue_estimate("workflow-token") == (3, Counter(), False)
+    assert picker.queue_estimate("workflow-token") == (3, False)
     assert len(calls) == 3
 
 
@@ -385,15 +384,11 @@ def test_picker_credentials_and_fallback(
 ) -> None:
     """Only trusted sources check queue pressure, using the workflow read token."""
 
-    def estimate(token: str) -> tuple[int, Counter[str], bool]:
+    def estimate(token: str) -> tuple[int, bool]:
         assert trusted and token == "workflow-token"
         if api_failure:
             raise OSError("queue unavailable")
-        return 2, Counter(), partial
-
-    def idle(token: str, queued: Counter[str]) -> dict[str, int]:
-        assert private and token == "runner-read-token" and queued == Counter()
-        raise OSError("runner inventory unavailable")
+        return 2, partial
 
     output = tmp_path / "output"
     for key, value in {
@@ -407,7 +402,6 @@ def test_picker_credentials_and_fallback(
     }.items():
         monkeypatch.setenv(key, value)
     monkeypatch.setattr(picker, "queue_estimate", estimate)
-    monkeypatch.setattr(picker, "idle_local", idle)
     picker.main()
     outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
     assert json.loads(outputs["routes"]) == {
@@ -418,7 +412,7 @@ def test_picker_credentials_and_fallback(
 
 
 def test_no_workflow_selects_private_pools() -> None:
-    """Only the picker constrains jobs to a private pool label."""
+    """Keep all private pools interchangeable."""
     for workflow in (REPO_ROOT / ".github/workflows").glob("*.yml"):
         assert not any(
             label in workflow.read_text()

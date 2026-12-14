@@ -49,6 +49,9 @@ TOOL_COMMANDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     ("perlcritic", ("perlcritic", "--version")),
     ("prove", ("prove", "--version")),
+    ("pdfinfo", ("pdfinfo", "-v")),
+    ("pdftotext", ("pdftotext", "-v")),
+    ("pdftoppm", ("pdftoppm", "-v")),
     ("shellcheck", ("shellcheck", "--version")),
 )
 
