@@ -9004,7 +9004,7 @@ export async function listApprovalRequests(params?: {
     `${REST_API_PREFIX}/approval-requests?${queryParams.toString()}`
   );
   if (!response.ok) {
-    throw new Error('Failed to fetch approval requests');
+    throw new ApiError('Failed to fetch approval requests', response.status);
   }
   return response.json();
 }
@@ -11138,7 +11138,8 @@ export interface RunnerOwnerNotice {
 
 export async function getRunnerOwnerNotices(): Promise<RunnerOwnerNotice[]> {
   const response = await fetchWithAuth(`${REST_API_PREFIX}/runner-notices`);
-  if (!response.ok) throw new Error('Could not load runner notifications');
+  if (!response.ok)
+    throw new ApiError('Could not load runner notifications', response.status);
   return response.json();
 }
 
