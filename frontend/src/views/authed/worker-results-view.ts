@@ -59,6 +59,72 @@ function pullRequest(reference: string) {
   }
 }
 
+@customElement('worker-summary')
+class WorkerSummary extends LitElement {
+  @property() text = '';
+  @state() private expanded = false;
+  @state() private clipped = false;
+  private observer = new ResizeObserver(() => this.measure());
+
+  static styles = css`
+    :host {
+      display: block;
+      margin-top: 10px;
+    }
+    p {
+      margin: 0;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .preview {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 3;
+      overflow: hidden;
+    }
+    button {
+      font: inherit;
+      color: var(--sl-color-primary-700);
+      background: none;
+      border: none;
+      padding: 6px 0;
+      cursor: pointer;
+    }
+  `;
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    this.observer.observe(this);
+  }
+
+  disconnectedCallback(): void {
+    this.observer.disconnect();
+    super.disconnectedCallback();
+  }
+
+  protected willUpdate(changed: PropertyValues<this>): void {
+    if (changed.has('text')) this.expanded = false;
+  }
+
+  protected updated(): void {
+    this.measure();
+  }
+
+  private measure(): void {
+    const p = this.renderRoot.querySelector('p');
+    if (p && !this.expanded) this.clipped = p.scrollHeight > p.clientHeight + 1;
+  }
+
+  protected render() {
+    return html`<p
+        id="summary"
+        class=${this.expanded ? '' : 'preview'}
+        .textContent=${this.text}
+      ></p>
+      ${this.clipped ? html`<button type="button" aria-controls="summary" aria-expanded=${String(this.expanded)} @click=${() => (this.expanded = !this.expanded)}>${this.expanded ? 'Collapse summary' : 'Show full summary'}</button>` : nothing}`;
+  }
+}
+
 @customElement('worker-results-view')
 export class WorkerResultsView extends LitElement {
   @property() sessionId = '';
@@ -205,7 +271,7 @@ export class WorkerResultsView extends LitElement {
         ${row.spawned_at ? html`<time datetime=${row.spawned_at}>Started ${new Date(row.spawned_at).toLocaleString()}</time>` : nothing}
       </header>
       ${outcome?.question ? html`<p><b>${outcome.question}</b></p>` : nothing}
-      ${outcome?.summary ? html`<p>${outcome.summary}</p>` : nothing}
+      ${outcome?.summary ? html`<worker-summary .text=${outcome.summary}></worker-summary>` : nothing}
       ${row.stop_reason ? html`<p>Stop reason: ${row.stop_reason}</p>` : nothing}
       ${!outcome && status !== 'stopped' ? html`<p>No outcome was declared.</p>` : nothing}
       <footer>

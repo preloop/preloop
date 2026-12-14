@@ -1164,6 +1164,10 @@ export class AIModelDetailView extends LitElement {
   private handleRangeChange(event: Event) {
     const value = (event as CustomEvent<{ value: string }>).detail
       ?.value as TimeRangeKey;
+    this.changeRange(value);
+  }
+
+  private changeRange(value: TimeRangeKey): void {
     if (!value || value === this.selectedRange) {
       return;
     }
@@ -2790,6 +2794,64 @@ export class AIModelDetailView extends LitElement {
     }
   }
 
+  private renderUsageAndSessions() {
+    if (
+      this.summary?.total_requests === 0 &&
+      this.sessions?.items.length === 0 &&
+      !this.sessionsError
+    ) {
+      const allTime = this.selectedRange === 'all';
+      return html`<sl-card>
+        <div class="model-heading">
+          <span role="status"
+            >${this.updating ? 'Updating usage and sessions…' : allTime ? 'No requests or sessions recorded for this model.' : 'No requests or sessions in this range.'}</span
+          >
+          ${allTime ? nothing : html`<sl-button size="small" ?disabled=${this.updating} @click=${() => this.changeRange('all')}>Show all time</sl-button>`}
+        </div>
+        ${this.renderAttentionLine()}
+      </sl-card>`;
+    }
+    return html`
+      <sl-card>
+        <div slot="header" class="model-heading">
+          <div class="model-title">Usage summary</div>
+          ${
+            this.trackedPeriodLabel
+              ? html`<div class="meta-line">${this.trackedPeriodLabel}</div>`
+              : ''
+          }
+        </div>
+        ${this.renderSummarySection()}
+      </sl-card>
+
+      <sl-card>
+        <div slot="header" class="model-title">Session observer</div>
+        <div class="meta-line" style="margin-bottom: 0.75rem;">
+          Recent sessions, replay, cost breakdown, and optimization suggestions
+          scoped to this model.
+        </div>
+        ${
+          this.sessionsLoading && !this.sessions
+            ? html`<p role="status">Loading model sessions…</p>`
+            : this.sessionsError
+              ? html`<p role="alert">${this.sessionsError}</p>`
+              : html` <preloop-session-observer
+                  scope="ai_model"
+                  .scopeId=${this.modelId}
+                  .sessions=${this.sessions?.items || []}
+                  layout="embedded"
+                  .autoSelect=${false}
+                  defaultReplayMode="timeline"
+                  .features=${{
+                    summaries: true,
+                    auditLinks: true,
+                  }}
+                ></preloop-session-observer>`
+        }
+      </sl-card>
+    `;
+  }
+
   private renderSummarySection() {
     if (this.summaryLoading && !this.summary)
       return html`<p role="status">Loading usage summary…</p>`;
@@ -3340,48 +3402,7 @@ export class AIModelDetailView extends LitElement {
                       class="results ${this.updating ? 'is-updating' : ''}"
                       aria-busy=${this.updating ? 'true' : 'false'}
                     >
-                      <sl-card>
-                        <div slot="header" class="model-heading">
-                          <div class="model-title">Usage summary</div>
-                          ${
-                            this.trackedPeriodLabel
-                              ? html`<div class="meta-line">
-                                  ${this.trackedPeriodLabel}
-                                </div>`
-                              : ''
-                          }
-                        </div>
-                        ${this.renderSummarySection()}
-                      </sl-card>
-
-                      <sl-card>
-                        <div slot="header" class="model-title">
-                          Session observer
-                        </div>
-                        <div class="meta-line" style="margin-bottom: 0.75rem;">
-                          Recent sessions, replay, cost breakdown, and
-                          optimization suggestions scoped to this model.
-                        </div>
-                        ${
-                          this.sessionsLoading && !this.sessions
-                            ? html`<p role="status">Loading model sessions…</p>`
-                            : this.sessionsError
-                              ? html`<p role="alert">${this.sessionsError}</p>`
-                              : html` <preloop-session-observer
-                                  scope="ai_model"
-                                  .scopeId=${this.modelId}
-                                  .sessions=${this.sessions?.items || []}
-                                  layout="embedded"
-                                  .autoSelect=${false}
-                                  defaultReplayMode="timeline"
-                                  .features=${{
-                                    summaries: true,
-                                    auditLinks: true,
-                                  }}
-                                ></preloop-session-observer>`
-                        }
-                      </sl-card>
-
+                      ${this.renderUsageAndSessions()}
                       <!-- The toolbar's search field narrows this list, so
                            the list has to be on the page: before this it was
                            fetched on every load and never rendered. -->

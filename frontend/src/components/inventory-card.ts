@@ -281,6 +281,27 @@ const TALL_VIEWPORT = 1000;
 const ROWS_DEFAULT = 6;
 const ROWS_TALL = 8;
 
+/**
+ * Scrolls a horizontal strip just enough that `item` has `padding` px of
+ * room on each side (or sits at the strip's start when it is near it).
+ */
+export function revealInStrip(
+  strip: HTMLElement,
+  item: HTMLElement,
+  padding: number
+): void {
+  const left =
+    item.getBoundingClientRect().left -
+    strip.getBoundingClientRect().left +
+    strip.scrollLeft;
+  const right = left + item.getBoundingClientRect().width;
+  if (left - padding < strip.scrollLeft) {
+    strip.scrollLeft = Math.max(0, left - padding);
+  } else if (right + padding > strip.scrollLeft + strip.clientWidth) {
+    strip.scrollLeft = right + padding - strip.clientWidth;
+  }
+}
+
 function timeValue(value: string | null | undefined): number {
   if (!value) return 0;
   const parsed = parseUTCDate(value).getTime();
@@ -384,7 +405,6 @@ export class InventoryCard extends LitElement {
    */
   @property({ type: Boolean }) flowRunsCapped = false;
 
-  @state() private showTokenColumn = false;
   @state() private tab: InventoryTab = 'agents';
   @state() private sorts: Record<InventoryTab, string> = {
     agents: SORT_OPTIONS.agents[0].value,
@@ -409,6 +429,11 @@ export class InventoryCard extends LitElement {
     columns: this.agentColumns(),
   });
 
+  // Keep the overflow arrows whenever a mouse is available, even on a
+  // narrow card or a touch device with a mouse attached.
+  private readonly finePointer = window.matchMedia('(any-pointer: fine)');
+  private onPointerChange = () => this.requestUpdate();
+
   private onResize = () => {
     const limit = window.innerHeight > TALL_VIEWPORT ? ROWS_TALL : ROWS_DEFAULT;
     if (limit !== this.rowLimit) {
@@ -425,7 +450,6 @@ export class InventoryCard extends LitElement {
       unsafeCSS(executionSubjectCss),
       css`
         :host {
-          container-type: inline-size;
           display: block;
           width: 100%;
           min-width: 0;
@@ -507,46 +531,24 @@ export class InventoryCard extends LitElement {
           border-bottom: none;
         }
 
-        .inventory-select,
-        .token-toggle {
-          display: none;
-        }
-
-        /* A narrow card can appear beside Usage even on a large screen. */
-        @container (max-width: 48rem) {
-          sl-tab-group {
-            display: none;
-          }
-          .tabs {
-            display: flex;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 0.5rem;
-            padding: 0.5rem 1rem;
-          }
-          .inventory-select,
-          .token-toggle {
-            display: inline-block;
-            font: inherit;
-            font-size: var(--console-text-body);
-            color: var(--console-body-color);
-            background: var(--console-surface);
-            min-height: 2rem;
-            padding-inline: 0.5rem;
-            border: 1px solid var(--console-meta-color);
-            border-radius: var(--sl-border-radius-medium);
-          }
-          .inventory-select {
-            flex: 1;
-            max-width: 100%;
-          }
-          .token-toggle {
-            color: var(--console-link-color);
-            cursor: pointer;
-          }
-          .priority-columns th.col-tokens:not(:last-child),
-          .priority-columns td[data-label='Tokens']:not(:last-child) {
-            display: none;
+        /* On a phone the strip scrolls by touch; the edge fades so a tab
+           running off it reads as "more this way", not as a cut. */
+        @media (max-width: 640px) {
+          sl-tab-group::part(nav) {
+            -webkit-mask-image: linear-gradient(
+              to right,
+              transparent,
+              #000 var(--sl-spacing-x-large),
+              #000 calc(100% - var(--sl-spacing-x-large)),
+              transparent
+            );
+            mask-image: linear-gradient(
+              to right,
+              transparent,
+              #000 var(--sl-spacing-x-large),
+              #000 calc(100% - var(--sl-spacing-x-large)),
+              transparent
+            );
           }
         }
 
@@ -873,26 +875,21 @@ export class InventoryCard extends LitElement {
            a cell (Tokens, below) used to leave its dot behind. Cells with no
            label resolve attr(data-label) to nothing and print just the dot. */
           .inventory-table
-            :is(td.num, td.secondary:not(.wide-cell))
+            :is(td.num, td.secondary:not(.wide-cell, .inventory-model))
             ~ :is(td.num, td.secondary:not(.wide-cell))::before {
             content: '· ' attr(data-label) ' ';
           }
 
-          /* Tokens are the one number a phone can do without: the request
-           count and the spend already say how much this row is doing. */
+          /* Agents keeps its configured token column in the stacked row. */
           .inventory-table td[data-label='Tokens'] {
             display: none;
           }
-          .agent-table:not(.priority-columns) td[data-label='Tokens'],
-          .agent-table td[data-label='Tokens']:last-child {
+          .agent-table .inventory-table td[data-label='Tokens'] {
             display: block;
           }
           .agent-table .inventory-table td.inventory-model {
             flex-basis: 100%;
             max-width: 100%;
-          }
-          .agent-table td.inventory-model + td.num::before {
-            content: attr(data-label) ' ';
           }
         }
       `,
@@ -911,10 +908,44 @@ export class InventoryCard extends LitElement {
     }
     this.onResize();
     window.addEventListener('resize', this.onResize);
+    this.finePointer.addEventListener('change', this.onPointerChange);
+  }
+
+  protected updated(changed: Map<PropertyKey, unknown>): void {
+    super.updated(changed);
+    // Counts land after the first paint and widen the tabs, so keep the
+    // active tab in view on every update until the reader scrolls the strip.
+    if (changed.has('tab') || !this.tabStripTouched)
+      void this.revealActiveTab();
+  }
+
+  private tabStripTouched = false;
+
+  /**
+   * Scrolls the tab strip so the active tab sits clear of both edges. The
+   * tab group's own reveal puts it flush against the edge, which on a phone
+   * left the remembered tab beside a clipped fragment of its neighbour.
+   */
+  private async revealActiveTab(): Promise<void> {
+    const group = this.renderRoot.querySelector('sl-tab-group') as
+      (HTMLElement & { updateComplete?: Promise<unknown> }) | null;
+    if (!group) return;
+    await group.updateComplete;
+    // After the tab group's own scroll, which runs once its tabs are defined.
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    const nav = group.shadowRoot?.querySelector(
+      '.tab-group__nav'
+    ) as HTMLElement | null;
+    const active = this.renderRoot.querySelector(
+      `sl-tab[panel="${this.activeTab}"]`
+    ) as HTMLElement | null;
+    if (nav && active) revealInStrip(nav, active, 24);
   }
 
   disconnectedCallback(): void {
     window.removeEventListener('resize', this.onResize);
+    this.finePointer.removeEventListener('change', this.onPointerChange);
     super.disconnectedCallback();
   }
 
@@ -1194,40 +1225,18 @@ export class InventoryCard extends LitElement {
   }
 
   private renderTabs() {
-    const columns = this.agentTable.visibleColumns;
-    const canToggleTokens =
-      this.activeTab === 'agents' &&
-      columns.some(
-        (column, index) => column.id === 'tokens' && index < columns.length - 1
-      );
+    const touched = () => {
+      this.tabStripTouched = true;
+    };
     return html`
-      <div class="tabs">
-        <select
-          class="inventory-select"
-          aria-label="Inventory category"
-          @change=${(event: Event) => this.selectTab((event.target as HTMLSelectElement).value as InventoryTab)}
-        >
-          ${this.visibleTabs.map(
-            (tab) =>
-              html`<option value=${tab} ?selected=${this.activeTab === tab}>
-                ${TAB_LABELS[tab]}${this.isUnavailable(tab) ? '' : ` (${this.countFor(tab)})`}
-              </option>`
-          )}
-        </select>
-        ${
-          canToggleTokens
-            ? html`<button
-                type="button"
-                class="token-toggle"
-                @click=${() => {
-                  this.showTokenColumn = !this.showTokenColumn;
-                }}
-              >
-                ${this.showTokenColumn ? 'Hide tokens' : 'Show tokens'}
-              </button>`
-            : nothing
-        }
+      <div
+        class="tabs"
+        @pointerdown=${touched}
+        @wheel=${touched}
+        @touchstart=${touched}
+      >
         <sl-tab-group
+          ?no-scroll-controls=${!this.finePointer.matches}
           @sl-tab-show=${(event: CustomEvent<{ name: string }>) => {
             const name = event.detail.name as InventoryTab;
             if ((TAB_ORDER as string[]).includes(name)) {
@@ -1454,7 +1463,7 @@ export class InventoryCard extends LitElement {
     return html`
       <div class="table-scroll agent-scroll">
         <data-table
-          class=${this.showTokenColumn ? 'agent-table' : 'agent-table priority-columns'}
+          class="agent-table"
           table-class="inventory-table"
           .table=${this.agentTable}
           .rows=${this.agentTable.rows}

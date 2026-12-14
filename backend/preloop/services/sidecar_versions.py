@@ -2,5 +2,5 @@
 
 REQUIRED_SIDECAR_VERSIONS = {
     "claude_code": "0.2.1",
-    "codex": "0.2.1",
+    "codex": "0.2.2",
 }

@@ -104,6 +104,24 @@ describe('loadAttentionInputs', () => {
             ],
           });
         }
+        if (url.startsWith('/api/v1/flow-governor')) {
+          return json({
+            enabled: true,
+            escalate_after_hours: 6,
+            rules: [],
+            revision: 2,
+            updated_at: null,
+            active_holds: [
+              {
+                flow_id: 'flow-1',
+                flow_name: 'Nightly triage',
+                held_by: 'bot_pr_cap',
+                held_since: '2026-09-02T03:00:00Z',
+                governor: null,
+              },
+            ],
+          });
+        }
         if (url.startsWith('/api/v1/account/gateway-usage/summary')) {
           return json({ total_requests: 3 });
         }
@@ -191,6 +209,18 @@ describe('loadAttentionInputs', () => {
     expect(inputs.gatewayFailures?.[0].id).to.equal('bad');
     expect(inputs.budgetPolicies).to.have.length(1);
     expect(inputs.usageSummary?.total_requests).to.equal(3);
+  });
+
+  it('reads the governor holds, and fails soft without them (#2542)', async () => {
+    const inputs = await loadAttentionInputs();
+    expect(inputs.flowGovernor?.escalate_after_hours).to.equal(6);
+    expect(inputs.flowGovernor?.active_holds?.[0].flow_id).to.equal('flow-1');
+
+    invalidateApiCaches();
+    failing = ['/api/v1/flow-governor'];
+    const without = await loadAttentionInputs();
+    expect(without.flowGovernor).to.equal(null);
+    expect(without.approvals).to.have.length(1);
   });
 
   it('hides approvals whose expiry has passed, whatever the API calls them', async () => {
@@ -329,15 +359,24 @@ describe('loadAttentionInputs', () => {
       requestedUrls().some(
         (url) =>
           url.startsWith('/api/v1/approval-requests') &&
-          url.includes('status=approved')
+          url.includes('status=approved') &&
+          url.includes('uncollected_human_items=true')
       )
     ).to.be.true;
+    expect(
+      requestedUrls().some(
+        (url) =>
+          url.includes('status=pending') &&
+          url.includes('uncollected_human_items')
+      )
+    ).to.be.false;
     // A skipped to-do is declined, and is an answer too.
     expect(
       requestedUrls().some(
         (url) =>
           url.startsWith('/api/v1/approval-requests') &&
-          url.includes('status=declined')
+          url.includes('status=declined') &&
+          url.includes('uncollected_human_items=true')
       )
     ).to.be.true;
   });

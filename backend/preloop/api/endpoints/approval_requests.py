@@ -826,6 +826,10 @@ def list_approval_requests(
             ),
         ),
     ] = None,
+    uncollected_human_items: Annotated[
+        bool,
+        Query(description="Only answered human items awaiting later delivery"),
+    ] = False,
     awaiting_me: Annotated[
         bool,
         Query(
@@ -854,6 +858,7 @@ def list_approval_requests(
             (agent conversation)
         tool_name: Filter by tool name
         q: Text search
+        uncollected_human_items: Only answered human items awaiting later delivery.
         awaiting_me: Leave out requests the caller already voted on
         limit: Maximum number of results
         skip: Number of results to skip
@@ -889,6 +894,8 @@ def list_approval_requests(
         "now": now,
         "halt_cutoff": halt_cutoff,
     }
+    if uncollected_human_items:
+        filters["uncollected_human_items"] = True
     if awaiting_me:
         filters["not_voted_by"] = current_user.id
     rows = crud_approval_request.get_multi_by_account(

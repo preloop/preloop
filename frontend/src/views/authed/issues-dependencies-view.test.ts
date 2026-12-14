@@ -18,7 +18,20 @@ function stubFetch() {
       const json = (data: unknown) =>
         new Response(JSON.stringify(data), { status: 200 });
       if (url.includes('/api/v1/projects')) return json(PROJECTS);
-      if (url.includes('/api/v1/search')) return json({ results: [] });
+      if (url.includes('/api/v1/search'))
+        return json({
+          results: [
+            {
+              item: {
+                id: 'issue-1',
+                key: 'DOC-12',
+                title: 'Review guide',
+                status: 'opened',
+                url: 'https://example.com',
+              },
+            },
+          ],
+        });
       if (url.includes('/api/v1/issue-dependencies'))
         return json({ dependencies: [] });
       return json({});
@@ -54,6 +67,32 @@ describe('IssuesDependenciesView project selection', () => {
     fetchStub.restore();
     localStorage.clear();
     window.history.replaceState({}, '', window.location.pathname);
+  });
+
+  it('keeps the expanded scan issue and project visible until the project changes', async () => {
+    const element = await renderAt('?projects=bbbbbbbb');
+    const root = element.shadowRoot!;
+    await waitUntil(
+      () => !!root.querySelector('tbody sl-button'),
+      'scan action'
+    );
+    root.querySelector<HTMLElement>('tbody sl-button')!.click();
+    await waitUntil(
+      () => !!root.querySelector('.dependency-anchor'),
+      'selected issue'
+    );
+    const params = new URLSearchParams(location.search);
+    expect(params.get('project')).to.equal(PROJECTS[1].id);
+    expect(params.get('selectedIssue')).to.equal('issue-1');
+    expect(root.querySelector('.dependency-anchor')?.textContent).to.contain(
+      'DOC-12'
+    );
+    const filter = root.querySelector('sl-select')!;
+    filter.value = PROJECTS[0].id;
+    filter.dispatchEvent(new CustomEvent('sl-change'));
+    await element.updateComplete;
+    expect(root.querySelector('.dependency-anchor')).to.equal(null);
+    expect(location.search).not.to.contain('selectedIssue');
   });
 
   it('selects the project named by ?projects=', async () => {

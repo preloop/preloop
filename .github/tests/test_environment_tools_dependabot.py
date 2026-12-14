@@ -7,16 +7,12 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_environment_tools_get_weekly_npm_updates() -> None:
-    """Require a weekly version-update entry for the CI tools lockfile."""
+def test_environment_tools_are_in_routine_npm_updates() -> None:
+    """Require the CI tools lockfile in the routine npm update batch."""
     updates = yaml.safe_load((ROOT / ".github/dependabot.yml").read_text())["updates"]
     assert any(
         update["package-ecosystem"] == "npm"
-        and (
-            update.get("directory") == "/environments/preloop/tools"
-            or "/environments/preloop/tools" in update.get("directories", [])
-        )
-        and update["schedule"]["interval"] == "weekly"
-        and update.get("open-pull-requests-limit", 5) > 0
+        and "/environments/preloop/tools" in update.get("directories", [])
+        and update.get("multi-ecosystem-group") == "routine-dependencies"
         for update in updates
-    ), "Missing weekly npm version updates for environments/preloop/tools"
+    ), "Missing npm version updates for environments/preloop/tools"

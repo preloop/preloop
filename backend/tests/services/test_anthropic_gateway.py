@@ -1,8 +1,10 @@
 """Tests for the Anthropic-compatible gateway service."""
 
+from typing import Any
 from unittest.mock import patch
 
 import pytest
+from sqlalchemy.orm import Session
 
 from preloop.models.crud import (
     crud_ai_model,
@@ -12,11 +14,121 @@ from preloop.models.crud import (
     crud_runtime_session,
 )
 from preloop.models.models.api_usage import ApiUsage
+from preloop.models.models.user import User
 from preloop.models.schemas.flow import FlowCreate
 from preloop.models.schemas.flow_execution import FlowExecutionCreate
 from preloop.services.model_gateway_auth import ModelGatewayAuthContext
 from preloop.services.model_gateway_errors import ModelGatewayAPIError
 from preloop.services.openai_gateway import OpenAIGatewayService
+
+
+@pytest.mark.parametrize(
+    ("tool_choice", "expected"),
+    [
+        (
+            {"type": "tool", "name": "get_weather", "disable_parallel_tool_use": True},
+            {
+                "tool_choice": {
+                    "type": "function",
+                    "function": {"name": "get_weather"},
+                },
+                "parallel_tool_calls": False,
+            },
+        ),
+        (
+            {"type": "any", "disable_parallel_tool_use": False},
+            {"tool_choice": "required", "parallel_tool_calls": True},
+        ),
+        ({"type": "auto"}, {"tool_choice": "auto"}),
+        ({"type": "none"}, {"tool_choice": "none"}),
+    ],
+)
+def test_anthropic_completion_parameters_translate_tool_choice(
+    db_session: Session,
+    test_user: User,
+    tool_choice: dict[str, Any],
+    expected: dict[str, Any],
+) -> None:
+    service = OpenAIGatewayService(
+        db_session, ModelGatewayAuthContext(token="t", user=test_user)
+    )
+
+    kwargs = service._normalize_completion_parameters(
+        {"tool_choice": tool_choice}, provider="anthropic"
+    )
+
+    assert kwargs == expected
+
+
+def test_create_message_returns_tool_use_block(
+    db_session: Session, test_user: User
+) -> None:
+    model_alias = "anthropic/claude-sonnet-4-5"
+    crud_ai_model.create_with_account(
+        db=db_session,
+        obj_in={
+            "name": "Claude Gateway Model",
+            "provider_name": "anthropic",
+            "model_identifier": "claude-sonnet-4-5",
+            "api_key": "provider-secret",
+            "meta_data": {
+                "gateway": {
+                    "enabled": True,
+                    "model_alias": model_alias,
+                    "provider_adapter": "preloop",
+                }
+            },
+            "is_default": True,
+        },
+        account_id=test_user.account_id,
+    )
+    service = OpenAIGatewayService(
+        db_session, ModelGatewayAuthContext(token="t", user=test_user)
+    )
+
+    with patch(
+        "preloop.services.openai_gateway.litellm.completion",
+        return_value={
+            "id": "msg_123",
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "id": "toolu_123",
+                                "type": "function",
+                                "function": {
+                                    "name": "get_weather",
+                                    "arguments": '{"city":"London"}',
+                                },
+                            }
+                        ],
+                    },
+                    "finish_reason": "tool_calls",
+                }
+            ],
+        },
+    ):
+        payload = service.create_message(
+            {
+                "model": model_alias,
+                "messages": [{"role": "user", "content": "What's the weather?"}],
+                "max_tokens": 256,
+                "tools": [{"name": "get_weather", "input_schema": {"type": "object"}}],
+            }
+        )
+
+    assert payload["stop_reason"] == "tool_use"
+    assert payload["content"] == [
+        {
+            "type": "tool_use",
+            "id": "toolu_123",
+            "name": "get_weather",
+            "input": {"city": "London"},
+        }
+    ]
 
 
 def test_create_message_returns_anthropic_shape(db_session, test_user):

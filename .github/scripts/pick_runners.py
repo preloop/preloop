@@ -2,15 +2,12 @@
 
 import json
 import os
-from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.request import Request, urlopen
 
 HOSTED = "ubuntu-24.04"
-COMMON = "preloop-ci"
-PRIVATE = ["self-hosted", COMMON]
-LOCAL_POOLS = ("preloop-ci-pool-dip", "preloop-ci-pool-local")
+PRIVATE = ["self-hosted", "preloop-ci"]
 HOSTED_MAX = 20
 MAX_RUNS = 16
 ACTIVE = {"queued", "waiting", "pending", "requested", "in_progress"}
@@ -21,15 +18,8 @@ def routes(
     hosted_free: int,
     *,
     private: bool,
-    local_free: dict[str, int] | None = None,
 ) -> dict[str, list[str | list[str]]]:
-    """Spend hosted and fixed slots once per batch, then use the shared queue."""
-    local_free = local_free or {}
-    local_slots = iter(
-        [*PRIVATE, label]
-        for label in LOCAL_POOLS
-        for _ in range(local_free.get(label, 0))
-    )
+    """Use one interchangeable private queue so a lost pool cannot strand jobs."""
     result: dict[str, list[str | list[str]]] = {}
     for name, count in batch.items():
         result[name] = []
@@ -38,7 +28,7 @@ def routes(
             if hosted_free > 0 or not private:
                 picked = HOSTED
             else:
-                picked = next(local_slots, PRIVATE)
+                picked = PRIVATE
             result[name].append(picked)
             hosted_free -= 1
     return result
@@ -59,7 +49,7 @@ def get(path: str, token: str) -> dict:
         return json.load(response)
 
 
-def queue_estimate(token: str) -> tuple[int, Counter[str], bool]:
+def queue_estimate(token: str) -> tuple[int, bool]:
     """Estimate active hosted load from bounded REST reads."""
 
     def scan_run(run_id: int) -> dict | None:
@@ -75,7 +65,6 @@ def queue_estimate(token: str) -> tuple[int, Counter[str], bool]:
         ids.update(run["id"] for run in page["workflow_runs"])
         truncated |= page["total_count"] > len(page["workflow_runs"])
     hosted = 0
-    local_queued: Counter[str] = Counter()
     with ThreadPoolExecutor(max_workers=8) as executor:
         for page in executor.map(scan_run, sorted(ids, reverse=True)[:MAX_RUNS]):
             if page is None:
@@ -95,39 +84,7 @@ def queue_estimate(token: str) -> tuple[int, Counter[str], bool]:
                     )
                 ):
                     hosted += 1
-                if status in ACTIVE - {"in_progress"} and COMMON in labels:
-                    local_queued.update(pool for pool in LOCAL_POOLS if pool in labels)
-    return hosted, local_queued, truncated or len(ids) > MAX_RUNS
-
-
-def idle_local(token: str, queued: Counter[str]) -> dict[str, int]:
-    """Count eligible online, idle runners, then deduct visible local demand."""
-    seen: set[int] = set()
-    idle: Counter[str] = Counter()
-    for page in range(1, 11):
-        data = get(f"runners?per_page=100&page={page}", token)
-        runners = data["runners"]
-        for runner in runners:
-            if runner["id"] in seen:
-                continue
-            seen.add(runner["id"])
-            labels = {label["name"] for label in runner["labels"]}
-            if (
-                not set(PRIVATE) <= labels
-                or runner["status"] != "online"
-                or runner["busy"]
-            ):
-                continue
-            # Each eligible runner contributes one slot, even if it carries
-            # both fixed pool labels.
-            pool = next((name for name in LOCAL_POOLS if name in labels), None)
-            if pool:
-                idle[pool] += 1
-        if len(runners) < 100:
-            if data["total_count"] > len(seen):
-                raise ValueError("Incomplete runner snapshot")
-            return dict(idle - queued)
-    raise ValueError("Incomplete runner snapshot")
+    return hosted, truncated or len(ids) > MAX_RUNS
 
 
 def main() -> None:
@@ -139,11 +96,9 @@ def main() -> None:
     trusted = os.environ.get("TRUSTED_SOURCE") == "true"
     private = False
     free = cap
-    queued: Counter[str] = Counter()
-    local_free: dict[str, int] = {}
     if trusted and any(batch.values()):
         try:
-            hosted, queued, truncated = queue_estimate(os.environ["GH_TOKEN"])
+            hosted, truncated = queue_estimate(os.environ["GH_TOKEN"])
             private = True
             free = max(0, cap - hosted)
             print(f"Hosted demand: {hosted}/{cap}. Partial sample: {truncated}.")
@@ -151,16 +106,7 @@ def main() -> None:
             print(
                 "::warning::Hosted demand unavailable; using the configured allowance."
             )
-    if trusted and free < sum(batch.values()):
-        try:
-            token = os.environ.get("CI_RUNNER_READ_TOKEN") or os.environ["GH_TOKEN"]
-            local_free = idle_local(token, queued)
-            private = True
-            print(f"Available fixed runner slots: {local_free}")
-        except (OSError, ValueError, KeyError, TypeError):
-            fallback = "the shared queue" if private else "hosted runners"
-            print(f"::warning::Runner inventory unavailable; overflow uses {fallback}.")
-    selected = routes(batch, free, private=private, local_free=local_free)
+    selected = routes(batch, free, private=private)
     overflow = any(route == PRIVATE for group in selected.values() for route in group)
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         output.write(f"routes={json.dumps(selected, separators=(',', ':'))}\n")

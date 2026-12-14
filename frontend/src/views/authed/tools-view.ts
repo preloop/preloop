@@ -383,6 +383,11 @@ export class ToolsView extends LitElement {
         margin-bottom: var(--sl-spacing-medium);
       }
 
+      .toolbar-wrap [slot='count'] {
+        white-space: normal;
+        overflow-wrap: anywhere;
+      }
+
       view-header [hidden] {
         display: none;
       }
@@ -706,7 +711,10 @@ export class ToolsView extends LitElement {
 
     // Which agent import added which server. Best effort and off the
     // critical path for showing the configured servers.
-    void getAccountAgents({ limit: 100 })
+    // Share only this load's first page with the override list, even if it
+    // settles before the governance defaults arrive.
+    const agents = getAccountAgents({ limit: 100 });
+    void agents
       .then((response) => {
         if (generation === this.toolsLoadGeneration) {
           this.importAgents = response.items || [];
@@ -814,7 +822,7 @@ export class ToolsView extends LitElement {
       // list — kick off after list data is assigned so first paint stays fast.
       void this._loadToolUsageStats();
       // Same for the native-approvals defaults card: best-effort side data.
-      void this._loadGovernanceDefaults();
+      void this._loadGovernanceDefaults(agents);
     } catch (err: any) {
       if (generation !== this.toolsLoadGeneration) return;
       this.error = err.message || 'Failed to load data';
@@ -2153,12 +2161,14 @@ export class ToolsView extends LitElement {
     </div>`;
   }
 
+  private _serverLabel(id: string): string {
+    return id === 'preloop'
+      ? 'Built-in'
+      : this.mcpServers.find((server) => server.id === id)?.name || id;
+  }
+
   private _mcpFilterChips() {
     const { query, statuses, servers, rules, workflows } = this.filters;
-    const serverName = (id: string) =>
-      id === 'preloop'
-        ? 'Built-in'
-        : this.mcpServers.find((server) => server.id === id)?.name || id;
     const workflowName = (id: string) =>
       this.approvalPolicies.find((policy) => policy.id === id)?.name || id;
     const without = (list: string[], value: string) =>
@@ -2181,7 +2191,7 @@ export class ToolsView extends LitElement {
           this._setFilterValues({ statuses: without(statuses, value) }),
       })),
       ...servers.map((value) => ({
-        label: `Server: ${serverName(value)}`,
+        label: `Server: ${this._serverLabel(value)}`,
         remove: () =>
           this._setFilterValues({ servers: without(servers, value) }),
       })),
@@ -2326,18 +2336,21 @@ export class ToolsView extends LitElement {
     this._setNativeFilterValues({ rules: value ? [value] : [] });
   }
 
-  private async _loadGovernanceDefaults() {
+  private async _loadGovernanceDefaults(
+    firstPage?: ReturnType<typeof getAccountAgents>
+  ): Promise<void> {
+    const generation = this.toolsLoadGeneration;
     try {
       const response = await getAccountGovernanceDefaults();
+      if (generation !== this.toolsLoadGeneration) return;
+      this.governanceOverrideAgents = [];
       this.mcpDefault = response.mcp_default ?? null;
       this.governanceDefaults = response.defaults;
       this.governanceLoadFailed = false;
       if (response.override_agent_ids.length > 0) {
-        // Resolve override agent names for the override line. One list call
-        // covers typical fleets; unknown ids degrade to showing the id so
-        // the link still works.
         try {
-          const agents = await getAccountAgents({ limit: 100 });
+          const agents = await (firstPage ?? getAccountAgents({ limit: 100 }));
+          if (generation !== this.toolsLoadGeneration) return;
           const names = new Map<string, string>(
             (agents.items || []).map((agent) => [agent.id, agent.display_name])
           );
@@ -2360,18 +2373,19 @@ export class ToolsView extends LitElement {
                 }
               })
           );
+          if (generation !== this.toolsLoadGeneration) return;
           this.governanceOverrideAgents = response.override_agent_ids.map(
             (id) => ({ id, name: names.get(id) || '' })
           );
         } catch {
+          if (generation !== this.toolsLoadGeneration) return;
           this.governanceOverrideAgents = response.override_agent_ids.map(
             (id) => ({ id, name: '' })
           );
         }
-      } else {
-        this.governanceOverrideAgents = [];
       }
     } catch {
+      if (generation !== this.toolsLoadGeneration) return;
       // Card is additive; a load failure must not degrade the Tools page.
       this.mcpDefault = null;
       this.governanceDefaults = null;
@@ -2743,7 +2757,16 @@ export class ToolsView extends LitElement {
 
   private _renderMcpToolbar() {
     const filtered = this._getFilteredTools();
-    const total = this._mcpTools().length;
+    const { servers, query } = this.filters;
+    const tools = this._mcpTools();
+    const total = servers.length
+      ? tools.filter((tool) =>
+          servers.some((id) => this._toolMatchesServer(tool, id))
+        ).length
+      : tools.length;
+    const scope = servers.length
+      ? servers.map((id) => this._serverLabel(id)).join(', ')
+      : 'All servers';
     const activeFilters = [
       ...this.filters.statuses,
       ...this.filters.servers,
@@ -2829,7 +2852,7 @@ export class ToolsView extends LitElement {
           </div>
 
           <span slot="count"
-            >${this._resultsLabel(filtered.length, total)}</span
+            >${servers.length || query.trim() ? scope + ' · ' : ''}${this._resultsLabel(filtered.length, total)}</span
           >
         </list-toolbar>
         ${this._renderFilterChips(this._mcpFilterChips(), () =>
@@ -3249,7 +3272,7 @@ export class ToolsView extends LitElement {
           name="workflows"
           ?active=${this.activeTab === 'workflows'}
         >
-          ${this.loading ? (this.activeTab === 'workflows' ? placeholder : nothing) : this._renderWorkflows()}
+          ${this.activeTab === 'workflows' ? (this.loading ? placeholder : this._renderWorkflows()) : nothing}
         </sl-tab-panel>
         <sl-tab-panel name="mcp" ?active=${this.activeTab === 'mcp'}>
           ${this.activeTab === 'mcp' ? (this.loading ? placeholder : this._renderMcpTab()) : nothing}

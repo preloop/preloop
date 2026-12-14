@@ -11,6 +11,7 @@ import '@shoelace-style/shoelace/dist/components/radio-group/radio-group.js';
 import '@shoelace-style/shoelace/dist/components/radio/radio.js';
 import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
+import '@shoelace-style/shoelace/dist/components/switch/switch.js';
 import './flow-precheck-decision';
 
 import { evaluateFlowPrecheck } from '../api';
@@ -18,6 +19,8 @@ import consoleStyles from '../styles/console-styles.css?inline';
 import {
   MAX_PRECHECK_CHECKS,
   MAX_PRECHECK_ITEMS,
+  MAX_PRECHECK_OLDEST_MINUTES,
+  MAX_PRECHECK_QUEUED,
   PRECHECK_CHECK_TYPE_LABELS,
   PRECHECK_CHECK_TYPES,
   PRECHECK_TRIGGER_KIND_LABELS,
@@ -172,6 +175,12 @@ export class FlowPrecheckEditor extends LitElement {
       }
       .result {
         margin-top: var(--sl-spacing-medium);
+      }
+      .governor {
+        margin: var(--sl-spacing-medium) 0;
+      }
+      .governor .hint {
+        margin: var(--sl-spacing-2x-small) 0 0;
       }
     `,
   ];
@@ -394,6 +403,29 @@ export class FlowPrecheckEditor extends LitElement {
           </div>
         `;
       }
+      case 'ci_queue':
+        return html`<div class="grid">
+          ${this.numberInput(
+            index,
+            ['max_queued'],
+            'Matches at queued runs',
+            `1 to ${MAX_PRECHECK_QUEUED}. Blank: no limit on the count.`,
+            { min: 1, max: MAX_PRECHECK_QUEUED, integer: true }
+          )}
+          ${this.numberInput(
+            index,
+            ['max_oldest_minutes'],
+            'Matches when the oldest waits (minutes)',
+            `1 to ${MAX_PRECHECK_OLDEST_MINUTES}. Blank: no limit on the wait.`,
+            { min: 1, max: MAX_PRECHECK_OLDEST_MINUTES, integer: true }
+          )}
+          ${this.nameListInput(
+            index,
+            ['workflows'],
+            'Workflows',
+            'Comma-separated names. Blank: every workflow.'
+          )}
+        </div>`;
       case 'default_branch_ci':
         return html`<div class="grid">
           <sl-input
@@ -569,7 +601,9 @@ export class FlowPrecheckEditor extends LitElement {
           name="trash"
           label=${`Remove check ${check.id}`}
           data-remove-check
-          ?disabled=${this.value!.checks.length <= 1}
+          ?disabled=${
+            this.value!.checks.length <= 1 && this.value!.governor !== 'obey'
+          }
           @click=${() =>
             this.patch({
               checks: this.value!.checks.filter((_, i) => i !== index),
@@ -585,13 +619,17 @@ export class FlowPrecheckEditor extends LitElement {
             'Repositories',
             "owner/name, comma-separated. Blank: the flow's repositories."
           )}
-          ${this.numberInput(
-            index,
-            ['min_count'],
-            'Matches at',
-            'Items found. Blank: 1.',
-            { min: 1, max: MAX_PRECHECK_ITEMS, integer: true }
-          )}
+          ${
+            check.type === 'ci_queue'
+              ? nothing
+              : this.numberInput(
+                  index,
+                  ['min_count'],
+                  'Matches at',
+                  'Items found. Blank: 1.',
+                  { min: 1, max: MAX_PRECHECK_ITEMS, integer: true }
+                )
+          }
           ${this.numberInput(
             index,
             ['max_items'],
@@ -726,6 +764,23 @@ export class FlowPrecheckEditor extends LitElement {
         >Skip when the matched items are the same as the last successful
         run</sl-checkbox
       >
+      <div class="governor">
+        <sl-switch
+          data-field="governor"
+          ?checked=${precheck.governor === 'obey'}
+          @sl-change=${(event: Event) =>
+            this.patch({
+              governor: (event.target as HTMLInputElement).checked
+                ? 'obey'
+                : 'exempt',
+            })}
+          >Obey the account governor</sl-switch
+        >
+        <p class="hint" data-governor-note>
+          While a governor rule matches, this flow is held. Keep repair flows
+          (PR shepherd, CI health, review) exempt so they can clear the backlog.
+        </p>
+      </div>
       ${precheck.checks.map((check, index) => this.renderCheck(check, index))}
       <div class="actions">
         <sl-button

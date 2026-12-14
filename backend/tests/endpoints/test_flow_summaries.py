@@ -229,3 +229,27 @@ def test_lightweight_crud_sql_excludes_large_columns(
     assert "flow.agent_config ->" in sql
     assert re.search(r"flow\.agent_config(?!\s*->)", sql) is None
     assert "jsonb_path_query_first(jsonb_build_object(" in sql
+
+
+def test_chat_lookup_selects_alias_without_loading_full_configs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Chat paging requests only its projection, without model or credential joins."""
+    statements: list[str] = []
+
+    def capture(query: Query) -> list[Any]:
+        """Record the column selection without executing SQL."""
+        statements.append(str(query.statement))
+        return []
+
+    monkeypatch.setattr(Query, "all", capture)
+    with Session() as session:
+        CRUDFlow().get_multi(session, account_id=str(uuid4()), lookup="chat")
+    sql = statements[0]
+    assert "flow.chat_alias" in sql
+    assert "flow.source_preset_id" in sql
+    assert "flow.git_clone_config ->>" in sql
+    assert re.search(r"flow\.git_clone_config(?!\s*->>)", sql) is None
+    assert "flow.prompt_template" not in sql
+    assert "flow.agent_config" not in sql
+    assert " JOIN " not in sql

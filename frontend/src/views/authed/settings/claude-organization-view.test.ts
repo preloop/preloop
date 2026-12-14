@@ -746,6 +746,11 @@ describe('Claude organization settings', () => {
     expect(first.querySelector('h3.step')!.textContent).to.include(
       'Connect your Claude organization'
     );
+    expect(first.textContent).to.include('/status');
+    expect(first.textContent?.replace(/\s+/g, ' ')).to.include(
+      'Enterprise managed settings (remote)'
+    );
+    expect(first.textContent).to.include('verify routing');
     expect(first.querySelector('form')).to.exist;
     expect(el.shadowRoot!.querySelector('sl-details.add-another')).to.equal(
       null
@@ -935,6 +940,7 @@ describe('Claude organization settings', () => {
           posted = body;
           return json({ ...row, id: 'conn-2', ...body }, 201);
         }
+        if (path.endsWith('/managed-settings')) return json(managed);
         if (path.endsWith('/features'))
           return json({ features: { rbac: false } });
         return json(rows);

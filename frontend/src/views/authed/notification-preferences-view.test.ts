@@ -45,6 +45,27 @@ describe('NotificationPreferencesView', () => {
       .callsFake(async () => new Response(JSON.stringify(prefs), { status }));
   }
 
+  for (const enabled of [true, false]) {
+    it(`respects the Chat capability when linking settings (${enabled})`, async () => {
+      fetchStub = sinon
+        .stub(window, 'fetch')
+        .callsFake(async (input) =>
+          Response.json(
+            String(input).endsWith('/features')
+              ? { features: { chat_connections: enabled } }
+              : PREFS
+          )
+        );
+      const el = await fixture<NotificationPreferencesView>(
+        html`<notification-preferences-view></notification-preferences-view>`
+      );
+      await waitUntil(() => !!el.shadowRoot!.querySelector('h1'));
+      expect(
+        !!el.shadowRoot!.querySelector('a[href="/console/settings/chat"]')
+      ).to.equal(enabled);
+    });
+  }
+
   for (const [provider, label] of [
     ['slack', 'Slack'],
     ['mattermost', 'Mattermost'],

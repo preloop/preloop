@@ -123,6 +123,7 @@ import {
   loadAttentionInputs,
   type PrefetchedAttentionInputs,
 } from '../../utils/attention-data';
+import { consoleRouteLoaders } from '../../components/console-route-loaders';
 import { publishAttentionSummary } from '../../utils/attention-summary';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import type {
@@ -1138,6 +1139,7 @@ export class DashboardView extends AuthedElement {
       .header-meta {
         display: inline-flex;
         align-items: center;
+        flex-wrap: wrap;
         gap: var(--sl-spacing-small);
       }
       .updated-at {
@@ -1927,6 +1929,7 @@ export class DashboardView extends AuthedElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.cancelAttentionPreload();
     this.overviewLoad?.close();
     ++this.dashboardLoadGeneration;
     ++this.rangeRevision;
@@ -4675,6 +4678,52 @@ export class DashboardView extends AuthedElement {
     `;
   }
 
+  private attentionTimer?: number;
+
+  private cancelAttentionPreload(): void {
+    window.clearTimeout(this.attentionTimer);
+  }
+
+  /** Only warm the ungated inbox module after sustained mouse or keyboard intent. */
+  private scheduleAttentionPreload(event: PointerEvent | FocusEvent): void {
+    const link = event.currentTarget as HTMLAnchorElement;
+    if (
+      event instanceof PointerEvent
+        ? event.pointerType !== 'mouse'
+        : !link.matches(':focus-visible')
+    )
+      return;
+    this.cancelAttentionPreload();
+    this.attentionTimer = window.setTimeout(() => {
+      const connection = (
+        navigator as Navigator & { connection?: { saveData?: boolean } }
+      ).connection;
+      if (
+        !link.isConnected ||
+        document.visibilityState !== 'visible' ||
+        connection?.saveData ||
+        customElements.get('attention-view')
+      )
+        return;
+      void consoleRouteLoaders['attention-view']().catch(() => {
+        // Navigation owns errors. A speculative load must never interrupt Overview.
+      });
+    }, 120);
+  }
+
+  private renderAttentionLink(inStrip = false) {
+    return html`<a
+      class="attention-strip-all"
+      href="/console/attention"
+      aria-label=${inStrip ? 'View all items needing attention' : 'Attention'}
+      @pointerenter=${this.scheduleAttentionPreload}
+      @pointerleave=${this.cancelAttentionPreload}
+      @focus=${this.scheduleAttentionPreload}
+      @blur=${this.cancelAttentionPreload}
+      >${inStrip ? 'View all' : 'Attention'}</a
+    >`;
+  }
+
   /** Keep the highest-priority issue readable and the full queue one click away. */
   private renderAttentionStrip() {
     const all = this.attentionItems;
@@ -4723,7 +4772,7 @@ export class DashboardView extends AuthedElement {
                 </a>`
           }
         </div>
-        <a class="attention-strip-all" href="/console/attention">View all</a>
+        ${this.renderAttentionLink(true)}
       </div>
     `;
   }
@@ -5641,9 +5690,9 @@ export class DashboardView extends AuthedElement {
       return html`
         <div
           class="extra-wide"
-          style="margin-top: var(--sl-spacing-large); display: flex; justify-content: center; min-height: 80vh;"
+          style="margin-top: var(--sl-spacing-large); display: flex; flex-direction: column; min-height: 80vh;"
         >
-          ${this.renderWelcomeCard()}
+          ${this.renderAttentionLink()} ${this.renderWelcomeCard()}
         </div>
         <preloop-invite-dialog
           ?open=${this.isInviteDialogOpen}
@@ -5658,6 +5707,7 @@ export class DashboardView extends AuthedElement {
     return html`
       <view-header headerText="Overview" width="extra-wide">
         <span slot="meta" class="header-meta">
+          ${this.attentionItems.length ? nothing : this.renderAttentionLink()}
           ${
             this.canOpenFleetMap
               ? html`<fleet-map-launcher

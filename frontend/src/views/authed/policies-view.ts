@@ -536,7 +536,9 @@ export class PoliciesView extends LitElement {
         color: var(--console-meta-color);
         font-size: var(--console-text-meta);
       }
+      .rule-results,
       .source-heading {
+        overflow-wrap: anywhere;
         margin: var(--sl-spacing-medium) 0;
       }
       .condition-reference {
@@ -3149,6 +3151,7 @@ export class PoliciesView extends LitElement {
       : all;
     const rules = this.filteredRules(inGroup);
     const searching = Boolean(this._ruleQuery.trim() || this._ruleDecision);
+    const scope = selected ? group?.name || 'Other rules' : 'All servers';
     const browse =
       groups.size > 0 &&
       !selected &&
@@ -3231,6 +3234,7 @@ export class PoliciesView extends LitElement {
           `
         )}
       </div>
+      ${searching ? html`<p class="coverage-counts rule-results" aria-live="polite">${scope} · ${rules.length} of ${inGroup.length} rules</p>` : nothing}
       <details
         class="condition-reference model-io-hint"
         ?hidden=${this._ruleFilter === 'tools' || selected || browse}
@@ -3311,9 +3315,13 @@ export class PoliciesView extends LitElement {
       ${
         !browse && rules.length > 0
           ? html`
-              <p class="coverage-counts" aria-live="polite">
-                ${rules.length} of ${inGroup.length} rules
-              </p>
+              ${
+                searching
+                  ? nothing
+                  : html`<p class="coverage-counts" aria-live="polite">
+                      ${rules.length} of ${inGroup.length} rules
+                    </p>`
+              }
               <div class="access-rules-list">
                 ${repeat(
                   this.rulesOnPage(rules),
@@ -5557,10 +5565,10 @@ defaults:
                       >${this._activeTab === 'tools-seen' ? this._renderRegistry() : nothing}</sl-tab-panel
                     >
                     <sl-tab-panel name="rules">
-                      ${this.renderRulesTab()}
+                      ${this._activeTab === 'rules' ? this.renderRulesTab() : nothing}
                     </sl-tab-panel>
                     <sl-tab-panel name="files">
-                      ${this.renderPolicyFilesTab()}
+                      ${this._activeTab === 'files' ? this.renderPolicyFilesTab() : nothing}
                     </sl-tab-panel>
                     <sl-tab-panel name="sensitive-data">
                       ${

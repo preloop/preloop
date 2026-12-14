@@ -146,8 +146,24 @@ export class InvitationManagementView extends LitElement {
   @state()
   private featureEnabled = true;
 
+  private requestId = 0;
+
+  // The router reuses this view for query-only navigation and history traversal.
+  onAfterEnter(): void {
+    const tab = this.tabFromUrl();
+    if (this.activeTab === tab) return;
+    this.activeTab = tab;
+    if (this.featureEnabled && this.requestId) void this.fetchInvitations();
+  }
+
+  private tabFromUrl(): 'pending' | 'accepted' | 'all' {
+    const tab = new URLSearchParams(window.location.search).get('tab');
+    return tab === 'accepted' || tab === 'all' ? tab : 'pending';
+  }
+
   async connectedCallback() {
     super.connectedCallback();
+    this.activeTab = this.tabFromUrl();
     try {
       const featuresResponse = await getFeatures();
       if (!featuresResponse.features?.['user_management']) {
@@ -175,17 +191,20 @@ export class InvitationManagementView extends LitElement {
   }
 
   async fetchInvitations() {
+    const requestId = ++this.requestId;
+    this.invitations = [];
     this.isLoading = true;
     this.error = null;
     try {
       const status = this.activeTab === 'all' ? undefined : this.activeTab;
       const response = await getInvitations(0, 100, status);
-      this.invitations = response.invitations;
+      if (requestId === this.requestId) this.invitations = response.invitations;
     } catch (error) {
+      if (requestId !== this.requestId) return;
       this.error =
         error instanceof Error ? error.message : 'Failed to fetch invitations';
     } finally {
-      this.isLoading = false;
+      if (requestId === this.requestId) this.isLoading = false;
     }
   }
 
@@ -307,8 +326,15 @@ export class InvitationManagementView extends LitElement {
 
       <sl-tab-group
         @sl-tab-show=${(e: CustomEvent) => {
-          this.activeTab = e.detail.name as 'pending' | 'accepted' | 'all';
-          this.fetchInvitations();
+          const tab = e.detail.name;
+          if (tab !== 'pending' && tab !== 'accepted' && tab !== 'all') return;
+          if (tab === this.activeTab) return;
+          this.activeTab = tab;
+          const url = new URL(window.location.href);
+          if (tab === 'pending') url.searchParams.delete('tab');
+          else url.searchParams.set('tab', tab);
+          window.history.replaceState(window.history.state, '', url);
+          void this.fetchInvitations();
         }}
       >
         <sl-tab
@@ -318,8 +344,15 @@ export class InvitationManagementView extends LitElement {
         >
           Pending
         </sl-tab>
-        <sl-tab slot="nav" panel="accepted">Accepted</sl-tab>
-        <sl-tab slot="nav" panel="all">All</sl-tab>
+        <sl-tab
+          slot="nav"
+          panel="accepted"
+          ?active=${this.activeTab === 'accepted'}
+          >Accepted</sl-tab
+        >
+        <sl-tab slot="nav" panel="all" ?active=${this.activeTab === 'all'}
+          >All</sl-tab
+        >
 
         <sl-tab-panel name="pending">
           ${this.renderInvitations()}
@@ -373,6 +406,13 @@ export class InvitationManagementView extends LitElement {
             style="font-size: 3rem; margin-bottom: 1rem;"
           ></sl-icon>
           <p>${empty}</p>
+          ${
+            this.activeTab === 'pending' && !this.error
+              ? html`<a href="/console/settings/invitations?tab=accepted"
+                  >View accepted invitations</a
+                >`
+              : nothing
+          }
         </div>
       `;
     }
