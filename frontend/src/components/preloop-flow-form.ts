@@ -3394,6 +3394,76 @@ export class PreloopFlowForm extends LitElement {
     this.requestUpdate();
   }
 
+  private renderReviewPrivacy() {
+    const config = this.parseAgentConfig(this.flow.agent_config);
+    const enabled = config.require_zdr === true;
+    if (
+      !enabled &&
+      (this.flow.agent_type !== 'codex' ||
+        this.flowExecutionPath !== 'ephemeral' ||
+        !(this.isReviewerFlow() || config.native_result === true))
+    ) {
+      return nothing;
+    }
+    return html`
+      <sl-switch
+        data-field="require-zdr"
+        .checked=${enabled}
+        @sl-change=${(event: Event) => {
+          const checked = (event.target as HTMLInputElement).checked;
+          const next: Record<string, unknown> = {
+            ...config,
+            require_zdr: checked,
+          };
+          delete next.approve_zdr_route;
+          if (checked) next.native_result = true;
+          this.flow = {
+            ...this.flow,
+            ...(checked ? { runner_pool: 'server' } : {}),
+            agent_config: next,
+          };
+        }}
+        >Require zero data retention for review model requests</sl-switch
+      >
+      <p class="notifications-help">
+        Enabling this selects hosted Codex and native results. Choose an
+        account-owned OpenRouter model on the Preloop gateway with a provider
+        allowlist, zero data retention, data collection denied and fallbacks
+        off. Reviews stop if the approved route changes. AI summaries are
+        disabled.
+      </p>
+      ${
+        enabled
+          ? html`
+              <p class="notifications-help">
+                Verify the OpenRouter account uses ZDR-only endpoints, excludes
+                Safety Retention and disallows training. Preloop cannot verify
+                these account settings. Review output and execution logs are
+                still stored in Preloop.
+              </p>
+              ${
+                config.zdr_route
+                  ? html`
+                      <sl-checkbox
+                        data-field="approve-zdr-route"
+                        .checked=${config.approve_zdr_route === true}
+                        @sl-change=${(event: Event) =>
+                          this.setHarnessRoutingKey(
+                            'approve_zdr_route',
+                            (event.target as HTMLInputElement).checked
+                          )}
+                        >I reviewed and approve the selected model, credential
+                        and provider settings for future reviews.</sl-checkbox
+                      >
+                    `
+                  : nothing
+              }
+            `
+          : nothing
+      }
+    `;
+  }
+
   private flowReasoningEffortValue(): string {
     const raw = this.parseAgentConfig(this.flow.agent_config).reasoning_effort;
     return typeof raw === 'string' ? raw : '';
@@ -6353,7 +6423,7 @@ export class PreloopFlowForm extends LitElement {
                         </sl-details>
                       `
           }
-          ${this.renderHarnessPicker()}
+          ${this.renderReviewPrivacy()} ${this.renderHarnessPicker()}
           <sl-details
             data-advanced="runtime"
             summary=${`Advanced runtime: ${this.normalizedFlowRunnerPool() || 'account default runner'}${this.customImageValue ? ', custom image' : ''}${this.hostExecProfileName() ? ', host profile' : ''}`}

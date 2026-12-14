@@ -4481,6 +4481,11 @@ class FlowExecutionOrchestrator:
             crud.crud_ci_execution.authorize_dispatch(
                 self.db, execution=self.execution_log
             )
+        from preloop.services.flow_review_privacy import check_review_route
+
+        strict_route = check_review_route(
+            self.flow, self.trigger_event_data or {}, self.ai_model
+        )
         self._apply_harness_routing_decision()
         effective_agent_type = self.agent_type or self.flow.agent_type
         logger.info(
@@ -4521,6 +4526,8 @@ class FlowExecutionOrchestrator:
             effective_agent_type, self.flow.agent_config
         )
         if is_host_exec_agent_type(effective_agent_type) or profile:
+            if strict_route:
+                raise ValueError("Strict review privacy forbids host credentials.")
             clone_config = self.flow.git_clone_config
             if isinstance(clone_config, dict):
                 publication_mode = clone_config.get("publication_mode")
@@ -4840,7 +4847,7 @@ class FlowExecutionOrchestrator:
             # principal is not authorized for subscription-OAuth models
             # bound to a managed agent, and offering them would only
             # produce a 400 at the gateway.
-            if resolved_model_runtime.model_gateway_enabled:
+            if resolved_model_runtime.model_gateway_enabled and not strict_route:
                 try:
                     from preloop.services.agent_model_list import (
                         list_authorized_gateway_models,
@@ -4883,6 +4890,10 @@ class FlowExecutionOrchestrator:
                 "agent will need to use defaults"
             )
 
+        if strict_route:
+            from preloop.services.flow_review_privacy import validate_gateway_context
+
+            validate_gateway_context(execution_context)
         logger.info("Execution context prepared successfully")
         from preloop.services.checkpoint_runtime import evidence_transport_env
 
@@ -5473,6 +5484,17 @@ class FlowExecutionOrchestrator:
             - agent_session_reference: Reference to the agent session (container ID, job ID, etc.)
             - agent_executor: The agent executor instance (caller must clean up)
         """
+        from preloop.agents.codex import CodexAgent
+        from preloop.services.flow_review_privacy import (
+            check_review_route,
+            validate_gateway_context,
+        )
+
+        strict_route = check_review_route(
+            self.flow, self.trigger_event_data or {}, self.ai_model
+        )
+        if strict_route:
+            validate_gateway_context(execution_context)
         agent_type = execution_context["agent_type"]
         agent_config = execution_context["agent_config"]
 
@@ -5488,6 +5510,9 @@ class FlowExecutionOrchestrator:
                 db=self.db,
                 execution_context=execution_context,
             )
+
+            if strict_route and not isinstance(agent_executor, CodexAgent):
+                raise ValueError("Strict review privacy requires the hosted executor.")
 
             from preloop.services.execution_monitor_config import monitor_config
 
@@ -12635,6 +12660,10 @@ class FlowExecutionOrchestrator:
 
             # Stage 2: Create execution log
             self._create_execution_log()
+
+            from preloop.services.flow_review_privacy import check_review_route
+
+            check_review_route(self.flow, self.trigger_event_data or {}, self.ai_model)
 
             from preloop.services.read_only_review import validate_read_only_flow
 

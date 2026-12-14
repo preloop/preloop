@@ -136,7 +136,12 @@ def _reserve_recovery(
             "recovery_automatic": operator_id is None,
         }
     )
+    from preloop.services.flow_review_privacy import execution_zdr_route
+
+    prior_route = execution_zdr_route(original.trigger_event_details)
     event = prepare_execution_routing(db, flow, event)
+    if prior_route and execution_zdr_route(event) != prior_route:
+        raise EventReviewDeniedError("review_privacy_route_changed")
     attach_trigger_subject(event)
     row = executions.create(
         db,

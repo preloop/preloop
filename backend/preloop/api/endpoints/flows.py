@@ -152,6 +152,7 @@ from preloop.services.built_in_models import (
 )
 from preloop.services.hosted_spend_guard import hosted_model_selectable
 from preloop.services.model_api_protocol import codex_model_configuration_error
+from preloop.services.flow_review_privacy import approve_review_route
 from preloop.services.model_routing import validate_stored_model_routing
 from preloop.services.product_provenance import (
     ProductProvenanceError,
@@ -703,6 +704,11 @@ def create_flow(
     try:
         validate_stored_model_routing(db, flow_in.agent_config, current_user.account_id)
     except (ModelRoutingError, RunnerCapabilityError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    try:
+        approve_review_route(db, flow_in, current_user.account_id)
+    except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     # Delegation allowlist: every entry has to name a flow in this account.
@@ -3218,6 +3224,36 @@ def get_execution_definition(
     return page
 
 
+@router.get("/flows/executions/{execution_id}/routing-receipt")
+@require_permission("view_flows")
+def get_execution_routing_receipt(
+    *,
+    db: Session = Depends(get_db),
+    execution_id: uuid.UUID,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=50),
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """Read routing facts for one run without fetching logs or transcripts."""
+    from preloop.services.execution_routing_receipt import public_request
+
+    account_id = current_user.account_id
+    if not crud_flow_execution.get_for_attribution(
+        db, ids=[execution_id], account_ids=[account_id]
+    ):
+        raise HTTPException(status_code=404, detail="Flow execution not found")
+    totals, rows = crud_api_usage.execution_routing_page(
+        db, account_id=account_id, execution_id=execution_id, skip=skip, limit=limit
+    )
+    end = skip + len(rows)
+    return {
+        **totals,
+        "execution_id": execution_id,
+        "requests": [public_request(row) for row in rows],
+        "next_skip": end if rows and end < totals["total"] else None,
+    }
+
+
 @router.get("/flows/executions/{execution_id}/evidence-status")
 @require_permission("view_flows")
 def get_flow_execution_evidence_status(
@@ -5415,6 +5451,11 @@ def prepare_flow_update(
             )
         except (ModelRoutingError, RunnerCapabilityError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    try:
+        approve_review_route(db, flow_in, current_user.account_id, existing=flow)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     # Only validate the allowlist when this write carries one: an update that
     # does not mention callable_flows leaves the stored list alone, and an

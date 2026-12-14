@@ -7,6 +7,7 @@ import copy
 import json
 import logging
 from typing import Any, Optional
+from uuid import UUID
 
 from sqlalchemy.orm import Session
 
@@ -255,6 +256,7 @@ async def generate_approval_summary(
     db: Session,
     *,
     account_id: str,
+    api_key_id: UUID | None = None,
     tool_name: str,
     tool_args: Optional[dict[str, Any]] = None,
     agent_reasoning: Optional[str] = None,
@@ -279,6 +281,22 @@ async def generate_approval_summary(
         return fallback_approval_summary(tool_name, args)
 
     try:
+        # Approval notifications can include tool arguments and agent reasoning.
+        # A strict run must never send those to the account or system default.
+        if api_key_id is not None:
+            from preloop.models.crud import crud_api_key
+
+            def permits_summary() -> bool:
+                key = crud_api_key.get(db, id=api_key_id, account_id=str(account_id))
+                if key is None:
+                    return False
+                context = key.context_data
+                return context is None or (
+                    isinstance(context, dict) and "zdr_route" not in context
+                )
+
+            if not await run_db_off_loop(permits_summary):
+                return fallback_approval_summary(tool_name, args)
         model = await run_db_off_loop(
             lambda: crud_ai_model.get_default_active_model(
                 db, account_id=str(account_id), model_kind="llm"

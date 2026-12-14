@@ -146,3 +146,51 @@ alongside usage totals. The authenticated API is
 `GET /api/v1/account/gateway-usage/export?start_date=...&end_date=...`; account scope,
 `view_cost` permission, and reporting history limits apply. Exports over 10,000
 requests ask you to select a shorter range instead of silently truncating.
+
+## Restrict a hosted PR review to one approved route
+
+On the model detail page, **Configured route** shows the upstream hostname,
+requested model, credential source and an opaque credential reference when
+available. Compare that reference with the execution receipt. A reference
+identifies a Preloop credential record. It does not identify a key in the
+OpenRouter dashboard or prove what guardrail that key has.
+
+1. In OpenRouter, verify the key's allowed model, hosts, training restrictions
+   and **ZDR only** policy, including exclusion of Safety Retention endpoints.
+   Preloop cannot inspect those account settings or certify provider retention.
+2. In Models, configure an account-owned OpenRouter API key, the standard
+   `https://openrouter.ai/api/v1` endpoint, a specific `vendor/model` and the
+   default Preloop gateway. Set **Only these providers**, enable **Zero data
+   retention only** and **Deny data collection**, and turn **Allow fallbacks**
+   off. Review the endpoint variants covered by each provider slug.
+3. In the hosted Codex reviewer, select the model and enable **Require zero
+   data retention for review model requests**. Save the flow. This selects
+   native results and the server pool. Alternate runners, model escalation
+   and routing overrides are incompatible with this option.
+4. Test with synthetic changes first. Open **Model routing receipt** on the
+   execution. Check the host, credential reference, model sent, provider
+   preferences, reported serving provider and upstream request ID. Compare
+   the ID with OpenRouter. For a negative test on a disposable flow, change
+   the model's allowlist and attempt another run without approving the change.
+   Preloop should refuse the changed route before model dispatch.
+
+Review and approve route changes in the flow editor, including credential
+rotation. Reapproval applies to future admissions. A retry or continuation
+cannot silently switch an execution's approved route. Strict requests may
+retry the same approved route. Preloop skips automatic session summaries,
+uses local approval summaries and blocks incompatible model classifiers.
+
+The policy covers gateway inference for this review. Existing evidence,
+execution logs, content previews and retention settings in Preloop still
+apply. It does not control general sandbox network access, third-party tools
+or independent downstream processing. Do not enable this option during a
+mixed-version rollout. Upgrade the API, gateway, flow workers and console
+first. Keep strict flows paused before rolling back to a version without
+enforcement.
+
+For an account-authorized, paginated record, use
+`GET /api/v1/flows/executions/{execution_id}/routing-receipt?skip=0&limit=20`
+with `view_flows`. The receipt reads recorded gateway facts, including
+session summaries and retry counts. It excludes prompts, code, replay
+validation and governance analysis. Missing historical fields stay unknown.
+An upstream retry count does not identify intermediate serving providers.

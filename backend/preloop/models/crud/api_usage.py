@@ -11,6 +11,7 @@ import uuid
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
 from sqlalchemy import (
     Float,
+    Integer,
     String,
     and_,
     case,
@@ -3728,6 +3729,110 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             .limit(1)
         ).first()
         return (row.duration, row.status_code) if row is not None else None
+
+    def execution_routing_page(
+        self,
+        db: Session,
+        *,
+        account_id: uuid.UUID,
+        execution_id: uuid.UUID,
+        skip: int,
+        limit: int,
+    ) -> tuple[dict[str, int], list[dict[str, Any]]]:
+        """Aggregate metadata and read a bounded page for an authorized run.
+
+        Explicit execution attribution wins. Keep both paths indexable and
+        include session summaries without replay or governance traffic.
+        """
+        if not 1 <= limit <= 50 or skip < 0:
+            raise ValueError("Invalid routing receipt page")
+        usage = models.ApiUsage
+        meta = usage.meta_data
+        retries = meta["upstream_retries"]
+        retry_count = case(
+            (
+                and_(
+                    func.jsonb_typeof(retries) == "number",
+                    retries.astext.op("~")("^[0-9]{1,9}$"),
+                ),
+                cast(retries.astext, Integer),
+            )
+        )
+        candidates = select(
+            usage.id,
+            usage.timestamp,
+            usage.is_retry,
+            usage.status_code,
+            retry_count.label("upstream_retries"),
+            meta["purpose"].astext.label("purpose"),
+        ).where(
+            usage.account_id == account_id,
+            gateway_action_condition(),
+            exclude_customer_overhead_condition(),
+        )
+        session_id = (
+            select(RuntimeSession.id)
+            .where(
+                RuntimeSession.account_id == account_id,
+                RuntimeSession.session_source_type == "flow_execution",
+                RuntimeSession.session_source_id == str(execution_id),
+            )
+            .scalar_subquery()
+        )
+        attributed = union_all(
+            candidates.where(usage.flow_execution_id == execution_id),
+            candidates.where(
+                usage.flow_execution_id.is_(None),
+                usage.runtime_session_id == session_id,
+            ),
+        ).subquery()
+        rows = attributed.c
+        totals = (
+            db.execute(
+                select(
+                    func.count().label("total"),
+                    func.count()
+                    .filter(rows.purpose == "session_summary")
+                    .label("session_summaries"),
+                    func.count().filter(rows.status_code >= 400).label("errors"),
+                    func.count()
+                    .filter(rows.is_retry.is_(True))
+                    .label("client_retries"),
+                    func.coalesce(func.sum(rows.upstream_retries), 0).label(
+                        "upstream_retries"
+                    ),
+                ).select_from(attributed)
+            )
+            .mappings()
+            .one()
+        )
+        page = (
+            select(attributed)
+            .order_by(rows.timestamp, rows.id)
+            .offset(skip)
+            .limit(limit)
+            .subquery()
+        )
+        # Do not hydrate ApiUsage or transfer its metadata document. Only the
+        # requested page needs routing details, never request/response data.
+        query = (
+            select(
+                page,
+                usage.provider_name,
+                usage.model_alias,
+                usage.upstream_request_id,
+                meta["requested_model"].label("requested_model"),
+                meta["upstream_provider"].label("upstream_provider"),
+                meta["gateway_attempt"].label("gateway_attempt"),
+                meta["upstream_parameters"]["model"].label("model"),
+                meta["upstream_parameters"]["provider"].label("preferences"),
+                meta["route_snapshot"].label("snapshot"),
+            )
+            .join_from(page, usage, usage.id == page.c.id)
+            .where(usage.account_id == account_id)
+            .order_by(page.c.timestamp, page.c.id)
+        )
+        return dict(totals), [dict(row) for row in db.execute(query).mappings()]
 
     def review_request_facts(
         self, db: Session, *, execution_id: Any, account_id: Any

@@ -359,6 +359,27 @@ gateway observes adapter transformations before sending, including structured ou
 downgrades. Session and execution details, restricted timing projections, and the
 account usage CSV expose these controls. See the [OpenRouter guide](../guide/providers/openrouter.md).
 
+### Approved routes for hosted Codex reviews
+
+An opt-in flow stores a server-computed fingerprint of the account, model,
+gateway configuration, endpoint, credential record and version, and OpenRouter
+provider preferences. Admission copies it into the controller-owned routing
+record. The worker checks it again before launch and binds the runtime key to
+the execution. The gateway compares both the authorized model and the credential
+lookup with that binding. A request-local HTTP client verifies the serialized
+OpenRouter destination and policy on each attempt and refuses redirects.
+
+These reviews skip the account-default session summarizer and search indexing
+on the gateway write path. Approval requests use local summaries. An incompatible
+classifier or remote moderation policy blocks the request. Existing evidence
+capture and publication checks still apply.
+
+The execution receipt reads a bounded projection of usage rows. Configured
+hostnames, credential references and enforcement state come from the stored
+route snapshot. Reported providers and generation IDs come from responses.
+Missing observations remain unknown. The gateway cannot verify a provider's
+internal retention or inspect an OpenRouter account's guardrail settings.
+
 ### Finding and selecting sessions
 
 `POST /runtime-sessions/find` combines identity matches with the existing audited

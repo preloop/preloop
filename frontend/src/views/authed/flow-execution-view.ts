@@ -100,6 +100,7 @@ import '../../components/flow-precheck-decision';
 import type { PrecheckDocument } from '../../utils/flow-precheck';
 import '../../components/execution-refinalize';
 import '../../components/run-investigation';
+import '../../components/execution-routing-receipt';
 import { hasPermission } from '../../permissions';
 import type { PlatformReviewRecord } from '../../utils/platform-review';
 import { getEvidenceStatus, type EvidenceStatus } from '../../records-api';
@@ -5054,6 +5055,9 @@ ${execution.resolved_input_prompt}</pre>
               .execution=${execution}
             ></preloop-execution-continuation>
           </div>
+          <execution-routing-receipt
+            .executionId=${execution.id}
+          ></execution-routing-receipt>
           ${this.canViewSessions ? html`<run-investigation .executionId=${execution.id}></run-investigation>` : nothing}
           ${this.renderPublishedPrs(execution)} ${this.renderHostSessions()}
           <!-- What this run delegated, and what that cost. Renders nothing

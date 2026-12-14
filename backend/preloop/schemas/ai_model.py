@@ -657,6 +657,17 @@ class AIModelInDBBase(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class ModelRoute(BaseModel):
+    """Saved model settings, independent of per-request provider decisions."""
+
+    requested_model: str
+    credential_source: Literal["managed", "account", "ambient", "missing"]
+    credential_reference: str | None = None
+    endpoint_host: str | None = None
+    openrouter: bool = False
+    openrouter_preferences: dict[str, Any] | None = None
+
+
 class AIModelRead(AIModelInDBBase):
     """Schema for reading AIModel entries, including timestamps."""
 
@@ -670,6 +681,7 @@ class AIModelRead(AIModelInDBBase):
     )
 
     is_built_in: bool = False
+    route: ModelRoute | None = None
 
 
 class AIModelCredentialExportResponse(BaseModel):

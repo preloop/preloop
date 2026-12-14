@@ -118,6 +118,11 @@ async def test_get_ai_model(mock_account: Account, mocker: MockerFixture):
         new_callable=MagicMock,
     )
     mock_db_model = MagicMock()
+    mock_db_model.provider_name = "openrouter"
+    mock_db_model.model_identifier = "vendor/model"
+    mock_db_model.api_endpoint = None
+    mock_db_model.model_parameters = {}
+    mock_db_model.credentials_secret_id = uuid.uuid4()
     mock_db_model.account_id = mock_account.account_id
     mock_crud_ai_model.get.return_value = mock_db_model
 
@@ -130,6 +135,8 @@ async def test_get_ai_model(mock_account: Account, mocker: MockerFixture):
 
     # Assert
     assert result == mock_db_model
+    assert result.route.endpoint_host == "openrouter.ai"
+    assert result.route.credential_source == "account"
     mock_crud_ai_model.get.assert_called_once_with(db=mocker.ANY, id=model_id)
 
 
@@ -1230,6 +1237,8 @@ async def test_builtin_read_does_not_allow_mutations(
         )
     )
     assert result.is_built_in
+    assert result.route.credential_source == "managed"
+    assert result.route.openrouter_preferences is None
     for operation in (
         lambda: ai_models.update_ai_model(
             model_id=built_in_model.id,
