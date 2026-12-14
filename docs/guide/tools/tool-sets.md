@@ -13,7 +13,7 @@ An unbound client can switch back to the account endpoint or choose another set.
 
 ## Enforce the limit for a caller
 
-Under **Settings → API keys**, choose the set in the key’s **Tool set** column. For a client that uses sign-in, open **Tools → Connect an agent → Connected clients** and select its set. A connection belongs to one signed-in member and client registration. Its binding survives token refresh and signing in again. Consent through a set URL currently selects only the endpoint; an administrator assigns the binding separately.
+Under **Settings → API keys**, choose the set in the key’s **Tool set** column. For a client that uses sign-in, open **Tools → Connected clients** and select its set. A connection belongs to one signed-in member and client registration. Its binding survives token refresh and signing in again. Consent through a set URL currently selects only the endpoint; an administrator assigns the binding separately.
 
 A bound key is a tool credential. Use it with MCP or with `POST /api/v1/tools/{tool_name}/exec`, which accepts the tool arguments as a JSON object and returns the MCP response envelope. Use your console login for account administration. The CLI’s `preloop tools exec` uses MCP directly.
 

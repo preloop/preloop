@@ -46,6 +46,7 @@ import '../../components/server-rule-suggestions';
 import '../../components/code-rule-presets';
 import '../../components/tools-editor-component';
 import '../../components/mcp-setup-dialog';
+import '../../components/connected-mcp-clients';
 import '../../components/tool-sets-panel';
 import '../../components/approval-workflow-dialog';
 import '../../components/list-toolbar';
@@ -113,7 +114,7 @@ import type {
   ToolsEditorAgent,
 } from '../../components/tools-editor-component';
 
-type ToolsTab = 'mcp' | 'native' | 'workflows' | 'sets';
+type ToolsTab = 'clients' | 'mcp' | 'native' | 'workflows' | 'sets';
 
 interface ToolsFilters {
   query: string;
@@ -192,6 +193,7 @@ const EMPTY_NATIVE_FILTERS: NativeFilters = {
 
 function isToolsTab(value: string | null | undefined): value is ToolsTab {
   return (
+    value === 'clients' ||
     value === 'mcp' ||
     value === 'native' ||
     value === 'workflows' ||
@@ -3255,6 +3257,12 @@ export class ToolsView extends LitElement {
         <sl-tab slot="nav" panel="mcp" ?active=${this.activeTab === 'mcp'}
           >MCP tools ${count(this._mcpTools().length)}</sl-tab
         >
+        <sl-tab
+          slot="nav"
+          panel="clients"
+          ?active=${this.activeTab === 'clients'}
+          >Connected clients</sl-tab
+        >
         <sl-tab slot="nav" panel="native" ?active=${this.activeTab === 'native'}
           >Native tools ${count(this._nativeTools().length)}</sl-tab
         >
@@ -3267,6 +3275,9 @@ export class ToolsView extends LitElement {
         <sl-tab slot="nav" panel="sets" ?active=${this.activeTab === 'sets'}
           >Tool sets</sl-tab
         >
+        <sl-tab-panel name="clients" ?active=${this.activeTab === 'clients'}>
+          ${this.activeTab === 'clients' ? html`<connected-mcp-clients></connected-mcp-clients>` : nothing}
+        </sl-tab-panel>
         <sl-tab-panel name="sets" ?active=${this.activeTab === 'sets'}>
           ${this.activeTab === 'sets' ? (this.loading ? placeholder : html`<tool-sets-panel .tools=${this.tools} .servers=${this.mcpServers}></tool-sets-panel>`) : nothing}
         </sl-tab-panel>

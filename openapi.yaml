@@ -45679,6 +45679,11 @@ components:
         docs_url:
           type: string
           title: Docs Url
+        endpoint_options:
+          additionalProperties:
+            type: string
+          type: object
+          title: Endpoint Options
         starter_rules:
           items:
             $ref: '#/components/schemas/CatalogStarterRuleRead'
