@@ -1824,9 +1824,28 @@ describe('ToolsView – tabs and toolbar', () => {
     }
   });
 
+  it('does not reopen an abandoned guide on an unrelated OAuth return', async () => {
+    const previous = location.href;
+    history.replaceState({}, '', '/console/tools?setup=mcp');
+    try {
+      const abandoned = await fixture<ToolsView>(
+        html`<tools-view></tools-view>`
+      );
+      sessionStorage.setItem('preloop.tools.mcpSetup', 'discovery:old-service');
+      abandoned.remove();
+      expect(sessionStorage.getItem('preloop.tools.mcpSetup')).to.be.null;
+      history.replaceState({}, '', '/console/tools#setup_mcp=success');
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      expect(el.shadowRoot!.querySelector('mcp-connection-setup')).to.be.null;
+    } finally {
+      sessionStorage.removeItem('preloop.tools.mcpSetup');
+      history.replaceState({}, '', previous);
+    }
+  });
+
   it('reopens the saved server after a discovery OAuth callback', async () => {
     const previous = location.href;
-    sessionStorage.setItem('preloop.tools.mcpSetup', '');
+    sessionStorage.setItem('preloop.tools.mcpSetup', 'discovery:');
     rememberRuleSuggestions('example-service');
     history.replaceState({}, '', '/console/tools#setup_mcp=success');
     try {

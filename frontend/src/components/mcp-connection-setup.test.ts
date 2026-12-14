@@ -123,20 +123,36 @@ describe('MCP connection setup', () => {
 
   it('lets an invited member authorize their own provider identity without showing admin controls', async () => {
     fetch.withArgs('/api/v1/tool-sets').callsFake(async () => json({}, 403));
-    const individual = { ...server, connection_mode: 'per_member' as const };
+    const individual = {
+      ...server,
+      auth_type: 'bearer',
+      connection_mode: 'per_member' as const,
+    };
     let state = 'disconnected';
     fetch.withArgs('/api/v1/upstream-connections').callsFake(async () =>
       json([
         {
           server_id: server.id,
           name: server.name,
-          auth_type: 'oauth',
+          auth_type: individual.auth_type,
           state,
           can_administer: false,
           assignments: [],
         },
       ])
     );
+    fetch
+      .withArgs('/api/v1/upstream-connections/' + server.id + '/token')
+      .callsFake(async () => {
+        state = 'connected';
+        return new Response(null, { status: 204 });
+      });
+    fetch
+      .withArgs('/api/v1/upstream-connections/' + server.id)
+      .callsFake(async () => {
+        state = 'disconnected';
+        return new Response(null, { status: 204 });
+      });
     const profile = {
       ...user,
       permissions: ['view_tools', 'view_mcp_servers'],
@@ -148,16 +164,49 @@ describe('MCP connection setup', () => {
     expect(copy(el)).to.be.null;
     expect(button(el, 'Add a service')).to.be.undefined;
     expect(button(el, 'Refresh discovery')).to.be.undefined;
-    expect(el.shadowRoot!.querySelector('upstream-connections')).to.exist;
+    expect(el.shadowRoot!.querySelector('upstream-connections')).to.be.null;
+    expect(fetch.withArgs('/api/v1/upstream-connections').callCount).to.equal(
+      1
+    );
     expect(el.shadowRoot!.querySelector('a[href="#mcp-setup-tool-sets"]')).to.be
       .null;
-    state = 'connected';
-    button(el, 'Refresh setup status')!.click();
+    const openPersonalDialog = async () => {
+      button(el, 'Manage my provider sign-in')!.click();
+      await el.updateComplete;
+      const panel = el.shadowRoot!.querySelector('upstream-connections')!;
+      await waitUntil(() => !!panel.shadowRoot!.querySelector('sl-button'));
+      return panel.shadowRoot!;
+    };
+    const closePersonalDialog = async () => {
+      const dialog = el.shadowRoot!.querySelector(
+        'sl-dialog'
+      ) as HTMLElement & { hide(): Promise<void> };
+      await dialog.hide();
+    };
+    const connect = await openPersonalDialog();
+    connect.querySelector('sl-button')!.click();
+    await waitUntil(() => !!connect.querySelector('input'));
+    connect.querySelector('input')!.value = 'synthetic-provider-token';
+    connect
+      .querySelector('form')!
+      .dispatchEvent(new SubmitEvent('submit', { cancelable: true }));
+    await waitUntil(() => connect.textContent!.includes('Reconnect'));
+    await closePersonalDialog();
     await waitUntil(() => copy(el) !== null);
     expect(content(el)).to.contain('Your provider sign-in is authorized');
     expect(el.shadowRoot!.querySelector('code')?.textContent).to.equal(
       location.origin + '/mcp/v1'
     );
+    const disconnect = await openPersonalDialog();
+    [...disconnect.querySelectorAll('sl-button')]
+      .find((item) => item.textContent?.trim() === 'Disconnect')!
+      .click();
+    await waitUntil(() => disconnect.textContent!.includes('Not connected'));
+    await closePersonalDialog();
+    await waitUntil(() =>
+      content(el).includes('Authorize your own provider sign-in first')
+    );
+    expect(copy(el)).to.be.null;
   });
 
   it('treats a denied inventory request as blocked and offers a read retry', async () => {
@@ -190,9 +239,26 @@ describe('MCP connection setup', () => {
       slug: 'whole-server',
       members: [{ mcp_server_id: server.id, tool_name: null }],
     };
+    const mixed: ToolSet = {
+      ...readSet,
+      name: 'Multiple services',
+      slug: 'multiple-services',
+      members: [
+        ...readSet.members,
+        { mcp_server_id: 'other', tool_name: 'list_items' },
+      ],
+    };
+    const builtin: ToolSet = {
+      ...mixed,
+      slug: 'mixed-builtins',
+      members: [
+        ...readSet.members,
+        { mcp_server_id: null, tool_name: 'search_issues' },
+      ],
+    };
     fetch
       .withArgs('/api/v1/tool-sets')
-      .callsFake(async () => json([readSet, broad]));
+      .callsFake(async () => json([readSet, broad, mixed, builtin]));
     const el = await mount(user, server, [changeTool]);
     await waitUntil(() =>
       content(el).includes('No enabled set with individual tools')
@@ -202,6 +268,7 @@ describe('MCP connection setup', () => {
     el.tools = [];
     await el.updateComplete;
     expect(content(el)).to.contain('No enabled tools found');
+    expect(content(el)).to.contain('Enable or discover at least one tool');
     el.tools = [readTool, changeTool];
     await el.updateComplete;
     const select = [...el.shadowRoot!.querySelectorAll('select')].find((item) =>
@@ -213,6 +280,7 @@ describe('MCP connection setup', () => {
       readSet.slug,
     ]);
     expect(copy(el)).to.be.null;
+    expect(content(el)).to.contain('Choose a scoped set in Limit tool access');
     select.value = readSet.slug;
     select.dispatchEvent(new Event('change'));
     await el.updateComplete;
@@ -222,6 +290,38 @@ describe('MCP connection setup', () => {
     expect(content(el)).to.contain('needs no model routing or Preloop CLI');
     expect(fetch.args.some(([url]) => String(url).includes('ai-models'))).to.be
       .false;
+  });
+
+  it('recovers from a transient tool-set error on refresh', async () => {
+    let fail = true;
+    fetch
+      .withArgs('/api/v1/tool-sets')
+      .callsFake(async () => (fail ? json({}, 503) : json([readSet])));
+    const el = await mount();
+    await waitUntil(() =>
+      content(el).includes('tool sets could not be loaded')
+    );
+    expect(copy(el)).to.be.null;
+    fail = false;
+    button(el, 'Refresh setup status')!.click();
+    await waitUntil(() => content(el).includes(readSet.name));
+    expect(content(el)).not.to.contain('tool sets could not be loaded');
+  });
+
+  it('recovers from a temporary client activity failure on retry', async () => {
+    let fail = true;
+    fetch
+      .withArgs('/api/v1/connected-mcp-clients')
+      .callsFake(async () => (fail ? json({}, 503) : json([])));
+    const el = await mount();
+    button(el, 'Check client activity')!.click();
+    await waitUntil(() =>
+      content(el).includes('client activity could not be loaded')
+    );
+    fail = false;
+    button(el, 'Check client activity')!.click();
+    await waitUntil(() => content(el).includes('No authorized client found'));
+    expect(content(el)).not.to.contain('client activity could not be loaded');
   });
 
   it('separates authorization from verified client activity and keeps other members out', async () => {

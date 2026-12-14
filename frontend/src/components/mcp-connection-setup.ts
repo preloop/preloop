@@ -2,6 +2,7 @@ import { LitElement, css, html, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
+import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import {
   fetchWithAuth,
   listConnectedMcpClients,
@@ -38,6 +39,7 @@ export class McpConnectionSetup extends LitElement {
   @state() private sets: ToolSet[] | null = null;
   @state() private setStatus: 'loading' | 'ready' | 'denied' | 'error' =
     'loading';
+  @state() private personalServerId = '';
   @state() private slug = '';
   @state() private client: keyof typeof MCP_SETUP_CLIENTS | 'other' = 'other';
   @state() private clients: ConnectedMcpClient[] | null = null;
@@ -213,12 +215,15 @@ export class McpConnectionSetup extends LitElement {
     );
   }
 
-  private scopedSets(tools: ToolWithRules[]): ToolSet[] {
+  private scopedSets(serverId: string, tools: ToolWithRules[]): ToolSet[] {
     return (this.sets ?? []).filter(
       (set) =>
         set.enabled &&
         !set.include_builtins &&
-        set.members.every((member) => member.tool_name !== null) &&
+        set.members.every(
+          (member) =>
+            member.mcp_server_id === serverId && member.tool_name !== null
+        ) &&
         tools.some(
           (tool) =>
             (!set.read_only || tool.read_only_hint === true) &&
@@ -231,16 +236,16 @@ export class McpConnectionSetup extends LitElement {
     );
   }
 
-  private renderService(server?: MCPServer) {
+  private renderService(
+    server: MCPServer | undefined,
+    member: MemberConnection | undefined
+  ) {
     const writable = server && !server.is_shared && !server.read_only;
     const canManageDiscovery =
       writable &&
       (server.connection_mode !== 'per_member' || this.setStatus === 'ready');
     const oauthPending =
       server?.auth_type === 'oauth' && server.connection_state !== 'connected';
-    const member = this.connections?.find(
-      (row) => row.server_id === server?.id
-    );
     return html`
       <li>
         <h3>Choose and connect a service</h3>
@@ -348,6 +353,18 @@ export class McpConnectionSetup extends LitElement {
                 >`
               : nothing
           }
+          ${
+            member && server?.status !== 'disabled'
+              ? html`<sl-button
+                  size="small"
+                  @click=${() => {
+                    this.personalServerId = member.server_id;
+                    this.send('setup-personal-action', member.server_id);
+                  }}
+                  >Manage my provider sign-in</sl-button
+                >`
+              : nothing
+          }
           <sl-button
             size="small"
             ?loading=${this.loading}
@@ -355,16 +372,15 @@ export class McpConnectionSetup extends LitElement {
             >Refresh setup status</sl-button
           >
         </div>
-        ${
-          member && server?.connection_mode === 'per_member'
-            ? html`<upstream-connections
-                .serverId=${server.id}
-                @click=${() => this.send('setup-personal-action')}
-              ></upstream-connections>`
-            : nothing
-        }
       </li>
     `;
+  }
+
+  private async closePersonalSignIn(event: Event): Promise<void> {
+    if (event.target !== event.currentTarget) return;
+    this.personalServerId = '';
+    this.send('setup-personal-finished');
+    await this.refreshAccess();
   }
 
   private async refresh(): Promise<void> {
@@ -381,7 +397,7 @@ export class McpConnectionSetup extends LitElement {
         <p role="status">
           ${
             tools.length
-              ? `${tools.length} enabled tools discovered for this service. Strict read-only excludes ${noHints} without an explicit read-only hint.`
+              ? `${tools.length} enabled ${tools.length === 1 ? 'tool' : 'tools'} discovered. Strict read-only excludes ${noHints} without an explicit read-only hint.`
               : 'No enabled tools found for the selected service.'
           }
         </p>
@@ -437,23 +453,36 @@ export class McpConnectionSetup extends LitElement {
     `;
   }
 
-  private renderClient(
+  private clientBlocker(
     server: MCPServer | undefined,
+    member: MemberConnection | undefined,
     set: ToolSet | undefined,
     toolCount: number
-  ) {
-    const member = this.connections?.find(
-      (row) => row.server_id === server?.id
-    );
-    const ready =
-      this.inventoryReady &&
-      server?.status === 'active' &&
-      (server.auth_type !== 'oauth' ||
-        server.connection_state === 'connected') &&
-      (server.connection_mode !== 'per_member' ||
-        member?.state === 'connected') &&
-      toolCount > 0 &&
-      (set || this.setStatus === 'denied');
+  ): string {
+    if (!this.inventoryReady) return 'Service inventory is unavailable.';
+    if (!server) return 'Choose a service first.';
+    if (
+      server.status !== 'active' ||
+      (server.auth_type === 'oauth' && server.connection_state !== 'connected')
+    ) {
+      return 'Connect this service for discovery first.';
+    }
+    if (
+      server.connection_mode === 'per_member' &&
+      member?.state !== 'connected'
+    )
+      return 'Authorize your own provider sign-in first.';
+    if (!toolCount)
+      return 'Enable or discover at least one tool for this service.';
+    if (this.setStatus === 'loading') return 'Checking tool set access…';
+    if (this.setStatus === 'error')
+      return 'Refresh setup status to check tool set access again.';
+    if (this.setStatus === 'ready' && !set)
+      return 'Choose a scoped set in Limit tool access. Open Tool sets to create one if needed.';
+    return '';
+  }
+
+  private renderClient(set: ToolSet | undefined, blocker: string) {
     const url =
       window.location.origin +
       '/mcp/v1' +
@@ -481,7 +510,7 @@ export class McpConnectionSetup extends LitElement {
           CLI.
         </p>
         ${
-          ready
+          !blocker
             ? html`<label>
                   Client app
                   <select
@@ -503,9 +532,7 @@ export class McpConnectionSetup extends LitElement {
                   ></sl-copy-button>
                 </div>
                 <p>${config.instructions}</p>`
-            : html`<p role="status">
-                Blocked: connect the service and confirm tool access first.
-              </p>`
+            : html`<p role="status">${blocker}</p>`
         }
       </li>
     `;
@@ -578,7 +605,12 @@ export class McpConnectionSetup extends LitElement {
   render() {
     const server = this.servers.find((row) => row.id === this.serverId);
     const tools = server ? this.availableTools(server.id) : [];
-    const sets = this.scopedSets(tools);
+    const sets = this.scopedSets(this.serverId, tools);
+    const set = sets.find((row) => row.slug === this.slug);
+    const member =
+      server?.connection_mode === 'per_member'
+        ? this.connections?.find((row) => row.server_id === server.id)
+        : undefined;
     return html`
       <section aria-labelledby="mcp-connection-title">
         <header>
@@ -595,12 +627,9 @@ export class McpConnectionSetup extends LitElement {
         ${
           this.user && !this.user.enroll_only
             ? html`<ol>
-                ${this.renderService(server)} ${this.renderScope(tools, sets)}
-                ${this.renderClient(
-                  server,
-                  sets.find((set) => set.slug === this.slug),
-                  tools.length
-                )}
+                ${this.renderService(server, member)}
+                ${this.renderScope(tools, sets)}
+                ${this.renderClient(set, this.clientBlocker(server, member, set, tools.length))}
                 ${this.renderVerification()}
               </ol>`
             : html`<p role="status">
@@ -612,6 +641,19 @@ export class McpConnectionSetup extends LitElement {
               </p>`
         }
       </section>
+      ${
+        this.personalServerId
+          ? html`<sl-dialog
+              open
+              label="My provider sign-in"
+              @sl-after-hide=${this.closePersonalSignIn}
+            >
+              <upstream-connections
+                .serverId=${this.personalServerId}
+              ></upstream-connections>
+            </sl-dialog>`
+          : nothing
+      }
     `;
   }
 }

@@ -664,6 +664,7 @@ export class ToolsView extends LitElement {
     window.removeEventListener('popstate', this._onFilterPopState);
     window.removeEventListener('keydown', this._onSlashKey);
     this._cancelFilterSearch();
+    this._clearMcpSetupReturn();
     ++this.toolsLoadGeneration;
     this.toolsSchemaRequest = null;
     this.toolsSchemasLoading = false;
@@ -1142,7 +1143,7 @@ export class ToolsView extends LitElement {
       return;
     clearRuleSuggestions();
     if (this.mcpSetupOpen) {
-      this._selectMcpSetupServer(server.id);
+      if (!this.mcpSetupServer) this._selectMcpSetupServer(server.id);
       return;
     }
     this._chooseAccess(server);
@@ -1711,6 +1712,7 @@ export class ToolsView extends LitElement {
     const adding = this.isAddingMCPServer;
     this.isAddingMCPServer = false;
     this.editingMCPServer = null;
+    this._clearMcpSetupReturn();
     if (!this.mcpSetupOpen || !adding || event.detail?.success) return;
     // The form can save an OAuth server before it opens provider sign-in.
     // Re-read inventory so a retry uses that saved server.
@@ -1732,6 +1734,7 @@ export class ToolsView extends LitElement {
   }
 
   private async _editServer(id: string, useApiKey = false) {
+    this._rememberMcpSetupReturn('discovery', id);
     try {
       // Lists contain public OAuth config only. Fetch redacted credential
       // markers on demand so an edit preserves stored write-only secrets.
@@ -1745,6 +1748,7 @@ export class ToolsView extends LitElement {
   }
 
   private async _handleConnectOAuth(serverId: string) {
+    this._rememberMcpSetupReturn('discovery', serverId);
     this.mcpServers = this.mcpServers.map((server) =>
       server.id === serverId
         ? { ...server, connection_state: 'connecting' }
@@ -1761,6 +1765,7 @@ export class ToolsView extends LitElement {
         `${REST_API_PREFIX}/mcp-servers/${serverId}/oauth/authorize?code=${encodeURIComponent(token)}`
       );
     } catch {
+      this._clearMcpSetupReturn();
       this.oauthRecovery = null;
       this.oauthFailure =
         'Preloop could not open provider sign-in. Refresh Tools and reconnect.';
@@ -2702,7 +2707,7 @@ export class ToolsView extends LitElement {
     if (!url.searchParams.has('add_server')) return;
     url.searchParams.delete('add_server');
     window.history.replaceState(window.history.state, '', url);
-    if (this._canCreateMcpServer()) this.isAddingMCPServer = true;
+    this._openMcpServerForm();
   }
 
   /** Consume workflow links when the router reuses this mounted view. */
@@ -3240,16 +3245,26 @@ export class ToolsView extends LitElement {
         // The setup entry point remains available when storage is disabled.
       }
     }
-    if (resume !== null && !url.searchParams.has('setup')) {
+    if (resume && !url.searchParams.has('setup')) {
+      const [kind, savedId] = resume.split(':', 2);
+      const personalId = url.searchParams.get('connect');
+      const discoveryId = oauth.get('server');
       const serverId =
-        url.searchParams.get('connect') ||
-        oauth.get('server') ||
-        pendingRuleSuggestions() ||
-        resume;
-      replaceListFilters({ setup: 'mcp', setup_service: serverId || null });
-      url.searchParams.set('setup', 'mcp');
-      if (serverId) url.searchParams.set('setup_service', serverId);
+        kind === 'personal' && personalId === savedId
+          ? savedId
+          : kind === 'discovery' &&
+              oauth.has('setup_mcp') &&
+              (!savedId || !discoveryId || discoveryId === savedId)
+            ? discoveryId || savedId || pendingRuleSuggestions()
+            : null;
+      if (serverId) {
+        replaceListFilters({ setup: 'mcp', setup_service: serverId });
+        url.searchParams.set('setup', 'mcp');
+        url.searchParams.set('setup_service', serverId);
+      }
     }
+    if (this.mcpSetupOpen && url.searchParams.get('setup') !== 'mcp')
+      this._clearMcpSetupReturn();
     this.mcpSetupOpen = url.searchParams.get('setup') === 'mcp';
     this.mcpSetupServer = this.mcpSetupOpen
       ? url.searchParams.get('setup_service') || ''
@@ -3261,15 +3276,38 @@ export class ToolsView extends LitElement {
     replaceListFilters({ setup_service: serverId || null });
   }
 
-  private _rememberMcpSetupReturn(): void {
+  private _openMcpServerForm(): void {
+    if (!this._canCreateMcpServer()) return;
+    if (this.mcpSetupOpen && !this.mcpSetupInventoryReady) return;
+    this._rememberMcpSetupReturn('discovery');
+    this.isAddingMCPServer = true;
+  }
+
+  private _rememberMcpSetupReturn(
+    kind: 'personal' | 'discovery',
+    serverId = ''
+  ): void {
+    if (!this.mcpSetupOpen) {
+      this._clearMcpSetupReturn();
+      return;
+    }
     try {
-      sessionStorage.setItem(MCP_SETUP_RESUME, this.mcpSetupServer);
+      sessionStorage.setItem(MCP_SETUP_RESUME, `${kind}:${serverId}`);
     } catch {
       // The OAuth callback can still be handled by the normal Tools view.
     }
   }
 
+  private _clearMcpSetupReturn(): void {
+    try {
+      sessionStorage.removeItem(MCP_SETUP_RESUME);
+    } catch {
+      // Storage is optional.
+    }
+  }
+
   private async _openMcpSetup(): Promise<void> {
+    if (!this.mcpSetupOpen) this._clearMcpSetupReturn();
     this.mcpSetupOpen = true;
     replaceListFilters({ setup: 'mcp' });
     await this.updateComplete;
@@ -3286,11 +3324,7 @@ export class ToolsView extends LitElement {
     if (new URLSearchParams(window.location.search).get('setup') === 'mcp') {
       replaceListFilters({ setup: null, setup_service: null });
     }
-    try {
-      sessionStorage.removeItem(MCP_SETUP_RESUME);
-    } catch {
-      // Storage is optional.
-    }
+    this._clearMcpSetupReturn();
     await this.updateComplete;
     this.renderRoot.querySelector<HTMLElement>('[data-mcp-setup]')?.focus();
   }
@@ -3307,23 +3341,17 @@ export class ToolsView extends LitElement {
       @setup-close=${this._closeMcpSetup}
       @setup-select-server=${(event: CustomEvent<string>) =>
         this._selectMcpSetupServer(event.detail)}
-      @setup-add-server=${() => {
-        if (!this._canCreateMcpServer() || !this.mcpSetupInventoryReady) return;
-        this._rememberMcpSetupReturn();
-        this.isAddingMCPServer = true;
-      }}
-      @setup-connect-server=${(event: CustomEvent<string>) => {
-        this._rememberMcpSetupReturn();
-        void this._handleConnectOAuth(event.detail);
-      }}
-      @setup-edit-server=${(event: CustomEvent<string>) => {
-        this._rememberMcpSetupReturn();
-        void this._editServer(event.detail);
-      }}
+      @setup-add-server=${this._openMcpServerForm}
+      @setup-connect-server=${(event: CustomEvent<string>) =>
+        this._handleConnectOAuth(event.detail)}
+      @setup-edit-server=${(event: CustomEvent<string>) =>
+        this._editServer(event.detail)}
       @setup-scan-server=${(event: CustomEvent<string>) =>
         this._handleScanMCPServer(event.detail)}
       @setup-refresh=${() => this.loadData()}
-      @setup-personal-action=${this._rememberMcpSetupReturn}
+      @setup-personal-action=${(event: CustomEvent<string>) =>
+        this._rememberMcpSetupReturn('personal', event.detail)}
+      @setup-personal-finished=${this._clearMcpSetupReturn}
       @setup-open-tool-sets=${() =>
         this.renderRoot
           .querySelector<HTMLElement>('#mcp-setup-tool-sets')
@@ -3410,10 +3438,7 @@ export class ToolsView extends LitElement {
 
           ${
             this._canCreateMcpServer()
-              ? html`<sl-button
-                  size="small"
-                  @click=${() => (this.isAddingMCPServer = true)}
-                >
+              ? html`<sl-button size="small" @click=${this._openMcpServerForm}>
                   <sl-icon slot="prefix" name="plus-lg"></sl-icon>
                   Add MCP server
                 </sl-button>`
