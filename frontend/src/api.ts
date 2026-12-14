@@ -1396,6 +1396,7 @@ export interface GatewayUsageSearchParams extends GatewayUsageSummaryParams {
 }
 
 export interface RuntimeSessionListParams extends GatewayUsageSummaryParams {
+  flowExecutionId?: string;
   includeRelated?: boolean;
   sessionIds?: string[];
   workspaceId?: string;
@@ -1541,6 +1542,9 @@ function buildRuntimeSessionListQuery(
     queryParams.set('offset', String(params.offset));
   }
 
+  if (params.flowExecutionId) {
+    queryParams.set('flow_execution_id', params.flowExecutionId);
+  }
   if (params.includeRelated) queryParams.set('include_related', 'true');
   const queryString = queryParams.toString();
   return queryString ? `?${queryString}` : '';
@@ -1729,19 +1733,42 @@ export interface PolicyNoticeRuleSummary {
   last_excerpt?: string | null;
   last_user_id?: string | null;
   last_username?: string | null;
+  /** Classifier scan time of the newest hit, when a classifier ran. */
+  last_latency_ms?: number | null;
+  last_cache_hit?: boolean | null;
+}
+
+/** Deny hits sharing one rule, classifier category and agent. */
+export interface PolicyBlockSummary {
+  rule_id: string;
+  rule_description?: string | null;
+  target: string;
+  classifier_name?: string | null;
+  category?: string | null;
+  agent_ref?: string | null;
+  count: number;
+  last_hit_id: string;
+  last_hit_at: string;
+  last_latency_ms?: number | null;
+  last_cache_hit?: boolean | null;
+  avg_latency_ms?: number | null;
 }
 
 export interface PolicyNoticeSummary {
   days: number;
   rules: PolicyNoticeRuleSummary[];
+  /** Filled only when requested with `includeBlocks`. */
+  blocks?: PolicyBlockSummary[];
 }
 
 /** Notify rule hits grouped by rule, for the Attention page. */
 export async function getPolicyNoticeSummary(
-  days = 7
+  days = 7,
+  options: { includeBlocks?: boolean } = {}
 ): Promise<PolicyNoticeSummary> {
+  const blocks = options.includeBlocks ? '&include_blocks=true' : '';
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/policies/notices/summary?days=${encodeURIComponent(String(days))}`
+    `${REST_API_PREFIX}/policies/notices/summary?days=${encodeURIComponent(String(days))}${blocks}`
   );
   if (!response.ok) {
     throw new Error('Failed to fetch policy notices');
@@ -5853,28 +5880,36 @@ export async function getAllFlows(
 }
 
 /**
- * Page a flows endpoint until a short page, folding duplicate ids. Stops
+ * Page a collection until a short page, folding duplicate ids. Stops
  * after FLOW_LIST_MAX_PAGES pages and reports `truncated`, so a broken skip
  * cannot loop forever. A failed or malformed page throws.
  */
-async function pageFlows<T extends { id?: unknown }>(
+async function pageRows<T extends { id?: unknown }>(
   fetchPage: (skip: number, limit: number) => Promise<T[]>,
   pageSize: number
-): Promise<{ flows: T[]; truncated: boolean }> {
-  const flows: T[] = [];
+): Promise<{ rows: T[]; truncated: boolean }> {
+  const rows: T[] = [];
   let skip = 0;
   for (let page = 0; page < FLOW_LIST_MAX_PAGES; page += 1) {
     const batch = await fetchPage(skip, pageSize);
     if (!Array.isArray(batch)) {
       throw new Error('Failed to fetch flows');
     }
-    flows.push(...batch);
+    rows.push(...batch);
     if (batch.length < pageSize) {
-      return { flows: uniqueFlowsById(flows), truncated: false };
+      return { rows: uniqueFlowsById(rows), truncated: false };
     }
     skip += pageSize;
   }
-  return { flows: uniqueFlowsById(flows), truncated: true };
+  return { rows: uniqueFlowsById(rows), truncated: true };
+}
+
+async function pageFlows<T extends { id?: unknown }>(
+  fetchPage: (skip: number, limit: number) => Promise<T[]>,
+  pageSize: number
+): Promise<{ flows: T[]; truncated: boolean }> {
+  const { rows, truncated } = await pageRows(fetchPage, pageSize);
+  return { flows: rows, truncated };
 }
 
 /**
@@ -5892,6 +5927,31 @@ export async function getAllFlowSummaries(
     (skip, limit) => getFlowSummaries({ includeStats: false, skip, limit }),
     options.pageSize ?? FLOW_SUMMARY_PAGE_SIZE
   );
+}
+
+export interface FlowChoice {
+  id: string;
+  name: string;
+  chat_alias?: string | null;
+  source_preset_id?: string | null;
+  ci_project_ids?: string[];
+  shared?: boolean;
+}
+
+/** Never offer a partial set of bindings or infer that a preset is missing. */
+export async function getFlowChoices(
+  purpose: 'ci' | 'chat'
+): Promise<FlowChoice[]> {
+  const result = await pageFlows<FlowChoice>(async (skip, limit) => {
+    const response = await fetchWithAuth(
+      `${REST_API_PREFIX}/flows/lookup?purpose=${purpose}&skip=${skip}&limit=${limit}`
+    );
+    if (!response.ok)
+      throw new ApiError('Failed to load flow choices', response.status);
+    return response.json();
+  }, FLOW_SUMMARY_PAGE_SIZE);
+  if (result.truncated) throw new Error('Too many flows to list safely.');
+  return result.flows;
 }
 
 /** The ingress credential is available only on this action response. */
@@ -7354,11 +7414,23 @@ export async function cloneFlowPreset(presetId: string): Promise<any> {
   return response.json();
 }
 
+/** Page all visible projects for CI using the same bounds as flow choices. */
+export async function getCiProjects(): Promise<Project[]> {
+  const result = await pageRows(
+    (offset, limit) => listProjects({ offset, limit }),
+    1000
+  );
+  if (result.truncated) throw new Error('Too many projects to list safely.');
+  return result.rows;
+}
+
 export async function listProjects(options?: {
   organizationId?: string;
   limit?: number;
+  offset?: number;
 }): Promise<Project[]> {
   const params = new URLSearchParams();
+  if (options?.offset) params.set('offset', String(options.offset));
   if (options?.organizationId) {
     params.set('organization_id', options.organizationId);
   }
@@ -8880,11 +8952,14 @@ export async function listApprovalRequests(params?: {
   runtime_session_id?: string;
   /** Leave out requests the signed-in user already voted on. */
   awaiting_me?: boolean;
+  uncollected_human_items?: boolean;
   limit?: number;
   skip?: number;
 }): Promise<any[]> {
   const queryParams = new URLSearchParams();
   if (params?.status) queryParams.append('status', params.status);
+  if (params?.uncollected_human_items)
+    queryParams.append('uncollected_human_items', 'true');
   if (params?.awaiting_me) queryParams.append('awaiting_me', 'true');
   if (params?.execution_id)
     queryParams.append('execution_id', params.execution_id);

@@ -1,7 +1,7 @@
 from copy import deepcopy
 from dataclasses import dataclass, field as dataclass_field
 from datetime import datetime, timezone
-from typing import Any, List, Optional, Union
+from typing import Any, List, Literal, Optional, Union
 from uuid import UUID
 
 from sqlalchemy import String, case, cast, func, or_, select
@@ -442,6 +442,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
         account_id: Optional[str] = None,
         include_shared: bool = False,
         lightweight: bool = False,
+        lookup: Literal["ci", "chat"] | None = None,
         **filters: Any,
     ) -> List[models.Flow]:
         """List flows with ``ai_model`` joined so ``ai_model_name`` is not N+1.
@@ -451,7 +452,37 @@ class CRUDFlow(CRUDBase[models.Flow]):
         ``limit=None`` returns every matching row, for callers that must
         filter visibility before paging.
         """
-        query = self._query_with_ai_model(db)
+        if lookup:
+            # Load binding inputs together, without model joins or prompt bodies.
+            fields = (
+                [
+                    self.model.chat_alias,
+                    self.model.source_preset_id,
+                    self.model.publication_mode,
+                ]
+                if lookup == "chat"
+                else [
+                    self.model.git_clone_config,
+                    self.model.trigger_project_ids,
+                    self.model.runner_pool,
+                    self.model.agent_type,
+                    self.model.agent_config,
+                    self.model.allowed_mcp_servers,
+                    self.model.allowed_mcp_tools,
+                ]
+            )
+            query = db.query(self.model).options(
+                load_only(
+                    self.model.id,
+                    self.model.account_id,
+                    self.model.name,
+                    self.model.is_enabled,
+                    *fields,
+                    raiseload=True,
+                )
+            )
+        else:
+            query = self._query_with_ai_model(db)
         if lightweight:
             query = query.options(
                 load_only(
@@ -585,6 +616,37 @@ class CRUDFlow(CRUDBase[models.Flow]):
             cast(self.model.account_id, String) == account_id_str
         )
         return query.offset(skip).limit(limit).all()
+
+    def get_governed(
+        self,
+        db: Session,
+        *,
+        account_id: Union[str, UUID],
+        limit: Optional[int] = None,
+    ) -> List[models.Flow]:
+        """Flows of an account whose pre-check obeys the governor (#2542).
+
+        Args:
+            db: Database session.
+            account_id: Account to read.
+            limit: Most flows returned, ordered by name; None for all.
+
+        Returns:
+            The account's non-preset flows with ``precheck.governor`` ``obey``.
+        """
+        query = (
+            self._query_with_ai_model(db)
+            .filter(
+                self.model.account_id == account_id,
+                self.model.is_preset.is_(False),
+                self.model.precheck.isnot(None),
+                self.model.precheck["governor"].astext == "obey",
+            )
+            .order_by(self.model.name, self.model.id)
+        )
+        if limit is not None:
+            query = query.limit(limit)
+        return query.all()
 
     def get_global_presets(
         self,

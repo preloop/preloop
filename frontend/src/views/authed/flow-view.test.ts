@@ -515,6 +515,50 @@ describe('FlowView summary strip (F-02)', () => {
       element.remove();
     }
   });
+
+  it('shows the governor hold with what it measured (#2542)', async () => {
+    const element = document.createElement('flow-view') as any;
+    element.flowReady = true;
+    element.isNew = false;
+    element.isEditing = false;
+    element.initialized = true;
+    element.flowId = 'flow-1';
+    element.flow = {
+      id: 'flow-1',
+      name: 'Nightly triage',
+      agent_type: 'codex',
+      execution_stats: {
+        total_execs: 3,
+        running_execs: 0,
+        estimated_cost: 0,
+        held_since: new Date(Date.now() - 3600_000).toISOString(),
+        held_by: 'bot_pr_cap',
+        hold: {
+          held_by: 'bot_pr_cap',
+          rule_type: 'open_pull_requests',
+          measured: 8,
+          threshold: 6,
+          repository: 'acme/app',
+          policy_revision: 3,
+        },
+      },
+    };
+    element.recentExecutions = [];
+    document.body.appendChild(element);
+    await element.updateComplete;
+    try {
+      const held = element.shadowRoot!.querySelector(
+        '[data-testid="flow-summary-held"]'
+      ) as HTMLElement;
+      expect(held, 'held line').to.exist;
+      const text = (held.textContent || '').replace(/\s+/g, ' ').trim();
+      expect(text).to.match(
+        /^Held by bot_pr_cap since .+ \(8 open pull requests, cap 6\)$/
+      );
+    } finally {
+      element.remove();
+    }
+  });
 });
 
 describe('FlowView recent executions width (B-09)', () => {

@@ -807,6 +807,7 @@ def _page_viewable_flows(
     skip: int,
     limit: int,
     lightweight: bool,
+    lookup: Literal["ci", "chat"] | None = None,
 ) -> list[Any]:
     """Return one page of the flows the caller may view, and set the total.
 
@@ -821,10 +822,12 @@ def _page_viewable_flows(
         skip: Number of visible flows to skip.
         limit: Maximum number of flows to return.
         lightweight: Load only the summary columns.
+        lookup: Load only selector inputs.
 
     Returns:
         The requested page of visible flows, in creation order.
     """
+    projection: dict[str, Any] = {"lookup": lookup} if lookup else {}
     if get_authorizer() is None:
         # Nothing is hidden per row, so page and count in SQL.
         response.headers["X-Total-Count"] = str(
@@ -840,6 +843,7 @@ def _page_viewable_flows(
                 limit=max(limit, 0),
                 include_shared=True,
                 lightweight=lightweight,
+                **projection,
             )
         )
     visible = filter_viewable(
@@ -853,6 +857,7 @@ def _page_viewable_flows(
             limit=None,
             include_shared=True,
             lightweight=lightweight,
+            **projection,
         ),
     )
     response.headers["X-Total-Count"] = str(len(visible))
@@ -891,6 +896,101 @@ def read_flows(
 
     _attach_flow_stats(db, flows, current_user=current_user, stats_since=stats_since)
     return flows
+
+
+class FlowChoice(BaseModel):
+    """Selector metadata only. An absent binding means the flow is ineligible."""
+
+    id: uuid.UUID
+    name: str
+    chat_alias: str | None = None
+    source_preset_id: uuid.UUID | None = None
+    ci_project_ids: list[str] | None = None
+    shared: bool | None = None
+
+
+def _flow_choice(flow: Any, purpose: str, account_id: uuid.UUID) -> FlowChoice:
+    """Project a visible flow without disclosing configuration or credentials.
+
+    Keep one row per visible flow so a short page always means end of list.
+    Grant preview remains authoritative for project and tracker validation.
+    """
+    from preloop.services.read_only_review import (
+        read_only_private_runner,
+        validate_read_only_executor,
+    )
+
+    choice = FlowChoice(id=flow.id, name=flow.name)
+    if not flow.is_enabled or flow.account_id != account_id:
+        return choice
+    if purpose == "chat":
+        if flow.chat_alias and flow.publication_mode != "read_only":
+            choice.chat_alias = flow.chat_alias
+            choice.source_preset_id = flow.source_preset_id
+        return choice
+
+    config = flow.git_clone_config or {}
+    if not isinstance(config, dict):
+        return choice
+    review = config.get("publication_mode") == "read_only"
+    if config.get("enabled") is not True:
+        return choice
+    if flow.runner_pool != "server":
+        if (
+            not review
+            or flow.agent_type != "codex"
+            or flow.allowed_mcp_tools
+            or flow.allowed_mcp_servers
+        ):
+            return choice
+        try:
+            if not read_only_private_runner(flow):
+                return choice
+            validate_read_only_executor(flow)
+        except ValueError:
+            return choice
+
+    projects = flow.trigger_project_ids or []
+    repositories = config.get("repositories")
+    shared = config.get("ci_project_selection") is True
+    if not projects or not isinstance(repositories, list):
+        return choice
+    if shared and not review:
+        return choice
+    if not shared and len(projects) != 1:
+        return choice
+    ids = {
+        repo.get("project_id")
+        for repo in repositories
+        if isinstance(repo, dict) and isinstance(repo.get("project_id"), str)
+    }
+    if len(ids) == len(repositories) == len(projects) and ids == set(projects):
+        choice.ci_project_ids = projects
+        choice.shared = shared
+    return choice
+
+
+@router.get("/flows/lookup", response_model_exclude_none=True)
+@require_permission("view_flows")
+def read_flow_choices(
+    response: Response,
+    purpose: Literal["ci", "chat"],
+    db: Session = Depends(get_db),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+    current_user: User = Depends(get_current_active_user),
+) -> list[FlowChoice]:
+    """Page visible flows with only the requested selector's binding metadata."""
+    rows = _page_viewable_flows(
+        db,
+        current_user,
+        response,
+        skip=skip,
+        limit=limit,
+        lightweight=False,
+        lookup=purpose,
+    )
+    return [_flow_choice(row, purpose, current_user.account_id) for row in rows]
 
 
 @router.get("/flows/summary", response_model=List[FlowSummaryResponse])
@@ -1031,6 +1131,23 @@ def _attach_flow_stats(
                     "last_run": None,
                 },
             )
+
+        # The governor's hold (#2542): the newest row is a held skip. Its
+        # start is the start of the hold, however many ticks it folded. A
+        # policy switched off holds nothing, so no flow reads as held.
+        holds = crud_flow_execution.active_holds(
+            db,
+            flow_ids=flow_ids,
+            account_id=current_user.account_id,
+        )
+        for flow in flows:
+            hold = holds.get(str(flow.id))
+            flow.execution_stats = {
+                **flow.execution_stats,
+                "held_since": hold["held_since"] if hold else None,
+                "held_by": hold["held_by"] if hold else None,
+                "hold": hold["governor"] if hold else None,
+            }
 
 
 @router.post("/flows/schedule/preview", response_model=schemas.SchedulePreviewResponse)

@@ -244,6 +244,35 @@ The evaluator and CI collector share required-check state classification.
 They write observed state and head changes through the CRUD layer, and the
 collector measures red time only over windows covered by the retained samples.
 
+### Account governor
+
+The governor (#2542) is a stage inside `evaluate_precheck`, so it inherits
+every call site and bypass above. For a flow whose pre-check says
+`governor: obey`, on any trigger kind except `event`, the engine loads the
+account's `flow_governor_policy` row (one per account, through
+`crud_flow_governor_policy`; no row, `enabled` false or no rules means no
+stage and no tracker request) in the same off-loop call that resolves the
+repositories. The rules are `default_branch_ci`, `open_pull_requests` and
+`ci_queue` check models (`schemas/flow_governor.py`) and run through the
+same registry, reader, request budget and cache as the flow's checks, before
+them, against the flow's own repositories. Pull request exclusions are
+switched off for a rule, so a cap counts every open pull request by its
+authors. The first matching rule returns `skip` with reason `held` and a
+`governor` block (`held_by`, `rule_type`, `measured`, `threshold`,
+`repository`, `policy_revision`) before `max_skip_hours` is considered; a
+read error takes the flow's `on_error` path. A stored policy that no longer
+validates fails the tick as `flow_config`. Held skips fold like any other
+skip, so `crud_flow_execution.active_holds` reads a hold as "the newest row
+is a `SKIPPED` row with reason `held`" and its `first_skipped_at` as the
+start of the hold. That feeds `held_since` and `held_by` in the flow
+summary and `active_holds` on `GET /api/v1/flow-governor`; the console
+derives the escalation attention item from it, so nothing about a hold is
+stored apart from the execution row. The policy endpoints are in
+`api/endpoints/flow_governor.py`: `PUT` takes `If-Match` on the policy
+revision, needs `edit_flows` and writes a `flow_governor` audit row;
+`POST /evaluate` runs the engine with `trigger_kind="dry_run"` and
+`governor_only=True` after `_authorize_flow_run`, and records nothing.
+
 ## Configuration revisions and conditional writes
 
 `flow.config_revision` (#2375) increases by one in the same flush as any
@@ -332,7 +361,37 @@ settled absence returns 404. The public contracts and exact digest recipe are in
 
 **Per-account admission cap.** Admission is also bounded per account, so one account cannot fill every worker. `FLOW_EXECUTION_MAX_RUNNING_PER_ACCOUNT` (default 5, Helm `flowExecution.maxRunningPerAccount`) is enforced inside `claim_execution`. The cap bounds hosted compute only: an execution assigned to one of the account's private runners is bounded by that runner's own capacity, so it is neither counted nor held back. An account may override the cap through `account.meta_data["flow_execution_max_running_per_account"]`. A refused execution stays `PENDING` with `queued_reason=account_concurrency_cap` and its message is nacked for later redelivery. Independently, a flow gets at most one active execution per tracker object (issue, pull request, or merge request): a later matching trigger is recorded as skipped rather than queued. Comment and CI deliveries are exempt so they can still feed a live run. A `labels` condition on a labeled/unlabeled delivery tests the label the event carries, not the issue's full label list.
 
-**Stale-claim reaper.** Every `FLOW_EXECUTION_RECLAIM_INTERVAL_SECONDS` (default 30, Helm `flowExecution.reclaimIntervalSeconds`) the reaper re-publishes active executions that are unclaimed or whose claim heartbeat went stale. That is the deploy-handoff safety net: an execution whose owning worker died is adopted by another worker inside one stale window. Three bounds keep it from becoming a storm, because "nobody has claimed this" and "nobody has a free slot for this" look identical from the database. (1) The pass runs under a session-level advisory lock (`pg_try_advisory_lock`) pinned to one connection for the whole pass, so one replica reaps per interval instead of all of them; losing the lease is not an error, the loser skips the pass and Postgres releases the lock if the holder's connection dies. (2) Each execution carries `redispatch_count` and `last_redispatch_at`: the gap between two re-dispatches of the same execution doubles from the reclaim interval up to `FLOW_EXECUTION_REDISPATCH_BACKOFF_MAX_SECONDS` (default 900, Helm `flowExecution.redispatchBackoffMaxSeconds`), so an hour of being unclaimed costs a handful of publishes rather than 120. A successful claim resets both, so a run that queued for an hour and then lost its owner is still recovered at once. (3) Before publishing, the worker asks JetStream whether flow tasks are already queued undelivered; when they are, executions that still need a container are left queued rather than republished into a queue nobody can drain. Executions that already have an agent session bypass the capacity and per-account filters, because an unmonitored container is worse than being one over a limit. Each pass logs exactly one line: `candidates`, `re-dispatched`, `skipped_backoff`, `skipped_account_cap`, `skipped_no_capacity`, `failed`.
+**Planned upgrades.** A dedicated Helm worker becomes ready after subscribing
+to JetStream. On SIGTERM it stops taking new work and returns prefetched
+messages. At the next poll wait, a monitor releases its claim and sends a
+resume task for the same runtime. The agent and its credentials stay live.
+Repeated upgrades can transfer the same execution again. The monitor owns
+executor cleanup once the runtime finishes. An Agent Control launch commits
+its command ID with the execution reference before transport delivery.
+While a new run waits for owner consent, the controller seals dispatch
+metadata in the monitor snapshot. The successor checks the stored prompt,
+execution, target and owner before dispatch. All workers must share the same
+encryption key. Older runs without this snapshot cannot resume from consent.
+
+Launch and finalization have a separate shutdown allowance
+(`FLOW_EXECUTION_DRAIN_SECONDS`, 180 seconds in Helm). Outside Helm the default
+is zero, which cancels handlers immediately. Set a positive value explicitly
+and allow additional termination time for claim release and redispatch.
+The retiring worker
+keeps heartbeats and connections open during this interval. If the deadline
+expires, interrupted claims return to the queue. Failed dispatch falls back
+to the stale-claim reaper. Inline API execution is outside this path.
+
+If a monitor must move, its successor uses the launch-time budget, result
+contract and runtime reference. Hosted isolated publication requires a
+provider-verified runtime and unchanged live authority. A publication or
+backport already reserved before a crash requires reconciliation against the
+provider before any manual retry. A reservation prevents a second write but
+cannot prove that a remote system accepted the first one. Legacy runs lacking
+trusted publication state stay blocked. Provider calls and arbitrary user
+tools need their own idempotency keys for safe replay.
+
+**Stale-claim reaper.** Every `FLOW_EXECUTION_RECLAIM_INTERVAL_SECONDS` (native default 30 seconds, Helm default 5 via `flowExecution.reclaimIntervalSeconds`) the reaper re-publishes active executions that are unclaimed or whose claim heartbeat went stale. The chart makes a claim eligible after 20 seconds without a heartbeat. Under normal load the next scan can redispatch it within another five seconds. Broker outages, capacity, contention and backoff can delay adoption. Three bounds keep it from becoming a storm, because "nobody has claimed this" and "nobody has a free slot for this" look identical from the database. (1) The pass runs under a session-level advisory lock (`pg_try_advisory_lock`) pinned to one connection for the whole pass, so one replica reaps per interval instead of all of them; losing the lease is not an error, the loser skips the pass and Postgres releases the lock if the holder's connection dies. (2) Each execution carries `redispatch_count` and `last_redispatch_at`: the gap between two re-dispatches of the same execution doubles from the reclaim interval up to `FLOW_EXECUTION_REDISPATCH_BACKOFF_MAX_SECONDS` (default 900, Helm `flowExecution.redispatchBackoffMaxSeconds`), so an hour of being unclaimed costs a handful of publishes rather than 120. A successful claim resets both, so a run that queued for an hour and then lost its owner is still recovered at once. (3) Before publishing, the worker asks JetStream whether flow tasks are already queued undelivered; when they are, executions that still need a container are left queued rather than republished into a queue nobody can drain. Executions that already have an agent session bypass the capacity and per-account filters, because an unmonitored container is worse than being one over a limit. Each pass logs exactly one line: `candidates`, `re-dispatched`, `skipped_backoff`, `skipped_account_cap`, `skipped_no_capacity`, `failed`.
 
 **Terminal notifications (`flow.notifications`).** A flow can opt into posting a tracker comment when an execution ends, instead of asking the agent to ping the triggering issue from the prompt. `on_success.comment_on_trigger_issue` posts a short "PR opened: \<url\>" comment when the run recorded a `pr_url`. The orchestrator posts it from the terminal path (including resume), and a notification failure never rewrites the execution status. The console offers the option only where it can apply: the flow opens the pull request itself (`git_clone_config.create_pull_request`) and the trigger is about an issue (a tracker trigger with an `issue_*` or `comment_*` event).
 
@@ -862,7 +921,7 @@ result schema with validation enabled. Create/update reject that combination;
 existing flows display the problem and fail before launching an agent.
 A run's native-result decision is written to its `trigger_event_details` under
 `_native_result` when it starts. A worker that finishes a run it did not start
-(a deploy drain re-dispatches it as `resume_flow_execution`) takes the decision
+(for example after drain expiry re-dispatches `resume_flow_execution`) takes the decision
 from that record, falling back to the flow, so it opens the native capture
 transport exactly as the starting worker would. The transport itself is never
 stored as a result: when no decision is available to open it, the run fails as

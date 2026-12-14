@@ -47,14 +47,8 @@ const capabilities = {
 const flow = {
   id: 'flow-a',
   name: 'Hosted review',
-  account_id: 'account-a',
-  is_enabled: true,
-  runner_pool: 'server',
-  trigger_project_ids: ['project-a'],
-  git_clone_config: {
-    enabled: true,
-    repositories: [{ project_id: 'project-a', tracker_id: 'tracker-a' }],
-  },
+  ci_project_ids: ['project-a'],
+  shared: false,
 };
 
 async function ready(element: CiIdentitiesView): Promise<void> {
@@ -83,6 +77,10 @@ function button(element: Element, label: string): HTMLButtonElement {
   )!;
 }
 async function selectGrant(element: CiIdentitiesView): Promise<void> {
+  if (!element.querySelector('#ci-name')) {
+    button(element, 'Create identity').click();
+    await waitUntil(() => !!element.querySelector('#ci-name'));
+  }
   await value(element, '#ci-name', 'Review');
   await value(element, '#ci-project', 'project-a');
   await value(element, '#ci-flow', 'flow-a');
@@ -110,7 +108,7 @@ describe('restricted CI settings view', () => {
           { id: 'project-a', name: 'Repository', organization_id: 'org-a' },
         ],
       },
-      { path: '/api/v1/flows', body: [flow] },
+      { path: '/api/v1/flows/lookup', body: [flow] },
       {
         method: 'POST',
         path: BASE + '/preview',
@@ -184,123 +182,93 @@ describe('restricted CI settings view', () => {
     expect(element.textContent).not.to.contain('Rotate key');
     expect(api.callsTo('/api/v1/projects')).to.have.length(0);
   });
+  it('leads with inventory and loads setup only on demand', async () => {
+    api = mockApi({ routes: routes() });
+    const element = await render();
+    const toggle = button(element, 'Create identity');
+    expect(toggle.getAttribute('aria-expanded')).to.equal('false');
+    expect(element.querySelector('[data-principal]')).to.exist;
+    expect(element.querySelector('#ci-name')).not.to.exist;
+    expect(api.callsTo('/api/v1/projects')).to.have.length(0);
+    expect(api.callsTo('/api/v1/flows/lookup')).to.have.length(0);
+    toggle.click();
+    await waitUntil(() => !!element.querySelector('#ci-name'));
+    expect(toggle.getAttribute('aria-expanded')).to.equal('true');
+    toggle.click();
+    await element.updateComplete;
+    expect(element.querySelector('#ci-name')).not.to.exist;
+  });
+
+  it('opens setup for the first identity', async () => {
+    api = mockApi({ routes: routes([], []) });
+    const element = await render();
+    expect(element.querySelector('#ci-name')).to.exist;
+    expect(api.callsTo('/api/v1/flows/lookup')).to.have.length(1);
+  });
+
+  it('includes later pages for both project and flow choices', async () => {
+    api = mockApi({
+      routes: routes(
+        [
+          {
+            path: '/api/v1/projects',
+            body: (call) =>
+              call.search.includes('offset=1000')
+                ? [{ id: 'project-a', name: 'Last' }]
+                : Array.from({ length: 1000 }, (_, i) => ({
+                    id: String(i),
+                    name: 'Other',
+                  })),
+          },
+          {
+            path: '/api/v1/flows/lookup',
+            body: (call) =>
+              call.search.includes('skip=500')
+                ? [flow]
+                : Array.from({ length: 500 }, (_, i) => ({
+                    id: String(i),
+                    name: 'Other',
+                  })),
+          },
+        ],
+        []
+      ),
+    });
+    const element = await render();
+    await selectGrant(element);
+    expect(element.querySelector('#ci-flow option[value="flow-a"]')).to.exist;
+    expect(api.callsTo('/api/v1/projects')).to.have.length(2);
+    expect(api.callsTo('/api/v1/flows/lookup')).to.have.length(2);
+  });
+
+  it('keeps inventory when a lookup fails', async () => {
+    api = mockApi({
+      routes: routes([{ path: '/api/v1/flows/lookup', status: 503 }]),
+    });
+    const element = await render();
+    button(element, 'Create identity').click();
+    await waitUntil(() => !!element.querySelector('[role=alert]'));
+    expect(element.querySelector('[data-principal]')).to.exist;
+    expect(element.querySelector('#ci-preview')).not.to.exist;
+  });
+
   it('selects real dedicated flows and requires preview; changes invalidate it', async () => {
     api = mockApi({
       routes: routes([
         {
-          path: '/api/v1/flows',
+          path: '/api/v1/flows/lookup',
           body: [
             flow,
-            { ...flow, id: 'local', runner_pool: 'local' },
-            {
-              ...flow,
-              id: 'host-review',
-              agent_type: 'codex',
-              runner_pool: 'local',
-              agent_config: { host_exec_profile: 'codex-review' },
-              git_clone_config: {
-                ...flow.git_clone_config,
-                publication_mode: 'read_only',
-              },
-            },
-            {
-              ...flow,
-              id: 'host-wrapped',
-              agent_type: 'codex',
-              runner_pool: 'local',
-              agent_config: {
-                agent_config: { host_exec_profile: 'codex-review' },
-              },
-              git_clone_config: {
-                ...flow.git_clone_config,
-                publication_mode: 'read_only',
-              },
-            },
-            {
-              ...flow,
-              id: 'host-openhands',
-              agent_type: 'openhands',
-              runner_pool: 'local',
-              agent_config: { host_exec_profile: 'codex-review' },
-              git_clone_config: {
-                ...flow.git_clone_config,
-                publication_mode: 'read_only',
-              },
-            },
-            {
-              ...flow,
-              id: 'host-mcp',
-              agent_type: 'codex',
-              runner_pool: 'local',
-              allowed_mcp_servers: ['preloop'],
-              agent_config: { host_exec_profile: 'codex-review' },
-              git_clone_config: {
-                ...flow.git_clone_config,
-                publication_mode: 'read_only',
-              },
-            },
-            {
-              ...flow,
-              id: 'host-legacy',
-              runner_pool: 'local',
-              agent_config: { host_exec_profile: 'codex-review' },
-            },
-            {
-              ...flow,
-              id: 'auto-review',
-              runner_pool: 'auto',
-              agent_config: { host_exec_profile: 'codex-review' },
-              git_clone_config: {
-                ...flow.git_clone_config,
-                publication_mode: 'read_only',
-              },
-            },
-            { ...flow, id: 'shared', account_id: null },
-            { ...flow, id: 'disabled', is_enabled: false },
-            { ...flow, id: 'other', trigger_project_ids: ['project-b'] },
+            { ...flow, id: 'host-review' },
+            { ...flow, id: 'host-wrapped' },
             {
               ...flow,
               id: 'shared-review',
-              name: 'Shared review',
-              agent_type: 'codex',
-              trigger_project_ids: ['project-a', 'project-b'],
-              git_clone_config: {
-                enabled: true,
-                publication_mode: 'read_only',
-                ci_project_selection: true,
-                repositories: [
-                  { project_id: 'project-a', tracker_id: 'tracker-a' },
-                  { project_id: 'project-b', tracker_id: 'tracker-a' },
-                ],
-              },
+              shared: true,
+              ci_project_ids: ['project-a', 'project-b'],
             },
-            {
-              ...flow,
-              id: 'shared-without-project',
-              agent_type: 'codex',
-              trigger_project_ids: ['project-b', 'project-c'],
-              git_clone_config: {
-                enabled: true,
-                publication_mode: 'read_only',
-                ci_project_selection: true,
-                repositories: [
-                  { project_id: 'project-b', tracker_id: 'tracker-a' },
-                  { project_id: 'project-c', tracker_id: 'tracker-a' },
-                ],
-              },
-            },
-            {
-              ...flow,
-              id: 'multi-project-not-shared',
-              trigger_project_ids: ['project-a', 'project-b'],
-              git_clone_config: {
-                enabled: true,
-                repositories: [
-                  { project_id: 'project-a', tracker_id: 'tracker-a' },
-                  { project_id: 'project-b', tracker_id: 'tracker-a' },
-                ],
-              },
-            },
+            { ...flow, id: 'other', ci_project_ids: ['project-b'] },
+            { id: 'unavailable', name: 'Unavailable' },
           ],
         },
       ]),
@@ -583,7 +551,7 @@ describe('restricted CI setup response races', () => {
             { id: 'project-a', name: 'Repository', organization_id: 'org-a' },
           ],
         },
-        { path: '/api/v1/flows', body: [flow] },
+        { path: '/api/v1/flows/lookup', body: [flow] },
         {
           method: 'POST',
           path: BASE + '/preview',
@@ -673,7 +641,7 @@ describe('restricted CI key and identity lifecycle controls', () => {
         { path: BASE + '/capabilities', body: capabilities },
         { path: BASE, body: [row] },
         { path: '/api/v1/projects', body: [] },
-        { path: '/api/v1/flows', body: [] },
+        { path: '/api/v1/flows/lookup', body: [] },
       ],
     });
     const element = await fixture<CiIdentitiesView>(

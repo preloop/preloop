@@ -67,6 +67,11 @@ from . import tool_approval_condition
 from .access_rule import crud_access_rule
 from .account import CRUDAccount
 from .account_halt import CRUDAccountHalt, crud_account_halt
+from .flow_governor_policy import (
+    CRUDFlowGovernorPolicy,
+    GovernorRevisionConflictError,
+    crud_flow_governor_policy,
+)
 from .expected_device import crud_expected_device
 from .fleet import crud_fleet_finding, crud_fleet_alert_settings
 from .managed_bundle import crud_bundle_revision, crud_control_expectation
@@ -427,6 +432,9 @@ __all__ = [
     "CRUDAccount",
     "CRUDAccountHalt",
     "crud_account_halt",
+    "CRUDFlowGovernorPolicy",
+    "GovernorRevisionConflictError",
+    "crud_flow_governor_policy",
     "crud_expected_device",
     "CRUDAgentControlCommand",
     "crud_agent_control_command",

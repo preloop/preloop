@@ -1153,21 +1153,21 @@ export class AgentDetailView extends LitElement {
         this.sessionTotal = null;
       }
       this.loadedSections = new Set();
+      this.sessionsChain = null;
+      this.sessionsLoadingMore = false;
       ++this.sectionGeneration;
     }
 
     // Identity, sessions and spend have independent critical paths.
     void this.loadActiveTabData(isSoftRefresh);
+    const identity = getAccountAgent(this.agentId, {
+      include: [],
+      lightweight: true,
+    });
     void this.loadSpend();
     try {
       await Promise.all([
-        // The header only: agent, aggregate, credentials, enrollments. The
-        // session list and the per-model usage load with their tabs, so a
-        // busy agent's header no longer waits for them.
-        getAccountAgent(this.agentId, {
-          include: [],
-          lightweight: true,
-        }).then((detail) => {
+        identity.then((detail) => {
           if (generation !== this.detailLoadGeneration) return detail;
           this.agent = detail.agent;
           this.devices = detail.devices ?? [];
@@ -1303,18 +1303,21 @@ export class AgentDetailView extends LitElement {
    * shown, so "Load more" pages survive live updates.
    */
   /** Session reads run one after another, so none lands on a newer page. */
-  private sessionsChain: Promise<void> = Promise.resolve();
+  private sessionsChain: Promise<void> | null = null;
 
   private loadSessions(
     options: { refresh?: boolean; more?: boolean } = {}
   ): Promise<void> {
     const generation = this.sectionGeneration;
     const agentId = this.agentId;
-    const next = this.sessionsChain.then(() => {
+    const read = () => {
       if (generation !== this.sectionGeneration || agentId !== this.agentId)
-        return;
+        return Promise.resolve();
       return this.readSessions(options);
-    });
+    };
+    // Dispatch the first page before spend. Serialize subsequent reads so a
+    // refresh cannot overtake Load more and invalidate its offset.
+    const next = this.sessionsChain ? this.sessionsChain.then(read) : read();
     this.sessionsChain = next.catch(() => undefined);
     return next;
   }

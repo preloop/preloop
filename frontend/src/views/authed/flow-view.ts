@@ -52,6 +52,7 @@ import {
   executionStatusVariant,
 } from '../../utils/execution-presentation';
 import { flowTriggerSummary } from '../../utils/flow-trigger';
+import { governorHeldLine } from '../../utils/flow-governor';
 import { flowRuntimeLabel } from '../../utils/flow-runtime';
 import {
   executionSubjectCss,
@@ -1854,6 +1855,20 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
           >${formatCount(total)} run${total === 1 ? '' : 's'}</span
         >
         ${running > 0 ? html`${sep}<span>${running} running</span>` : nothing}
+        ${
+          stats.held_since
+            ? html`${sep}<span
+                  data-testid="flow-summary-held"
+                  title=${formatLocalDateTime(stats.held_since)}
+                  >${governorHeldLine({
+                    governor: stats.hold || {
+                      held_by: stats.held_by || null,
+                    },
+                    since: stats.held_since,
+                  })}</span
+                >`
+            : nothing
+        }
         ${sep}<span title=${formatUsdExact(cost)}>${formatUsd(cost)} est.</span>
         ${
           finished.length

@@ -2,7 +2,7 @@
 #
 # Extends ghcr.io/openai/codex-universal pinned by digest. One apt layer adds
 # the distro Perl toolchain (perl, cpanm, perlver, perlcritic, prove) and
-# shellcheck. Later layers add fixtures, a Maven offline cache, the smoke
+# shellcheck plus Poppler PDF tools. Later layers add fixtures, a Maven offline cache, the smoke
 # gate, /opt/preloop-environment.json, and /usr/local/bin/preloop-preflight.
 # It sets no WORKDIR, ENTRYPOINT,
 # or CMD, so the base Codex entrypoint and working directory stay in force.
@@ -35,6 +35,7 @@ RUN apt-get update \
         libperl-critic-perl \
         libtest-harness-perl \
         libtest-simple-perl \
+        poppler-utils \
         shellcheck \
     && rm -rf /var/lib/apt/lists/*
 # Fixtures before the Maven warm so a smoke-script change does not re-download.

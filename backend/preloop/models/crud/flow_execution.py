@@ -2443,6 +2443,71 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             .first()
         )
 
+    def active_holds(
+        self, db: Session, *, flow_ids: Any, account_id: Any = None
+    ) -> Dict[str, Dict[str, Any]]:
+        """Flows the account governor is holding right now (#2542).
+
+        A flow is held when its newest execution is a ``SKIPPED`` row whose
+        pre-check reason is ``held``. Consecutive holds fold into that row,
+        so its ``first_skipped_at`` is when the hold began; a run, a failure
+        or another skip reason starts a new row and ends the hold.
+
+        Args:
+            db: Database session.
+            flow_ids: Flows to read.
+            account_id: When given, nothing is held unless this account's
+                governor policy is enabled: switching the policy off ends
+                every hold at once, not at each flow's next tick.
+
+        Returns:
+            ``{flow_id: {"held_by", "held_since", "governor"}}`` for the held
+            flows only; ``held_since`` is an ISO 8601 string.
+        """
+        ids = list(flow_ids)
+        if not ids:
+            return {}
+        if account_id is not None:
+            from preloop.models.crud.flow_governor_policy import (
+                crud_flow_governor_policy,
+            )
+
+            policy = crud_flow_governor_policy.get_for_account(
+                db, account_id=account_id
+            )
+            if policy is None or not policy.enabled:
+                return {}
+        rows = (
+            db.query(
+                FlowExecution.flow_id,
+                FlowExecution.status,
+                FlowExecution.start_time,
+                FlowExecution.trigger_event_details["payload"]["precheck"].label(
+                    "precheck"
+                ),
+            )
+            .filter(FlowExecution.flow_id.in_(ids))
+            .distinct(FlowExecution.flow_id)
+            .order_by(FlowExecution.flow_id, FlowExecution.start_time.desc())
+            .all()
+        )
+        holds: Dict[str, Dict[str, Any]] = {}
+        for row in rows:
+            document = row.precheck if isinstance(row.precheck, dict) else {}
+            if row.status != self.STATUS_SKIPPED or document.get("reason") != "held":
+                continue
+            governor = document.get("governor")
+            governor = governor if isinstance(governor, dict) else {}
+            since = document.get("first_skipped_at") or (
+                row.start_time.isoformat() if row.start_time else None
+            )
+            holds[str(row.flow_id)] = {
+                "held_by": governor.get("held_by"),
+                "held_since": since,
+                "governor": governor,
+            }
+        return holds
+
     def record_precheck_skip(
         self,
         db: Session,
@@ -4209,6 +4274,8 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         *,
         execution_id: Any,
         commit: bool = True,
+        monitor_config: dict[str, Any] | None = None,
+        worker_id: str | None = None,
     ) -> bool:
         """Serialize launch admission against halt activation and queued leasing.
 
@@ -4242,27 +4309,68 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 db.commit()
             return False
         moment = datetime.now(timezone.utc)
+        updates: dict[Any, Any] = {
+            FlowExecution.launch_requested_at: func.coalesce(
+                FlowExecution.launch_requested_at, moment
+            ),
+            FlowExecution.status: "STARTING",
+        }
+        if monitor_config is not None:
+            # Even a retry or confirmation nudge retains the first launch.
+            updates[FlowExecution.monitor_config] = func.coalesce(
+                FlowExecution.monitor_config, cast(monitor_config, JSONB)
+            )
         count = (
             db.query(models.FlowExecution)
             .filter(
                 models.FlowExecution.id == execution_id,
                 models.FlowExecution.stop_requested_at.is_(None),
+                FlowExecution.orchestrator_worker_id == worker_id
+                if worker_id
+                else true(),
                 models.FlowExecution.status.notin_(
                     sorted(self.TERMINAL_EXECUTION_STATUSES)
                 ),
             )
-            .update(
-                {
-                    models.FlowExecution.launch_requested_at: func.coalesce(
-                        models.FlowExecution.launch_requested_at, moment
-                    ),
-                    models.FlowExecution.status: "STARTING",
-                },
-                synchronize_session=False,
-            )
+            .update(updates, synchronize_session=False)
         )
         if commit:
             db.commit()
+        return bool(count)
+
+    def lock_owned_execution(
+        self, db: Session, *, execution_id: Any, worker_id: str
+    ) -> bool:
+        """Fence a status write until its transaction commits."""
+        return (
+            db.query(FlowExecution.id)
+            .filter(
+                FlowExecution.id == execution_id,
+                FlowExecution.orchestrator_worker_id == worker_id,
+            )
+            .with_for_update()
+            .first()
+            is not None
+        )
+
+    def claim_external_effect(
+        self, db: Session, *, execution_id: Any, worker_id: str | None
+    ) -> bool:
+        """Reserve the one non-replayable backport or hosted publication."""
+        count = (
+            db.query(FlowExecution)
+            .filter(
+                FlowExecution.id == execution_id,
+                FlowExecution.orchestrator_worker_id == worker_id,
+                FlowExecution.external_effect_claimed_at.is_(None),
+                FlowExecution.stop_requested_at.is_(None),
+                FlowExecution.status.notin_(sorted(self.TERMINAL_EXECUTION_STATUSES)),
+            )
+            .update(
+                {FlowExecution.external_effect_claimed_at: datetime.now(timezone.utc)}
+            )
+        )
+        db.commit()
         return bool(count)
 
     def cancel_unstarted_stop(self, db: Session, *, execution_id: Any) -> bool:

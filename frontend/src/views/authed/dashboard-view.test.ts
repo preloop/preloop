@@ -8,6 +8,7 @@ import {
   ATTENTION_SUMMARY_EVENT,
   readAttentionSummary,
 } from '../../utils/attention-summary';
+import { consoleRouteLoaders } from '../../components/console-route-loaders';
 import { invalidateApiCaches } from '../../api';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import './dashboard-control-plane-view';
@@ -1205,6 +1206,52 @@ describe('DashboardView', () => {
     usage_by_session: [],
   });
 
+  it('warms only the inbox module after sustained intent on a visible, unrestricted connection', async () => {
+    const element = await mountDashboard();
+    await waitUntil(() => element['attentionInputs'] != null);
+    const link = element.shadowRoot!.querySelector<HTMLAnchorElement>(
+      '.attention-strip-all'
+    )!;
+    const loader = sinon.stub(consoleRouteLoaders, 'attention-view').resolves();
+    const clock = sinon.useFakeTimers();
+    const visibility = sinon.stub(document, 'visibilityState');
+    const connection = { saveData: false };
+    Object.defineProperty(navigator, 'connection', {
+      configurable: true,
+      value: connection,
+    });
+    const enter = (pointerType = 'mouse'): void => {
+      link.dispatchEvent(new PointerEvent('pointerenter', { pointerType }));
+    };
+    try {
+      visibility.get(() => 'visible');
+      enter('touch');
+      clock.tick(200);
+      enter();
+      link.dispatchEvent(new PointerEvent('pointerleave'));
+      clock.tick(200);
+      connection.saveData = true;
+      enter();
+      clock.tick(200);
+      connection.saveData = false;
+      enter();
+      visibility.get(() => 'hidden');
+      clock.tick(200);
+      expect(loader.called).to.be.false;
+      visibility.get(() => 'visible');
+      const calls = fetchStub.callCount;
+      enter();
+      clock.tick(200);
+      expect(loader.calledOnce).to.be.true;
+      expect(fetchStub.callCount).to.equal(calls);
+    } finally {
+      Reflect.deleteProperty(navigator, 'connection');
+      visibility.restore();
+      clock.restore();
+      loader.restore();
+    }
+  });
+
   it('surfaces pending approvals in the attention strip', async () => {
     const element = await mountDashboard();
     await waitUntil(
@@ -1219,6 +1266,12 @@ describe('DashboardView', () => {
     await element.updateComplete;
 
     const strip = element.shadowRoot?.querySelector('.attention-strip');
+    expect(
+      element.shadowRoot!.querySelectorAll('a[href="/console/attention"]')
+    ).to.have.length(1);
+    expect(
+      strip?.querySelector('.attention-strip-all')?.getAttribute('aria-label')
+    ).to.contain('attention');
     expect(strip, 'the attention strip').to.exist;
     expect(strip?.textContent).to.contain('need attention');
     expect(
@@ -1370,6 +1423,12 @@ describe('DashboardView', () => {
     const strip = element.shadowRoot?.querySelector(
       '.attention-strip'
     ) as HTMLElement;
+    expect(
+      element.shadowRoot!.querySelectorAll('a[href="/console/attention"]')
+    ).to.have.length(1);
+    expect(
+      strip?.querySelector('.attention-strip-all')?.getAttribute('aria-label')
+    ).to.contain('attention');
     expect(strip, 'the attention strip').to.exist;
     expect(strip.classList.contains('low-only')).to.be.true;
     expect(strip.textContent).to.contain('worth a look');
@@ -1399,6 +1458,11 @@ describe('DashboardView', () => {
       'nothing needs attention'
     ).to.equal(0);
     expect(element.shadowRoot?.querySelector('.attention-strip')).to.not.exist;
+    const links = element.shadowRoot!.querySelectorAll(
+      'a[href="/console/attention"]'
+    );
+    expect(links).to.have.length(1);
+    expect(links[0].textContent?.trim()).to.equal('Attention');
     // Wave 6: at zero the page is simply quiet. There is no counter left to
     // state the fact, and the strip is the only thing that ever did.
     expect(element.shadowRoot?.textContent).to.not.contain('need attention');
@@ -3418,6 +3482,8 @@ describe('DashboardView', () => {
       // reads the user's guide state once (GET /guide/me): 35. The
       // classifier-unavailable cards read /policies/classifiers/status
       // once (#2760): 36. Independent agent attribution adds one: 37.
+      // The flow governor's active holds feed one attention rule (#2542):
+      // 38.
       const pageUrls = fetchStub
         .getCalls()
         .map((call) => String(call.args[0]))
@@ -3428,7 +3494,7 @@ describe('DashboardView', () => {
             !url.startsWith('/api/v1/roles') &&
             !url.startsWith('/api/v1/users')
         );
-      expect(pageUrls.length, pageUrls.join('\n')).to.equal(37);
+      expect(pageUrls.length, pageUrls.join('\n')).to.equal(38);
       // AC 17: one guide read, and a cold load with an empty browser writes
       // nothing.
       expect(

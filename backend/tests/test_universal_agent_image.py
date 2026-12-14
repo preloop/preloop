@@ -108,7 +108,7 @@ def test_recipe_pins_the_base_and_adds_perl_plus_shellcheck() -> None:
         hosted,
     )
     assert hosted.split("@", 1)[0] != name
-    assert _apt_install_packages(text) == [*PACKAGES, "shellcheck"]
+    assert _apt_install_packages(text) == [*PACKAGES, "poppler-utils", "shellcheck"]
     assert text.count("apt-get install") == 1
     assert all("=" not in package for package in _apt_install_packages(text))
     lowered = "\n".join(
@@ -160,6 +160,9 @@ def test_smoke_covers_seven_languages_and_perlver_blame() -> None:
     assert "cargo clippy --offline" in text
     assert "tsc --noEmit" in text
     assert "golangci-lint run" in text
+    assert "pdfinfo " in text
+    assert "pdftotext -layout" in text
+    assert "pdftoppm -scale-to" in text
     assert "shellcheck" in text
     assert "/opt/preloop-environment.json" in text
     echoes = re.findall(r'^echo "PASS ([a-z]+)"$', text, re.M)
@@ -223,6 +226,7 @@ def test_smoke_handles_a_read_only_runtime_manifest(
 
 
 def test_fixtures_are_checked_in() -> None:
+    assert (FIXTURES / "pdf" / "document.py").is_file()
     assert "def test_add" in (FIXTURES / "python" / "test_fixture.py").read_text()
     assert "com.example" in (FIXTURES / "java" / "pom.xml").read_text()
     assert (

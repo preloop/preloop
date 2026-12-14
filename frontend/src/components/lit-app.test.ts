@@ -2,9 +2,11 @@ import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { router, Router, LOCATION_CHANGED } from '../router';
 import { CapabilityRouteGate } from '../lazy-routes';
+import { invalidateApiCaches } from '../api';
 
 import type { LitApp } from './lit-app';
 import { consoleRouteLoaders } from './console-route-loaders';
+import { publicRouteLoaders } from './public-route-loaders';
 import './lit-app';
 
 // Tag names rather than the element classes: a failing assertion on a class
@@ -108,6 +110,67 @@ describe('LitApp routing', () => {
         'flow-execution-view',
       ])
     ).to.deep.equal([]);
+  });
+
+  it('keeps rarely visited public pages out of the entry bundle', async () => {
+    // What a cold `/`, a prerendered page or the self-hosted `/login`
+    // redirect paints first stays eager.
+    expect(
+      definedElements([
+        'landing-view',
+        'login-view',
+        'static-view',
+        'static-view-wrapper',
+      ])
+    ).to.have.length(4);
+    // Everything else arrives with its route, so a console deep link never
+    // downloads it.
+    expect(definedElements(Object.keys(publicRouteLoaders))).to.deep.equal([]);
+
+    const el = await fixture<HTMLElement>(html`<lit-app></lit-app>`);
+    Router.go('/forgot-password');
+    await waitUntil(
+      () =>
+        el.shadowRoot?.querySelector('forgot-password-view')?.shadowRoot
+          ?.childElementCount,
+      'Expected /forgot-password to load its chunk and render'
+    );
+  });
+
+  it('redirects a disabled /register before fetching its chunk', async () => {
+    invalidateApiCaches();
+    fetchStub.callsFake(async () =>
+      Response.json({
+        features: { registration: false },
+        permissions: [],
+      })
+    );
+    const el = await fixture<HTMLElement>(html`<lit-app></lit-app>`);
+    Router.go('/register');
+    await waitUntil(
+      () => el.shadowRoot?.querySelector('login-view'),
+      'Expected disabled registration to land on /login'
+    );
+    expect(window.location.pathname).to.equal('/login');
+    expect(definedElements(['register-view'])).to.deep.equal([]);
+    invalidateApiCaches();
+  });
+
+  it('loads /register and a cold SaaS /pricing through their route', async () => {
+    invalidateApiCaches();
+    (window as any).BRAND_CONFIG.edition = 'saas';
+    const el = await fixture<HTMLElement>(html`<lit-app></lit-app>`);
+    for (const [path, tag] of [
+      ['/register', 'register-view'],
+      ['/pricing', 'public-pricing-view'],
+    ]) {
+      Router.go(path);
+      await waitUntil(
+        () => el.shadowRoot?.querySelector(tag)?.shadowRoot?.childElementCount,
+        `Expected ${path} to load its chunk and render`
+      );
+    }
+    invalidateApiCaches();
   });
 
   // Runs before any test that mounts the console: those leave lazy console

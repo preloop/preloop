@@ -3,7 +3,7 @@ import {
   createFlow,
   getAccountAgents,
   getFlowPresets,
-  getFlows,
+  getFlowChoices,
 } from '../../../api';
 import { getAgentControlState } from '../../../utils/agent-control';
 import type { Flow, ManagedAgentSummary } from '../../../types';
@@ -83,7 +83,11 @@ function deliveryDescription(delivery: ChatDelivery): string {
 @customElement('chat-connections-view')
 export class ChatConnectionsView extends LitElement {
   private readonly accessibilityStatus = new ConsoleStatus(this);
-  @state() private chatFlows: Flow[] = [];
+  @state() private chatFlows: Pick<
+    Flow,
+    'id' | 'name' | 'chat_alias' | 'source_preset_id'
+  >[] = [];
+  @state() private choicesReady = false;
   @state() private presets: Flow[] = [];
   @state() private agents: ManagedAgentSummary[] = [];
   @state() private targetAgent = '';
@@ -180,6 +184,9 @@ export class ChatConnectionsView extends LitElement {
   private async load() {
     const generation = this.generation;
     this.loading = true;
+    this.choicesReady = false;
+    this.chatFlows = [];
+    this.presets = [];
     this.error = '';
     try {
       const result = await listChatConnections();
@@ -188,16 +195,10 @@ export class ChatConnectionsView extends LitElement {
       this.canManage = result.can_manage;
       this.scheduleStatusRefresh();
       if (this.canManage) {
-        const flows = await getFlows({ limit: 1000 });
+        const flows = await getFlowChoices('chat');
         if (!this.isConnected || generation !== this.generation) return;
-        this.chatFlows = Array.isArray(flows)
-          ? flows.filter(
-              (flow) =>
-                flow.chat_alias &&
-                flow.is_enabled &&
-                flow.git_clone_config?.publication_mode !== 'read_only'
-            )
-          : [];
+        this.chatFlows = flows.filter((flow) => flow.chat_alias);
+        this.choicesReady = true;
         if (
           result.connections.some((c) => c.provider === 'slack' && c.enabled)
         ) {
@@ -530,7 +531,7 @@ export class ChatConnectionsView extends LitElement {
       }
       ${this.canManage ? html`<p class="endpoint">Request URL: <code>${ingressUrl}</code><sl-copy-button value=${ingressUrl} copy-label="Copy request URL"></sl-copy-button></p>` : nothing}
       ${
-        this.canManage
+        this.canManage && this.choicesReady
           ? html` <sl-select
               label="Default chat flow"
               help-text="Used for ask TEXT without an alias. Plain messages keep their existing behavior."
@@ -712,6 +713,9 @@ export class ChatConnectionsView extends LitElement {
           Link your own account to use your existing permissions. Slack
           workflows can send approval requests to a channel, to approvers’ DMs,
           or both.
+          <a href="/console/settings/notification-preferences"
+            >Personal notification preferences</a
+          >
         </p>
         ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
         ${
@@ -749,6 +753,9 @@ export class ChatConnectionsView extends LitElement {
     css`
       :host {
         display: block;
+      }
+      a {
+        color: var(--sl-color-primary-700);
       }
       main {
         max-width: 850px;

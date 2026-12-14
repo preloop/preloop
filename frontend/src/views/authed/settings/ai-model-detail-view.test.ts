@@ -2521,6 +2521,28 @@ describe('AIModelDetailView attention dismissals', () => {
       '[data-testid="model-attention"] sl-badge'
     ) as HTMLElement;
 
+  it('widens an empty model range once, without an empty session observer', async () => {
+    totalRequests = 0;
+    failuresEnabled = false;
+    summaryCost = 0;
+    const element = await mount();
+    const root = element.shadowRoot!;
+    await waitUntil(() => !!root.textContent?.includes('Show all time'));
+    expect(root.querySelector('preloop-session-observer')).not.to.exist;
+    const before = summaryRequests.length;
+    root.querySelector<HTMLElement>('.results sl-button')!.click();
+    await waitUntil(
+      () =>
+        summaryRequests.length > before &&
+        !!root.textContent?.includes('recorded for this model')
+    );
+    expect(root.textContent).not.to.include('Show all time');
+    expect(root.querySelector('time-range-select')).to.have.property(
+      'value',
+      'all'
+    );
+  });
+
   it('dismisses this model with the item id and fingerprint the inbox uses', async () => {
     const element = await mount();
 

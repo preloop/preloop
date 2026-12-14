@@ -78,6 +78,8 @@ describe('WebhooksView', () => {
     options: {
       endpoints?: unknown[];
       deliveries?: unknown[];
+      deliveryFailure?: boolean;
+      waitForLog?: Promise<void>;
       created?: Record<string, unknown>;
       fleet?: boolean;
     } = {}
@@ -126,6 +128,8 @@ describe('WebhooksView', () => {
           return json({ event_id: DEAD_DELIVERY.event_id, queued: 1 });
         }
         if (url.includes('/event-webhooks/deliveries')) {
+          if (options.waitForLog) await options.waitForLog;
+          if (options.deliveryFailure) return json({}, 503);
           return json(options.deliveries ?? []);
         }
         return json({ detail: `Unhandled: ${url}` });
@@ -154,6 +158,27 @@ describe('WebhooksView', () => {
     localStorage.clear();
     invalidateApiCaches();
     document.querySelectorAll('sl-alert').forEach((node) => node.remove());
+  });
+
+  it('keeps endpoints on log failure and shows empty history only after retry', async () => {
+    let release!: () => void;
+    const waitForLog = new Promise<void>((resolve) => (release = resolve));
+    const options = { deliveryFailure: true, waitForLog };
+    stubFetch(options);
+    const element = await mount();
+    const root = element.shadowRoot!;
+    expect(root.textContent).to.include('SIEM');
+    expect(root.textContent).to.include('Loading deliveries');
+    release();
+    await waitUntil(
+      () => !!root.textContent?.includes('Delivery history unavailable')
+    );
+    expect(root.textContent).to.include('Delivery history unavailable');
+    expect(root.textContent).not.to.include('No recent deliveries');
+    options.deliveryFailure = false;
+    root.querySelector<HTMLElement>('sl-alert sl-button')!.click();
+    await waitUntil(() => !!root.textContent?.includes('No recent deliveries'));
+    expect(root.textContent).not.to.include('Delivery history unavailable');
   });
 
   it('lists endpoints with their filter and state', async () => {

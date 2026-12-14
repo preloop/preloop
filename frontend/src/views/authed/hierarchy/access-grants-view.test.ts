@@ -51,6 +51,39 @@ describe('access-grants-view', () => {
     resetConfirmDialogForTests();
   });
 
+  it('previews listed and future accounts, then only the selection without writing', async () => {
+    api = mockApi({
+      capabilities: ['account_hierarchy'],
+      routes: baseRoutes([]),
+    });
+    const el = await fixture<AccessGrantsView>(
+      html`<access-grants-view></access-grants-view>`
+    );
+    await ready(el);
+    const preview = () =>
+      el
+        .shadowRoot!.querySelector('.scope-preview')!
+        .textContent!.replace(/\s+/g, ' ');
+    expect(preview()).to.contain('All current and future subaccounts');
+    expect(preview()).to.contain('2 listed: North, South');
+    Object.assign(el, {
+      target: 'selected',
+      selected: new Set(['sub-b']),
+      subjectKey: 'team:team-1',
+      level: 'admin',
+    });
+    await el.updateComplete;
+    expect(preview()).to.contain('Team: Ops · Admin');
+    expect(preview()).to.contain('1 selected: South');
+    expect(preview()).not.to.contain('North');
+    expect(preview()).not.to.contain('future');
+    Object.assign(el, { target: 'all', subaccounts: [] });
+    await el.updateComplete;
+    expect(preview()).to.contain('All current and future subaccounts');
+    expect(preview()).to.contain('No current subaccounts listed');
+    expect(api.callsTo(GRANTS, 'POST')).to.have.length(0);
+  });
+
   it('lists grants with names for subjects and subaccounts', async () => {
     api = mockApi({
       capabilities: ['account_hierarchy'],

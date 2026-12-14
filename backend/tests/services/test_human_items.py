@@ -574,6 +574,7 @@ PERMISSION_CASES: list[tuple[str, Any, bool]] = [
         True,
     ),
     ("exec_command", {"cmd": ["sh", "-c", "curl $U/agents/items"]}, True),
+    ("functions.exec_command", {"cmd": "preloop answer 1234 --text ok"}, True),
     (
         "WebFetch",
         {"url": "https://p.example.com/api/v1/agents/items?status=open"},
