@@ -36,7 +36,16 @@ ACCOUNT_CALL_OPTIONS = (
 
 
 class OAuthContextError(ValueError):
-    """Expired, stale or mismatched upstream authorization context."""
+    """Expired, stale or mismatched upstream authorization context.
+
+    Attributes:
+        reason: Recovery hint for member dispatch (``authorization_incomplete``,
+            ``reconnect_required`` or ``retry_later``), or None when unknown.
+    """
+
+    def __init__(self, message: str, reason: str | None = None) -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 @dataclass(frozen=True)
@@ -557,12 +566,17 @@ class CRUDUpstreamMCPOAuth:
         } or not config.get("access_token"):
             db.commit()
             raise OAuthContextError(
-                "OAuth account must be connected or reconnected in Tools setup."
+                "OAuth account must be connected or reconnected in Tools setup.",
+                "authorization_incomplete"
+                if row.state == "connecting"
+                else "sign_in_required"
+                if row.state == "disconnected"
+                else "reconnect_required",
             )
         if row.retry_at and row.retry_at > now:
             db.commit()
             raise OAuthContextError(
-                "OAuth provider rate limited refresh. Try again later."
+                "OAuth provider rate limited refresh. Try again later.", "retry_later"
             )
         expires = config.get("expires_at")
         try:
@@ -579,7 +593,8 @@ class CRUDUpstreamMCPOAuth:
                 row.state = "reconnect_required"
                 db.commit()
                 raise OAuthContextError(
-                    "OAuth token expired without refresh credentials. Reconnect the account."
+                    "OAuth token expired without refresh credentials. Reconnect the account.",
+                    "reconnect_required",
                 )
             row.lease_id = uuid4()
             row.lease_until = now + timedelta(seconds=30)
