@@ -107,6 +107,7 @@ credential columns. Both commands need the original deployment key.
 Other encrypted columns whose names do not match the test's name pattern:
 `secret_reference.encrypted_value`, `support_conversation.contact_encrypted`,
 `support_message.content_encrypted`,
+`upstream_connection.encrypted_config` (member and service credentials),
 `upstream_mcp_oauth_transaction.context_encrypted` and
 `oauth_connection_transaction.pkce_verifier_encrypted` (all Fernet).
 
@@ -276,6 +277,8 @@ tracked as follow-up work.
 | `tracker.api_key` | Sealed (`EncryptedText`); legacy column, new writes use `credentials_secret_id` | `20261119_credentials_at_rest` |
 | `tracker.credentials_secret_id` | Reference: value lives in `secret_reference.encrypted_value` (Fernet) | `20260712_tracker_credentials_secret` |
 | `tracker.webhook_secret_id` | Reference: value lives in `secret_reference.encrypted_value` (Fernet) | `20260712_tracker_credentials_secret` |
+| `upstream_assignment.api_key_id` | Foreign key identifying the assigned machine key | `20270218_member_connections` |
+| `upstream_connection.api_key_id` | Foreign key identifying the owner of a dedicated service credential | `20270218_member_connections` |
 | `upstream_mcp_oauth_connection.secret_id` | Reference: value lives in `secret_reference.encrypted_value` (Fernet) | `20261110_upstream_mcp_oauth` |
 | `user_mfa_factor.secret_encrypted` | Fernet, encrypted by the MFA service before persistence | `20261208_user_mfa` |
 | `user_mfa_recovery_code.code_hash` | bcrypt hash; plaintext is shown only when generated | `20261208_user_mfa` |

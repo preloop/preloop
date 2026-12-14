@@ -853,7 +853,15 @@ async def require_approval(
                         return False, "Registry approval is unavailable"
                 else:
                     if tool_source == "mcp":
+                        from preloop.services.dynamic_fastmcp import _grant_dispatch_var
+
+                        snapshot = _grant_dispatch_var.get()
                         rule_context = {
+                            **(
+                                {"upstream_identity": snapshot.identity}
+                                if snapshot
+                                else {}
+                            ),
                             **(rule_context or {}),
                             "mcp_execution": "poll"
                             if workflow_async_enabled

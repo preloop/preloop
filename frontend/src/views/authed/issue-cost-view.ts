@@ -1,3 +1,4 @@
+import { replaceListFilters } from '../../utils/list-filter-url';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { tableScrollStyles } from '../../styles/table-scroll';
 import {
@@ -204,7 +205,7 @@ export class IssueCostView extends AuthedElement {
     endDate: string;
   } | null = null;
   @state() projectId = '';
-  @state() flowId = '';
+  @property({ attribute: false }) flowId = '';
   @state() projects: NamedOption[] = [];
   @state() flows: NamedOption[] = [];
   @state() expanded: Record<
@@ -318,6 +319,10 @@ export class IssueCostView extends AuthedElement {
   protected willUpdate(changed: PropertyValues<this>): void {
     const previous = changed.get('period') as
       { startDate: string; endDate: string } | null | undefined;
+    if (this.embedded && this.hasUpdated && changed.has('flowId')) {
+      void this.load();
+      return;
+    }
     if (
       changed.has('period') &&
       previous !== undefined &&
@@ -335,6 +340,10 @@ export class IssueCostView extends AuthedElement {
         this.readinessEnabled = result.features.ticket_readiness === true;
       })
       .catch(() => {});
+    if (this.embedded) {
+      const params = new URLSearchParams(location.search);
+      this.projectId = params.get('issue_project') ?? '';
+    }
     void this.loadFilters();
     void this.load();
   }
@@ -465,12 +474,18 @@ export class IssueCostView extends AuthedElement {
 
   private onProject = (event: Event) => {
     this.projectId = String((event.target as HTMLSelectElement).value || '');
+    if (this.embedded)
+      replaceListFilters({ issue_project: this.projectId || null });
     void this.load();
   };
 
   private onFlow = (event: Event) => {
     this.flowId = String((event.target as HTMLSelectElement).value || '');
-    void this.load();
+    if (this.embedded)
+      this.dispatchEvent(
+        new CustomEvent('issue-flow-change', { detail: this.flowId })
+      );
+    else void this.load();
   };
 
   renderLink(url: string | null, label: string) {
