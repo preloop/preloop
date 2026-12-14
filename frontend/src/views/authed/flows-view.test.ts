@@ -713,6 +713,37 @@ describe('FlowsView', () => {
     }
   });
 
+  it('keeps the search field and query when summaries arrive', async () => {
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    fetchStub = sinon
+      .stub(window, 'fetch')
+      .callsFake(async (input) =>
+        String(input).includes('/flows/summary') ? pending : new Response('[]')
+      );
+    const el = await fixture<any>(html`<flows-view></flows-view>`);
+    const toolbar = el.shadowRoot.querySelector('list-toolbar');
+    toolbar.dispatchEvent(
+      new CustomEvent('search-change', { detail: { value: 'night' } })
+    );
+    finish(
+      new Response(
+        JSON.stringify([
+          { id: 'a', name: 'Nightly' },
+          { id: 'b', name: 'Daily' },
+        ])
+      )
+    );
+    await waitUntil(() => !el.isLoading);
+    expect(el.shadowRoot.querySelector('list-toolbar')).to.equal(toolbar);
+    expect(toolbar.search).to.equal('night');
+    expect(el.visibleRows.map((row: any) => row.name)).to.deep.equal([
+      'Nightly',
+    ]);
+  });
+
   it('does not fetch presets on initial load when flows already exist', async () => {
     const mockFlows = [
       { id: 'flow-1', name: 'Test Flow', description: 'A test flow' },

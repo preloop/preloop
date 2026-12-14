@@ -143,16 +143,37 @@ describe('flow-ci-health-card', () => {
     ).to.contain('$4.50 est.');
   });
 
-  it('stays hidden for a flow without a CI health ledger', async () => {
+  it('explains when a flow has no CI health ledger', async () => {
     sinon
       .stub(window, 'fetch')
-      .callsFake(async () => new Response('', { status: 404 }));
+      .callsFake(
+        async () =>
+          new Response(
+            JSON.stringify({ detail: 'No CI health data for this flow' }),
+            { status: 404 }
+          )
+      );
     const card = await fixture<any>(
       html`<flow-ci-health-card .flowId=${'f2'}></flow-ci-health-card>`
     );
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(card.hidden).to.equal(true);
+    expect(card.hidden).to.equal(false);
+    expect(card.shadowRoot.textContent).to.include('doesn’t apply');
     expect(card.shadowRoot.querySelector('sl-card')).to.equal(null);
+  });
+
+  it('offers retry for an unrelated 404 and recovers', async () => {
+    const fetch = sinon.stub(window, 'fetch');
+    fetch.onFirstCall().resolves(new Response('{}', { status: 404 }));
+    fetch.onSecondCall().resolves(new Response(JSON.stringify(view)));
+    const card = await fixture<any>(
+      html`<flow-ci-health-card flowId="f"></flow-ci-health-card>`
+    );
+    await waitUntil(() => card.shadowRoot.querySelector('sl-button'));
+    expect(card.shadowRoot.textContent).to.include('unavailable');
+    card.shadowRoot.querySelector('sl-button').click();
+    await waitUntil(() => card.shadowRoot.querySelector('sl-card'));
+    expect(card.shadowRoot.textContent).not.to.include('unavailable');
   });
 
   it('drops a stale answer for the previous flow', async () => {
