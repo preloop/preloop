@@ -656,21 +656,24 @@ test:coverage:
     # Do NOT helm uninstall before upgrade. Uninstall deletes the CNPG Cluster CR
     # while the old pod is still Terminating (stopDelay up to 30 min). The new
     # install then races for the same RWO PVC and hangs until the pod is force-deleted.
+    # The cluster CRD supports stopDelay and smartShutdownTimeout but has
+    # no spec.podTemplate. Omit that optional chart field for previews.
     - EPHEMERAL_DB_ARGS=""
     - |
       if [ "${SEED_ENABLED}" = "true" ]; then
         EPHEMERAL_DB_ARGS="\
           --set database.cnpg.lifecycle.stopDelay=120 \
           --set database.cnpg.lifecycle.smartShutdownTimeout=60 \
-          --set database.cnpg.lifecycle.terminationGracePeriodSeconds=180 \
+          --set database.cnpg.lifecycle.terminationGracePeriodSeconds=0 \
           --set database.cnpg.resilience.enabled=true"
       fi
     - |
-      if [ "$CI_JOB_NAME" = deploy:review ]; then
+      if [ "${NAMESPACE:-}" != preloop-oss-test ]; then
         unset OPENAI_API_KEY ANTHROPIC_API_KEY SMTP_USERNAME SMTP_PASSWORD
         unset APNS_AUTH_KEY FCM_CREDENTIALS_JSON
         export APNS_ENABLED=false FCM_ENABLED=false
       fi
+    - PREVIEW_DB_PASSWORD=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
     - PREVIEW_JWT=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
     - helm upgrade --install ${ENV_NAME} ./helm/preloop
       --values ./helm/preloop/values-ci.yaml
@@ -722,6 +725,7 @@ test:coverage:
       --set ingress.hosts[0].paths[0].pathType=ImplementationSpecific
       --set ingress.tls[0].hosts[0]=${TARGET_DOMAIN}
       --set ingress.tls[0].secretName=preloop-${ENV_NAME}-tls
+      --set-string database.cnpg.auth.password="${PREVIEW_DB_PASSWORD}"
       --set-string environment.jwtSecret="${PREVIEW_JWT}"
       --set environment.preloopUrl=https://${TARGET_DOMAIN}
       --set database.cnpg.name=${DATABASE_NAME}
