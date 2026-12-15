@@ -487,3 +487,19 @@ def test_automerge_checks_current_approval_and_exact_head(
     merge.assert_called_once_with(
         "pulls/1/merge", {"sha": HEAD, "merge_method": "merge"}
     )
+
+
+def test_merge_workflow_uses_only_trusted_dispatch() -> None:
+    """The review listener has no merge credential or influence over checkout."""
+    workflows = Path(__file__).resolve().parents[1] / "workflows"
+    merge = (workflows / "ci-automerge.yml").read_text()
+    follow = (workflows / "ci-follow-up.yml").read_text()
+    assert "workflow_dispatch:" in merge and "workflow_run:" not in merge
+    assert "github.ref == 'refs/heads/main'" in merge
+    assert "ref: ${{ github.sha }}" in merge
+    assert "environment: ci-automerge" in merge
+    assert "CI_AUTOMERGE_TOKEN" not in follow
+    assert (
+        'gh workflow run ci-automerge.yml --repo "$GITHUB_REPOSITORY" --ref main'
+        in follow
+    )

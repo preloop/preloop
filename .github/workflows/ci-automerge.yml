@@ -1,8 +1,5 @@
 name: Merge opted-in green PRs
 on:
-  workflow_run:
-    workflows: [CI follow-up]
-    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -24,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: refs/heads/main
+          ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout: scripts/ci_control.py
           sparse-checkout-cone-mode: false

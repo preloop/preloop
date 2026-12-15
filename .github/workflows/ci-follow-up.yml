@@ -44,6 +44,19 @@ jobs:
             echo '::notice::Control workflow bootstraps after merge; this CI-changing PR already runs the full tier'
           fi
 
+      # Only request the main-only controller. No PR data or credentials
+      # are forwarded. The controller checks all eligibility conditions.
+      - name: Request merge evaluation for opted-in PRs
+        if: vars.CI_AUTOMERGE == '1' && github.repository == 'preloop/preloop'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          count=$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --state open \
+            --label ci:automerge --limit 1 --json number --jq length)
+          if [ "$count" = 1 ]; then
+            gh workflow run ci-automerge.yml --repo "$GITHUB_REPOSITORY" --ref main
+          fi
+
   nightly:
     # The scheduler dispatches CI. Only receipts marked tier=nightly can
     # open nightly follow-up issues.
