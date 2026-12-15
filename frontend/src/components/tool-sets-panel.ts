@@ -14,6 +14,7 @@ import { ruleActionLabel } from '../utils/rule-actions';
 import type { ToolSummary } from '../api';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import { confirmDialog } from './confirm-dialog';
+import './grant-access-wizard';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -59,6 +60,7 @@ export class ToolSetsPanel extends LitElement {
   @state() private assigning: ToolSet | null = null;
   @state() private callers: Caller[] = [];
   @state() private callerSearch = '';
+  @state() private granting = false;
 
   static styles = [
     consoleDialogStyles,
@@ -175,15 +177,21 @@ export class ToolSetsPanel extends LitElement {
       [role='alert'] {
         color: var(--sl-color-danger-600);
       }
-      .about-tool-sets {
+      .about-tool-sets,
+      .grant-access-inline {
         display: none;
       }
       @media (max-width: 640px) {
         header {
           padding-block: 0.25rem;
         }
-        .about-tool-sets {
+        .about-tool-sets,
+        .grant-access-inline {
           display: inline-block;
+        }
+        /* Keep the phone header on one row; the action moves into About. */
+        .grant-access {
+          display: none;
         }
         .introduction:not(.expanded) {
           display: none;
@@ -200,6 +208,9 @@ export class ToolSetsPanel extends LitElement {
   ];
   connectedCallback() {
     super.connectedCallback();
+    // `/console/tools?setup=access` lands here with the wizard already open.
+    this.granting =
+      new URLSearchParams(window.location.search).get('setup') === 'access';
     void this.load();
   }
   private async load() {
@@ -393,6 +404,20 @@ export class ToolSetsPanel extends LitElement {
       </table>
       ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
     </sl-dialog>`;
+  }
+
+  private grantDialog() {
+    if (!this.granting || !this.sets) return nothing;
+    return html`<grant-access-wizard
+      .tools=${this.tools}
+      .servers=${this.servers}
+      .sets=${this.sets}
+      .initialSetId=${this.selected?.id ?? ''}
+      @grant-access-closed=${(e: CustomEvent<{ applied: boolean }>) => {
+        this.granting = false;
+        if (e.detail.applied) void this.load();
+      }}
+    ></grant-access-wizard>`;
   }
 
   private toolCount(set: ToolSet): number {
@@ -755,6 +780,14 @@ export class ToolSetsPanel extends LitElement {
           @click=${() => (this.showIntroduction = !this.showIntroduction)}
           >About tool sets</sl-button
         >
+        <sl-button
+          class="grant-access"
+          size="small"
+          variant="primary"
+          ?disabled=${!this.sets}
+          @click=${() => (this.granting = true)}
+          >Grant access</sl-button
+        >
         ${
           selected
             ? html`<div class="actions">
@@ -780,6 +813,14 @@ export class ToolSetsPanel extends LitElement {
           tool set can read issues and search other servers while blocking
           writes. Only an assignment is a hard limit.
         </p>
+        <sl-button
+          class="grant-access-inline"
+          size="small"
+          variant="primary"
+          ?disabled=${!this.sets}
+          @click=${() => (this.granting = true)}
+          >Grant access</sl-button
+        >
         ${!this.sets?.length && this.sets ? html`<p>All tools connects to your account endpoint. Choose <strong>+ New tool set</strong> to give a group its own tools and rules.</p>` : nothing}
       </div>
       ${this.error && !this.draft && !this.assigning ? html`<p role="alert">${this.error}</p>` : nothing}
@@ -792,6 +833,6 @@ export class ToolSetsPanel extends LitElement {
               </p>`
           : nothing
       }
-      ${this.editor()}${this.assignmentDialog()}`;
+      ${this.editor()}${this.assignmentDialog()}${this.grantDialog()}`;
   }
 }
