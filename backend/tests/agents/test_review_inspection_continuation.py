@@ -202,3 +202,7 @@ def test_review_script_contains_continuation() -> None:
     with patch.object(agent, "_prepare_init_commands", return_value=""):
         script = agent._build_codex_script(_context())
     assert "PRELOOP_REVIEW_CONTINUATION" in script
+    assert "PL_FEEDBACK" in script
+    # Leave room for checkout setup and project-specific options.
+    assert len(script.encode()) < 120_000
+    subprocess.run(["bash", "-n"], input=script, text=True, check=True)
