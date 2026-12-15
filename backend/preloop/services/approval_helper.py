@@ -861,6 +861,25 @@ async def require_approval(
                     **(rule_context or {}),
                     "tool_set_caller": tool_set_caller.set_approval_caller(),
                 }
+            restricted = (
+                getattr(tool_set_caller, "credential_type", None)
+                == "restricted_runtime"
+            )
+            if restricted:
+                # Registry requests predate this dispatch and lack a resource
+                # binding. Keep them inline, just like a hidden poller.
+                from preloop.services.dynamic_fastmcp import _grant_dispatch_var
+
+                catalogue = tool_set_caller.mcp_tools_cache or []
+                if (
+                    tool_source != "mcp"
+                    or (rule_context or {}).get("registry_approval_request_id")
+                    or _grant_dispatch_var.get() is None
+                    or not any(t.name == "get_approval_status" for t in catalogue)
+                    or "get_approval_status"
+                    in (tool_set_caller.mcp_proxy_server_names or {})
+                ):
+                    original_call_only = True
             workflow_async_enabled = not original_call_only and bool(
                 getattr(workflow, "async_approval_enabled", False)
             )
@@ -900,6 +919,18 @@ async def require_approval(
                                 else {}
                             ),
                             **(rule_context or {}),
+                            **(
+                                {
+                                    "poll_resource": {
+                                        "server_id": str(
+                                            snapshot.client_config["server_id"]
+                                        ),
+                                        "tool": snapshot.upstream_name,
+                                    }
+                                }
+                                if restricted and snapshot
+                                else {}
+                            ),
                             "mcp_execution": "poll"
                             if workflow_async_enabled
                             else "inline",
@@ -1060,7 +1091,7 @@ async def require_approval(
                     """Describe how the caller can retrieve the decision and result."""
                     # Build approver display names
                     approver_display = []
-                    if workflow_approver_user_ids:
+                    if workflow_approver_user_ids and not restricted:
                         # Try to resolve user emails
                         try:
                             from preloop.models.crud import crud_user
