@@ -10,7 +10,9 @@ runtime credential. These tests run the real shell block against a fake
 from __future__ import annotations
 
 import json
+import os
 import stat
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -45,15 +47,17 @@ FAKE_CODEX = textwrap.dedent(
         elif m.get("id") == 2:
             hooks = json.load(open(os.path.join(home, "hooks.json")))["hooks"]
             config = open(os.path.join(home, "config.toml")).read()
-            key = os.path.join(home, "hooks.json") + ":pre_tool_use:0:0"
-            entry = hooks["PreToolUse"][0]["hooks"][0]
-            trusted = 'trusted_hash = "sha256:fixture"' in config and key in config
+            entries = []
+            for name, groups in hooks.items():
+                key = os.path.join(home, "hooks.json") + ":" + name + ":0:0"
+                entry = groups[0]["hooks"][0]
+                trusted = 'trusted_hash = "sha256:fixture"' in config and key in config
+                entries.append({"key": key, "eventName": name[0].lower() + name[1:],
+                    "command": entry["command"], "enabled": True, "async": False,
+                    "currentHash": "sha256:fixture",
+                    "trustStatus": "trusted" if trusted else "untrusted"})
             print(json.dumps({"id": 2, "result": {"data": [{"cwd": os.getcwd(),
-                "hooks": [{"key": key, "eventName": "preToolUse",
-                "command": entry["command"], "enabled": True, "async": False,
-                "currentHash": "sha256:fixture",
-                "trustStatus": "trusted" if trusted else "untrusted"}]}]}}),
-                flush=True)
+                "hooks": entries}]}}), flush=True)
             break
     """
 )
@@ -64,7 +68,9 @@ def _exe(path: Path, body: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
 
-def _run_block(tmp_path: Path, *, required: bool, cli: bool, token: str = "tok"):
+def _run_block(
+    tmp_path: Path, *, required: bool, cli: bool, token: str = "tok", inspection=None
+):
     home = tmp_path / "home"
     codex_home = home / ".codex"
     codex_home.mkdir(parents=True)
@@ -75,6 +81,8 @@ def _run_block(tmp_path: Path, *, required: bool, cli: bool, token: str = "tok")
     # The hook block and the fake app-server need python3. Slim images keep
     # it in /usr/local/bin, which this restricted PATH leaves out.
     (bin_dir / "python3").symlink_to(sys.executable)
+    if inspection:
+        (bin_dir / "git").symlink_to(shutil.which("git") or "/usr/bin/git")
     if cli:
         _exe(bin_dir / "preloop", "#!/bin/sh\nexit 0\n")
     # No network in tests: a curl that always fails.
@@ -82,7 +90,7 @@ def _run_block(tmp_path: Path, *, required: bool, cli: bool, token: str = "tok")
     script = (
         "set -e\n"
         'CODEX_HOME="$HOME/.codex"\nexport CODEX_HOME\n'
-        + codex_native_hook_block(required=required)
+        + codex_native_hook_block(required=required, inspection=inspection)
         + "\necho AFTER_HOOK\n"
     )
     env = {
@@ -108,6 +116,7 @@ def test_hook_is_installed_trusted_and_fail_closed(tmp_path):
     assert HOOK_READY_LINE in proc.stdout
     assert "AFTER_HOOK" in proc.stdout
     hooks = json.loads((codex_home / "hooks.json").read_text())["hooks"]
+    assert "PostToolUse" not in hooks
     command = hooks["PreToolUse"][0]["hooks"][0]["command"]
     assert hooks["PreToolUse"][0]["matcher"] == "*"
     assert command.endswith(
@@ -289,3 +298,71 @@ def test_deny_rules_also_require_the_hosted_hook(monkeypatch):
     FlowExecutionOrchestrator._refuse_hosted_approval_gap(fake, context)
     assert "deny" in seen["actions"]
     assert context["native_hook_required"] is True
+
+
+@pytest.mark.parametrize("qualifying", [False, True])
+def test_early_review_feedback(tmp_path: Path, qualifying: bool) -> None:
+    """A shell-local base and HEAD get one correction before turn completion."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args: str) -> str:
+        return subprocess.check_output(
+            ["git", "-C", str(repo), *args], text=True
+        ).strip()
+
+    git("init", "-q")
+    git("config", "user.name", "Reviewer")
+    git("config", "user.email", "reviewer@example.com")
+    for value in ("old", "new"):
+        (repo / "file.txt").write_text(value)
+        git("add", ".")
+        git("commit", "-qm", value)
+    base, head = git("rev-parse", "HEAD^"), git("rev-parse", "HEAD")
+    proc, home = _run_block(
+        tmp_path, required=True, cli=True, inspection=(str(repo), base, head)
+    )
+    assert proc.returncode == 0, proc.stderr
+    hooks = json.loads((home / "hooks.json").read_text())["hooks"]
+    assert "PostToolUse" in (home / "config.toml").read_text()
+    assert hooks["PostToolUse"][0]["matcher"] == "Bash"
+    cmd = hooks["PostToolUse"][0]["hooks"][0]["command"]
+
+    def feedback(command: str) -> str:
+        event = {
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+            "tool_response": "private output",
+        }
+        return subprocess.check_output(
+            ["bash", "-c", cmd],
+            env={**os.environ, "CODEX_HOME": str(home)},
+            input=json.dumps(event),
+            text=True,
+        )
+
+    if qualifying:
+        assert not feedback("cat file.txt").strip()
+        assert not feedback("git status").strip()
+        return
+    data = json.loads(feedback(f'BASE={base}\ngit diff "$BASE"..HEAD -- file.txt'))
+    assert list(data) == ["hookSpecificOutput"]
+    assert data["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
+    assert (
+        f"git diff {base}...{head}" in data["hookSpecificOutput"]["additionalContext"]
+    )
+    assert "private" not in str(data) and "file.txt" not in str(data)
+    assert not feedback("git status").strip()
+
+
+def test_unavailable_checkout_preserves_required_policy(tmp_path: Path) -> None:
+    proc, home = _run_block(
+        tmp_path,
+        required=True,
+        cli=True,
+        inspection=(str(tmp_path / "missing"), "a" * 40, "b" * 40),
+    )
+    assert proc.returncode == 0
+    assert "feedback unavailable" in proc.stdout
+    assert HOOK_READY_LINE in proc.stdout
+    assert set(json.loads((home / "hooks.json").read_text())["hooks"]) == {"PreToolUse"}

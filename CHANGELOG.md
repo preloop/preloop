@@ -33,6 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   paths to `{{inputs.<name>}}` prompt placeholders with defaults, and the
   unmapped body is passed as untrusted data. Flows without these keys are
   unchanged. See [Trigger a flow from a webhook](docs/webhook-triggers.md).
+- Account owners can preview and permanently remove stored content from
+  one finished flow execution with `preloop flow executions cleanup`.
+  Confirmation preserves published reviews and returns an audit receipt.
 - Codex CLI discovery shows readable managed policy, managed hooks and MCP
   servers, blocked extensions, and the required provider. Device detail shows
   these observations after a report and explains the cloud policy limit (#2858).

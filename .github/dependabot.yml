@@ -172,6 +172,7 @@ updates:
       - /frontend
       - /.github/runner-image
       - /.github/tools/clawhub
+      - /environments/preloop/tools
       - /runtime-plugins/claude-preloop
       - /runtime-plugins/codex-preloop
       - /runtime-plugins/harness-preloop

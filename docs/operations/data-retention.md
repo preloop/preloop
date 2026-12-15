@@ -159,3 +159,49 @@ not about records.
 - [Gateway activity storage](gateway-activity-storage.md)
 - [API traffic and account health](api-traffic-and-account-health.md)
 - [Audit outbox](audit-outbox.md)
+
+## Remove content from one finished flow execution
+
+Sign in as the primary account owner. API keys, machine credentials and
+administrator roles alone cannot authorize this operation. Use a flow
+execution ID from the execution page. Preview first.
+
+```sh
+preloop flow executions cleanup "$EXECUTION_ID"
+```
+
+Check the execution ID, publication state, affected row counts and retained
+categories. Stored column bytes measure the selected rows before cleanup,
+including retained fields. They do not predict reclaimed disk space.
+To remove the content irreversibly, pass the returned confirmation within
+ten minutes. Save the JSON receipt with its audit ID.
+
+```sh
+preloop flow executions cleanup "$EXECUTION_ID" --confirm "$CONFIRMATION"
+```
+
+Both commands use `POST /api/v1/flows/executions/{execution_id}/cleanup`.
+Send `{}` to preview and `{"confirmation":"<value from preview>"}` to apply.
+A changed or expired preview returns 412. A hold, active recovery lease,
+shared session, unfinished execution or prior cleanup returns 409.
+An execution with a review binding also requires a final publication
+record. Pending or retryable publication blocks cleanup. Each execution requires a separate confirmation.
+
+The operation clears the saved result, prompt, summaries, tool logs,
+execution log rows, workspace and CLI snapshots, evidence payloads and
+artifact ciphertext. It removes linked gateway content and search documents
+and clears activity details, summaries, search documents and digests for
+the execution's dedicated runtime session. It also clears the copied
+summary on linked outcome events. Recovery and re-finalization
+from those records will no longer work, including for a failed execution.
+
+External effects, including posted reviews and statuses, remain untouched. Preloop keeps the
+publication record, execution and trigger metadata, artifact manifests,
+billing and audit records. Separate approvals, governance findings, other
+executions, exports and external systems are outside this operation.
+Outcome subjects and deduplication keys, append-only supervisor session
+outcomes (summaries and questions), Agent Control command bodies and
+envelopes, replay and optimization payloads also remain.
+Those records can contain content. Backups expire on the operator's own
+schedule. Cleanup covers the selected records at confirmation time and
+does not prevent later writes. It is independent of scheduled retention.

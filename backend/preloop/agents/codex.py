@@ -753,7 +753,8 @@ fi
             ""
             if shell_locked
             else codex_native_hook_block(
-                required=bool(execution_context.get("native_hook_required"))
+                required=bool(execution_context.get("native_hook_required")),
+                inspection=self._inspection_target(execution_context),
             )
         )
 
@@ -839,7 +840,7 @@ echo ""
 
 # Restore a prior CLI session (correlated PR-comment resume), if the
 # workspace snapshot carried one.
-CODEX_HOME="${{CODEX_HOME:-$HOME/.codex}}"
+export CODEX_HOME="${{CODEX_HOME:-$HOME/.codex}}"
 
 # Configure git to trust all directories (needed for cloned repos)
 git config --global --add safe.directory '*'
@@ -1393,7 +1394,9 @@ done
         output_path = native_args.rsplit("--output-last-message ", 1)[-1].strip()
         schema_path = "/tmp/preloop-native-result-schema.json"
         inspection_check = self._review_inspection_check(execution_context)
-        inspected = inspection_check or "true"
+        # Embed the standalone checker once for both repair paths. The launch
+        # script must fit Linux's single-argument limit.
+        inspected = "_pl_repair_inspected" if inspection_check else "true"
         checker = (
             inspect.getsource(native_answer)
             + inspect.getsource(native_result_repair)
@@ -1484,13 +1487,16 @@ sys.exit(1)
                 )
             )
             combined = f"""
+_pl_repair_inspected() {{
+    {inspection_check}
+}}
 # The inspection continuations are used up, the latest session still did not
 # read the change and its answer is not usable: one session is asked for both.
 if [ "$CODEX_EXIT_CODE" -eq 0 ] \
     && [ "$(_pl_repair_left)" -ge {NATIVE_RESULT_REPAIR_MIN_SECONDS - NATIVE_RESULT_REPAIR_MARGIN_SECONDS} ] \
-    && ! {inspection_check} \
+    && ! {inspected} \
     && rm -f -- "{NATIVE_RESULT_REPAIR_PATH}" \
-    && ! _pl_repair_paths=$({check} {requirement}) \
+    && ! _pl_repair_paths=$(_pl_check_answer {requirement}) \
     && [ "$(_pl_repair_left)" -ge {NATIVE_RESULT_REPAIR_MIN_SECONDS - NATIVE_RESULT_REPAIR_MARGIN_SECONDS} ]; then
     echo '{REVIEW_CONTINUATION_MARKER} {{"attempt":1,"reason":"{UNINSPECTED_REPAIR_REASON}","paths":'"$_pl_repair_paths"'}}' \
         | tee -a "{AGENT_OUTPUT_LOG_PATH}"
@@ -1517,6 +1523,9 @@ fi
 # again, naming the errors, a bounded number of times within the run budget.
 {CONTINUATION_DIR_SETUP}
 _pl_run_deadline={deadline}
+_pl_check_answer() {{
+    {check} "$@"
+}}
 {note}_pl_repair_left() {{
     if [ -z "$_pl_run_deadline" ]; then echo 999999; return; fi
     echo $(( _pl_run_deadline - $(date +%s) - {NATIVE_RESULT_REPAIR_MARGIN_SECONDS} ))
@@ -1528,7 +1537,7 @@ while [ "$CODEX_EXIT_CODE" -eq 0 ] \
     && [ "$(_pl_repair_left)" -ge {NATIVE_RESULT_REPAIR_MIN_SECONDS - NATIVE_RESULT_REPAIR_MARGIN_SECONDS} ] \
     && {inspected} \
     && rm -f -- "{NATIVE_RESULT_REPAIR_PATH}" \
-    && ! _pl_repair_paths=$({check}) \
+    && ! _pl_repair_paths=$(_pl_check_answer) \
     && [ "$(_pl_repair_left)" -ge {NATIVE_RESULT_REPAIR_MIN_SECONDS - NATIVE_RESULT_REPAIR_MARGIN_SECONDS} ]; do
     _pl_result_repair=$((_pl_result_repair + 1))
     echo '{REVIEW_CONTINUATION_MARKER} {{"attempt":'"$_pl_result_repair"',"reason":"result_schema_invalid","paths":'"$_pl_repair_paths"'}}' \
@@ -1551,6 +1560,29 @@ while [ "$CODEX_EXIT_CODE" -eq 0 ] \
 done
 """
 
+    def _inspection_target(
+        self, execution_context: Dict[str, Any]
+    ) -> tuple[str, str, str] | None:
+        """Share the exact eligibility and checkout between feedback and final checks."""
+        from preloop.services.read_only_review import read_only_review
+        from preloop.services.review_integrity import review_integrity_block
+
+        config = execution_context.get("agent_config") or {}
+        clone = execution_context.get("git_clone_config")
+        if (
+            not isinstance(config, dict)
+            or config.get("native_result") is not True
+            or not read_only_review(clone)
+            or self._shell_locked(execution_context)
+            or review_integrity_block(clone).get("require_inspection") is False
+        ):
+            return None
+
+        base = execution_context.get("read_only_base_sha") or ""
+        head = execution_context.get("read_only_head_sha") or ""
+        root = self._primary_workspace_path(execution_context, clone)
+        return root, base, head
+
     def _review_inspection_check(self, execution_context: Dict[str, Any]) -> str:
         """Shell command that succeeds when the latest session read the change.
 
@@ -1566,24 +1598,12 @@ done
             not apply to this run (no native result, not a read-only review,
             no shell, or inspection turned off).
         """
-        from preloop.services.read_only_review import read_only_review
-        from preloop.services.review_integrity import review_integrity_block
-
-        config = execution_context.get("agent_config") or {}
-        clone = execution_context.get("git_clone_config")
-        if (
-            not isinstance(config, dict)
-            or config.get("native_result") is not True
-            or not read_only_review(clone)
-            or self._shell_locked(execution_context)
-            or review_integrity_block(clone).get("require_inspection") is False
-        ):
-            return ""
         from preloop.services import review_inspection
 
-        base = execution_context.get("read_only_base_sha") or ""
-        head = execution_context.get("read_only_head_sha") or ""
-        root = self._primary_workspace_path(execution_context, clone)
+        target = self._inspection_target(execution_context)
+        if target is None:
+            return ""
+        root, base, head = target
         checker = (
             inspect.getsource(review_inspection)
             + """

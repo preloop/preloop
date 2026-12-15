@@ -83,7 +83,8 @@ describe('ToolsView (approvals + conditions)', () => {
 
         if (
           (url.endsWith('/api/v1/mcp-servers') ||
-            url.endsWith('/api/v1/tool-sets')) &&
+            url.endsWith('/api/v1/tool-sets') ||
+            url.endsWith('/api/v1/upstream-connections')) &&
           method === 'GET'
         ) {
           return new Response(JSON.stringify([]), {
@@ -1750,6 +1751,155 @@ describe('ToolsView – tabs and toolbar', () => {
       (tool) => tool.name
     );
     expect(names).to.deep.equal(['secured_tool']);
+  });
+
+  it('opens MCP setup from Tools and keeps the connected clients deep link', async () => {
+    const previous = location.href;
+    history.replaceState({}, '', '/console/tools?tab=clients');
+    try {
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      const root = el.shadowRoot!;
+      expect(root.querySelector('connected-mcp-clients')).to.exist;
+      root.querySelector<HTMLElement>('[data-mcp-setup]')!.click();
+      await waitUntil(() => !!root.querySelector('mcp-connection-setup'));
+      expect(new URLSearchParams(location.search).get('setup')).to.equal('mcp');
+      expect(root.querySelector('connected-mcp-clients')).to.exist;
+      history.replaceState({}, '', '/console/tools?setup=access&tab=clients');
+      el.onAfterEnter();
+      await el.updateComplete;
+      expect(root.querySelector('mcp-connection-setup')).to.be.null;
+      expect(root.querySelector('connected-mcp-clients')).to.exist;
+      expect(new URLSearchParams(location.search).get('setup')).to.equal(
+        'access'
+      );
+    } finally {
+      history.replaceState({}, '', previous);
+    }
+  });
+
+  it('resumes a saved MCP service when the add dialog closes before provider sign-in', async () => {
+    const previous = location.href;
+    history.replaceState({}, '', '/console/tools?setup=mcp');
+    const saved = {
+      id: 'saved-service',
+      name: 'Example service',
+      url: 'https://service.example.com/mcp',
+      status: 'active',
+      auth_type: 'oauth',
+      connection_state: 'disconnected',
+    };
+    try {
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      const root = el.shadowRoot!;
+      const setup = root.querySelector('mcp-connection-setup')!;
+      await waitUntil(
+        () => !!setup.shadowRoot?.textContent?.includes('No service added yet')
+      );
+      [...setup.shadowRoot!.querySelectorAll('sl-button')]
+        .find((button) => button.textContent?.trim() === 'Add a service')!
+        .click();
+      await waitUntil(() => !!root.querySelector('mcp-server-form'));
+      const form = root.querySelector('mcp-server-form')!;
+      Object.assign(form, { server: saved });
+      fetchStub.withArgs('/api/v1/mcp-servers').callsFake(
+        async () =>
+          new Response(JSON.stringify([saved]), {
+            headers: { 'Content-Type': 'application/json' },
+          })
+      );
+      form.dispatchEvent(
+        new CustomEvent('close-modal', { detail: { success: false } })
+      );
+      await waitUntil(
+        () =>
+          new URLSearchParams(location.search).get('setup_service') === saved.id
+      );
+      expect(root.querySelector('mcp-server-form')).to.be.null;
+      expect(setup.shadowRoot!.textContent).to.contain(
+        'provider sign-in is required'
+      );
+    } finally {
+      sessionStorage.removeItem('preloop.tools.mcpSetup');
+      history.replaceState({}, '', previous);
+    }
+  });
+
+  it('does not reopen an abandoned guide on an unrelated OAuth return', async () => {
+    const previous = location.href;
+    history.replaceState({}, '', '/console/tools?setup=mcp');
+    try {
+      const abandoned = await fixture<ToolsView>(
+        html`<tools-view></tools-view>`
+      );
+      sessionStorage.setItem('preloop.tools.mcpSetup', 'discovery:old-service');
+      abandoned.remove();
+      expect(sessionStorage.getItem('preloop.tools.mcpSetup')).to.be.null;
+      history.replaceState({}, '', '/console/tools#setup_mcp=success');
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      expect(el.shadowRoot!.querySelector('mcp-connection-setup')).to.be.null;
+    } finally {
+      sessionStorage.removeItem('preloop.tools.mcpSetup');
+      history.replaceState({}, '', previous);
+    }
+  });
+
+  it('uses the server lookup identity for the OAuth recovery resume marker', async () => {
+    const previous = location.href;
+    const id = 'abcdef00-0000-4000-8000-000000000022';
+    const callbackId = id.toUpperCase();
+    history.replaceState(
+      {},
+      '',
+      '/console/tools?setup=mcp#setup_mcp=error&stage=discovery&server=' +
+        callbackId
+    );
+    fetchStub.withArgs('/api/v1/mcp-servers/' + callbackId).callsFake(
+      async () =>
+        new Response(
+          JSON.stringify({
+            id,
+            name: 'Example service',
+            url: 'https://service.example.com/mcp',
+            status: 'active',
+            auth_type: 'oauth',
+          }),
+          { headers: { 'Content-Type': 'application/json' } }
+        )
+    );
+    try {
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      const root = el.shadowRoot!;
+      [...root.querySelectorAll('sl-button')]
+        .find((button) => button.textContent?.trim() === 'Edit connection')!
+        .click();
+      await waitUntil(() => !!root.querySelector('mcp-server-form'));
+      expect(sessionStorage.getItem('preloop.tools.mcpSetup')).to.equal(
+        'discovery:' + id
+      );
+    } finally {
+      sessionStorage.removeItem('preloop.tools.mcpSetup');
+      history.replaceState({}, '', previous);
+    }
+  });
+
+  it('reopens the saved server after a discovery OAuth callback', async () => {
+    const previous = location.href;
+    sessionStorage.setItem('preloop.tools.mcpSetup', 'discovery:');
+    rememberRuleSuggestions('example-service');
+    history.replaceState({}, '', '/console/tools#setup_mcp=success');
+    try {
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      const setup = el.shadowRoot!.querySelector(
+        'mcp-connection-setup'
+      ) as HTMLElement & { serverId: string };
+      expect(setup.serverId).to.equal('example-service');
+      expect(new URLSearchParams(location.search).get('setup')).to.equal('mcp');
+      expect(el.shadowRoot!.querySelector('mcp-server-form')).to.be.null;
+    } finally {
+      sessionStorage.removeItem('preloop.pendingRuleSuggestions');
+      sessionStorage.removeItem('preloop.tools.mcpSetup');
+      history.replaceState({}, '', previous);
+    }
   });
 
   it('connect an agent opens the setup dialog', async () => {

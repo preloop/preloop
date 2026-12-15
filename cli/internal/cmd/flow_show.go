@@ -131,7 +131,7 @@ func newFlowExecutionsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "executions",
 		Aliases: []string{"execution", "exec"},
-		Short:   "List and inspect flow executions",
+		Short:   "List, inspect and clean up flow executions",
 	}
 
 	var listJSON bool
@@ -238,7 +238,7 @@ when the server could not return them.`,
 	}
 	show.Flags().BoolVar(&showJSON, "json", false, "print the execution and its metrics as JSON")
 
-	cmd.AddCommand(list, show)
+	cmd.AddCommand(list, show, newExecutionCleanupCmd())
 	return cmd
 }
 
