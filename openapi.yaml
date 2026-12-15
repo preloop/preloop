@@ -26521,6 +26521,16 @@ paths:
                 additionalProperties: true
                 title: Response Cleanup Flow Execution Api V1 Flows Executions  Execution
                   Id  Cleanup Post
+        '403':
+          description: A signed-in primary account owner is required.
+        '404':
+          description: Execution not found in this account.
+        '409':
+          description: Execution is unfinished, protected, shared, awaiting publication
+            or already cleaned.
+        '412':
+          description: The selection changed or the confirmation expired. Preview
+            again.
         '422':
           description: Validation Error
           content:
@@ -26529,8 +26539,6 @@ paths:
                 $ref: '#/components/schemas/HTTPValidationError'
         '401':
           description: Invalid or expired credential
-        '403':
-          description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny

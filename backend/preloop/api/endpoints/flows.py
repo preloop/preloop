@@ -2531,7 +2531,19 @@ def get_execution_result_export(
         _result_export_error(exc)
 
 
-@router.post("/flows/executions/{execution_id}/cleanup")
+@router.post(
+    "/flows/executions/{execution_id}/cleanup",
+    responses={
+        403: {"description": "A signed-in primary account owner is required."},
+        404: {"description": "Execution not found in this account."},
+        409: {
+            "description": "Execution is unfinished, protected, shared, awaiting publication or already cleaned."
+        },
+        412: {
+            "description": "The selection changed or the confirmation expired. Preview again."
+        },
+    },
+)
 def cleanup_flow_execution(
     execution_id: uuid.UUID,
     body: ExecutionCleanupRequest,

@@ -658,13 +658,21 @@ preloop flow trigger nightly-review --wait --timeout 30m
 preloop flow trigger nightly-review --runner local
 ```
 
-Inspect flows and their executions (each command accepts `--json`):
+Inspect flows and manage stored execution content. The show and list commands
+accept `--json`. Cleanup always prints JSON.
 
 ```bash
 preloop flow show <flow-id-or-name>                          # configuration summary
 preloop flow executions list [flow-id-or-name] --limit 25 --status failed
 preloop flow executions show <execution-id>                  # status, timing, tokens, cost
+preloop flow executions cleanup <execution-id> [--confirm <token>]
 ```
+
+Sign in as the primary account owner and run `flow executions cleanup`
+without flags to preview a finished execution. Check what will remain.
+Passing the preview token with `--confirm` within ten minutes permanently
+removes the selected content, including recovery data and the saved result.
+Published reviews and commit statuses remain. Save the returned receipt.
 
 `flow executions show` reads `GET /api/v1/flows/executions/{id}` and its
 `/metrics`; with `--json` it prints `{"execution": ..., "metrics": ...}`

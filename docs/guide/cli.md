@@ -742,11 +742,18 @@ preloop flow trigger <flow-id-or-name> [--payload '{...}' | --payload -] [--wait
 preloop flow precheck <flow-id-or-name> [--json]   # evaluate the pre-check without starting a run
 preloop flow executions list [flow-id-or-name] [--status S] [--limit 25] [--json]
 preloop flow executions show <execution-id> [--json]
+preloop flow executions cleanup <execution-id> [--confirm <token>]
 preloop flow retry <execution-id>                  # run a finished execution again
 preloop flow webhook-secret rotate <flow-id-or-name> [--json]
 preloop flow review-posting show|enable|disable|set-states|set-projects <flow-id-or-name>
 preloop flow review-posting status|publish|refinalize <execution-id>
 ```
+
+Sign in as the primary account owner and run `flow executions cleanup`
+without flags to preview a finished execution. Check what will remain.
+Passing the preview token with `--confirm` within ten minutes permanently
+removes the selected content, including recovery data and the saved result.
+Published reviews and commit statuses remain. Save the returned receipt.
 
 For a manual flow with the prompt `Analyze {{trigger_event.payload}}`, put
 the inputs inside the event's `payload` field. Inline JSON and stdin use the
