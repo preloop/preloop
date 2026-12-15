@@ -258,7 +258,7 @@ def test_authenticated_routes_never_use_discovery(
             peer.call_status = 200
             assert (
                 rpc(client, "/mcp", personal, "expired")["structuredContent"]["code"]
-                == "upstream_sign_in_required"
+                == "upstream_reconnect_required"
             )
             assert not rpc(client, "/mcp", browser_a, "A")["isError"]
             assert (
@@ -287,7 +287,9 @@ def test_authenticated_routes_never_use_discovery(
                 ).status_code
                 == 204
             )
-            assert rpc(client, "/mcp", key, "pending")["isError"]
+            pending = rpc(client, "/mcp", key, "pending")
+            assert pending["isError"]
+            assert pending["structuredContent"]["code"] == "upstream_consent_required"
             assignment = client.get(machine_path, headers=ah).json()
             consent = path + "/consent/" + assignment["id"]
             assert client.post(consent, headers=ah).status_code == 404
@@ -311,7 +313,9 @@ def test_authenticated_routes_never_use_discovery(
                 ).status_code
                 == 204
             )
-            assert rpc(client, "/mcp", personal, "revoked")["isError"]
+            revoked = rpc(client, "/mcp", personal, "revoked")
+            assert revoked["isError"]
+            assert revoked["structuredContent"]["code"] == "upstream_reconnect_required"
             assert (
                 client.put(
                     server_path, headers=ah, json={"connection_mode": "shared"}
@@ -345,6 +349,14 @@ def test_authenticated_routes_never_use_discovery(
                     == "sign_in_required"
                     for row in audits
                 )
+                assert any(
+                    row.details.get("upstream_identity", {}).get("state")
+                    == "consent_required"
+                    for row in audits
+                )
+                logged = json.dumps([row.details for row in audits])
+                for secret in ("Bearer ", "new-discovery", "unwanted"):
+                    assert secret not in logged
             # Raw OAuth credentials cannot replace existing member grants.
             rejected = client.put(
                 server_path,

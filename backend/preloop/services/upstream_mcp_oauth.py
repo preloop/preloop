@@ -916,4 +916,6 @@ class UpstreamMCPOAuthService:
                 )
             # Re-read the winning version, including any concurrent disconnect.
             force_version = None
-        raise OAuthError("OAuth refresh is in progress. Try the request again later.")
+        error = OAuthError("OAuth refresh is in progress. Try the request again later.")
+        error.reason = "retry_later"  # type: ignore[attr-defined]
+        raise error
