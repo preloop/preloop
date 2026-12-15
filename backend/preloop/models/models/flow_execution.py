@@ -92,6 +92,9 @@ STOP_COVERAGE_KEY = "_stop_coverage"
 # the admission decision while reporting the selection that was dispatched.
 ROUTING_RECORD_KEY = "_model_routing"
 
+# Controller-owned opt-out, independent of the selected model and matrix.
+SUMMARY_SNAPSHOT = "_disable_session_summaries"
+
 # Reserved key under which a persistent Agent Control execution binds the
 # dispatched command. Shape: {"command_id", "managed_agent_id",
 # "runtime_session_id"?, "history_session_id"?}. Written by

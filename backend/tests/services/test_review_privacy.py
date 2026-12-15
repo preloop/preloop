@@ -318,3 +318,24 @@ async def test_approval_summary_stays_local(key: object) -> None:
         assert result == approval_summary.fallback_approval_summary(
             "example", {"argument": "synthetic"}
         )
+
+
+def test_summary_opt_out_skips_default_model_without_strict_route() -> None:
+    service = gateway(model())
+    context = service.auth_context.api_key.context_data
+    context.pop("zdr_route")
+    context["disable_session_summaries"] = True
+    assert review_privacy.strict_context(service.auth_context) is None
+    with patch.object(
+        service, "_runtime_session_summary_columns_available", return_value=False
+    ) as lookup:
+        for disabled in (True, False):
+            context["disable_session_summaries"] = disabled
+            service._maybe_refresh_runtime_session_summary(
+                runtime_session=SimpleNamespace(),
+                usage=SimpleNamespace(status_code=200),
+                request_payload={},
+                response_payload={},
+                observed_at=datetime.now(timezone.utc),
+            )
+            assert lookup.call_count == int(not disabled)

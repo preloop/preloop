@@ -252,7 +252,11 @@ def create_flow_runtime_token(
         flow_id = getattr(flow, "id", None)
         flow_name = getattr(flow, "name", None) or str(flow_id)
         execution_id_value = str(execution_id) if execution_id is not None else None
-        from preloop.services.flow_review_privacy import execution_zdr_route
+        from preloop.services.flow_review_privacy import (
+            execution_zdr_route,
+            summaries_disabled,
+            SUMMARY_OPT_OUT,
+        )
 
         trigger_details = (
             crud_flow_execution.get_trigger_details(db, id=execution_id)
@@ -291,6 +295,10 @@ def create_flow_runtime_token(
                 "username": principal_user.username,
             },
         }
+        if summaries_disabled(trigger_details) or (
+            isinstance(config, dict) and config.get(SUMMARY_OPT_OUT) is True
+        ):
+            context_data[SUMMARY_OPT_OUT] = True
         if strict_route:
             context_data["zdr_route"] = strict_route
         if attempt_id is not None:

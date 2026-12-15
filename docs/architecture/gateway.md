@@ -51,6 +51,26 @@ gateway search indexing and automatic session summaries.
 *   **Debug Surface:** Flow execution-scoped gateway events can already be queried via the flows API, runtime-session explorers can query recent session activity directly, and the operator dashboard can aggregate active sessions, recent tool calls, and daily model spend.
 *   **Managed Agent Onboarding:** External agents such as OpenClaw can be enrolled so local model traffic is rewritten onto this gateway while local MCP configuration is narrowed to Preloop-managed proxy access.
 
+### Flow session summaries
+
+Select **Disable automatic gateway session summaries** in the flow editor or
+set `agent_config.disable_session_summaries` to `true`. This applies to
+requests made with the flow runtime key and host-profile requests carrying
+a verified `X-Preloop-Execution` marker. Unmarked host requests still use
+the host key's own settings. The gateway skips the summary step before
+reading prior messages or selecting a model. No substitute summary model is called. Strict
+review routing always disables the same step.
+
+The controller saves the decision at admission. Retries, continuations and
+native review recovery retain an opt-out even if a later edit turns summaries
+back on. An explicit `false` restores the default for new admissions. Wait
+until all API, gateway, worker and console instances have upgraded before
+using this setting. Already-issued tokens and stored summaries are unchanged.
+
+This setting is specific to automatic gateway session summaries. It does
+not change primary model routing, content capture, retention, approval
+descriptions, tool evidence or calls made using other credentials.
+
 ## Runtime Session Identity
 
 Claude subagent lifecycle hooks use the same parent-plus-child source identity

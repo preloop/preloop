@@ -25,6 +25,7 @@ from preloop.models.crud import (
 from preloop.models.models.flow_execution import (
     MATRIX_OVERRIDES_KEY,
     ROUTING_RECORD_KEY,
+    SUMMARY_SNAPSHOT,
     resolve_execution_agent_selection,
 )
 from preloop.models.schemas.flow import (
@@ -65,6 +66,7 @@ FLOW_REASONING_EFFORTS = ("low", "medium", "high")
 # authenticated trigger). Presence of ``_resume`` in JSON is also not a
 # trust signal; only a controller-owned function argument may pin selection.
 _UNTRUSTED_OVERRIDE_KEYS = (
+    SUMMARY_SNAPSHOT,
     MATRIX_OVERRIDES_KEY,
     ROUTING_RECORD_KEY,
     "ai_model_id",
