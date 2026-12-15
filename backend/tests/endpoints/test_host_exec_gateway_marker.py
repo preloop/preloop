@@ -319,3 +319,26 @@ def test_execution_context_is_added_to_a_copy(db_session, test_user):
     )
     assert marked.api_key.context_data["flow_execution_id"] == "e"
     assert "flow_execution_id" not in context.api_key.context_data
+
+
+def test_summary_opt_out_is_bound_only_to_the_verified_execution(db_session, test_user):
+    """The host key remains unchanged for subsequent unmarked requests."""
+    from preloop.models.models.flow_execution import SUMMARY_SNAPSHOT
+
+    flow = _flow(db_session, test_user)
+    execution = _execution(db_session, flow)
+    execution.trigger_event_details = {SUMMARY_SNAPSHOT: True}
+    db_session.flush()
+    context = _agent_context(db_session, test_user)
+    marker = mint_execution_marker(
+        account_id=test_user.account_id, flow_id=flow.id, execution_id=execution.id
+    )
+    entries = resolve_execution_marker(
+        db_session,
+        account_id=test_user.account_id,
+        api_key_context=context.api_key.context_data,
+        marker=marker,
+    )
+    marked = with_execution_context(context, entries)
+    assert marked.api_key.context_data["disable_session_summaries"] is True
+    assert "disable_session_summaries" not in context.api_key.context_data

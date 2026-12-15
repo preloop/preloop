@@ -47,9 +47,11 @@ Dedicated `gateway` processes install plugin request dependencies and run `on_ga
 ### Flow session summaries
 
 Select **Disable automatic gateway session summaries** in the flow editor or
-set `agent_config.disable_session_summaries` to `true`. For requests made with
-the flow runtime key, the gateway skips the summary step before reading prior
-messages or selecting a model. No substitute summary model is called. Strict
+set `agent_config.disable_session_summaries` to `true`. This applies to
+requests made with the flow runtime key and host-profile requests carrying
+a verified `X-Preloop-Execution` marker. Unmarked host requests still use
+the host key's own settings. The gateway skips the summary step before
+reading prior messages or selecting a model. No substitute summary model is called. Strict
 review routing always disables the same step.
 
 The controller saves the decision at admission. Retries, continuations and
