@@ -421,3 +421,69 @@ def test_github_client_uses_https_without_the_gh_cli(
         "Bearer synthetic-token",
     )
     assert calls[1][1:3] == ("POST", json.dumps({"a": 1}).encode())
+
+
+def test_automerge_checks_current_approval_and_exact_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only explicit same-repository candidates with green current checks may merge."""
+    import json
+    from unittest.mock import Mock
+
+    forge = Forge()
+    forge.pr.update(
+        draft=False, mergeable_state="clean", labels=[{"name": "ci:automerge"}]
+    )
+    forge.pr["base"]["ref"] = "main"
+    forge.pr["head"]["repo"]["full_name"] = forge.repository
+    pr = copy.deepcopy(forge.pr)
+    detail = {
+        "reviewDecision": "APPROVED",
+        "reviewThreads": {"nodes": [], "pageInfo": {"hasNextPage": False}},
+        "commits": {
+            "nodes": [
+                {"commit": {"oid": HEAD, "statusCheckRollup": {"state": "SUCCESS"}}}
+            ]
+        },
+    }
+    monkeypatch.setattr(
+        "ci_control.subprocess.check_output",
+        lambda *a, **k: json.dumps({"data": {"repository": {"pullRequest": detail}}}),
+    )
+    original = forge.request
+    merge = Mock(return_value={"merged": True})
+
+    def request(
+        path: str, data: dict | None = None, *, method: str = "GET"
+    ) -> dict | None:
+        if method == "PUT":
+            return merge(path, data)
+        return original(path, data, method=method)
+
+    monkeypatch.setattr(forge, "request", request)
+    assert "waiting for full" in approve_full(forge, 1, merge=True)
+    forge.planner = "skipped"
+    for overrides in (
+        {"draft": True},
+        {"labels": []},
+        {"mergeable_state": "blocked"},
+        {"labels": [{"name": "ci:automerge"}, {"name": "hold"}]},
+    ):
+        forge.pr = {**pr, **overrides}
+        assert "not eligible" in approve_full(forge, 1, merge=True)
+    forge.pr = pr
+    forge.race = True
+    assert "no approval" in approve_full(forge, 1, merge=True)
+    forge.race = False
+    detail["reviewThreads"]["nodes"] = [{"isResolved": False}]
+    assert "waiting" in approve_full(forge, 1, merge=True)
+    detail["reviewThreads"]["nodes"] = []
+    rollup = detail["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
+    rollup["state"] = "PENDING"
+    assert "waiting" in approve_full(forge, 1, merge=True)
+    merge.assert_not_called()
+    rollup["state"] = "SUCCESS"
+    assert "merged approved" in approve_full(forge, 1, merge=True)
+    merge.assert_called_once_with(
+        "pulls/1/merge", {"sha": HEAD, "merge_method": "merge"}
+    )

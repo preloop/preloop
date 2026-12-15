@@ -175,7 +175,7 @@ def read_selection(api: GitHub, run_id: int) -> dict[str, Any] | None:
     return selection if isinstance(selection, dict) else None
 
 
-def approve_full(api: GitHub, number: int) -> str:
+def approve_full(api: GitHub, number: int, *, merge: bool = False) -> str:
     """Request full tests in the original PR context, preserving its trust scope."""
     pr = api.request(f"pulls/{number}")
     if pr["state"] != "open" or not pr.get("merge_commit_sha"):
@@ -223,6 +223,13 @@ def approve_full(api: GitHub, number: int) -> str:
     commit = api.request(f"git/commits/{tested}")
     if [p["sha"] for p in commit["parents"]] != [base, head]:
         return "tested candidate does not contain the current head and real base"
+    if merge:
+        if selection.get("backend_full") is not True and any(
+            job["name"] == "Plan backend shards" and job["conclusion"] != "skipped"
+            for job in jobs
+        ):
+            return "waiting for full backend validation"
+        return merge_if_ready(api, number, head, base)
     if selection.get("backend_full") is True:
         return "this head/base already passed the full backend suite"
     if run["run_attempt"] > 1:
@@ -254,6 +261,72 @@ def approve_full(api: GitHub, number: int) -> str:
     # Never dispatch default-branch code that checks out an arbitrary PR SHA.
     api.request(f"actions/jobs/{planners[0]['id']}/rerun", {}, method="POST")
     return "requested the full backend suite on the approved PR merge candidate"
+
+
+def merge_if_ready(api: GitHub, number: int, head: str, base: str) -> str:
+    """Recheck the opt-in, reviews, threads and status rollup before merging."""
+    owner, repo = api.repository.split("/")
+    query = """
+    query($owner:String!, $repo:String!, $number:Int!) {
+      repository(owner:$owner, name:$repo) {
+        pullRequest(number:$number) {
+          reviewDecision
+          reviewThreads(first:100) { nodes { isResolved } pageInfo { hasNextPage } }
+          commits(last:1) { nodes { commit { oid statusCheckRollup { state } } } }
+        }
+      }
+    }"""
+    data = json.loads(
+        subprocess.check_output(
+            [
+                "gh",
+                "api",
+                "graphql",
+                "-f",
+                f"query={query}",
+                "-f",
+                f"owner={owner}",
+                "-f",
+                f"repo={repo}",
+                "-F",
+                f"number={number}",
+            ],
+            timeout=45,
+            text=True,
+        )
+    )
+    detail = data["data"]["repository"]["pullRequest"]
+    threads = detail["reviewThreads"]
+    commit = detail["commits"]["nodes"][0]["commit"]
+    if (
+        detail["reviewDecision"] != "APPROVED"
+        or threads["pageInfo"]["hasNextPage"]
+        or any(not t["isResolved"] for t in threads["nodes"])
+        or commit["oid"] != head
+        or (commit["statusCheckRollup"] or {}).get("state") != "SUCCESS"
+    ):
+        return "waiting for approval, resolved threads and green checks"
+    pr = api.request(f"pulls/{number}")
+    labels = {item["name"].lower() for item in pr["labels"]}
+    if (
+        pr["state"] != "open"
+        or pr["draft"]
+        or pr["base"]["ref"] != "main"
+        or pr["head"]["repo"]["full_name"] != api.repository
+        or pr["head"]["sha"] != head
+        or pr["base"]["sha"] != base
+        or pr["mergeable_state"] != "clean"
+        or "ci:automerge" not in labels
+        or any("hold" in label or "do not merge" in label for label in labels)
+        or not approved_head(pr, api.pages(f"pulls/{number}/reviews"))
+    ):
+        return "candidate changed or is not eligible for automatic merge"
+    result = api.request(
+        f"pulls/{number}/merge", {"sha": head, "merge_method": "merge"}, method="PUT"
+    )
+    if not result.get("merged"):
+        raise RuntimeError("GitHub declined the merge")
+    return "merged approved commit " + head
 
 
 def failing_tests(log: str) -> list[str]:
@@ -387,9 +460,17 @@ def follow_up_nightly(api: GitHub, run_id: int) -> str:
 def main() -> None:
     """Run only from a trusted default-branch control workflow."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=["approve", "nightly"])
+    parser.add_argument("operation", choices=["approve", "nightly", "merge"])
     args = parser.parse_args()
     api = GitHub(os.environ["GITHUB_REPOSITORY"])
+    if args.operation == "merge":
+        for issue in api.pages("issues?labels=ci%3Aautomerge&state=open"):
+            if "pull_request" in issue:
+                result = approve_full(api, int(issue["number"]), merge=True)
+                print(f"PR #{issue['number']} {result}")
+                if result.startswith("merged approved commit "):
+                    break
+        return
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     if args.operation == "nightly":
         print(follow_up_nightly(api, int(event["workflow_run"]["id"])))
