@@ -13013,8 +13013,14 @@ class OpenAIGatewayService:
         service instances as well as successful refreshes. Concurrent records
         may observe the same boundary; this is cadence, not an in-flight lock.
         """
-        # The account default is independent of the approved reviewer.
-        if review_privacy.strict_context(self.auth_context) is not None:
+        # Decide before looking up the default model or reading prior messages.
+        context = getattr(
+            getattr(self.auth_context, "api_key", None), "context_data", None
+        )
+        if review_privacy.strict_context(self.auth_context) is not None or (
+            isinstance(context, dict)
+            and context.get("disable_session_summaries") is True
+        ):
             return
         status_code = getattr(usage, "status_code", None)
         if not isinstance(status_code, int) or not 200 <= status_code < 300:

@@ -237,3 +237,40 @@ async def test_real_hosted_launch(db_session: Session, review: models.Flow) -> N
         start.assert_awaited_once()
         assert isinstance(agent, CodexAgent)
         assert ref == "test-session"
+
+
+def test_summary_opt_out_is_independent_and_survives_retry(
+    db_session: Session, client: TestClient, review: models.Flow, model: models.AIModel
+) -> None:
+    url = f"/api/v1/flows/{review.id}"
+
+    def save(**fields: Any) -> Any:
+        return client.put(url, json={"agent_config": {"native_result": True, **fields}})
+
+    assert save(disable_session_summaries="false").status_code == 422
+    assert save(require_zdr=False, disable_session_summaries=True).status_code == 200
+    assert save().json()["agent_config"]["disable_session_summaries"] is True
+    db_session.refresh(review)
+    details = prepare_execution_routing(db_session, review, {})
+    execution = crud_flow_execution.create(
+        db_session,
+        obj_in=FlowExecutionCreate(
+            flow_id=review.id, status="RUNNING", trigger_event_details=details
+        ),
+    )
+    assert save(disable_session_summaries=False).status_code == 200
+    db_session.refresh(review)
+    token, key_id = create_flow_runtime_token(
+        db_session, flow=review, execution_id=execution.id, ai_model_id=model.id
+    )
+    key = crud_api_key.get(db_session, id=key_id)
+    assert token and key and key.context_data["disable_session_summaries"] is True
+    assert "zdr_route" not in key.context_data
+    for kind in ("retry", "continuation"):
+        retry = prepare_execution_routing(
+            db_session, review, {}, source_execution=execution, pin_kind=kind
+        )
+        assert retry["_disable_session_summaries"] is True
+    assert "_disable_session_summaries" not in prepare_execution_routing(
+        db_session, review, {"_disable_session_summaries": True}
+    )

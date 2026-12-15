@@ -3394,6 +3394,36 @@ export class PreloopFlowForm extends LitElement {
     this.requestUpdate();
   }
 
+  private renderSessionSummarySetting() {
+    const config = this.parseAgentConfig(this.flow.agent_config);
+    const strict = config.require_zdr === true;
+    return html`
+      <sl-switch
+        data-field="disable-session-summaries"
+        .checked=${strict || config.disable_session_summaries === true}
+        .disabled=${strict}
+        @sl-change=${(event: Event) => {
+          if (!strict) {
+            this.flow = {
+              ...this.flow,
+              agent_config: {
+                ...config,
+                disable_session_summaries: (event.target as HTMLInputElement)
+                  .checked,
+              },
+            };
+          }
+        }}
+        >Disable automatic gateway session summaries</sl-switch
+      >
+      <p class="notifications-help">
+        Prevents the gateway from sending session context to the account's
+        default model for summaries. Strict reviews always disable summaries.
+        This setting leaves the review model, logging and evidence unchanged.
+      </p>
+    `;
+  }
+
   private renderReviewPrivacy() {
     const config = this.parseAgentConfig(this.flow.agent_config);
     const enabled = config.require_zdr === true;
@@ -6423,7 +6453,8 @@ export class PreloopFlowForm extends LitElement {
                         </sl-details>
                       `
           }
-          ${this.renderReviewPrivacy()} ${this.renderHarnessPicker()}
+          ${this.renderSessionSummarySetting()} ${this.renderReviewPrivacy()}
+          ${this.renderHarnessPicker()}
           <sl-details
             data-advanced="runtime"
             summary=${`Advanced runtime: ${this.normalizedFlowRunnerPool() || 'account default runner'}${this.customImageValue ? ', custom image' : ''}${this.hostExecProfileName() ? ', host profile' : ''}`}

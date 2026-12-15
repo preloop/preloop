@@ -2199,6 +2199,11 @@ async def test_native_review_recovery_reserves_one_audited_app_run(
     broker = arm(monkeypatch, world)
     project = world.projects[0]
     original = (await deliver(world, _event(world, project)))[0]
+    original.trigger_event_details = {
+        **original.trigger_event_details,
+        "_disable_session_summaries": True,
+    }
+    db_session.flush()
     _fail_without_result(world, original)
     dispatched = []
 
@@ -2223,6 +2228,7 @@ async def test_native_review_recovery_reserves_one_audited_app_run(
     recovery = next(
         row for row in _rows(db_session, world.flow) if row.id != original.id
     )
+    assert recovery.trigger_event_details["_disable_session_summaries"] is True
     assert recovery.retry_of_execution_id == original.id
     assert recovery.ci_review_binding["source"] == "operator_recovery"
     assert recovery.ci_review_binding["recovery_requested_by"] == str(test_user.id)

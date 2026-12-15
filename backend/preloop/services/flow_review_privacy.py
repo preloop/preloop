@@ -8,6 +8,7 @@ from preloop.models.crud import crud_ai_model
 from preloop.models.models.flow_execution import (
     MATRIX_OVERRIDES_KEY,
     ROUTING_RECORD_KEY,
+    SUMMARY_SNAPSHOT,
 )
 from preloop.services.model_runtime_resolver import (
     DEFAULT_GATEWAY_PROVIDER,
@@ -17,6 +18,14 @@ from preloop.services.model_runtime_resolver import (
 from sqlalchemy.orm import Session
 
 
+SUMMARY_OPT_OUT = "disable_session_summaries"
+
+
+def summaries_disabled(details: Any) -> bool:
+    """Return the controller's decision at admission, including retries."""
+    return isinstance(details, dict) and details.get(SUMMARY_SNAPSHOT) is True
+
+
 def _config(flow: Any) -> dict[str, Any]:
     config = getattr(flow, "agent_config", None)
     if not isinstance(config, dict):
@@ -24,6 +33,10 @@ def _config(flow: Any) -> dict[str, Any]:
     inner = config.get("agent_config")
     if isinstance(inner, dict) and ("require_zdr" in inner or "zdr_route" in inner):
         raise ValueError("Set require_zdr on the outer agent_config.")
+    if isinstance(inner, dict) and SUMMARY_OPT_OUT in inner:
+        raise ValueError("Set disable_session_summaries on the outer agent_config.")
+    if SUMMARY_OPT_OUT in config and type(config[SUMMARY_OPT_OUT]) is not bool:
+        raise ValueError("agent_config.disable_session_summaries must be a boolean.")
     if "require_zdr" in config and type(config["require_zdr"]) is not bool:
         raise ValueError("agent_config.require_zdr must be a boolean.")
     return config
@@ -75,13 +88,22 @@ def approve_review_route(
     """Stamp the server-computed fingerprint and preserve it across partial edits."""
     previous = _config(existing)
     config = dict(previous if update.agent_config is None else _config(update))
+    if previous.get(SUMMARY_OPT_OUT) and SUMMARY_OPT_OUT not in config:
+        config[SUMMARY_OPT_OUT] = True
     if previous.get("require_zdr") and "require_zdr" not in config:
         config["require_zdr"] = True
     supplied = "zdr_route" in config or "approve_zdr_route" in config
     approval = config.pop("approve_zdr_route", False)
     config.pop("zdr_route", None)
     if not config.get("require_zdr"):
-        if supplied or previous.get("require_zdr"):
+        if (
+            supplied
+            or previous.get("require_zdr")
+            or (
+                previous.get(SUMMARY_OPT_OUT)
+                and "agent_config" in update.model_fields_set
+            )
+        ):
             update.agent_config = config
         return
 
@@ -157,8 +179,11 @@ def pin_review_route(
     db: Session, flow: Any, details: dict[str, Any], source: Any
 ) -> None:
     """Carry the approved fingerprint through admission and source-linked retries."""
-    prior = execution_zdr_route(getattr(source, "trigger_event_details", None))
+    original = getattr(source, "trigger_event_details", None)
+    prior = execution_zdr_route(original)
     config = _config(flow)
+    if config.get(SUMMARY_OPT_OUT) or summaries_disabled(original):
+        details[SUMMARY_SNAPSHOT] = True
     if not prior and not config.get("require_zdr") and "zdr_route" not in config:
         return
     if prior and prior != config.get("zdr_route"):

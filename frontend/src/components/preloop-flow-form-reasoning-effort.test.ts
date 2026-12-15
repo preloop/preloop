@@ -158,6 +158,21 @@ describe('PreloopFlowForm flow reasoning effort', () => {
     expect(config.model_by_label).to.deep.equal(rules);
   });
 
+  it('disables automatic summaries without switching review routes', async () => {
+    const element = await mount({ reasoning_effort: 'high' });
+    const field = element.shadowRoot!.querySelector(
+      '[data-field="disable-session-summaries"]'
+    ) as HTMLInputElement;
+    expect(field.checked).to.equal(false);
+    field.checked = true;
+    field.dispatchEvent(new Event('sl-change'));
+    await element.updateComplete;
+    const config = await submit(element);
+    expect(config.disable_session_summaries).to.equal(true);
+    expect(config.reasoning_effort).to.equal('high');
+    expect(config.require_zdr).to.equal(undefined);
+  });
+
   it('pins hosted native results when strict privacy is enabled', async () => {
     const element = await mount({
       native_result: true,
@@ -170,6 +185,11 @@ describe('PreloopFlowForm flow reasoning effort', () => {
     field.checked = true;
     field.dispatchEvent(new Event('sl-change'));
     await element.updateComplete;
+    const summaries = element.shadowRoot!.querySelector(
+      '[data-field="disable-session-summaries"]'
+    ) as HTMLInputElement;
+    expect(summaries.checked).to.equal(true);
+    expect(summaries.disabled).to.equal(true);
     expect((element as any).flow.runner_pool).to.equal('server');
     expect(element.shadowRoot!.textContent).to.contain('Safety Retention');
     expect(await submit(element)).to.include({
