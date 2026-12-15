@@ -71,7 +71,10 @@ tools:
 
 ### 1. Tool Call Returns Immediately
 
-When async approval is enabled, the tool call does **not** block. The agent receives:
+Wait for the original response on synchronous workflows. Restricted runtimes
+also wait inline for registry approvals and when the polling builtin is hidden.
+Only start polling when the original call returns `pending_approval`, as in
+this example.
 
 ```json
 {
@@ -88,7 +91,15 @@ Note the agent-facing status string is `pending_approval`; on subsequent polls t
 
 ### 2. Agent Polls for Decision
 
-The agent calls `get_approval_status(request_id)` periodically. The response carries the request status plus an event log of everything that has happened so far (notifications sent, votes cast, escalations):
+Call `get_approval_status(request_id)` with the original credential and session
+at the returned interval while the status is `pending` or `executing`. If
+polling becomes unavailable, stop and ask an operator to check the request.
+Resubmitting the operation can create a duplicate.
+
+Restricted runtimes receive their own status and, on completion, the stored
+result or execution error. The pending message omits approver identities and
+the status response has an empty event list. Other clients can receive a
+timeline like this one.
 
 ```json
 {

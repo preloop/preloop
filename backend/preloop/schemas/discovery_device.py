@@ -6,6 +6,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from preloop.schemas.discovery_evidence import CodexManagedPolicy
+
 from preloop.models.models.discovery_device import DEVICE_LABEL_MAX_LENGTH
 
 NameSource = Literal[
@@ -85,6 +87,9 @@ class DiscoveryDevice(BaseModel):
     )
     people: list[DevicePerson] = Field(default_factory=list)
     agents: list[DeviceAgent] = Field(default_factory=list)
+    codex_managed_policies: list[CodexManagedPolicy] = Field(
+        default_factory=list, exclude_if=lambda policies: not policies
+    )
     extension_count: int = 0
     first_seen_at: datetime | None = None
     last_seen_at: datetime | None = None

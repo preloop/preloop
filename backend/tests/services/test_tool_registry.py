@@ -755,14 +755,11 @@ async def test_registry_replay_rechecks_revocation_and_errors(
     monkeypatch.setattr("preloop.models.db.session.get_async_db_session", session)
     mcp = DynamicFastMCP("registry-replay")
     mcp._proxied_tool_servers["docs_fetch"] = str(server.id)
+    account_id = str(test_user.account_id)
+    internal_name = f"account_{account_id.replace('-', '_')}_docs_fetch"
     token = _approved_id_var.set(request_id)
     try:
-        assert (
-            await mcp._approval_replay_denial(
-                str(test_user.account_id), "docs_fetch", {}
-            )
-            is None
-        )
+        assert await mcp._approval_replay_denial(account_id, internal_name, {}) is None
         [entry] = tool_registry.list_entries(
             db_session, account_id=test_user.account_id
         )
@@ -774,7 +771,7 @@ async def test_registry_replay_rechecks_revocation_and_errors(
             user_id=test_user.id,
         )
         assert "blocks approval replay" in await mcp._approval_replay_denial(
-            str(test_user.account_id), "docs_fetch", {}
+            account_id, internal_name, {}
         )
 
         def broken(*args: object, **kwargs: object) -> None:
@@ -783,7 +780,7 @@ async def test_registry_replay_rechecks_revocation_and_errors(
 
         monkeypatch.setattr(tool_registry, "find", broken)
         assert "policy check failed" in await mcp._approval_replay_denial(
-            str(test_user.account_id), "docs_fetch", {}
+            account_id, internal_name, {}
         )
     finally:
         _approved_id_var.reset(token)

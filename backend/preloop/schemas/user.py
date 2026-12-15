@@ -82,6 +82,7 @@ class UserPasswordUpdate(BaseModel):
 class AdminUserResponse(BaseModel):
     """Response schema for user data."""
 
+    tool_set_name: str | None = None
     id: UUID
     person_id: Optional[UUID] = None
     account_id: UUID

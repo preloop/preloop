@@ -9,7 +9,7 @@ covers every request in the snippet, including branches that might never run.
 ## Add a rule
 
 Open **API Catalog**, open the server's actions menu and choose **Write
-rules for multiple tools**. You can also choose **Add rule** on the execute tool. Expand **Example
+rules for multiple tools**. You can also choose **Add a rule** in the execute tool’s decision ladder on **Tools**. Under **Code inspection presets**, expand **Example
 calls** under a preset to see how reads, updates, deletes and an indirect call
 would be decided. Existing higher-priority rules match first.
 
@@ -52,7 +52,9 @@ keeps its static prefix and remains a read. For example, after a GET to
 `/accounts`, a GET to `/accounts/${id}/storage/kv/namespaces` is reported as
 `GET /accounts/{…}/storage/kv/namespaces`. A PUT to that path remains a write.
 The inspector follows ordinary operations on response data, including
-`result.map(zone => zone.name)`, and visits callback bodies for further calls.
+`result.map(zone => zone.name)` and `result.map(zone => Boolean(zone.id))`.
+It checks callback bodies and arguments for further calls. Shadowing a built-in
+or calling an unknown function requires review under the reads preset.
 The fetch profile has no trusted API origin. An absolute fetch URL
 therefore requires review under the reads-and-writes preset, even for GET.
 Use a root-relative path for a request to the injected API. When a tool has no inspection profile, conditions using `code`

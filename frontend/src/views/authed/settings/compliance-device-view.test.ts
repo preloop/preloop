@@ -258,3 +258,81 @@ describe('compliance-device-view', () => {
     expect(sorted.map((r) => r.extension_id)).to.deep.equal(['c', 'b', 'a']);
   });
 });
+
+describe('Codex managed policy on a device', () => {
+  for (const [provider, text] of [
+    ['preloop', 'yes'],
+    ['other', 'other provider'],
+    ['none', 'no'],
+  ] as const) {
+    // protects=each provider state names the policy route and discloses the cloud limit
+    // fails_when=the source, block, provider state, cloud note or plugin badge disappears
+    // no_claim=synthetic device and extension API responses, no enrollment or actual load
+    it(`renders the ${provider} provider state and plugin load badge`, async () => {
+      const el = await render(
+        deps({
+          device: async () => ({
+            ...(DEVICE as Awaited<ReturnType<DeviceDetailDeps['device']>>),
+            agents: [{ agent_kind: 'codex', version: null, onboarded: true }],
+            codex_managed_policies: [
+              {
+                sources: ['system_requirements', 'mdm_config'],
+                blocks: ['mcp_servers.allowlist', 'features.plugins_off'],
+                provider,
+                cloud: 'not_inspected',
+              },
+            ],
+          }),
+          extensions: async () =>
+            ({
+              items: [
+                {
+                  ...EXT('review', 'unknown'),
+                  agent_kind: 'codex',
+                  extension_kind: 'plugin',
+                  load_state: 'installed_but_not_loaded',
+                },
+              ],
+              next_cursor: null,
+              completeness: 'complete',
+            }) as never,
+        })
+      );
+      const summary = q(
+        el,
+        '[data-testid="codex-managed-policy"]'
+      )!.textContent?.replace(/\s+/g, ' ');
+      expect(summary).to.contain('System requirements, MDM config');
+      expect(summary).to.contain('MCP allowlist, Plugins off');
+      expect(summary).to.contain(`Routed through Preloop by policy: ${text}`);
+      expect(summary).to.contain(
+        'Workspace (cloud) policy is not inspected on the device'
+      );
+      const extensions = q(el, '[data-testid="device-extensions"]')!;
+      expect(extensions.textContent).to.contain('Installed, not loaded');
+    });
+  }
+
+  // protects=older reports still display the cloud limitation for Codex
+  // fails_when=the cloud note disappears or absent policy implies a route
+  // no_claim=a pre-schema-8 fixture, no live workspace policy inspection
+  it('discloses the cloud limit while awaiting a policy report', async () => {
+    const el = await render(
+      deps({
+        device: async () => ({
+          ...(DEVICE as Awaited<ReturnType<DeviceDetailDeps['device']>>),
+          agents: [{ agent_kind: 'codex', version: null, onboarded: false }],
+        }),
+      })
+    );
+    const summary = q(
+      el,
+      '[data-testid="codex-managed-policy"]'
+    )!.textContent?.replace(/\s+/g, ' ');
+    expect(summary).to.contain('Awaiting a policy report');
+    expect(summary).to.contain(
+      'Workspace (cloud) policy is not inspected on the device'
+    );
+    expect(summary).not.to.contain('Routed through Preloop by policy');
+  });
+});

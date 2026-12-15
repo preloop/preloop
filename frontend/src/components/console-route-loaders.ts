@@ -7,6 +7,7 @@ export const consoleRouteLoaders = {
   'trackers-view': () => import('../views/authed/trackers-view'),
   'tracker-detail-view': () => import('../views/authed/tracker-detail-view'),
   'tracker-issue-view': () => import('../views/authed/tracker-issue-view'),
+  'tool-rule-page': () => import('../views/authed/tool-rule-page'),
   'tools-view': () => import('../views/authed/tools-view'),
   'issues-view': () => import('../views/authed/issues-view'),
   'issues-compliance-view': () =>

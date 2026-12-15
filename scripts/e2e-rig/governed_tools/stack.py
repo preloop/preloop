@@ -247,11 +247,11 @@ class Stack:
         return await self.audit(name, "executed", args=args)
 
     async def held(
-        self, name: str, args: Json, key: str = ""
+        self, name: str, args: Json, key: str = "", *, endpoint: str = ""
     ) -> tuple[str, asyncio.Task[str]]:
         """Keep blocking MCP calls live while checking the actual approval queue."""
         start = len(self.fake.calls)
-        task = asyncio.create_task(self.call(name, args, key))
+        task = asyncio.create_task(self.call(name, args, key, endpoint))
         self.tasks.append(task)
         for _ in range(60):
             for row in await self.api("approval-requests"):

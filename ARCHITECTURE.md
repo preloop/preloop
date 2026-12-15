@@ -82,7 +82,7 @@ graph LR
 | [Plugin health](docs/plugin-health.md) | Eager plugin discovery, fatal extension failures, authenticated fleet status and durable job completion evidence. |
 | [Sync](docs/architecture/sync.md) | Tracker polling, NATS scheduler/worker, issue tracker clients, and tracker scope rules. |
 | [Data model](docs/architecture/data-model.md) | `preloop.models`, PostgreSQL + PGVector, schema, and backend project layout. |
-| [MCP](docs/architecture/mcp.md) | FastMCP integration, [tool sets and caller bindings](docs/guide/tools/tool-sets.md), dynamic tool filtering, scoped flow inspection, execution history, verified proposals and audited human decisions, the HTTP MCP request path, and signed-in client observation and revocation. |
+| [MCP](docs/architecture/mcp.md) | FastMCP integration, [tool sets, intersecting caller assignments and tool set rules](docs/guide/tools/tool-sets.md), dynamic tool filtering, scoped flow inspection, execution history, verified proposals and audited human decisions, the HTTP MCP request path, and signed-in client observation and revocation. |
 | [MCP protocol compatibility](docs/architecture/mcp-protocol-compatibility.md) | SDK 2 / FastMCP 4 APIs, modern and legacy transport matrix, validation and no-replay boundary. |
 | [Realtime](docs/architecture/realtime.md) | Unified WebSocket, account-scoped pub/sub, execution snapshots and durable sequence cursors, and bounded flow lifecycle startup. |
 | [Security](docs/architecture/security.md) | Auth and tenancy, optional account sign-in strength hooks and enrollment-only sessions, generation-based session revocation and live WebSocket teardown across replicas, account-scoped member sign-out, separate machine credentials, restricted CI identities, owned review execution admission, principal-bound callbacks, redaction, secret custody, audit integrity and `preloop.security`. |
@@ -100,7 +100,7 @@ graph LR
 | [Runner-proxied local models](docs/architecture/runner-local-models.md) | Local models proxied through a private runner (#1833), with request keepalives and configurable deadlines bounded by the flow. |
 | [Identity, membership and SSO](docs/architecture/identity.md) | Canonical person identities, users, teams, edition overlays, enterprise sign-on persistence, session assurance and offboarding. |
 | [Chat connections](docs/architecture/chat.md) | Chat provider setup (including single-tenant Teams REST transport), signed Slack approval interactions, authenticated operations, durable chat-triggered flow replies, and bindings to shared interactive conversations. |
-| [Discovery source observations](docs/architecture/discovery.md) | Versioned discovery evidence: storage, correlation boundary and presentation. |
+| [Discovery source observations](docs/architecture/discovery.md) | Versioned discovery evidence, Codex managed policy, correlation boundaries and console presentation. |
 | [Telemetry and activity](docs/architecture/telemetry.md) | OpenTelemetry export and ingest, activity and analytics primitives, vendor activity imports, recording timeline sync. |
 | [Similar sessions](docs/architecture/similar-sessions.md) | Finding sessions similar to the one being viewed. |
 | [Session search and navigation](docs/operations/session-search.md) | Identity and content search, scoped turn-page cursors, and deep links into captured activity. |

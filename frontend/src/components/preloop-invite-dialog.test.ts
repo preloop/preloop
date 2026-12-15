@@ -19,6 +19,7 @@ describe('PreloopInviteDialog', () => {
     opts: {
       failFor?: string[];
       rbac?: boolean;
+      rolesFail?: boolean;
       unsent?: Record<string, string>;
     } = {}
   ) {
@@ -34,6 +35,7 @@ describe('PreloopInviteDialog', () => {
           return json({ teams: [], total: 0 });
         }
         if (url.includes('/api/v1/roles')) {
+          if (opts.rolesFail) return json({}, 503);
           return json({
             roles: [
               {
@@ -182,9 +184,7 @@ describe('PreloopInviteDialog', () => {
         .getCalls()
         .some((call) => String(call.args[0]).includes('/api/v1/roles'))
     ).to.equal(false);
-    expect(
-      element.shadowRoot!.querySelector('sl-select[label="Roles"]')
-    ).to.equal(null);
+    expect(element.shadowRoot!.querySelector('.role-list')).to.equal(null);
     const upgrade = sinon.spy();
     window.addEventListener('show-upgrade-modal', upgrade);
     try {
@@ -209,10 +209,51 @@ describe('PreloopInviteDialog', () => {
     );
   });
 
+  it('keeps sending disabled when the role catalogue fails', async () => {
+    fetchStub = createFetchStub({ rolesFail: true });
+    const element = await fixture<PreloopInviteDialog>(
+      html`<preloop-invite-dialog open></preloop-invite-dialog>`
+    );
+    await waitUntil(() => element.shadowRoot!.querySelector('[role="alert"]'));
+    expect(
+      element
+        .shadowRoot!.querySelector('sl-button[variant="primary"]')
+        ?.hasAttribute('disabled')
+    ).to.equal(true);
+    await element.handleSendInvitations();
+    expect(posts()).to.deep.equal([]);
+  });
+
+  it('sends each address with the checked role and forgets access on close', async () => {
+    fetchStub = createFetchStub();
+    const element = await mount();
+    const root = element.shadowRoot!;
+    const box = root.querySelector<HTMLInputElement>('sl-checkbox')!;
+    box.checked = true;
+    box.dispatchEvent(new Event('sl-change'));
+    const field = root.querySelector<HTMLTextAreaElement>('sl-textarea')!;
+    field.value = 'first@example.com, second@example.com';
+    field.dispatchEvent(new Event('sl-input'));
+    await element.handleSendInvitations();
+    const payloads = fetchStub
+      .getCalls()
+      .filter((call) => call.args[1]?.method === 'POST')
+      .map((call) => JSON.parse(call.args[1].body));
+    expect(payloads).to.deep.equal([
+      { email: 'first@example.com', role_ids: ['role-1'] },
+      { email: 'second@example.com', role_ids: ['role-1'] },
+    ]);
+    box.checked = true;
+    box.dispatchEvent(new Event('sl-change'));
+    element.open = false;
+    await element.updateComplete;
+    expect(box.checked).to.equal(false);
+  });
+
   it('labels roles by their display names', async () => {
     fetchStub = createFetchStub();
     const element = await mount();
-    const option = element.shadowRoot!.querySelector('sl-option');
+    const option = element.shadowRoot!.querySelector('.role-name');
     expect(option?.textContent?.trim()).to.equal('Team admin');
   });
 

@@ -96,10 +96,23 @@ preloop agents starter-policy github --apply --dry-run # validate only
 
 ## Web UI Usage
 
-1. Open **Policies** and click **Describe a change**. For one MCP tool,
-   open its rules on the **Tools** page and choose **Write a rule for this tool**.
-2. On Policies, choose **From Description** or **From Audit Logs**. The
-   single-tool dialog starts with a description and includes that tool's existing rules.
+### Write a rule for a tool
+
+1. Expand the tool in **Tools** and choose **Add a rule** in its decision ladder.
+   You can also start from **Policies → Add rule** and select the tool.
+2. For one MCP tool, choose **Describe in words**, describe the decision and
+   select **Draft and check**. Review the examples under **Checked against**
+   and inspect the generated YAML. You can revise the description and try again.
+3. To write the condition yourself, use **Conditions** or **Expression**.
+   Choose **Every call** only if you intend to cover all calls to this tool.
+4. Choose the decision and, for approval, the workflow. Select **Check rule**
+   to review the result. Use the breadcrumbs to revise an earlier step.
+5. Choose **Save rule** to return to the page where you started.
+
+### Describe a policy change
+
+1. Open **Policies** and click **Describe a change**.
+2. Choose **From Description** or **From Audit Logs**.
 3. Say what should happen, for example "any refunds on stripe should require
    human approval", or pick an optional start and end date
 4. Click **Suggest a rule**
@@ -120,11 +133,6 @@ preloop agents starter-policy github --apply --dry-run # validate only
    only if you intend it. Otherwise revise the prompt and generate a new draft.
 7. Click **Save**. The rule applies to the next call, and the confirmation
    repeats where approvals go
-
-To write a rule manually from **Tools**, open an editable built-in or MCP
-tool and choose **Add in Policies (new tab)**. The tool is preselected and
-your original tab keeps its filters. Choose **Only matching calls** to limit
-the rule by a condition, or **Every call** to cover the tool unconditionally.
 
 While the model works the box shows its steps ("Reading Stripe's tools and
 current rules", "Writing the rule", "Checking it against example calls");

@@ -539,9 +539,14 @@ Machine markers prevent fallback to the key owner's ordinary authority. Only
 the DynamicFastMCP transport opts into restricted authentication. Invocation
 resolves an immutable server UUID and original upstream tool; the fresh dispatch
 gate rechecks current core state before policy/approval and after approval and
-connection waits. Unsupported routes, builtin tools and asynchronous approval
-replay deny. Legacy authentication and upstream grant introspection keep their
-existing behavior. Real concurrency regressions use independent transactions and
+connection waits. Restricted runtimes with an active invocation grant can
+discover one builtin, `get_approval_status`, when permitted by the tool set
+and account policy. Read-only credentials cannot use it. Polling requires the
+original account, credential, agent, runtime session and granted upstream
+resource. Only the stored operation can execute, once, subject to current
+authorization. Other builtins and unsupported routes remain unavailable.
+Legacy authentication and upstream grant introspection keep their existing
+behavior. Real concurrency regressions use independent transactions and
 private schemas in the isolated CI PostgreSQL database.
 
 Devin CLI host execution uses bounded ATIF exports for completion and stores the

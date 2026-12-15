@@ -545,7 +545,7 @@ async def test_restricted_revocation_after_wait_never_dispatches(
 
 
 @pytest.mark.asyncio
-async def test_restricted_builtin_and_approval_replay_are_unsupported(
+async def test_restricted_builtin_and_unclaimed_replay_are_denied(
     restricted_runtime: tuple[Runtime, MagicMock, SimpleNamespace],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -620,6 +620,9 @@ async def test_restricted_listing_cannot_reuse_cached_resource_authority(
 
     runtime, _, _ = restricted_runtime
     mcp, user, *_ = runtime
+    user.api_key_scopes = ("mcp:read", "mcp:write")
+    mcp.add_tool(Tool(name="get_approval_status", parameters={}))
+    mcp.add_tool(Tool(name="create_issue", parameters={}))
     user.mcp_tools_cache = [Tool(name="formerly_permitted", parameters={})]
 
     batch = MagicMock(
@@ -654,8 +657,9 @@ async def test_legacy_resource_protocol_still_executes_handlers(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["writable", "read_only", "collision"])
 async def test_restricted_listing_batches_resources_and_denies_stale_cache(
-    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+    mode: str, runtime: Runtime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from uuid import UUID, uuid4
     from fastmcp.tools import Tool
@@ -665,13 +669,21 @@ async def test_restricted_listing_batches_resources_and_denies_stale_cache(
     monkeypatch.delattr(mcp, "list_tools")
     user.credential_type = "restricted_runtime"
     user.api_key_id = str(uuid4())
+    user.api_key_scopes = ("mcp:read", "mcp:write")
+    mcp.add_tool(Tool(name="get_approval_status", parameters={}))
+    mcp.add_tool(Tool(name="create_issue", parameters={}))
     user.mcp_tools_cache = [Tool(name="formerly_permitted", parameters={})]
+    if mode == "read_only":
+        user.api_key_scopes = ("mcp:read",)
     approved = server()
     approved.id = str(uuid4())
     replacement = server()
     replacement.id = str(uuid4())
     replacement.tool_prefix = "replacement"
     names = [f"read_{index}" for index in range(20)]
+    if mode == "collision":
+        approved.tool_prefix = ""
+        names.append("get_approval_status")
     proxied = [
         (owner, SimpleNamespace(name=name, description="Fixture", input_schema={}))
         for owner in (approved, replacement)
@@ -703,7 +715,13 @@ async def test_restricted_listing_batches_resources_and_denies_stale_cache(
     snapshots = AsyncMock(side_effect=AssertionError("per-tool DB lookup"))
     monkeypatch.setattr(gateway, "_prepare_grant_dispatch", snapshots)
     listed = await gateway.DynamicFastMCP.list_tools(mcp)
-    assert {tool.name for tool in listed} == {f"first_{name}" for name in names}
+    if mode == "collision":
+        assert {tool.name for tool in listed} == set(names)
+        assert "get_approval_status" in user.mcp_proxy_server_names
+    else:
+        assert {tool.name for tool in listed} == {f"first_{name}" for name in names} | (
+            {"get_approval_status"} if mode == "writable" else set()
+        )
     assert opened.call_count == 1
     batch.assert_called_once()
     snapshots.assert_not_awaited()
@@ -847,3 +865,67 @@ async def test_member_refusal_in_direct_wrapper_and_approval_replay(
     assert audit.call_count == 2
     policy.assert_not_awaited()
     client.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["none", "route", "revoked", "policy"])
+async def test_restricted_approved_dispatch(
+    restricted_runtime: tuple[Runtime, MagicMock, SimpleNamespace],
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    """An async claim is still subject to the live resource and policy checks."""
+    from preloop.models.crud import approval_request
+    from preloop.models.db.session import get_async_db_session
+    from preloop.services import policy_evaluator
+    from tests.services.approval_replay_fixtures import approved_mcp_replay
+
+    runtime, _, current = restricted_runtime
+    mcp, user, _, _, _, wrapper = runtime
+    snapshot, _ = await gateway._prepare_grant_dispatch(
+        user.account_id, "first_read", introspect=False, caller=user
+    )
+    assert snapshot
+    server_id = snapshot.client_config["server_id"]
+    client = MagicMock(call_tool=AsyncMock(return_value=[]))
+    pool = MagicMock(get_client=AsyncMock(return_value=client))
+    monkeypatch.setitem(wrapper.__globals__, "get_mcp_client_pool", lambda: pool)
+    monkeypatch.setattr(mcp, "_observe_mcp_dispatch", AsyncMock())
+    session = get_async_db_session()
+    session.__aenter__.return_value.run_sync = AsyncMock(return_value=set())
+    current.revoked = change == "revoked"
+    with approved_mcp_replay(
+        monkeypatch,
+        mcp,
+        account_id=user.account_id,
+        tool_name="first_read",
+        upstream_name="read",
+        server_id=UUID(server_id),
+    ):
+        request = approval_request.get_approval_request_async.return_value
+        request.rule_context = {
+            "poll_resource": {
+                "server_id": server_id,
+                "tool": "other" if change == "route" else "read",
+            }
+        }
+        if change == "policy":
+            policy_evaluator.evaluate_policy_async.return_value = (
+                policy_evaluator.PolicyDecision("deny", None, None, matched=True)
+            )
+        token = gateway._bypass_approval_var.set(True)
+        try:
+            result = await mcp.call_registered_tool_without_policy(
+                f"account_{user.account_id.replace('-', '_')}_first_read",
+                {},
+                account_id=user.account_id,
+            )
+        finally:
+            gateway._bypass_approval_var.reset(token)
+            gateway._grant_dispatch_var.set(None)
+    if change == "none":
+        client.call_tool.assert_awaited_once()
+        assert client.call_tool.await_args.args == ("read", {})
+    else:
+        assert result.is_error
+        pool.get_client.assert_not_awaited()

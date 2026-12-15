@@ -327,7 +327,7 @@ func runRunnerDiscoveryReport(client runnerDiscoveryClient, salt, deviceRef stri
 		coverage.Profiles, projects = "all_users", nil
 	}
 	coverage.ProjectRoots = len(projects)
-	report, _, err := collectDiscoveryInventoryReport(salt, deviceRef, allUsers, projects...)
+	report, _, err := collectDiscoveryInventoryReport(salt, deviceRef, client.client.BaseURL(), allUsers, projects...)
 	if err != nil {
 		return nil, err
 	}

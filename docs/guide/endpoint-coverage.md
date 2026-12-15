@@ -38,6 +38,7 @@ Other sources answer different questions:
 
 | Signal | Supported conclusion | Does not prove |
 | --- | --- | --- |
+| [Codex managed policy](agent-discovery-reporting.md#codex-managed-policy) | Readable system, legacy and MDM policy layers, blocked extensions and an enforced model provider | Cloud policy, actual extension loading or observed gateway traffic |
 | [Runner harness inventory](agent-discovery-reporting.md#harness-inventory-from-runners) | Bounded installed/configured metadata from a connected runner | Employee use, successful policy enforcement or all of the owner's devices |
 | [Gateway](concepts/model-gateway.md), [native approval hook](clients/claude-code.md) or [MCP policy](concepts/safety-layer.md) event | Activity and decisions for requests reaching that configured surface | Off-route API calls, browser activity or native tools outside that hook |
 | Expected-device roster joined to reports | Reporting history for a separately declared device population, when the optional fleet service/capability is available | Discovery of unknown devices, hardware attestation or malicious intent behind a missing report |

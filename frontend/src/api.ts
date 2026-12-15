@@ -2775,7 +2775,10 @@ export async function getFlowCiHealth(
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/flows/${encodeURIComponent(flowId)}/ci-health?days=${days}`
   );
-  if (response.status === 404) return null;
+  if (response.status === 404) {
+    const body = await response.json();
+    if (body?.detail === 'No CI health data for this flow') return null;
+  }
   if (!response.ok) {
     throw new Error('Failed to fetch CI health');
   }
@@ -3139,6 +3142,8 @@ export async function removeAccountAgent(
 }
 
 export interface CreateManagedAgentRequest {
+  owner_user_id?: string;
+  tool_set_id?: string;
   display_name: string;
   description?: string;
 }
@@ -3205,6 +3210,9 @@ export interface ManagedAgentCredentialCreateRequest {
 }
 
 export interface ManagedAgentCredentialSummary {
+  tool_set_name?: string | null;
+  api_key_id?: string;
+  tool_set_id?: string | null;
   id: string;
   name: string;
   scopes: string[];
@@ -6195,6 +6203,36 @@ function extractValidationMessage(errorData: any): string {
   return 'Invalid schedule configuration';
 }
 
+/** Older servers expose only the full catalog. */
+export async function getFlowPresetSummaries(): Promise<any[]> {
+  const response = await fetchWithAuth(
+    REST_API_PREFIX + '/flows/presets/summary'
+  );
+  if (response.status === 404) return getFlowPresets();
+  if (!response.ok) throw new Error('Failed to fetch preset summaries');
+  const rows = await response.json();
+  if (!Array.isArray(rows)) throw new Error('Invalid preset catalog');
+  return rows.map(withSafeIcon);
+}
+
+export async function getFlowPreset(id: string): Promise<any> {
+  const response = await fetchWithAuth(
+    REST_API_PREFIX + '/flows/presets/' + encodeURIComponent(id)
+  );
+  if (!response.ok) throw new Error('Failed to fetch preset');
+  const preset = await response.json();
+  if (preset?.id !== id) throw new Error('Invalid preset');
+  return withSafeIcon(preset);
+}
+
+export async function getFlowRepositoryProject(id: string): Promise<Project> {
+  const response = await fetchWithAuth(
+    REST_API_PREFIX + '/projects/' + encodeURIComponent(id)
+  );
+  if (!response.ok) throw new Error('Failed to fetch repository project');
+  return response.json();
+}
+
 export async function getFlowPresets(): Promise<any[]> {
   const response = await fetchWithAuth(REST_API_PREFIX + '/flows/presets');
   if (!response.ok) {
@@ -7854,6 +7892,7 @@ export async function getCurrentSubscription() {
 
 // Tools API
 export interface ToolSummary {
+  read_only_hint?: boolean;
   free_form_code?: boolean;
   name: string;
   description: string;
@@ -8045,7 +8084,7 @@ export interface AccessRuleCreate {
   condition_type?: 'simple' | 'cel';
   before_approval_rule_id?: string;
   before_rule_action?: AccessRule['action'];
-  priority?: number;
+  priority?: number | null;
   description?: string | null;
   is_enabled?: boolean;
   approval_workflow_id?: string | null;
@@ -8059,6 +8098,29 @@ export interface AccessRuleUpdate {
   description?: string | null;
   is_enabled?: boolean;
   approval_workflow_id?: string | null;
+}
+
+/** Persist an entire reviewed tool-rule order in one transaction. */
+export async function reorderAccessRules(
+  configId: string,
+  previous: string[],
+  ordered: string[]
+): Promise<void> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/tool-configurations/${configId}/access-rules/order`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ previous, ordered }),
+    }
+  );
+  if (!response.ok)
+    throw new Error(
+      extractErrorMessage(
+        await response.json().catch(() => ({})),
+        'Could not reorder rules.'
+      )
+    );
 }
 
 export async function listAccessRules(configId: string): Promise<AccessRule[]> {
@@ -8971,7 +9033,7 @@ export async function listApprovalRequests(params?: {
     `${REST_API_PREFIX}/approval-requests?${queryParams.toString()}`
   );
   if (!response.ok) {
-    throw new Error('Failed to fetch approval requests');
+    throw new ApiError('Failed to fetch approval requests', response.status);
   }
   return response.json();
 }
@@ -11105,7 +11167,8 @@ export interface RunnerOwnerNotice {
 
 export async function getRunnerOwnerNotices(): Promise<RunnerOwnerNotice[]> {
   const response = await fetchWithAuth(`${REST_API_PREFIX}/runner-notices`);
-  if (!response.ok) throw new Error('Could not load runner notifications');
+  if (!response.ok)
+    throw new ApiError('Could not load runner notifications', response.status);
   return response.json();
 }
 
@@ -11589,6 +11652,7 @@ export async function saveSuggestedRules(
 }
 
 export interface RecentToolCall {
+  event_id?: string | null;
   arguments: Record<string, unknown>;
   called_at?: string | null;
   status?: string | null;
@@ -11596,12 +11660,19 @@ export interface RecentToolCall {
 
 /** Recent distinct calls of a tool, to test a rule against. Empty on 403. */
 export async function getRecentToolCalls(
-  toolName: string
+  toolName: string,
+  options?: { recorded: boolean }
 ): Promise<RecentToolCall[]> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/tools/recent-calls?tool_name=${encodeURIComponent(toolName)}`,
+    `${REST_API_PREFIX}/tools/recent-calls?tool_name=${encodeURIComponent(toolName)}${options?.recorded ? '&distinct=false&limit=8' : ''}`,
     { passive: true }
   );
+  if (!response.ok && options?.recorded)
+    throw new Error(
+      response.status === 403
+        ? 'You need audit access to preview recorded calls.'
+        : 'Recorded calls could not be loaded.'
+    );
   if (!response.ok) return [];
   return response.json();
 }

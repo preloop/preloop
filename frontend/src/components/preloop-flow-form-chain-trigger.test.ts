@@ -226,6 +226,24 @@ describe('PreloopFlowForm flow result trigger', () => {
     );
   });
 
+  it('keeps an incomplete result condition when the flow updates', async () => {
+    const element = await mount();
+    await chooseTrigger(element, 'flow');
+    await selectUpstream(element, CLASSIFIER_ID);
+    await typeInto(element, 'match_path', 'confidence');
+    const op = $(element, '[data-field="match_op"]');
+    op.value = 'gte';
+    op.dispatchEvent(new CustomEvent('sl-change', { bubbles: true }));
+    await typeInto(element, 'match_value', 'not a number');
+
+    element.flow = { ...element.flow, chat_alias: 'example' };
+    await settle(element);
+
+    expect($(element, '[data-field="match_value"]').value).to.equal(
+      'not a number'
+    );
+  });
+
   // protects=switching a chained flow to Webhook saves a trigger_config
   // without the flow_execution key; fails_when=the block is resent under the
   // webhook source (the server answers 422); no_claim=that unrelated

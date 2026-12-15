@@ -150,11 +150,12 @@ def test_authenticated_routes_never_use_discovery(
 
         personal_row, personal = issue("Personal", {"interactive_member_id": str(b.id)})
         machine, key = issue("Worker", {})
-        _, flow = issue(
+        flow_row, flow = issue(
             "Flow", {"flow_execution_id": str(uuid4()), "allowed_mcp_tools": ["echo"]}
         )
         machine_id, member_id, admin_id = machine.id, b.id, a.id
         personal_id = personal_row.id
+        flow_id = flow_row.id
     app = create_app()
     original = app.router.lifespan_context
 
@@ -183,8 +184,6 @@ def test_authenticated_routes_never_use_discovery(
             for endpoint, token in [
                 ("/mcp", personal),
                 ("/mcp/v1/sets/example", personal),
-                ("/api/v1/tools/echo/exec", key),
-                ("/mcp/v1", flow),
             ]:
                 result = rpc(client, endpoint, token, "missing")
                 assert (
@@ -229,6 +228,21 @@ def test_authenticated_routes_never_use_discovery(
                 "Bearer A",
                 "Bearer B",
             }
+            # Ordinary keys require assignments even for connected owners.
+            for endpoint, token, key_id in [
+                ("/api/v1/tools/echo/exec", key, machine_id),
+                ("/mcp/v1", key, machine_id),
+                ("/mcp/v1", flow, flow_id),
+            ]:
+                result = rpc(client, endpoint, token, "unassigned")
+                assert result["isError"]
+                details = result["structuredContent"]
+                assert details["code"] == "upstream_assignment_required"
+                assert details["assignment_url"].endswith(
+                    f"/console/settings/api-keys/{key_id}?assign={server_id}"
+                )
+                assert "connect_url" not in details
+            assert len([r for r in peer.calls if r[0] == "tools/call"]) == 4
             # Rotating discovery credentials leaves personal authority intact.
             assert (
                 client.put(
@@ -244,7 +258,7 @@ def test_authenticated_routes_never_use_discovery(
             peer.call_status = 200
             assert (
                 rpc(client, "/mcp", personal, "expired")["structuredContent"]["code"]
-                == "upstream_sign_in_required"
+                == "upstream_reconnect_required"
             )
             assert not rpc(client, "/mcp", browser_a, "A")["isError"]
             assert (
@@ -273,7 +287,9 @@ def test_authenticated_routes_never_use_discovery(
                 ).status_code
                 == 204
             )
-            assert rpc(client, "/mcp", key, "pending")["isError"]
+            pending = rpc(client, "/mcp", key, "pending")
+            assert pending["isError"]
+            assert pending["structuredContent"]["code"] == "upstream_consent_required"
             assignment = client.get(machine_path, headers=ah).json()
             consent = path + "/consent/" + assignment["id"]
             assert client.post(consent, headers=ah).status_code == 404
@@ -297,7 +313,9 @@ def test_authenticated_routes_never_use_discovery(
                 ).status_code
                 == 204
             )
-            assert rpc(client, "/mcp", personal, "revoked")["isError"]
+            revoked = rpc(client, "/mcp", personal, "revoked")
+            assert revoked["isError"]
+            assert revoked["structuredContent"]["code"] == "upstream_reconnect_required"
             assert (
                 client.put(
                     server_path, headers=ah, json={"connection_mode": "shared"}
@@ -331,6 +349,14 @@ def test_authenticated_routes_never_use_discovery(
                     == "sign_in_required"
                     for row in audits
                 )
+                assert any(
+                    row.details.get("upstream_identity", {}).get("state")
+                    == "consent_required"
+                    for row in audits
+                )
+                logged = json.dumps([row.details for row in audits])
+                for secret in ("Bearer ", "new-discovery", "unwanted"):
+                    assert secret not in logged
             # Raw OAuth credentials cannot replace existing member grants.
             rejected = client.put(
                 server_path,

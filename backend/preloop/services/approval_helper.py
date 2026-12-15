@@ -511,8 +511,24 @@ async def require_approval(
             _approved_answer_var,
             _approved_comment_var,
             _approved_id_var,
+            _builtin_approval_var,
             _bypass_approval_var,
         )
+
+        # Only the ordinary policy gate can reuse this decision. An explicit
+        # workflow (e.g. a human question or note scope) is a separate request.
+        decision = _builtin_approval_var.get()
+        if (
+            decision is not None
+            and tool_source == "builtin"
+            and workflow_id is None
+            and decision.account_id == account_id
+            and decision.tool_name == tool_name
+            and decision.correlation_id == correlation_id
+        ):
+            _builtin_approval_var.set(None)
+            _set_last_approval_meta(decision.request_id, "approved")
+            return await approved_result(fresh=True)
 
         if _bypass_approval_var.get(False):
             logger.info(f"Bypassing approval for '{tool_name}' (async re-execution)")
@@ -612,7 +628,12 @@ async def require_approval(
 
                 # If no config exists, this is a standalone approval request
                 # Create a tool config for tracking purposes and persist it
-                if not config:
+                set_only_builtin = (
+                    tool_source == "builtin"
+                    and rule_context
+                    and rule_context.get("source") == "tool_set"
+                )
+                if not config and not set_only_builtin:
                     logger.warning(
                         f"No tool configuration found for {tool_name} ({tool_source}), "
                         "creating config for approval tracking"
@@ -632,7 +653,8 @@ async def require_approval(
                         # Approval tracking must not turn a default into a tool rule.
                         approval_workflow_id=None
                         if rule_context
-                        and rule_context.get("source") == "unknown_tools_default"
+                        and rule_context.get("source")
+                        in {"tool_set", "unknown_tools_default"}
                         else workflow_id,
                         mcp_server_id=mcp_server_id,
                         upstream_name=upstream_name,
@@ -824,6 +846,40 @@ async def require_approval(
             original_call_only = original_call_only or keeps_original_call(
                 tool_name, rule_context
             )
+            from preloop.services.dynamic_fastmcp_http import get_current_user_context
+
+            from preloop.models.crud.tool_sets import ToolSurface
+
+            tool_set_caller = get_current_user_context()
+            surface = getattr(tool_set_caller, "tool_surface", None)
+            if isinstance(surface, ToolSurface):
+                # The polling tool can execute a previously approved operation.
+                # If this tool set would block or gate it, finish the held call inline.
+                poll_action, _, _ = surface.decision(None, "get_approval_status")
+                original_call_only = original_call_only or poll_action != "allow"
+                rule_context = {
+                    **(rule_context or {}),
+                    "tool_set_caller": tool_set_caller.set_approval_caller(),
+                }
+            restricted = (
+                getattr(tool_set_caller, "credential_type", None)
+                == "restricted_runtime"
+            )
+            if restricted:
+                # Registry requests predate this dispatch and lack a resource
+                # binding. Keep them inline, just like a hidden poller.
+                from preloop.services.dynamic_fastmcp import _grant_dispatch_var
+
+                catalogue = tool_set_caller.mcp_tools_cache or []
+                if (
+                    tool_source != "mcp"
+                    or (rule_context or {}).get("registry_approval_request_id")
+                    or _grant_dispatch_var.get() is None
+                    or not any(t.name == "get_approval_status" for t in catalogue)
+                    or "get_approval_status"
+                    in (tool_set_caller.mcp_proxy_server_names or {})
+                ):
+                    original_call_only = True
             workflow_async_enabled = not original_call_only and bool(
                 getattr(workflow, "async_approval_enabled", False)
             )
@@ -863,6 +919,18 @@ async def require_approval(
                                 else {}
                             ),
                             **(rule_context or {}),
+                            **(
+                                {
+                                    "poll_resource": {
+                                        "server_id": str(
+                                            snapshot.client_config["server_id"]
+                                        ),
+                                        "tool": snapshot.upstream_name,
+                                    }
+                                }
+                                if restricted and snapshot
+                                else {}
+                            ),
                             "mcp_execution": "poll"
                             if workflow_async_enabled
                             else "inline",
@@ -870,7 +938,7 @@ async def require_approval(
                     approval_request = await approval_service.create_and_notify(
                         request_id=waiting_request_id,
                         account_id=account_id,
-                        tool_configuration_id=config.id,
+                        tool_configuration_id=config.id if config else None,
                         approval_workflow=workflow,
                         tool_name=tool_name,
                         tool_args=arguments,
@@ -1023,7 +1091,7 @@ async def require_approval(
                     """Describe how the caller can retrieve the decision and result."""
                     # Build approver display names
                     approver_display = []
-                    if workflow_approver_user_ids:
+                    if workflow_approver_user_ids and not restricted:
                         # Try to resolve user emails
                         try:
                             from preloop.models.crud import crud_user

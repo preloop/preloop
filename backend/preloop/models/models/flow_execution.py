@@ -7,6 +7,7 @@ from sqlalchemy import (
     Column,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     LargeBinary,
@@ -92,6 +93,9 @@ STOP_COVERAGE_KEY = "_stop_coverage"
 # the admission decision while reporting the selection that was dispatched.
 ROUTING_RECORD_KEY = "_model_routing"
 
+# Controller-owned opt-out, independent of the selected model and matrix.
+SUMMARY_SNAPSHOT = "_disable_session_summaries"
+
 # Reserved key under which a persistent Agent Control execution binds the
 # dispatched command. Shape: {"command_id", "managed_agent_id",
 # "runtime_session_id"?, "history_session_id"?}. Written by
@@ -172,6 +176,7 @@ class AgentImagePullFailure(Base):
 class FlowExecution(Base):
     __tablename__ = "flow_execution"
     __table_args__ = (
+        Index("uq_flow_execution_flow_id_id", "flow_id", "id", unique=True),
         # Backward scans satisfy default start_time DESC, id DESC pagination.
         Index("ix_flow_execution_start_time_id", "start_time", "id"),
         # Account-scoped retention looks up old executions through their flows.
@@ -574,3 +579,36 @@ def _record_flow_revision(mapper: object, connection: object, target: object) ->
             .where(Flow.id == target.flow_id)  # type: ignore[attr-defined]
             .scalar_subquery()
         )
+
+
+class SignedWebhookDelivery(Base):
+    """A verified delivery accepted onto a new or existing execution."""
+
+    __tablename__ = "signed_webhook_delivery"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["flow_id", "execution_id"],
+            ["flow_execution.flow_id", "flow_execution.id"],
+            ondelete="CASCADE",
+        ),
+        Index("ix_signed_delivery_execution", "execution_id"),
+        Index(
+            "uq_signed_webhook_delivery",
+            "flow_id",
+            "delivery_key",
+            unique=True,
+            postgresql_where=text("delivery_key LIKE 'delivery:%'"),
+        ),
+        Index(
+            "ix_signed_webhook_content",
+            "flow_id",
+            "delivery_key",
+            "created_at",
+            postgresql_where=text("delivery_key LIKE 'content:%'"),
+        ),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    flow_id = Column(UUID(as_uuid=True), nullable=False)
+    execution_id = Column(UUID(as_uuid=True), nullable=False)
+    delivery_key = Column(String(200), nullable=False)

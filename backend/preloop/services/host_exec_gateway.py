@@ -152,7 +152,7 @@ def decode_execution_marker(marker: str) -> Dict[str, UUID]:
 
 def resolve_execution_marker(
     db: Session, *, account_id: Any, api_key_context: Mapping[str, Any], marker: str
-) -> Dict[str, str]:
+) -> Dict[str, str | bool]:
     """Check a marker against the authenticated key and the live execution.
 
     Args:
@@ -163,7 +163,7 @@ def resolve_execution_marker(
 
     Returns:
         The context entries to fold into the request (``flow_execution_id``,
-        ``flow_id`` and the marker flag).
+        ``flow_id``, marker flag and any pinned summary opt-out).
 
     Raises:
         ExecutionMarkerError: When the marker is invalid, names another
@@ -187,14 +187,19 @@ def resolve_execution_marker(
         raise ExecutionMarkerError("execution marker names an unknown execution")
     if str(getattr(execution, "status", "") or "").upper() in _TERMINAL_STATUSES:
         raise ExecutionMarkerError("this flow execution has finished")
-    return {
+    from preloop.services.flow_review_privacy import SUMMARY_OPT_OUT, summaries_disabled
+
+    entries: Dict[str, str | bool] = {
         "flow_execution_id": str(claims["execution_id"]),
         "flow_id": str(claims["flow_id"]),
         MARKER_CONTEXT_KEY: "host_exec",
     }
+    if summaries_disabled(execution.trigger_event_details):
+        entries[SUMMARY_OPT_OUT] = True
+    return entries
 
 
-def with_execution_context(auth_context: Any, entries: Mapping[str, str]) -> Any:
+def with_execution_context(auth_context: Any, entries: Mapping[str, str | bool]) -> Any:
     """Return a copy of a detached gateway context carrying the execution.
 
     Only detached snapshots are rewritten: a live ORM key must never be
@@ -249,7 +254,7 @@ async def attach_execution_marker(
     key = getattr(auth_context, "api_key", None)
     bind = db.get_bind()
 
-    def resolve() -> Dict[str, str]:
+    def resolve() -> Dict[str, str | bool]:
         from preloop.models.db.gateway_session import release_gateway_session
 
         with Session(bind=bind, expire_on_commit=False) as session:

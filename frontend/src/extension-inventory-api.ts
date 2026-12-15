@@ -178,7 +178,8 @@ export interface InstalledExtension extends ExtensionKey {
   version: string | null;
   source_kind: ExtensionSource;
   source_ref_hash: string | null;
-  scope: 'user' | 'project';
+  scope: 'user' | 'project' | 'managed';
+  load_state?: 'installed_but_not_loaded' | null;
   project_ref_hash: string | null;
   enabled: 'true' | 'false' | 'unknown';
   present: boolean;
@@ -189,6 +190,12 @@ export interface InstalledExtension extends ExtensionKey {
   content_hash_status?: ContentHashStatus;
   loaded?: ExtensionLoaded | null;
 }
+export function extensionScopeLabel(
+  scope: InstalledExtension['scope']
+): string {
+  return { user: 'User', project: 'Project', managed: 'Managed' }[scope];
+}
+
 export interface ExtensionAggregate extends ExtensionKey {
   device_count: number;
   versions: string[];

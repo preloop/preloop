@@ -766,7 +766,7 @@ class ApprovalService:
     async def create_approval_request(
         self,
         account_id: str,
-        tool_configuration_id: uuid.UUID,
+        tool_configuration_id: uuid.UUID | None,
         approval_workflow_id: uuid.UUID,
         tool_name: str,
         tool_args: Dict[str, Any],
@@ -3054,7 +3054,7 @@ class ApprovalService:
     async def create_and_notify(
         self,
         account_id: str,
-        tool_configuration_id: uuid.UUID,
+        tool_configuration_id: uuid.UUID | None,
         approval_workflow: ApprovalWorkflow,
         tool_name: str,
         tool_args: Dict[str, Any],
@@ -3191,6 +3191,7 @@ class ApprovalService:
                     # surface: generate it from the stored (redacted) arguments.
                     generated = await generate_approval_summary(
                         sync_db,
+                        api_key_id=api_key_id,
                         account_id=account_id,
                         tool_name=tool_name,
                         tool_args=approval_request.tool_args or {},

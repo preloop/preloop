@@ -5,9 +5,12 @@ package cmd
 import (
 	"errors"
 	"os"
+	"os/user"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -22,6 +25,19 @@ func localInventoryProfiles() ([]inventoryProfile, bool, error) {
 	default:
 		return nil, false, errors.New("unsupported platform")
 	}
+}
+
+// lookupCodexOwnerLogin uses the owner of the verified profile directory.
+func lookupCodexOwnerLogin(info os.FileInfo) string {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return ""
+	}
+	account, err := user.LookupId(strconv.FormatUint(uint64(stat.Uid), 10))
+	if err != nil {
+		return ""
+	}
+	return account.Username
 }
 
 // Open each component relative to an already-open directory descriptor.

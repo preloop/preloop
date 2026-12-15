@@ -65,13 +65,20 @@ export class CodeRulePresets extends LitElement {
     ) {
       const { toolName, serverId } = this;
       this.presets = [];
+      this.error = '';
       void suggestServerRules(serverId, { codeTool: toolName })
         .then((data) => {
           if (this.toolName === toolName && this.serverId === serverId) {
             this.presets = data.code_presets ?? [];
+            if (!this.presets.length)
+              this.error = 'No inspection presets are available for this tool.';
           }
         })
-        .catch(() => {});
+        .catch(() => {
+          if (this.toolName === toolName && this.serverId === serverId)
+            this.error =
+              'Could not load inspection presets. Reopen this step to try again.';
+        });
     }
   }
 
@@ -97,7 +104,8 @@ export class CodeRulePresets extends LitElement {
   }
 
   render() {
-    if (!this.presets.length) return nothing;
+    if (!this.presets.length)
+      return this.error ? html`<p role="alert">${this.error}</p>` : nothing;
     return html`
       <p>Anything Preloop cannot read for certain is treated as a write.</p>
       ${

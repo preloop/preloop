@@ -205,3 +205,55 @@ def test_subscription_totals_use_sparse_index_in_generic_plan(
     )
     plan = _generic_plan(db_session, statement, parameters)
     assert "Index Scan using ix_api_usage_gateway_subscription" in plan, plan
+
+
+ZERO_PRICED = "ix_api_usage_customer_zero_priced"
+
+
+def test_zero_priced_count_reads_only_its_own_index(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The $0 count never walks the subscription rows it leaves out.
+
+    On an account that routes subscriptions through the gateway those rows
+    are most of the traffic. Counting them to subtract them dominated the
+    30-day breakdown, so the count has an index of exactly the rows it wants
+    and no reason to touch the subscription one.
+    """
+    monkeypatch.setattr(
+        sys.modules[__name__],
+        "COVERING",
+        (
+            "ix_api_usage_customer_totals",
+            "ix_api_usage_gateway_subscription",
+            ZERO_PRICED,
+        ),
+    )
+    statement, parameters = _captured_select(db_session)
+    plan = _generic_plan(db_session, statement, parameters)
+    assert f"Index Only Scan using {ZERO_PRICED}" in plan, plan
+    assert "Index Only Scan using ix_api_usage_customer_totals" in plan, plan
+    assert "ix_api_usage_gateway_subscription" not in plan, plan
+    # Constants, so a generic prepared plan can prove the index predicate.
+    assert "api_usage.estimated_cost = 0" in statement
+    assert "api_usage.cost_source IS DISTINCT FROM 'subscription'" in statement
+    assert "subscription" not in parameters.values()
+
+
+def test_zero_priced_index_is_built_valid(db_session: Session) -> None:
+    """The index exists, is valid, covers the model identity and is partial."""
+    valid, definition = db_session.execute(
+        text(
+            """
+            SELECT i.indisvalid, pg_get_indexdef(i.indexrelid)
+            FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+            WHERE c.relname = :name
+            """
+        ),
+        {"name": ZERO_PRICED},
+    ).one()
+    assert valid is True
+    assert '(account_id, "timestamp")' in definition
+    assert "INCLUDE (ai_model_id, model_alias, provider_name)" in definition
+    for clause in ("governance_", "replay_validation", "IS DISTINCT FROM"):
+        assert clause in definition, definition

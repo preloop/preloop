@@ -1,6 +1,7 @@
 """Opt-in acceptance tests. Run serially against a disposable test instance."""
 
 import asyncio
+import base64
 import hashlib
 import hmac
 import json
@@ -10,7 +11,7 @@ import ssl
 import time
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
 import pytest
@@ -166,15 +167,16 @@ async def test_04_long_argument(stack: Stack) -> None:
     rid, task = await stack.held("echo", {"text": text})
     await stack.decide(rid, False)
     await task
-    await stack.page.goto(URL + "/console/policies?from_approval=" + rid)
-    dialog = stack.page.get_by_test_id("rule-dialog")
-    arg = dialog.locator(".call-argument").filter(has_text="text")
-    await arg.locator("sl-checkbox code").click()
-    await arg.locator("sl-select").click()
-    await arg.locator('sl-option[value="startsWith"]').click()
-    await arg.locator("textarea").fill(prefix)
-    await dialog.locator('sl-button[slot="footer"][variant="primary"]').click()
-    await dialog.wait_for(state="hidden")
+    await stack.page.goto(
+        URL + "/console/rule-editor?from_approval=" + rid + "&step=when"
+    )
+    editor = stack.page.locator("tool-rule-page")
+    await editor.get_by_label("Match text", exact=True).check()
+    await editor.locator(".argument select").select_option("startsWith")
+    await editor.get_by_label("Text to match").fill(prefix)
+    for label in ("Continue", "Ask", "Check rule", "Save rule"):
+        await editor.get_by_role("button", name=label, exact=True).click()
+    await editor.wait_for(state="hidden")
     saved = [r for r in await stack.api(path) if r["id"] != original["id"]]
     assert len(saved) == 1 and "startsWith" in saved[0]["condition_expression"]
     await stack.api("access-rules/" + original["id"], method="DELETE")
@@ -203,6 +205,16 @@ async def test_05_code(stack: Stack) -> None:
             "return result.map(x => x.name); }",
             False,
         ),
+        (
+            'async () => { const r = await fetch("/items"); '
+            "return r.result.map(a => Boolean(a.id)); }",
+            False,
+        ),
+        (
+            'async () => { const r = await fetch("/items"); const Boolean = fetch; '
+            'return r.result.map(a => Boolean(a.id, {method:"POST"})); }',
+            True,
+        ),
         ('async () => fetch("/items", {method: atob("UE9TVA==")})', True),
     ]:
         args = {"code": code}
@@ -213,7 +225,7 @@ async def test_05_code(stack: Stack) -> None:
             await stack.audit("execute", "declined", args=args)
         else:
             await stack.allowed("u3", "execute", args, "none")
-    assert len(stack.fake.calls) == 2
+    assert len(stack.fake.calls) == 3
 
 
 async def test_06_query(stack: Stack) -> None:
@@ -226,6 +238,30 @@ async def test_06_query(stack: Stack) -> None:
         tools = await stack.api(f"mcp-servers/{sid}/tools")
         assert [t["name"] for t in tools] == [region + "_only"]
         await stack.allowed(region, region + "_only", {"text": region}, "none")
+
+
+async def test_unprefixed_builtin_collision(stack: Stack) -> None:
+    """A same-named upstream keeps its schema, approval rule and audit entry."""
+    assert "search" not in await stack.names()
+    await stack.add("u3")
+    async with stack.client() as client:
+        tools = [tool for tool in await client.list_tools() if tool.name == "search"]
+    assert len(tools) == 1
+    assert set(tools[0].input_schema["properties"]) == {"query"}
+    await stack.allowed("u3", "search", {"query": "example"}, "none")
+
+    path = await stack.rule("u3", "search")
+    rule = (await stack.api(path))[0]
+    args = {"query": "review this"}
+    rid, task = await stack.held("search", args)
+    request = await stack.api("approval-requests/" + rid)
+    assert request["rule_context"]["rule_id"] == rule["id"]
+    await stack.decide(rid, True)
+    await task
+    await stack.audit("search", "executed", args=args)
+    assert stack.fake.calls[1:] == [
+        dict(server="u3", identity="none", name="search", args=args)
+    ]
 
 
 async def test_07_tool_sets(stack: Stack) -> None:
@@ -290,6 +326,110 @@ async def test_07_tool_sets(stack: Stack) -> None:
     await stack.api(path, dict(config, enabled=False), method="PUT")
     assert not await stack.names()
     assert len(stack.fake.calls) == 1
+
+
+async def member_oauth_token(stack: Stack) -> str:
+    """Exchange a signed-in member's local consent for a PKCE MCP token."""
+    redirect = "http://127.0.0.1:19371/callback"
+    registered = await stack.http.post(
+        "/oauth/register",
+        json={"client_name": "Example client", "redirect_uris": [redirect]},
+    )
+    registered.raise_for_status()
+    client_id = registered.json()["client_id"]
+    verifier = secrets.token_urlsafe(48)
+    digest = hashlib.sha256(verifier.encode()).digest()
+    consent = await stack.api(
+        "auth/oauth-consent",
+        {
+            "client_id": client_id,
+            "redirect_uri": redirect,
+            "code_challenge": base64.urlsafe_b64encode(digest).decode().rstrip("="),
+            "scopes": "mcp:read mcp:write",
+            "resource": URL + "/mcp/v1",
+        },
+    )
+    code = parse_qs(urlsplit(consent["redirect_url"]).query)["code"][0]
+    response = await stack.http.post(
+        "/oauth/token",
+        data={
+            "grant_type": "authorization_code",
+            "client_id": client_id,
+            "redirect_uri": redirect,
+            "code": code,
+            "code_verifier": verifier,
+        },
+    )
+    response.raise_for_status()
+    return response.json()["access_token"]
+
+
+async def test_08_owner_credentials(stack: Stack) -> None:
+    """Distinguish member sign-in from ordinary console key assignments."""
+    sid = await stack.add("u2")
+    await stack.sign_in(stack.owner, "Alice")
+    oauth = await member_oauth_token(stack)
+    row = await stack.allowed("u2", "who", {"text": "oauth"}, "Alice", oauth)
+    assert row["details"]["upstream_identity"]["user_id"] == stack.owner.id
+    key = await stack.api("auth/api-keys", {"name": "Example key"})
+    assert "who" in await stack.names(key["key"])
+    before = len(stack.fake.requests)
+    result = await stack.call("who", {"text": "unassigned"}, key["key"])
+    assert "This key has no connection assigned for u2" in result
+    assert URL + "/console/settings/api-keys/" + key["id"] in result
+    assert len(stack.fake.requests) == before
+    await stack.audit("who", "declined", reason="assignment_required")
+    path = f"upstream-connections/{sid}/assignments/key/{key['id']}"
+    await stack.api(path, {"mode": "owner"}, method="PUT")
+    await stack.allowed("u2", "who", {"text": "assigned"}, "Alice", key["key"])
+
+
+async def test_builtin_set_approval(stack: Stack) -> None:
+    """One console decision governs a builtin with its own configured workflow."""
+    await stack.require("tool-sets/callers")
+    name = "export_policy"
+    flow = await stack.api(
+        "approval-workflows",
+        {
+            "name": "Review",
+            "approval_type": "standard",
+            "approver_user_ids": [stack.owner.id],
+            "is_default": True,
+        },
+    )
+    config = await stack.api(
+        "tool-configurations",
+        {
+            "account_id": stack.owner.account,
+            "tool_name": name,
+            "tool_source": "builtin",
+            "is_enabled": True,
+            "approval_workflow_id": flow["id"],
+        },
+    )
+    assert config["approval_workflow_id"] == flow["id"]
+    await stack.api(
+        "tool-sets",
+        {
+            "name": "Reports",
+            "slug": "reports",
+            "include_builtins": False,
+            "members": [{"tool_name": name}],
+            "rules": [{"tool_name": name, "decision": "require_approval"}],
+        },
+    )
+    expected = set()
+    for approve in (True, False):
+        rid, task = await stack.held(name, {}, endpoint="/sets/reports")
+        await stack.decide(rid, approve)
+        result = await asyncio.wait_for(task, timeout=15)
+        assert rid in result
+        assert ("tool_sets:" in result) == approve
+        if not approve:
+            assert "declined" in result
+        expected.add(rid)
+        rows = await stack.api("approval-requests")
+        assert {r["id"] for r in rows if r["tool_name"] == name} == expected
 
 
 async def test_08_members(stack: Stack) -> None:

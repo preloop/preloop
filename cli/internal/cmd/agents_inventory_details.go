@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
+
 	"strings"
 	"unicode"
 
@@ -511,6 +513,7 @@ func (r *extensionRoot) pluginDetails(path string, manifest map[string]json.RawM
 	}
 	localCommands := []string{}
 	hookEvents := map[string]bool{}
+	bundledHookHashes := map[string][]string{}
 	scripts := 0
 	for _, doc := range hookDocs {
 		var events map[string][]json.RawMessage
@@ -540,8 +543,13 @@ func (r *extensionRoot) pluginDetails(path string, manifest map[string]json.RawM
 					}
 					return out
 				}()...) {
-					if command != "" && r.scan.hookCommand(command, "user").Script {
-						scripts++
+					if command != "" {
+						if r.scan.hookCommand(command, "user").Script {
+							scripts++
+						}
+						if r.scan.codexPolicy != nil && knownHookEvents[event] {
+							bundledHookHashes[event] = append(bundledHookHashes[event], extensionHash([]byte(command)))
+						}
 					}
 				}
 				if obj.Command != "" {
@@ -555,6 +563,17 @@ func (r *extensionRoot) pluginDetails(path string, manifest map[string]json.RawM
 				}
 			}
 		}
+	}
+	for _, event := range eventNames(hookEvents) {
+		hashes := bundledHookHashes[event]
+		if len(hashes) == 0 || len(hashes) > 10000 {
+			continue
+		}
+		sort.Strings(hashes)
+		ext.Bundled = append(ext.Bundled, inventoryExtension{
+			Kind: "hook", ID: ext.ID + ":" + event, Event: event, Count: len(hashes),
+			ContentHash: extensionHash([]byte(strings.Join(hashes, "\n"))), HashStatus: contentHashOK,
+		})
 	}
 	serverNames := map[string]bool{}
 	for _, file := range r.componentRoots(manifest, "mcpServers", ".mcp.json") {

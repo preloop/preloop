@@ -54,6 +54,24 @@ def _role_permissions(role_name: str) -> set[str]:
     return set(SYSTEM_ROLES[role_name]["permissions"])
 
 
+def test_recommended_member_access() -> None:
+    """The Member display label must remain safe for ordinary tool use."""
+    grants = _role_permissions("executor")
+    assert {"execute_tools", "decide_approvals", "execute_flows"} <= grants
+    assert grants.isdisjoint(
+        {
+            "manage_tools",
+            "manage_account",
+            "manage_policies",
+            "manage_approval_workflows",
+            "manage_mcp_servers",
+            "create_mcp_servers",
+            "edit_mcp_servers",
+            "delete_mcp_servers",
+        }
+    )
+
+
 def test_system_role_matrix_matches_permission_vocabulary() -> None:
     permission_names = _permission_names()
 

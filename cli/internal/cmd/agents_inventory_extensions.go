@@ -18,7 +18,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	toml "github.com/pelletier/go-toml/v2"
 	"gopkg.in/yaml.v3"
 )
 
@@ -50,6 +49,7 @@ type inventoryExtension struct {
 
 type extensionScan struct {
 	orgPolicy    *claudeOrgPolicy
+	codexPolicy  *codexManagedPolicy
 	home, salt   string
 	agent        string
 	hookDetails  map[string][]extensionHookMatcher
@@ -337,6 +337,9 @@ func (s *extensionScan) add(ext inventoryExtension) {
 		s.failAll("extension_limit")
 		return
 	}
+	if s.codexPolicy != nil && ext.Kind == "hook" && s.codexPolicy.excludesHook(ext.Scope) {
+		ext.LoadState = excludedByOrg
+	}
 	if s.orgPolicy != nil {
 		rules := &s.orgPolicy.effective
 		if ext.Kind == "hook" && (truePolicyFlag(rules.HooksOnly) || truePolicyFlag(rules.DisableHooks) || s.orgPolicy.userDisablesHooks || (ext.SourceKind == "local" && slices.Contains(rules.PluginOnly, "hooks"))) {
@@ -583,7 +586,7 @@ func (r *extensionRoot) hooks(raw json.RawMessage, scope, project string, files 
 	}
 	sort.Strings(names)
 	for _, event := range names {
-		if !extensionEventPattern.MatchString(event) {
+		if !extensionEventPattern.MatchString(event) || (scope == "managed" && !knownHookEvents[event]) {
 			r.scan.fail("extension_malformed")
 			continue
 		}
@@ -608,23 +611,30 @@ func (r *extensionRoot) hooks(raw json.RawMessage, scope, project string, files 
 				r.scan.fail("extension_malformed")
 				continue
 			}
-			matcher, hidden := r.scan.detailText(obj.Matcher)
-			item := extensionHookMatcher{Matcher: matcher, MatcherWithheld: hidden, Commands: []extensionHookCommand{}}
+			var item extensionHookMatcher
+			if scope != "managed" {
+				matcher, hidden := r.scan.detailText(obj.Matcher)
+				item = extensionHookMatcher{Matcher: matcher, MatcherWithheld: hidden, Commands: []extensionHookCommand{}}
+			}
 			for _, hook := range append([]struct {
 				Command string `json:"command"`
 			}{{Command: obj.Command}}, obj.Hooks...) {
-				if hook.Command != "" && r.scan.capture != nil {
+				if hook.Command != "" && r.scan.capture != nil && scope != "managed" {
 					captured = append(captured, contentHookSource{Matcher: obj.Matcher, Command: hook.Command})
 				}
 			}
 			if obj.Command != "" {
-				item.Commands = append(item.Commands, r.scan.hookCommand(obj.Command, scope))
+				if scope != "managed" {
+					item.Commands = append(item.Commands, r.scan.hookCommand(obj.Command, scope))
+				}
 				commands = append(commands, obj.Command)
 				hashes = append(hashes, extensionHash([]byte(obj.Command)))
 			}
 			for _, hook := range obj.Hooks {
 				if hook.Command != "" {
-					item.Commands = append(item.Commands, r.scan.hookCommand(hook.Command, scope))
+					if scope != "managed" {
+						item.Commands = append(item.Commands, r.scan.hookCommand(hook.Command, scope))
+					}
 					commands = append(commands, hook.Command)
 					hashes = append(hashes, extensionHash([]byte(hook.Command)))
 				}
@@ -671,7 +681,11 @@ func (r *extensionRoot) hooks(raw json.RawMessage, scope, project string, files 
 			}
 		}
 		sort.Strings(hashes)
-		r.scan.add(inventoryExtension{Details: &inventoryExtensionDetails{Invocation: "Runs on " + event, HookMatchers: r.scan.hookDetails[key]}, Local: local, Kind: "hook", ID: event, SourceKind: "local", Scope: scope, ProjectRefHash: project, Event: event, Count: len(hashes), ContentHash: extensionHash([]byte(strings.Join(hashes, "\n"))), HashStatus: contentHashOK})
+		var details *inventoryExtensionDetails
+		if scope != "managed" {
+			details = &inventoryExtensionDetails{Invocation: "Runs on " + event, HookMatchers: r.scan.hookDetails[key]}
+		}
+		r.scan.add(inventoryExtension{Details: details, Local: local, Kind: "hook", ID: event, SourceKind: "local", Scope: scope, ProjectRefHash: project, Event: event, Count: len(hashes), ContentHash: extensionHash([]byte(strings.Join(hashes, "\n"))), HashStatus: contentHashOK})
 	}
 }
 
@@ -984,6 +998,7 @@ func (scan *extensionScan) collect(profileOnly bool, explicitProjects ...string)
 			}
 		}
 	} else {
+		root.codexManagedExtensions()
 		root.codexPlugins()
 		scan.inPhase("skill", func() {
 			root.localFiles(filepath.Join(".codex", "skills"), "user", "", true)
@@ -1001,34 +1016,11 @@ func (scan *extensionScan) collect(profileOnly bool, explicitProjects ...string)
 					project.localFiles(filepath.Join(".codex", "skills"), "project", hash, true)
 					project.localFiles(filepath.Join(".agents", "skills"), "project", hash, true)
 				})
-				scan.inPhase("mcp_server", func() { project.codexMCPConfig(filepath.Join(".codex", "config.toml"), "project", hash) })
+				project.codexExtensions("project", hash)
 				project.root.Close()
 			}
 		}
-		scan.inPhase("hook", func() {
-			doc := root.document(filepath.Join(".codex", "hooks.json"))
-			if hooks, ok := doc["hooks"]; ok {
-				root.hooks(hooks, "user", "", ".codex/hooks.json")
-			} else if doc != nil {
-				data, _ := json.Marshal(doc)
-				root.hooks(data, "user", "", ".codex/hooks.json")
-			}
-		})
-		if data := root.read(filepath.Join(".codex", "config.toml")); data != nil {
-			var doc map[string]any
-			if toml.Unmarshal(data, &doc) != nil {
-				scan.fail("extension_malformed")
-			} else {
-				if hooks, ok := doc["hooks"]; ok {
-					raw, _ := json.Marshal(hooks)
-					root.hooks(raw, "user", "", ".codex/config.toml")
-				}
-				if servers, ok := doc["mcp_servers"]; ok {
-					raw, _ := json.Marshal(servers)
-					root.mcpServers(raw, "user", "", ".codex/config.toml")
-				}
-			}
-		}
+		root.codexExtensions("user", "")
 	}
 	scan.inPhase("hook", scan.captureHooks)
 	for _, plugin := range append([]inventoryExtension{}, scan.extensions...) {
@@ -1037,6 +1029,9 @@ func (scan *extensionScan) collect(profileOnly bool, explicitProjects ...string)
 			bundled.ProjectRefHash = plugin.ProjectRefHash
 			bundled.Enabled = plugin.Enabled
 			bundled.SourceKind = plugin.SourceKind
+			if scan.codexPolicy != nil && plugin.LoadState != "" {
+				bundled.LoadState = plugin.LoadState
+			}
 			scan.add(bundled)
 		}
 	}

@@ -185,12 +185,11 @@ The last row is a limit of raw-body signatures: nothing in them tells a
 replay from a sender that repeats the same alert. Set `delivery_id_path` when
 the sender includes an event id, or use the `timestamp` scheme. Deliveries
 that are rejected (bad signature, `trigger_config` mismatch, disabled flow)
-are not remembered. Neither is a delivery that was answered with an
-execution that was already running (the `deduplicated` response of commit or
-`dedupe_path` coalescing): only the delivery that started an execution is
-recorded, so sending the coalesced delivery again after that execution ends
-can start a new one, within the limits of the table above. Unsigned flows
-have no delivery key and behave as before.
+are not remembered. If a delivery joins a running execution or is forwarded
+as a note, a replay returns that same execution even after it finishes.
+For a body without a delivery id, the window starts when the delivery is
+accepted. Deleting the execution also removes its delivery records. Unsigned
+flows have no delivery key and behave as before.
 
 ## Named inputs
 

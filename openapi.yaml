@@ -10600,6 +10600,81 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/tool-sets/callers:
+    get:
+      tags:
+      - Tool sets
+      summary: List Callers
+      description: List assignment choices within one account.
+      operationId: list_callers_api_v1_tool_sets_callers_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/AssignmentChoice'
+                type: array
+                title: Response List Callers Api V1 Tool Sets Callers Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/tool-sets/principals/{kind}/{subject_id}:
+    put:
+      tags:
+      - Tool sets
+      summary: Bind Principal
+      description: Assign a member, team or managed agent to a tool set.
+      operationId: bind_principal_api_v1_tool_sets_principals__kind___subject_id__put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: kind
+        in: path
+        required: true
+        schema:
+          enum:
+          - users
+          - teams
+          - agents
+          type: string
+          title: Kind
+      - name: subject_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Subject Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Binding'
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/flow-governor:
     get:
       tags:
@@ -12062,13 +12137,12 @@ paths:
       tags:
       - Tools
       summary: List Recent Tool Calls
-      description: "Return recent distinct argument sets an agent sent to a tool.\n\
-        \nThe rule editor offers these as examples for \"Test this rule\", so a rule\n\
-        can be checked against real calls before it is saved.\n\nArgs:\n    tool_name:\
-        \ The tool name agents see.\n    limit: How many distinct calls to return.\n\
-        \    account: Current user's account.\n    current_user: The signed-in user.\n\
-        \    db: Database session.\n\nReturns:\n    Newest first, one entry per distinct\
-        \ argument set."
+      description: "Return recent calls with retained arguments, newest first.\n\n\
+        Args:\n    tool_name: Tool name agents see.\n    limit: Maximum number of\
+        \ returned calls.\n    distinct: Collapse calls with identical arguments in\
+        \ the example picker.\n    account: Current user's account.\n    current_user:\
+        \ The signed-in user.\n    db: Database session.\n\nReturns:\n    Audit events\
+        \ usable as sample inputs for the policy evaluator."
       operationId: list_recent_tool_calls_api_v1_tools_recent_calls_get
       security:
       - bearerAuth: []
@@ -12090,6 +12164,15 @@ paths:
           minimum: 1
           default: 5
           title: Limit
+      - name: distinct
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Collapse identical argument sets
+          default: true
+          title: Distinct
+        description: Collapse identical argument sets
       responses:
         '200':
           description: Successful Response
@@ -13086,6 +13169,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AccessRuleConflict'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/tool-configurations/{config_id}/access-rules/order:
+    put:
+      tags:
+      - Tools
+      summary: Reorder Access Rules
+      description: Reorder a tool's access rules together or report a stale ladder.
+      operationId: reorder_access_rules_api_v1_tool_configurations__config_id__access_rules_order_put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: config_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Config Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccessRuleOrder'
+      responses:
+        '204':
+          description: Successful Response
         '422':
           description: Validation Error
           content:
@@ -25734,6 +25856,70 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/flows/presets/summary:
+    get:
+      tags:
+      - Flows
+      summary: Read Preset Summaries
+      description: List visible presets for the console picker.
+      operationId: read_preset_summaries_api_v1_flows_presets_summary_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/FlowPresetSummary'
+                type: array
+                title: Response Read Preset Summaries Api V1 Flows Presets Summary
+                  Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/flows/presets/{preset_id}:
+    get:
+      tags:
+      - Flows
+      summary: Read Preset
+      description: Read one global or account preset for editing a new flow.
+      operationId: read_preset_api_v1_flows_presets__preset_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: preset_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Preset Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FlowResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/flows/presets/{flow_id}/clone:
     post:
       tags:
@@ -26729,6 +26915,63 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ExecutionDefinitionPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/flows/executions/{execution_id}/routing-receipt:
+    get:
+      tags:
+      - Flows
+      summary: Get Execution Routing Receipt
+      description: Read routing facts for one run without fetching logs or transcripts.
+      operationId: get_execution_routing_receipt_api_v1_flows_executions__execution_id__routing_receipt_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: execution_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Execution Id
+      - name: skip
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Skip
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 20
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Get Execution Routing Receipt Api V1 Flows Executions  Execution
+                  Id  Routing Receipt Get
         '422':
           description: Validation Error
           content:
@@ -36470,6 +36713,44 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/invitations/accept/sso:
+    post:
+      tags:
+      - Invitations
+      summary: Accept Sso Invitation
+      description: Join without adding a password. SSO sign-in is a separate step.
+      operationId: accept_sso_invitation_api_v1_invitations_accept_sso_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InvitationSsoAccept'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Accept Sso Invitation Api V1 Invitations Accept Sso
+                  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
 components:
   schemas:
     AIModelAgentLink:
@@ -37648,6 +37929,10 @@ components:
           type: boolean
           title: Is Built In
           default: false
+        route:
+          anyOf:
+          - $ref: '#/components/schemas/ModelRoute'
+          - type: 'null'
       type: object
       required:
       - id
@@ -37975,9 +38260,12 @@ components:
           description: 'Type: ''simple'' or ''cel'''
           default: cel
         priority:
-          type: integer
+          anyOf:
+          - type: integer
+          - type: 'null'
           title: Priority
-          description: Evaluation order (lower = first)
+          description: Evaluation order (lower = first). Null appends under the configuration
+            lock.
           default: 0
         before_rule_action:
           type: string
@@ -38017,6 +38305,26 @@ components:
       - action
       title: AccessRuleCreate
       description: Schema for creating an access rule.
+    AccessRuleOrder:
+      properties:
+        previous:
+          items:
+            type: string
+            format: uuid
+          type: array
+          title: Previous
+        ordered:
+          items:
+            type: string
+            format: uuid
+          type: array
+          title: Ordered
+      type: object
+      required:
+      - previous
+      - ordered
+      title: AccessRuleOrder
+      description: The order the viewer saw, and the proposed permutation.
     AccessRuleResponse:
       properties:
         id:
@@ -38835,6 +39143,11 @@ components:
       description: Schema for creating a new user.
     AdminUserResponse:
       properties:
+        tool_set_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Set Name
         id:
           type: string
           title: Id
@@ -43101,6 +43414,42 @@ components:
       - facets
       title: ArtifactSearchOut
       description: One page of account-wide artifact search, newest first.
+    AssignmentChoice:
+      properties:
+        kind:
+          type: string
+          enum:
+          - users
+          - teams
+          - agents
+          - keys
+          - clients
+          title: Kind
+        id:
+          type: string
+          title: Id
+        name:
+          type: string
+          title: Name
+        user_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: User Id
+        tool_set_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Set Id
+      type: object
+      required:
+      - kind
+      - id
+      - name
+      title: AssignmentChoice
+      description: Safe display name and direct set assignment of a caller.
     AssignmentInput:
       properties:
         mode:
@@ -48847,6 +49196,87 @@ components:
       - code
       title: CodeRequest
       description: A bounded authenticator proof.
+    CodexManagedPolicy:
+      properties:
+        sources:
+          items:
+            type: string
+            enum:
+            - system_requirements
+            - system_config
+            - system_hooks
+            - legacy_managed_config
+            - mdm_requirements
+            - mdm_config
+          type: array
+          maxItems: 16
+          title: Sources
+        keys:
+          items:
+            type: string
+            enum:
+            - model_provider
+            - model_providers
+            - mcp_servers
+            - plugins
+            - marketplaces
+            - allow_managed_hooks_only
+            - features.hooks
+            - features.plugins
+            - hooks
+            - otel
+            - rules
+            - allowed_approval_policies
+            - allowed_sandbox_modes
+            - config_server
+          type: array
+          maxItems: 16
+          title: Keys
+        blocks:
+          items:
+            type: string
+            enum:
+            - mcp_servers.allowlist
+            - allow_managed_hooks_only
+            - features.hooks_off
+            - features.plugins_off
+            - marketplaces.restricted
+            - model_provider.enforced
+          type: array
+          maxItems: 16
+          title: Blocks
+        provider:
+          type: string
+          enum:
+          - preloop
+          - other
+          - none
+          title: Provider
+        cloud:
+          type: string
+          const: not_inspected
+          title: Cloud
+        incomplete:
+          type: boolean
+          title: Incomplete
+          default: false
+      additionalProperties: false
+      type: object
+      required:
+      - sources
+      - keys
+      - blocks
+      - provider
+      - cloud
+      title: CodexManagedPolicy
+      description: 'Codex managed layers found on a device, as fixed vocabulary only.
+
+
+        The workspace (cloud) layer is not readable on the device, so ``cloud`` is
+
+        always ``not_inspected`` and a block asserts only what a readable layer
+
+        proves. No value, URL, header or rule text crosses the device.'
     CommentCreate:
       properties:
         body:
@@ -49275,6 +49705,7 @@ components:
             enum:
             - user
             - project
+            - managed
           type: array
           title: Scopes
       type: object
@@ -52388,12 +52819,19 @@ components:
           enum:
           - user
           - project
+          - managed
           title: Scope
         project_ref_hash:
           anyOf:
           - type: string
           - type: 'null'
           title: Project Ref Hash
+        load_state:
+          anyOf:
+          - type: string
+            const: installed_but_not_loaded
+          - type: 'null'
+          title: Load State
         enabled:
           type: string
           enum:
@@ -52572,6 +53010,11 @@ components:
             $ref: '#/components/schemas/DeviceAgent'
           type: array
           title: Agents
+        codex_managed_policies:
+          items:
+            $ref: '#/components/schemas/CodexManagedPolicy'
+          type: array
+          title: Codex Managed Policies
         extension_count:
           type: integer
           title: Extension Count
@@ -52634,6 +53077,7 @@ components:
           - 5
           - 6
           - 7
+          - 8
           title: Schema Version
           default: 1
         extension_completeness:
@@ -52964,6 +53408,7 @@ components:
           enum:
           - simple
           - cel
+          - auto
           title: Condition Type
           default: simple
         description:
@@ -55439,6 +55884,7 @@ components:
           enum:
           - user
           - project
+          - managed
           title: Scope
         project_ref_hash:
           anyOf:
@@ -58402,6 +58848,84 @@ components:
       - checks
       title: FlowPrecheck
       description: 'A flow''s pre-check: run only when the tracker says there is work.'
+    FlowPresetSummary:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
+        icon:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Icon
+        account_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Account Id
+        source_preset_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Source Preset Id
+        slug:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Slug
+        supports_persistent:
+          type: boolean
+          title: Supports Persistent
+        trigger_event_source:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Trigger Event Source
+        trigger_event_types:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Trigger Event Types
+        allowed_mcp_tools:
+          items:
+            type: string
+          type: array
+          title: Allowed Mcp Tools
+        git_clone_config:
+          anyOf:
+          - $ref: '#/components/schemas/PresetGitSummary'
+          - type: 'null'
+      type: object
+      required:
+      - id
+      - name
+      - description
+      - icon
+      - account_id
+      - source_preset_id
+      - slug
+      - supports_persistent
+      - trigger_event_source
+      - trigger_event_types
+      - allowed_mcp_tools
+      - git_clone_config
+      title: FlowPresetSummary
+      description: Picker metadata without prompts, tool settings or repository details.
     FlowResponse:
       properties:
         chat_alias:
@@ -62861,6 +63385,10 @@ components:
         is_valid:
           type: boolean
           title: Is Valid
+        sso_available:
+          type: boolean
+          title: Sso Available
+          default: false
         error_message:
           anyOf:
           - type: string
@@ -62945,6 +63473,17 @@ components:
       - expires_at
       title: InvitationResponse
       description: Invitation metadata; redemption credentials are delivered by email.
+    InvitationSsoAccept:
+      properties:
+        token:
+          type: string
+          title: Token
+      additionalProperties: false
+      type: object
+      required:
+      - token
+      title: InvitationSsoAccept
+      description: Redeem an invitation without adding a password before SSO sign-in.
     IssueCostExecutionRow:
       properties:
         execution_id:
@@ -64760,6 +65299,17 @@ components:
         api_key_id:
           type: string
           title: Api Key Id
+        tool_set_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Set Id
+        tool_set_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Set Name
         created_by_user_id:
           anyOf:
           - type: string
@@ -65471,6 +66021,18 @@ components:
           - type: string
           - type: 'null'
           title: Description
+        owner_user_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Owner User Id
+        tool_set_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Set Id
         agent_kind:
           anyOf:
           - type: string
@@ -65553,6 +66115,11 @@ components:
         agent.
     ManagedAgentSummary:
       properties:
+        tool_set_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Set Name
         id:
           type: string
           title: Id
@@ -66619,6 +67186,45 @@ components:
       - model.response
       title: ModelIOTarget
       description: Stable rule targets for model request and response payloads.
+    ModelRoute:
+      properties:
+        requested_model:
+          type: string
+          title: Requested Model
+        credential_source:
+          type: string
+          enum:
+          - managed
+          - account
+          - ambient
+          - missing
+          title: Credential Source
+        credential_reference:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Credential Reference
+        endpoint_host:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Endpoint Host
+        openrouter:
+          type: boolean
+          title: Openrouter
+          default: false
+        openrouter_preferences:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Openrouter Preferences
+      type: object
+      required:
+      - requested_model
+      - credential_source
+      title: ModelRoute
+      description: Saved model settings, independent of per-request provider decisions.
     ModerationDetectorConfig:
       properties:
         backend:
@@ -66832,6 +67438,10 @@ components:
         claude_org_policy:
           anyOf:
           - $ref: '#/components/schemas/ClaudeOrgPolicy'
+          - type: 'null'
+        codex_managed_policy:
+          anyOf:
+          - $ref: '#/components/schemas/CodexManagedPolicy'
           - type: 'null'
         config_scope:
           type: string
@@ -69237,6 +69847,18 @@ components:
             maxLength: 64
           - type: 'null'
           title: Draft Rule Id
+        tool_configuration_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Configuration Id
+        draft_before_rule_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Draft Before Rule Id
         draft_yaml:
           anyOf:
           - type: string
@@ -69304,6 +69926,14 @@ components:
           - type: string
           - type: 'null'
           title: Model Decision
+        fallback_source:
+          anyOf:
+          - type: string
+            enum:
+            - policy
+            - native
+          - type: 'null'
+          title: Fallback Source
       type: object
       required:
       - decision
@@ -69981,6 +70611,19 @@ components:
       - hours
       title: PrecheckSinceHours
       description: A fixed look-back window.
+    PresetGitSummary:
+      properties:
+        enabled:
+          type: boolean
+          title: Enabled
+          default: false
+        create_pull_request:
+          type: boolean
+          title: Create Pull Request
+          default: false
+      type: object
+      title: PresetGitSummary
+      description: Only badges shown by the picker.
     PriceCatalogInfo:
       properties:
         source_url:
@@ -71828,6 +72471,11 @@ components:
           additionalProperties: true
           type: object
           title: Arguments
+        event_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Event Id
         called_at:
           anyOf:
           - type: string
@@ -78488,12 +79136,47 @@ components:
             $ref: '#/components/schemas/Member'
           type: array
           title: Members
+        read_only:
+          type: boolean
+          title: Read Only
+          default: false
+        rules:
+          items:
+            $ref: '#/components/schemas/SetRule'
+          type: array
+          title: Rules
       type: object
       required:
       - name
       - slug
       title: SetInput
       description: Full replacement form, committed in one transaction.
+    SetRule:
+      properties:
+        mcp_server_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Mcp Server Id
+        tool_name:
+          type: string
+          maxLength: 255
+          minLength: 1
+          title: Tool Name
+        decision:
+          type: string
+          enum:
+          - allow
+          - deny
+          - require_approval
+          title: Decision
+      type: object
+      required:
+      - tool_name
+      - decision
+      title: SetRule
+      description: Match one exact upstream tool before account-wide rules.
     SetView:
       properties:
         name:
@@ -78525,6 +79208,15 @@ components:
             $ref: '#/components/schemas/Member'
           type: array
           title: Members
+        read_only:
+          type: boolean
+          title: Read Only
+          default: false
+        rules:
+          items:
+            $ref: '#/components/schemas/SetRule'
+          type: array
+          title: Rules
         id:
           type: string
           format: uuid
@@ -80882,6 +81574,11 @@ components:
       description: Schema for creating a new team.
     TeamDetailResponse:
       properties:
+        tool_set_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Set Name
         id:
           type: string
           title: Id
@@ -81045,6 +81742,11 @@ components:
       description: Schema for updating a team member's role.
     TeamResponse:
       properties:
+        tool_set_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Set Name
         id:
           type: string
           title: Id
@@ -82081,6 +82783,16 @@ components:
           type: boolean
           title: Free Form Code
           default: false
+        read_only_hint:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Read Only Hint
+        destructive_hint:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Destructive Hint
         upstream_name:
           anyOf:
           - type: string

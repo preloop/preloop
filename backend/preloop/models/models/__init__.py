@@ -58,7 +58,7 @@ from .flow_definition_snapshot import (
     FlowDefinitionSnapshot,
 )
 from .flow_feedback import FlowFeedback, FlowThread
-from .flow_execution import AgentImagePullFailure, FlowExecution
+from .flow_execution import AgentImagePullFailure, FlowExecution, SignedWebhookDelivery
 from .execution_realtime_cursor import ExecutionRealtimeCursor
 from .fleet import FleetFinding, FleetAlertSettings
 from .live_activity import (
@@ -210,7 +210,7 @@ from .session_search_document import SessionSearchDocument
 from .tool_cost_flag import ToolCostFlag
 from .tool_output_filter import ToolOutputFilter
 from .oauth_mcp_client import OAuthMCPClient
-from .tool_set import ToolSet, ToolSetMember
+from .tool_set import ToolSet, ToolSetMember, ToolSetRule
 from .oauth_mcp_usage import OAuthMCPUsage
 from .cli_session import CliSession
 from .oauth_mcp_token import (
@@ -382,6 +382,7 @@ __all__ = [
     "FlowArtifact",
     "AgentImagePullFailure",
     "FlowExecution",
+    "SignedWebhookDelivery",
     "ExecutionResultGrant",
     "ReviewPublicationReceipt",
     "PlatformReviewPublication",
@@ -523,6 +524,7 @@ __all__ = [
     "OAuthMCPUsage",
     "ToolSet",
     "ToolSetMember",
+    "ToolSetRule",
     "OAuthMCPAccessToken",
     "OAuthMCPRefreshToken",
     "ReadinessCursor",

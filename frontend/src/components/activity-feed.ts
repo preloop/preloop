@@ -1469,6 +1469,7 @@ export class ActivityFeed extends LitElement {
    * "Count this as work", which opens the outcome dialog on that call.
    */
   @property({ type: Boolean }) canDefineOutcomes = false;
+  @property({ type: Boolean }) canManageTools = false;
 
   /** The audit event the outcome dialog is open on, if any. */
   @state() private outcomeEventId: string | null = null;
@@ -2403,6 +2404,14 @@ export class ActivityFeed extends LitElement {
                     >${event.openLabel || 'Open details'}</a
                   >`
                 : nothing
+          }
+          ${
+            event.kind === 'tool' && event.eventId && this.canManageTools
+              ? html`<a
+                  href=${'/console/rule-editor?' + new URLSearchParams({ from_activity: event.eventId, back: location.pathname + location.search })}
+                  >Create a rule from this call</a
+                >`
+              : nothing
           }
           ${
             event.kind === 'tool' && event.eventId && this.canDefineOutcomes

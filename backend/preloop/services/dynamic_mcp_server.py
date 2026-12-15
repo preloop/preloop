@@ -198,6 +198,7 @@ class UserContext:
         self.api_key_name = api_key_name
         self.managed_agent_id = managed_agent_id
         self.mcp_tools_cache = mcp_tools_cache
+        self.mcp_proxy_server_names: dict[str, str] | None = None
         # Human items flag of the account, filled by the first tools/list
         # that reads Account.meta_data; None until then.
         self.human_items_enabled: Optional[bool] = None
@@ -209,6 +210,16 @@ class UserContext:
         self.codex_tools = codex_tools
         self.oauth_client_id = oauth_client_id
         self.requester_session_digest = requester_session_digest
+
+    def set_approval_caller(self) -> dict[str, str | None]:
+        """Identify the governed caller and endpoint when polling a held call."""
+        return {
+            "user_id": self.user_id,
+            "agent_id": self.managed_agent_id,
+            "api_key_id": self.api_key_id,
+            "client_id": self.oauth_client_id,
+            "endpoint": self.tool_set_slug,
+        }
 
 
 class DynamicMCPServer:

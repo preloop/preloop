@@ -30,6 +30,7 @@ from preloop.api.endpoints import (
 from preloop.config import settings
 from preloop.models import crud, models
 from preloop.models.db.session import get_db_session
+from preloop.models.schemas.tool_configuration import ToolConfigurationCreate
 from preloop.plugins import account_hooks
 from preloop.utils import permissions
 
@@ -411,6 +412,16 @@ ROUTES = [
     ),
     RouteCase(
         tools,
+        "reorder_access_rules",
+        "PUT",
+        "/api/v1/tool-configurations/00000000-0000-0000-0000-000000000001"
+        "/access-rules/order",
+        "manage_tools",
+        "crud_tool_configuration.get",
+        {"previous": [], "ordered": []},
+    ),
+    RouteCase(
+        tools,
         "update_access_rule",
         "PUT",
         "/api/v1/access-rules/00000000-0000-0000-0000-000000000001",
@@ -537,6 +548,72 @@ def route_client(
     app.dependency_overrides[approval_requests._async_db_session] = lambda: MagicMock()
     with TestClient(app) as client:
         yield client
+
+
+def test_reorder_access_rules(
+    route_client: TestClient,
+    db_session: Session,
+    permission_actor: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a successful reorder writes a new order and its audit entry."""
+    from preloop.services.audit import get_audit_service
+
+    # A previous full app can shut down the singleton. This router-only app
+    # has no startup hook to enable it again.
+    monkeypatch.setattr(get_audit_service(), "enabled", True)
+    account_id = permission_actor.account_id
+    other = crud.crud_account.create(
+        db_session, obj_in={"organization_name": "Example organization"}
+    )
+
+    def configure(owner: UUID) -> models.ToolConfiguration:
+        return crud.crud_tool_configuration.create(
+            db_session,
+            config_in=ToolConfigurationCreate(
+                account_id=str(owner), tool_name="update_record"
+            ),
+        )
+
+    config = configure(account_id)
+    foreign = configure(other.id)
+    previous = [
+        str(
+            crud.crud_tool_access_rule.create(
+                db_session,
+                obj_in={
+                    "account_id": account_id,
+                    "tool_configuration_id": config.id,
+                    "action": action,
+                    "priority": priority,
+                    "condition_type": "cel",
+                },
+            ).id
+        )
+        for priority, action in enumerate(("allow", "deny"))
+    ]
+    ordered = previous[::-1]
+    body = {"previous": previous, "ordered": ordered}
+    path = "/api/v1/tool-configurations/{}/access-rules/order"
+    assert route_client.put(path.format(foreign.id), json=body).status_code == 404
+    assert route_client.put(path.format(config.id), json=body).status_code == 204
+    assert route_client.put(path.format(config.id), json=body).status_code == 409
+    rules = crud.crud_tool_access_rule.get_multi_by_config(
+        db_session, config_id=str(config.id), account_id=str(account_id)
+    )
+    assert [str(rule.id) for rule in rules] == ordered
+    entries = crud.crud_audit_log.get_by_account(
+        db_session,
+        account_id=account_id,
+        action="configuration_change",
+        resource_id="tool_rule",
+    )
+    assert len(entries) == 1
+    assert entries[0].user_id == permission_actor.id
+    assert entries[0].details["new_value"] == {
+        "tool": "update_record",
+        "ordered_rule_ids": ordered,
+    }
 
 
 def test_account_email_content_opt_in_requires_account_management(

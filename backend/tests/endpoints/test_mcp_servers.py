@@ -1199,3 +1199,42 @@ def test_shared_oauth_callback_replaces_member_grants(
     assert client.put(f"{path}/token", json={"token": "personal"}).status_code == 404
     with pytest.raises(OAuthContextError):
         crud_upstream_mcp_oauth.prepare(db_session, server.id, connection_id=member_id)
+
+
+def test_discovery_redirect_only_carries_a_fixed_reason(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No transport query, upstream message or ticket enters the console hash."""
+    from urllib.parse import parse_qs, urlsplit
+
+    from preloop.api.endpoints import mcp_servers
+    from preloop.services.upstream_mcp_oauth import OAuthDiscoveryError
+
+    monkeypatch.setattr(
+        mcp_servers,
+        "discover",
+        AsyncMock(side_effect=OAuthDiscoveryError("dns", "private error")),
+    )
+    server = client.post(
+        "/api/v1/mcp-servers",
+        json={
+            "name": "Example",
+            "url": "https://example.com/mcp?private=1",
+            "auth_type": "oauth",
+        },
+    ).json()
+    base = f"/api/v1/mcp-servers/{server['id']}/oauth"
+    ticket = client.post(base + "/authorize-token").json()["authorize_token"]
+    response = client.get(
+        base + "/authorize",
+        params={"code": ticket},
+        headers={"Accept": "text/html"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 302
+    assert parse_qs(urlsplit(response.headers["location"]).fragment) == {
+        "server": [server["id"]],
+        "setup_mcp": ["error"],
+        "stage": ["discovery"],
+        "reason": ["dns"],
+    }

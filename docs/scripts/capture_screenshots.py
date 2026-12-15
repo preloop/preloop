@@ -570,14 +570,15 @@ async def cap_settings(page, args, api):
     await page.goto(args.base_url + "/console/settings/invitations")
     await page.wait_for_load_state("networkidle")
     await page.wait_for_timeout(1500)
-    await page.get_by_role("button", name="Send invitation").click()
-    dialog = page.locator("sl-dialog[open]").first
+    await page.get_by_role("button", name="Invite people", exact=True).click()
+    dialog = page.locator("preloop-invite-dialog sl-dialog[open]")
     await dialog.wait_for(timeout=20_000)
     await dialog.locator("textarea").first.fill("erin@example.com")
+    await dialog.locator("sl-checkbox").filter(has_text="Member (Executor)").click()
     teams = dialog.locator('sl-select[placeholder^="Select teams"]').first
     await teams.click()
-    await page.wait_for_timeout(400)
-    await teams.locator("sl-option").filter(has_text="Support").first.click()
+    await teams.get_by_role("option", name="Support", exact=True).click()
+    await teams.locator("sl-tag").filter(has_text="Support").wait_for()
     # Close the open list without closing the dialog (Escape would close both).
     await dialog.get_by_text("Email addresses").first.click()
     await page.wait_for_timeout(600)

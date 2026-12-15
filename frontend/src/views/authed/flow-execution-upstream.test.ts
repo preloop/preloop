@@ -35,6 +35,11 @@ describe('FlowExecutionView upstream provider', () => {
     fetchStub.callsFake(async (input: RequestInfo | URL) => {
       const path = new URL(String(input), window.location.origin).pathname;
       if (path === '/api/v1/flows/executions/exec-up') return json(detail);
+      if (path.endsWith('/runtime-sessions'))
+        return json({ items: [], total: 0 });
+      if (path === '/api/v1/flows/executions/exec-up/routing-receipt') {
+        return json({ execution_id: 'exec-up', total: 0, requests: [] });
+      }
       if (path.endsWith('/logs') || path.endsWith('/gateway-events'))
         return json({ logs: [], source: 'database', has_more: false });
       if (path === '/api/v1/flows/flow-up')
@@ -62,6 +67,23 @@ describe('FlowExecutionView upstream provider', () => {
     await element.updateComplete;
     return element.shadowRoot!;
   }
+
+  it('loads the routing receipt only on expansion, including for runs without a provider', async () => {
+    detail = BASE;
+    const root = await mount();
+    const receipt = root.querySelector(
+      'execution-routing-receipt'
+    )!.shadowRoot!;
+    expect(
+      fetchStub
+        .getCalls()
+        .some((call) => String(call.args[0]).includes('/routing-receipt'))
+    ).to.equal(false);
+    receipt.querySelector('summary')!.click();
+    await waitUntil(() =>
+      receipt.textContent!.includes('No gateway requests recorded.')
+    );
+  });
 
   it('shows the final-answer upstream and the providers used', async () => {
     detail = {

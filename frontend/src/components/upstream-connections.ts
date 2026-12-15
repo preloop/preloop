@@ -162,7 +162,17 @@ export class UpstreamConnections extends LitElement {
       this.rows = rows;
       this.members = members;
       this.assigned = assigned;
-      const target = new URLSearchParams(location.search).get('connect');
+      const params = new URLSearchParams(location.search);
+      const target = params.get('connect');
+      if (this.principalId && this.kind === 'key') {
+        const id = params.get('assign');
+        if (id && rows.some((row) => row.server_id === id)) {
+          await this.updateComplete;
+          this.renderRoot
+            .querySelector(`[data-server="${CSS.escape(id)}"]`)
+            ?.scrollIntoView({ block: 'center' });
+        }
+      }
       if (
         !this.principalId &&
         target &&
@@ -273,7 +283,7 @@ export class UpstreamConnections extends LitElement {
   private row(row: Connection) {
     const assignment = this.assigned[row.server_id];
     if (this.principalId && assignment?.mode === 'personal') {
-      return html`<div class="row">
+      return html`<div class="row" data-server=${row.server_id}>
         <div class="title">
           <strong>${row.name}</strong
           ><small>Signed-in member’s own connection</small>
@@ -288,7 +298,7 @@ export class UpstreamConnections extends LitElement {
     const assignee = this.members[row.server_id]?.find(
       (m) => m.user_id === assignment?.user_id
     );
-    return html`<div class="row">
+    return html`<div class="row" data-server=${row.server_id}>
         <div class="title">
           <strong>${row.name}</strong>
           <small
@@ -304,7 +314,10 @@ export class UpstreamConnections extends LitElement {
                         owner: 'Owner connection',
                         service: 'Dedicated service connection',
                       } as Record<string, string>
-                    )[assignment?.mode] || 'Unassigned'
+                    )[assignment?.mode] ||
+                    (this.kind === 'key'
+                      ? 'No connection assigned to this key'
+                      : 'Unassigned')
                 : (states[row.state] || row.state) +
                   (row.provider_identity ? ' as ' + row.provider_identity : '')
             }</small

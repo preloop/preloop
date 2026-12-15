@@ -432,3 +432,76 @@ def test_response_path_segment_preserves_method_and_prefix() -> None:
 def test_indirect_result_calls_stay_held(source: str) -> None:
     """Unknown callbacks, method selections and client aliases require review."""
     assert not inspect_code(f"async()=>{{{source}}}", PROFILE)["complete"]
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "rows.map(a => Boolean(a.id))",
+        "rows.filter(Boolean)",
+        "rows.map(a => Number(a.count))",
+        "rows.map(a => String(a.type).trim())",
+        "rows.map(a => parseInt(a.id, 10))",
+        "rows.map(a => parseFloat(a.score))",
+        "rows.some(a => isNaN(a.value))",
+        "rows.every(a => Array.isArray(a.items))",
+        "rows.flatMap(a => JSON.parse(a.items))",
+        "rows.map(a => JSON.stringify(a))",
+        "rows.map(a => Object.keys(a).join(','))",
+        "rows.flatMap(a => Object.values(a))",
+        "rows.map(a => Object.entries(a).map(([k,v]) => String(v)))",
+        "rows.reduce((n,a) => Math.max(n, Math.floor(a.count)), 0)",
+        "rows.findIndex(a => Number.isFinite(a.count))",
+        "rows.map(a => a.label.replace('-', s => s.toUpperCase()))",
+        "rows.forEach(a => Boolean(a.enabled))",
+    ],
+)
+def test_pure_response_calls(expression: str) -> None:
+    """Only the original GET contributes to the decision."""
+    from preloop.services.code_call_inspection import code_binding
+
+    source = (
+        "async()=>{const rows=(await client.get('/items')).result;"
+        f"return {expression}}}"
+    )
+    result = code_binding(source, PROFILE)
+    assert result["read_only"] and not result["writes"], result
+    assert result["requests"] == [{"method": "GET", "path": "/items", "resolved": True}]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "const Boolean=client.post; rows.map(x=>Boolean(x))",
+        "const Number=fetch; rows.map(x=>Number(x))",
+        "Boolean=client.post; rows.map(x=>Boolean(x))",
+        "Math.max=client.request; rows.map(x=>Math.max(x))",
+        "const JSON=client; rows.map(x=>JSON.parse(x))",
+        "rows.map(Boolean=>Boolean('/write'))",
+        "rows.map(({String})=>String('/write'))",
+        "function Boolean(x){return client.post(x)} rows.map(Boolean)",
+        "rows.map(a=>Boolean(client.post('/write')))",
+        "rows.map(a=>parseInt(a.id,fetch('/x',{method:'POST'})))",
+        "rows.map(a=>Math.max(a.count,client['request'](a)))",
+        "const send=client.request; rows.map(a=>String(send(a)))",
+        "const send=fetch; rows.map(send)",
+        "rows.map(fetch)",
+        "rows.map(a=>JSON.parse(a.text,client.post))",
+        "rows.map(a=>JSON.stringify(a,fetch))",
+        "rows.map(a=>a.name.replace('x',client.post))",
+        "rows.map(a=>Boolean(eval(a.code)))",
+        "rows.map(a=>String(Function(a.code)()))",
+        "rows.map(a=>Boolean(import(a.url)))",
+        "rows.map(a=>Math['max'](a.x))",
+        "rows.map(a=>Math.send(a))",
+        "rows.map(a=>Boolean(unknown(a)))",
+        "rows.map(a=>Array.isArray(client[a.method](a)))",
+    ],
+)
+def test_disguised_response_calls_require_review(body: str) -> None:
+    """Built-ins never hide aliases, untrusted callbacks or nested effects."""
+    from preloop.services.code_call_inspection import code_binding
+
+    source = "async()=>{const rows=(await client.get('/items')).result;" + body + "}"
+    result = code_binding(source, PROFILE)
+    assert result["writes"] and not result["read_only"], result

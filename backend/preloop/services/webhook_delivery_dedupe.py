@@ -236,6 +236,7 @@ def find_execution_for_delivery(
     delivery_key: str,
     now: Optional[datetime] = None,
     window_seconds: int = CONTENT_WINDOW_SECONDS,
+    signed: bool = False,
 ) -> Optional[FlowExecution]:
     """Return this flow's earlier execution for ``delivery_key``, if any.
 
@@ -255,6 +256,20 @@ def find_execution_for_delivery(
     flow_uuid = (
         uuid.UUID(str(flow_id)) if not isinstance(flow_id, uuid.UUID) else flow_id
     )
+    if signed:
+        from preloop.models.crud import crud_flow_execution
+
+        winner = crud_flow_execution.get_signed_delivery_execution(
+            db,
+            flow_id=flow_uuid,
+            delivery_key=delivery_key,
+            since=None
+            if is_delivery_key(delivery_key)
+            else _content_window_start(now, window_seconds),
+        )
+        if winner is not None:
+            return winner
+        # Older executions and ordinary body fingerprints use the execution key.
     conditions = [FlowExecution.webhook_delivery_key == delivery_key]
     if is_delivery_key(delivery_key):
         delivery_id = delivery_key[len(DELIVERY_PREFIX) :]

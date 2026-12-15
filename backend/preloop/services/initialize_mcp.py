@@ -15,6 +15,10 @@ from pydantic import Field
 from fastmcp.tools import FunctionTool
 from fastmcp.tools import ToolResult
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from preloop.models import models
+from preloop.services.dynamic_mcp_server import UserContext
 from preloop.services.approval_helper import require_approval
 from preloop.services.audit.async_writer import outbox_enabled
 from preloop.services.dynamic_fastmcp import (
@@ -132,6 +136,78 @@ def _mcp_caller_session_ids(
         headers=headers,
         caller_session_id=caller_session_id,
     )
+
+
+async def _can_poll_approval(
+    db: AsyncSession, caller: UserContext, request: models.ApprovalRequest
+) -> bool:
+    """Check ownership before expiry, timeline access or cached result delivery."""
+    from preloop.models.crud import crud_restricted_runtime
+
+    if str(request.account_id) != str(caller.account_id):
+        return False
+    context = request.rule_context or {}
+    if "tool_set_caller" in context:
+        if context["tool_set_caller"] != caller.set_approval_caller():
+            return False
+    elif getattr(caller, "tool_surface", None) is not None:
+        return False
+
+    restricted = getattr(caller, "credential_type", None) == "restricted_runtime"
+    resource = context.get("poll_resource")
+    if restricted or resource is not None:
+        if (
+            not restricted
+            or not isinstance(resource, dict)
+            or context.get("mcp_execution") != "poll"
+            or "mcp:write" not in (caller.api_key_scopes or ())
+            or not request.tool_configuration
+            or request.tool_configuration.tool_source != "mcp"
+            or request.tool_name not in (caller.mcp_proxy_server_names or {})
+        ):
+            return False
+        for field in ("api_key_id", "managed_agent_id", "runtime_session_id"):
+            value = getattr(request, field)
+            if not value or str(value) != getattr(caller, field):
+                return False
+        try:
+            await db.run_sync(
+                lambda session: crud_restricted_runtime.authorize(
+                    session,
+                    account_id=UUID(caller.account_id),
+                    api_key_id=UUID(caller.api_key_id),
+                    scope="mcp:write",
+                    server_id=UUID(resource["server_id"]),
+                    upstream_tool=resource["tool"],
+                )
+            )
+        except (ValueError, KeyError, TypeError):
+            return False
+    else:
+        execution = getattr(caller, "flow_execution_id", None)
+        if execution:
+            # Resumed flows may rotate credentials within the same execution.
+            if str(request.execution_id) != str(execution):
+                return False
+        elif (
+            getattr(caller, "managed_agent_id", None)
+            or getattr(caller, "runtime_session_id", None)
+            or getattr(caller, "allowed_flow_tools", None) is not None
+        ):
+            if not (
+                getattr(caller, "api_key_id", None)
+                or getattr(caller, "managed_agent_id", None)
+            ):
+                return False
+            for field in ("api_key_id", "managed_agent_id", "runtime_session_id"):
+                if str(getattr(request, field)) != str(getattr(caller, field, None)):
+                    return False
+        allowed = getattr(caller, "allowed_flow_tools", None)
+        if allowed is not None and request.tool_name not in flow_allowed_tool_names(
+            allowed, caller
+        ):
+            return False
+    return True
 
 
 async def _approval_correlation_id(account_id: Any, approval_id: Any) -> Optional[str]:
@@ -2348,13 +2424,17 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
     ) -> str:
         """Check the status of a pending approval request.
 
-        Returns a detailed event log of the approval workflow including
-        notifications sent, individual votes with comments, escalations,
-        and the final tool result when approved.
+        For synchronous calls wait for the original response. If polling is
+        unavailable, stop and ask the operator to check the request. Never
+        resubmit a pending call. Polling may execute the approved operation.
+
+        Restricted runtimes receive their own status and final tool result.
+        Other clients can also receive the event log, votes and comments.
 
         Call this after a tool returns a response with status 'pending_approval'
         to track the progress of the approval workflow. Poll periodically
-        (e.g., every 15 seconds) until status is 'approved', 'declined', or 'expired'.
+        using poll_interval_seconds while pending or executing. Stop on a
+        terminal decision or error.
         """
         import json
         from preloop.services.dynamic_fastmcp_http import get_current_user_context
@@ -2382,8 +2462,6 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
 
         try:
             async with get_async_db_session() as db:
-                from sqlalchemy import select
-
                 # Fetch the approval request, verifying account ownership.
                 # Use FOR UPDATE to prevent concurrent poll requests from
                 # both executing the tool when status becomes "approved".
@@ -2395,7 +2473,9 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     db, request_id=request_id, account_id=user_context.account_id
                 )
 
-                if not approval_request:
+                if not approval_request or not await _can_poll_approval(
+                    db, user_context, approval_request
+                ):
                     return json.dumps(
                         {
                             "error": f"Approval request '{request_id}' not found or access denied"
@@ -2410,15 +2490,17 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     if expired is not None:
                         approval_request = expired
 
-                # Fetch events for this request
-                from preloop.models.models.approval_event import ApprovalEvent
+                from preloop.models.crud.approval_request import get_replay_events_async
 
-                events_result = await db.execute(
-                    select(ApprovalEvent)
-                    .where(ApprovalEvent.approval_request_id == approval_request.id)
-                    .order_by(ApprovalEvent.timestamp)
+                restricted = (
+                    getattr(user_context, "credential_type", None)
+                    == "restricted_runtime"
                 )
-                events = list(events_result.scalars())
+                events = (
+                    []
+                    if restricted
+                    else await get_replay_events_async(db, approval_request.id)
+                )
 
                 from preloop.utils.approval_origin import (
                     hook_recorded_approval_note,
@@ -2471,14 +2553,14 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                 )
 
                 response["decline_count"] = decline_count(approval_request)
-                if approval_request.status != "pending":
+                if not restricted and approval_request.status != "pending":
                     outcome = await db.run_sync(
                         lambda session: read_approval_outcome(session, approval_request)
                     )
                     if isinstance(outcome, ApprovalOutcome):
                         response["approval_outcome"] = outcome.model_dump()
 
-                if external_reference:
+                if external_reference and not restricted:
                     response["external_reference"] = external_reference
 
                 if approval_request.status == "expired":
@@ -2534,7 +2616,6 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                             str(approval_request.tool_name), hook_origin
                         )
 
-                    # Another request is already executing this tool
                     elif isinstance(cached, dict) and cached.get("_executing"):
                         response["status"] = "executing"
 
@@ -2558,18 +2639,6 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     # it (dynamic_fastmcp adds it so a parked run can finish
                     # an approved call); it must not replay a tool the flow
                     # was never allowed to call.
-                    elif (
-                        getattr(user_context, "allowed_flow_tools", None) is not None
-                        and approval_request.tool_name
-                        not in flow_allowed_tool_names(
-                            user_context.allowed_flow_tools, user_context
-                        )
-                    ):
-                        response["tool_execution_error"] = (
-                            f"Tool '{approval_request.tool_name}' is not in this "
-                            "flow's allowed tools; the approved call was not run."
-                        )
-
                     elif approval_request.tool_configuration_id is None:
                         response["execution"] = "not_executed_route_removed"
                         response["message"] = (
@@ -2581,6 +2650,12 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                         # release the FOR UPDATE lock immediately.
                         tool_name = approval_request.tool_name
                         tool_args = approval_request.tool_args or {}
+                        is_proxied = (
+                            getattr(
+                                approval_request.tool_configuration, "tool_source", None
+                            )
+                            == "mcp"
+                        )
                         # A reference-only approval holds a reference record,
                         # not arguments. The sealed original (deleted at
                         # decision) is used when still present; otherwise the
@@ -2597,7 +2672,8 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                             replay_arguments,
                         )
 
-                        tool_args = replay_arguments(tool_name, tool_args)
+                        if not is_proxied:
+                            tool_args = replay_arguments(tool_name, tool_args)
                         req_id = approval_request.id
                         # ask_user replay: the approver's comment IS the
                         # human's answer — capture it before releasing the
@@ -2620,7 +2696,11 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                         safe_account_id = str(approval_request.account_id).replace(
                             "-", "_"
                         )
-                        internal_name = f"account_{safe_account_id}_{tool_name}"
+                        internal_name = (
+                            f"account_{safe_account_id}_{tool_name}"
+                            if is_proxied
+                            else tool_name
+                        )
 
                         # Execute the tool OUTSIDE the locked transaction
                         import time as _time
@@ -2666,38 +2746,11 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                                 else None
                             )
                             try:
-                                # Namespaced name for a proxied (external MCP)
-                                # tool, original name for a built-in one. The
-                                # namespaced call of a built-in tool does not
-                                # raise "not found": the access check answers
-                                # "not available", so pick the name up front.
-                                proxied = getattr(
-                                    replay_server, "_registered_proxied_tools", None
+                                tool_result = await replay_server.call_registered_tool_without_policy(
+                                    internal_name,
+                                    tool_args,
+                                    account_id=str(approval_request.account_id),
                                 )
-                                if (
-                                    isinstance(proxied, (set, frozenset))
-                                    and internal_name not in proxied
-                                ):
-                                    internal_name = tool_name
-                                try:
-                                    tool_result = await replay_server.call_registered_tool_without_policy(
-                                        internal_name,
-                                        tool_args,
-                                        account_id=str(approval_request.account_id),
-                                    )
-                                except Exception as name_err:
-                                    if "not found" in str(name_err).lower():
-                                        logger.info(
-                                            f"Tool '{internal_name}' not found, "
-                                            f"trying original name '{tool_name}'"
-                                        )
-                                        tool_result = await replay_server.call_registered_tool_without_policy(
-                                            tool_name,
-                                            tool_args,
-                                            account_id=str(approval_request.account_id),
-                                        )
-                                    else:
-                                        raise
                             finally:
                                 scope_replay.reset(scope_token)
                                 _correlation_id_var.reset(replay_correlation)
@@ -2821,7 +2874,8 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                 # If declined/cancelled, include the reason
                 if approval_request.status in ("declined", "cancelled"):
                     if (
-                        approval_request.approver_comment
+                        not restricted
+                        and approval_request.approver_comment
                         and not private_comment
                         and not is_scope_approval
                     ):
@@ -2839,7 +2893,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
 
         except Exception as e:
             logger.error(f"Error checking approval status: {type(e).__name__}")
-            return json.dumps({"error": f"Failed to check approval status: {str(e)}"})
+            return json.dumps({"error": "Failed to check approval status"})
 
     logger.info("Default tools registered with DynamicFastMCP")
 

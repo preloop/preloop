@@ -100,6 +100,8 @@ from preloop.models import models
 from preloop.models.models.managed_agent_ai_model_binding import (
     AUTOREGISTER_CONFIG_KEY_PREFIX,
 )
+from preloop.services import review_privacy
+from preloop.services.model_route import credential_reference, route_host
 from preloop.services.gateway_execution import (
     GatewayModelSnapshot,
     GatewayModel,
@@ -2872,6 +2874,8 @@ class OpenAIGatewayService:
         from the catalog. Embeddings have no stream and no tools, so the
         request is a single upstream call with no streaming counterpart.
         """
+        if review_privacy.strict_context(self.auth_context) is not None:
+            raise review_privacy.blocked()
         self._begin_request_accounting()
         if payload.get("stream"):
             raise ModelGatewayAPIError(
@@ -4813,7 +4817,13 @@ class OpenAIGatewayService:
         self, requested_model: Optional[str], *, provider: GatewayProvider
     ) -> GatewayModel:
         """Resolve authorization and copy only immutable execution values."""
+        if (
+            review_privacy.strict_context(self.auth_context) is not None
+            and provider != "openai"
+        ):
+            raise review_privacy.blocked()
         model = self._resolve_requested_model_row(requested_model, provider=provider)
+        review_privacy.enforce_route(self.auth_context, model)
         if provider == "anthropic" and self._seat_oauth_token() is not None:
             if model.provider_name.strip().lower() != "anthropic":
                 raise ModelGatewayAPIError(
@@ -9073,6 +9083,8 @@ class OpenAIGatewayService:
         self._last_alibaba_cache_mode = None
         if self._owns_db_session:
             ai_model = self._model_for_credentials(ai_model)
+        # The credential read may see a newer model than authorization did.
+        review_privacy.enforce_route(self.auth_context, ai_model)
         try:
             resolved_credentials = get_secret_service().resolve_ai_model_credentials(
                 ai_model,
@@ -9103,6 +9115,12 @@ class OpenAIGatewayService:
             and resolved_credentials.credential_type == "api_key"
             and bool(resolved_credentials.value)
         )
+        if review_privacy.strict_context(self.auth_context) is not None and (
+            not supports_api_key
+            or str(resolved_credentials.secret_reference_id)
+            != str(ai_model.credentials_secret_id)
+        ):
+            raise review_privacy.blocked()
         if not (
             supports_api_key or supports_oauth or supports_ambient or supports_entra
         ):
@@ -9609,6 +9627,15 @@ class OpenAIGatewayService:
         retry_transient: bool = True,
         purpose: _GatewayCallPurpose = "gateway",
     ):
+        strict = review_privacy.strict_context(self.auth_context) is not None
+        if strict:
+            if (
+                purpose != "gateway"
+                or provider != "openai"
+                or not isinstance(self.upstream_backend, LiteLLMModelGatewayBackend)
+            ):
+                raise review_privacy.blocked()
+            review_privacy.enforce_route(self.auth_context, ai_model)
         # Capture the ORIGINAL tools before optimization strips any of them so
         # per-tool attribution covers the request as the client sent it.
         original_tools = payload.get("tools")
@@ -9711,6 +9738,13 @@ class OpenAIGatewayService:
             call_kwargs = dict(kwargs)
             if isinstance(self.upstream_backend, LiteLLMModelGatewayBackend):
                 call_kwargs["logger_fn"] = self._observe_litellm_call
+            if strict:
+                return review_privacy.checked_completion(
+                    self.upstream_backend.completion,
+                    ai_model,
+                    call_kwargs,
+                    self._observe_openrouter_stream,
+                )
             return self.upstream_backend.completion(**call_kwargs)
 
         def _invoke() -> Any:
@@ -12476,6 +12510,21 @@ class OpenAIGatewayService:
         ingest_degraded = not model_billing_is_hosted(ai_model) and (
             should_degrade_gateway_analytics(str(self.auth_context.account_id))
         )
+        audit_error_type = (
+            self._audit_error_type(status_code, error_detail, error_class)
+            if status_code >= 400
+            else None
+        )
+        audit_outcome = (
+            "success"
+            if status_code < 400
+            else self._audit_outcome(status_code, error_detail)
+        )
+        strict_review = review_privacy.strict_context(self.auth_context) is not None
+        if strict_review:
+            # Provider diagnostics can echo request text. Keep the error class
+            # and status for attribution without copying diagnostics to audit.
+            error_detail = None
         gateway_subject = getattr(self.auth_context, "gateway_subject", None)
         usage_row = crud_api_usage.log_gateway_request(
             self.db,
@@ -12554,6 +12603,11 @@ class OpenAIGatewayService:
                 "gateway_provider": runtime.model_gateway_provider,
                 "error_detail": error_detail,
                 "error_class": error_class,
+                **(
+                    {"budget_denied": True}
+                    if strict_review and audit_outcome == "budget_denied"
+                    else {}
+                ),
                 "budget": self._budget_meta_data(budget_result),
                 "finish_reason": self._extract_finish_reason(upstream_response or {})
                 if upstream_response
@@ -12610,7 +12664,9 @@ class OpenAIGatewayService:
                     if self._last_context_optimization
                     else None
                 ),
-                "tools_meta": None if ingest_degraded else self._last_tools_meta,
+                "tools_meta": None
+                if ingest_degraded or strict_review
+                else self._last_tools_meta,
                 "ingest_degraded": ingest_degraded,
                 "upstream_credential_type": self._last_upstream_credential_type,
                 "rate_limit": rate_limit_meta,
@@ -12621,6 +12677,14 @@ class OpenAIGatewayService:
                 # Codex upstream transport (#1454): "http" or "ws", and on ws
                 # whether the frame was "incremental" or a "full" resend.
                 **(getattr(self, "_codex_transport_meta", None) or {}),
+                "route_snapshot": {
+                    "host": route_host(ai_model),
+                    "credential_ref": credential_reference(
+                        getattr(ai_model, "credentials_secret_id", None)
+                    ),
+                    "managed": getattr(ai_model, "account_id", None) is None,
+                    "strict": strict_review,
+                },
             },
             gateway_subject_id=(
                 gateway_subject.id if gateway_subject is not None else None
@@ -12732,11 +12796,7 @@ class OpenAIGatewayService:
             endpoint=endpoint,
             endpoint_kind=endpoint_kind,
             status_code=status_code,
-            outcome=(
-                "success"
-                if status_code < 400
-                else self._audit_outcome(status_code, error_detail)
-            ),
+            outcome=audit_outcome,
             requested_model=requested_model,
             model_alias=runtime.model_gateway_model_alias or requested_model,
             provider_name=ai_model.provider_name,
@@ -12772,11 +12832,7 @@ class OpenAIGatewayService:
             is_retry=is_retry,
             retry_of_api_usage_id=retry_of_api_usage_id,
             error_detail=error_detail,
-            error_type=(
-                self._audit_error_type(status_code, error_detail, error_class)
-                if status_code >= 400
-                else None
-            ),
+            error_type=audit_error_type,
             budget=self._budget_meta_data(budget_result),
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
@@ -12806,6 +12862,7 @@ class OpenAIGatewayService:
         try:
             ModelGatewayEventEmitter(self.db).emit_for_usage(
                 usage=usage_row,
+                suppress_previews=strict_review,
                 request_payload=None if ingest_degraded else request_payload,
                 response_payload=None if ingest_degraded else response_payload,
             )
@@ -12817,7 +12874,7 @@ class OpenAIGatewayService:
             # request. Log the exception TYPE only; the payload that triggered
             # this can contain customer content.
             self._rollback_activity_recording(exc, context="gateway activity event")
-        if not ingest_degraded:
+        if not ingest_degraded and not strict_review:
             try:
                 # Build the bounded document here, write it elsewhere. Building
                 # reads the payloads once and keeps none of them, so the bodies
@@ -12865,7 +12922,11 @@ class OpenAIGatewayService:
                     commit=True,
                 )
                 if runtime_session is not None:
-                    if not ingest_degraded and self._seat_oauth_token() is None:
+                    if (
+                        not ingest_degraded
+                        and not strict_review
+                        and self._seat_oauth_token() is None
+                    ):
                         self._maybe_refresh_runtime_session_summary(
                             runtime_session=runtime_session,
                             usage=usage_row,
@@ -12967,6 +13028,15 @@ class OpenAIGatewayService:
         service instances as well as successful refreshes. Concurrent records
         may observe the same boundary; this is cadence, not an in-flight lock.
         """
+        # Decide before looking up the default model or reading prior messages.
+        context = getattr(
+            getattr(self.auth_context, "api_key", None), "context_data", None
+        )
+        if review_privacy.strict_context(self.auth_context) is not None or (
+            isinstance(context, dict)
+            and context.get("disable_session_summaries") is True
+        ):
+            return
         status_code = getattr(usage, "status_code", None)
         if not isinstance(status_code, int) or not 200 <= status_code < 300:
             return

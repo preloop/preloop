@@ -7,6 +7,13 @@ Managed runtimes send model traffic through Preloop's OpenAI- and Anthropic-comp
 Dedicated `gateway` processes install plugin request dependencies and run `on_gateway_startup` / `on_gateway_shutdown` hooks. A required gateway startup hook failure prevents serving traffic. API routes and API-only background workers remain in the `api` / `all` process. Plugins without gateway-specific resources inherit no-op lifecycle hooks.
 
 ## OpenAI-Compatible Model Gateway
+
+For strict hosted reviews, the runtime key and recorded route identify calls
+whose gateway events must omit message bodies and previews. This filtering
+precedes storage and realtime delivery. Tool evidence is collected separately
+for publication checks and can contain source code. Strict reviews skip
+gateway search indexing and automatic session summaries.
+
 *   **Purpose:** Centralize model traffic from managed runtimes behind Preloop control.
 *   **Ingress:** `GET /openai/v1/models`, `POST /openai/v1/chat/completions`, `POST /openai/v1/responses`, `POST /openai/v1/embeddings`
 *   **Additional Client Compatibility:** `POST /anthropic/v1/messages` for Anthropic-format clients such as `Claude Code`
@@ -43,6 +50,26 @@ Dedicated `gateway` processes install plugin request dependencies and run `on_ga
 *   **Session Summaries:** The gateway is the only writer of `runtime_session.summary`. After successful agent calls 1, 10, 20, ... in a session it asks the account default model for a one-sentence summary. That call passes the same budget and plan checks as client traffic and writes its own usage row on the session, tagged `meta_data.purpose = "session_summary"`. Those rows count toward spend and budgets and appear in the session's request list. They are left out of agent-traffic counts, including the summary cadence, and are not indexed or emitted as session activity. A refused, failed or empty attempt keeps the last summary and stores the reason in `summary_failure_reason` (`budget_denied`, `plan_refused:<status>`, `provider_error:<class>`, `output_budget_exhausted`, `empty_output`, `no_default_model`). It is not retried until the next cadence point. Imported usage may set a client-supplied summary only while the field is empty.
 *   **Debug Surface:** Flow execution-scoped gateway events can already be queried via the flows API, runtime-session explorers can query recent session activity directly, and the operator dashboard can aggregate active sessions, recent tool calls, and daily model spend.
 *   **Managed Agent Onboarding:** External agents such as OpenClaw can be enrolled so local model traffic is rewritten onto this gateway while local MCP configuration is narrowed to Preloop-managed proxy access.
+
+### Flow session summaries
+
+Select **Disable automatic gateway session summaries** in the flow editor or
+set `agent_config.disable_session_summaries` to `true`. This applies to
+requests made with the flow runtime key and host-profile requests carrying
+a verified `X-Preloop-Execution` marker. Unmarked host requests still use
+the host key's own settings. The gateway skips the summary step before
+reading prior messages or selecting a model. No substitute summary model is called. Strict
+review routing always disables the same step.
+
+The controller saves the decision at admission. Retries, continuations and
+native review recovery retain an opt-out even if a later edit turns summaries
+back on. An explicit `false` restores the default for new admissions. Wait
+until all API, gateway, worker and console instances have upgraded before
+using this setting. Already-issued tokens and stored summaries are unchanged.
+
+This setting is specific to automatic gateway session summaries. It does
+not change primary model routing, content capture, retention, approval
+descriptions, tool evidence or calls made using other credentials.
 
 ## Runtime Session Identity
 
@@ -358,6 +385,27 @@ summary in `meta_data.upstream_parameters`, the reported OpenRouter serving host
 gateway observes adapter transformations before sending, including structured output
 downgrades. Session and execution details, restricted timing projections, and the
 account usage CSV expose these controls. See the [OpenRouter guide](../guide/providers/openrouter.md).
+
+### Approved routes for hosted Codex reviews
+
+An opt-in flow stores a server-computed fingerprint of the account, model,
+gateway configuration, endpoint, credential record and version, and OpenRouter
+provider preferences. Admission copies it into the controller-owned routing
+record. The worker checks it again before launch and binds the runtime key to
+the execution. The gateway compares both the authorized model and the credential
+lookup with that binding. A request-local HTTP client verifies the serialized
+OpenRouter destination and policy on each attempt and refuses redirects.
+
+These reviews skip the account-default session summarizer and search indexing
+on the gateway write path. Approval requests use local summaries. An incompatible
+classifier or remote moderation policy blocks the request. Existing evidence
+capture and publication checks still apply.
+
+The execution receipt reads a bounded projection of usage rows. Configured
+hostnames, credential references and enforcement state come from the stored
+route snapshot. Reported providers and generation IDs come from responses.
+Missing observations remain unknown. The gateway cannot verify a provider's
+internal retention or inspect an OpenRouter account's guardrail settings.
 
 ### Finding and selecting sessions
 

@@ -153,6 +153,7 @@ from preloop.services.built_in_models import (
 )
 from preloop.services.hosted_spend_guard import hosted_model_selectable
 from preloop.services.model_api_protocol import codex_model_configuration_error
+from preloop.services.flow_review_privacy import approve_review_route
 from preloop.services.model_routing import validate_stored_model_routing
 from preloop.services.product_provenance import (
     ProductProvenanceError,
@@ -715,6 +716,11 @@ def create_flow(
     try:
         validate_stored_model_routing(db, flow_in.agent_config, current_user.account_id)
     except (ModelRoutingError, RunnerCapabilityError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    try:
+        approve_review_route(db, flow_in, current_user.account_id)
+    except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     # Delegation allowlist: every entry has to name a flow in this account.
@@ -1342,9 +1348,15 @@ def read_presets(
     ``POST /flows/run-preset`` takes, so scripted callers do not have to
     match on a display name that can be renamed.
     """
+    presets = crud_flow.get_presets_for_account(db, account_id=current_user.account_id)
+    _annotate_presets(presets)
+    return presets
+
+
+def _annotate_presets(presets: list[models.Flow]) -> None:
+    """Attach catalog identity and persistent compatibility to visible presets."""
     from preloop.flow_presets import PRESET_SLUGS_BY_NAME, supports_persistent_for_slug
 
-    presets = crud_flow.get_presets_for_account(db, account_id=current_user.account_id)
     by_id = {}
     for preset in presets:
         preset_id = getattr(preset, "id", None)
@@ -1365,7 +1377,99 @@ def read_presets(
             else:
                 slug = PRESET_SLUGS_BY_NAME.get(getattr(preset, "name", None) or "")
         preset.supports_persistent = supports_persistent_for_slug(slug)
-    return presets
+
+
+class PresetGitSummary(BaseModel):
+    """Only badges shown by the picker."""
+
+    enabled: bool = False
+    create_pull_request: bool = False
+
+
+class FlowPresetSummary(BaseModel):
+    """Picker metadata without prompts, tool settings or repository details."""
+
+    id: uuid.UUID
+    name: str | None
+    description: str | None
+    icon: str | None
+    account_id: uuid.UUID | None
+    source_preset_id: uuid.UUID | None
+    slug: str | None
+    supports_persistent: bool
+    trigger_event_source: str | None
+    trigger_event_types: list[str] | None
+    allowed_mcp_tools: list[str]
+    git_clone_config: PresetGitSummary | None
+
+
+@router.get("/flows/presets/summary")
+@require_permission("view_flows")
+def read_preset_summaries(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> list[FlowPresetSummary]:
+    """List visible presets for the console picker."""
+    presets = crud_flow.get_presets_for_account(
+        db, account_id=current_user.account_id, summary=True
+    )
+    _annotate_presets(presets)
+    return [
+        FlowPresetSummary(
+            id=row.id,
+            name=row.name,
+            description=row.description,
+            icon=row.icon,
+            account_id=row.account_id,
+            source_preset_id=row.source_preset_id,
+            slug=getattr(row, "slug", None),
+            supports_persistent=row.supports_persistent,
+            trigger_event_source=row.trigger_event_source,
+            trigger_event_types=row.trigger_event_types,
+            allowed_mcp_tools=[
+                str(tool.get("name") or tool.get("tool_name") or "")
+                if isinstance(tool, dict)
+                else str(tool)
+                for tool in row.allowed_mcp_tools or []
+            ],
+            git_clone_config=PresetGitSummary(
+                enabled=bool(row.git_clone_config.get("enabled")),
+                create_pull_request=bool(
+                    row.git_clone_config.get("create_pull_request")
+                ),
+            )
+            if row.git_clone_config
+            else None,
+        )
+        for row in presets
+    ]
+
+
+@router.get("/flows/presets/{preset_id}", response_model=schemas.FlowResponse)
+@require_permission("view_flows")
+def read_preset(
+    preset_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> models.Flow:
+    """Read one global or account preset for editing a new flow."""
+    preset = crud_flow.get(db=db, id=preset_id)
+    if (
+        not preset
+        or not preset.is_preset
+        or (
+            preset.account_id is not None
+            and str(preset.account_id) != str(current_user.account_id)
+        )
+    ):
+        raise HTTPException(status_code=404, detail="Preset not found")
+    visible = [preset]
+    if preset.account_id is not None and preset.source_preset_id:
+        source = crud_flow.get(db=db, id=preset.source_preset_id)
+        if source and source.is_preset and source.account_id is None:
+            visible.append(source)
+    _annotate_presets(visible)
+    return preset
 
 
 def _resolve_clone_model_binding(
@@ -3130,6 +3234,36 @@ def get_execution_definition(
         db, current_user, page.pop("flow_id"), page.pop("project_id")
     )
     return page
+
+
+@router.get("/flows/executions/{execution_id}/routing-receipt")
+@require_permission("view_flows")
+def get_execution_routing_receipt(
+    *,
+    db: Session = Depends(get_db),
+    execution_id: uuid.UUID,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=50),
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """Read routing facts for one run without fetching logs or transcripts."""
+    from preloop.services.execution_routing_receipt import public_request
+
+    account_id = current_user.account_id
+    if not crud_flow_execution.get_for_attribution(
+        db, ids=[execution_id], account_ids=[account_id]
+    ):
+        raise HTTPException(status_code=404, detail="Flow execution not found")
+    totals, rows = crud_api_usage.execution_routing_page(
+        db, account_id=account_id, execution_id=execution_id, skip=skip, limit=limit
+    )
+    end = skip + len(rows)
+    return {
+        **totals,
+        "execution_id": execution_id,
+        "requests": [public_request(row) for row in rows],
+        "next_skip": end if rows and end < totals["total"] else None,
+    }
 
 
 @router.get("/flows/executions/{execution_id}/evidence-status")
@@ -5341,6 +5475,11 @@ def prepare_flow_update(
         except (ModelRoutingError, RunnerCapabilityError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    try:
+        approve_review_route(db, flow_in, current_user.account_id, existing=flow)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     # Only validate the allowlist when this write carries one: an update that
     # does not mention callable_flows leaves the stored list alone, and an
     # explicit null or [] revokes it (which always validates).
@@ -6177,6 +6316,7 @@ async def trigger_flow_via_webhook(
             db,
             flow_id=flow.id,
             delivery_key=verified_delivery_key,
+            signed=True,
             window_seconds=int(webhook_config.get("replay_window_seconds") or 300),
         )
         if replayed is not None:
@@ -6331,6 +6471,18 @@ async def trigger_flow_via_webhook(
             f"Webhook for flow {flow_id} deduplicated to existing execution "
             f"{duplicate.id} (status {duplicate.status})"
         )
+        if verified_delivery_key:
+            winner = trigger_service.commit_webhook_admission(
+                flow_id=flow_id,
+                execution_id=duplicate.id,
+                verified_key=verified_delivery_key,
+            )
+            if winner is not None:
+                _audit_rejection("replayed")
+                return {
+                    **_response_body(str(winner.id), winner.status, deduplicated=True),
+                    "replayed": True,
+                }
         return _response_body(str(duplicate.id), duplicate.status, deduplicated=True)
 
     # Trigger this specific flow directly. The flow was already resolved and

@@ -2,6 +2,7 @@
 <html lang="en">
 
 <head>
+    <meta name="referrer" content="no-referrer">
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="color-scheme" content="light dark">
@@ -485,6 +486,11 @@
                     <div class="info-value" id="email"></div>
                 </div>
 
+                <div id="sso-option" hidden>
+                    <button class="btn" type="button" id="accept-sso">Accept and sign in with SSO</button>
+                    <p class="helper-text">Or choose a username and password below.</p>
+                </div>
+
                 <form id="accept-form">
                     <div class="form-group">
                         <label class="field-label" for="username">Username</label>
@@ -710,6 +716,7 @@
             document.getElementById('content').style.display = 'block';
 
             document.getElementById('organization-name').textContent = invitationData.organization_name || 'Unknown organization';
+            document.getElementById('sso-option').hidden = !invitationData.sso_available;
             document.getElementById('email').textContent = invitationData.email || 'Unknown';
         }
 
@@ -732,9 +739,45 @@
             }, 3000);
         }
 
+        const ssoButton = document.getElementById('accept-sso');
+        const passwordButton = document.getElementById('accept-button');
+
+        ssoButton.addEventListener('click', async () => {
+            if (passwordButton.disabled) return;
+            setButtonLoading(ssoButton, true);
+            passwordButton.disabled = true;
+            try {
+                // Discover first so a missing provider leaves the invite usable.
+                const discovery = await fetch('/api/v1/auth/sso/discover', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ email: invitationData.email }),
+                    cache: 'no-store',
+                });
+                const data = discovery.ok ? await discovery.json() : {};
+                const url = new URL(data.sso_url || '/', window.location.origin);
+                if (url.origin !== window.location.origin || url.username || url.password ||
+                    url.hash || !url.pathname.startsWith('/api/v1/auth/sso/')) {
+                    throw new Error('Single sign-on is unavailable. Try again later.');
+                }
+                const accepted = await fetch('/api/v1/invitations/accept/sso', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ token }),
+                });
+                if (!accepted.ok) throw new Error('Could not accept this invitation. Reload and try again.');
+                window.location.assign(url.href);
+            } catch (error) {
+                showToast('danger', 'exclamation-octagon', [document.createTextNode(error.message)], 5000);
+                setButtonLoading(ssoButton, false);
+                passwordButton.disabled = false;
+            }
+        });
+
         document.getElementById('accept-form').addEventListener('submit', async (e) => {
             e.preventDefault();
 
+            if (passwordButton.disabled) return;
             const formData = new FormData(e.target);
             const username = formData.get('username');
             const password = formData.get('password');

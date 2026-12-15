@@ -35,6 +35,8 @@ type inventoryMCPCounts struct {
 
 type inventoryApp struct {
 	ClaudeOrgPolicy *claudeOrgPolicy `json:"claude_org_policy,omitempty"`
+	// CodexManagedPolicy is set on the Codex application only.
+	CodexManagedPolicy *codexManagedPolicy `json:"codex_managed_policy,omitempty"`
 	// configPath is local correlation data and never appears in inventory JSON.
 	configPath   string
 	enrolled     bool
@@ -88,6 +90,14 @@ type inventoryProbeDependencies struct {
 	ProfileOnly        bool
 	NoExtensionDetails bool
 	GOOS               string
+	// CodexPaths overrides the system file locations for isolated fixtures.
+	CodexPaths func(home, login string) codexPolicyPaths
+	// CodexLogin is the short account name, independent of the home directory.
+	CodexLogin func() string
+	// CodexOwnerLogin is available only for authenticated all-profile reports.
+	CodexOwnerLogin func(os.FileInfo) string
+	// PreloopHost is the enrolled Preloop host, or "" when not known offline.
+	PreloopHost string
 }
 
 var inventoryProbes = inventoryProbeDependencies{
@@ -151,6 +161,7 @@ func discoveryInventoryProbes(projects []string) (inventoryProbeDependencies, er
 	deps := inventoryProbes
 	deps.NoExtensionDetails = inventoryNoExtensionDetails || cfg.Discovery.NoExtensionDetails
 	deps.ExtensionProjects = projects
+	deps.CodexLogin = codexSessionLogin
 	return deps, nil
 }
 
@@ -256,6 +267,10 @@ func collectAgentInventory(deps inventoryProbeDependencies) inventoryEnvelope {
 			app.ClaudeOrgPolicy = inspectClaudeOrgPolicy(home, deps, claudeManagedSettingsPath())
 			scan.orgPolicy = app.ClaudeOrgPolicy
 		}
+		if id == "codex-cli" {
+			app.CodexManagedPolicy = deps.inspectCodexPolicy(home)
+			scan.codexPolicy = app.CodexManagedPolicy
+		}
 		var extensionErrors []string
 		app.Extensions, extensionErrors = scan.collect(deps.ProfileOnly, deps.ExtensionProjects...)
 		if id == "claude-code" || id == "codex-cli" {
@@ -263,6 +278,13 @@ func collectAgentInventory(deps inventoryProbeDependencies) inventoryEnvelope {
 		}
 		if app.ClaudeOrgPolicy != nil {
 			app.ClaudeOrgPolicy.summarize()
+		}
+		if app.CodexManagedPolicy != nil && app.CodexManagedPolicy.Incomplete {
+			// An unreadable or unevaluated layer never proves absence.
+			app.Completeness = "partial"
+			for _, code := range app.CodexManagedPolicy.errorCodes {
+				addProbe("managed_settings", "error", code)
+			}
 		}
 		if app.ClaudeOrgPolicy != nil && app.ClaudeOrgPolicy.Incomplete {
 			app.Completeness = "partial"

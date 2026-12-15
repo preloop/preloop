@@ -126,6 +126,70 @@ describe('PreloopFlowForm presets', () => {
   const picker = (element: PreloopFlowForm) =>
     element.shadowRoot!.querySelector('preloop-flow-preset-picker') as any;
 
+  it('loads one preset on demand and preserves the draft on failure', async () => {
+    const fetch = window.fetch as sinon.SinonStub;
+    const detail = '/api/v1/flows/presets/' + ISSUE_TRIAGE.id;
+    fetch
+      .withArgs('/api/v1/flows/presets/summary', sinon.match.any)
+      .callsFake(
+        async () =>
+          new Response(
+            JSON.stringify([{ id: ISSUE_TRIAGE.id, name: ISSUE_TRIAGE.name }])
+          )
+      );
+    const request = fetch.withArgs(detail, sinon.match.any);
+    request.onFirstCall().resolves(new Response('{}', { status: 503 }));
+    request.onSecondCall().resolves(new Response(JSON.stringify(ISSUE_TRIAGE)));
+    const form: any = await mount({ name: 'Draft' });
+    expect(request.callCount).to.equal(0);
+    await form.applyPresetSelection(ISSUE_TRIAGE.id);
+    expect(form.flow.name).to.equal('Draft');
+    expect(form.failedPreset).to.equal(ISSUE_TRIAGE.id);
+    await form.applyPresetSelection(ISSUE_TRIAGE.id);
+    expect(request.callCount).to.equal(2);
+    expect(form.flow.prompt_template).to.equal(ISSUE_TRIAGE.prompt_template);
+  });
+
+  it('ignores a late response after starting fresh', async () => {
+    const form: any = await mount();
+    form.presets = [{ id: ISSUE_TRIAGE.id, name: ISSUE_TRIAGE.name }];
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    (window.fetch as sinon.SinonStub)
+      .withArgs('/api/v1/flows/presets/' + ISSUE_TRIAGE.id, sinon.match.any)
+      .returns(pending);
+    const selection = form.applyPresetSelection(ISSUE_TRIAGE.id);
+    await form.applyPresetSelection('blank');
+    finish(new Response(JSON.stringify(ISSUE_TRIAGE)));
+    await selection;
+    expect(form.pickerSelectedId).to.equal('blank');
+    expect(form.flow.prompt_template).to.equal(undefined);
+  });
+
+  it('scopes project reads and does not reload for unrelated edits', async () => {
+    const form: any = await mount({
+      id: 'f',
+      trigger_event_source: GITHUB_TRACKER.id,
+      trigger_organization_id: 'one',
+    });
+    await form.handleOrganizationChange({ target: { value: 'two' } });
+    form.flow = { ...form.flow, name: 'New title' };
+    await form.updateComplete;
+    const urls = (window.fetch as sinon.SinonStub)
+      .getCalls()
+      .map((call) => String(call.args[0]));
+    expect(urls.filter((url) => url.includes('/projects?'))).to.deep.equal([
+      '/api/v1/projects?organization_id=one&limit=1000',
+      '/api/v1/projects?organization_id=two&limit=1000',
+    ]);
+    expect(urls.filter((url) => url.includes('/organizations'))).to.have.length(
+      1
+    );
+    expect(urls.some((url) => url.includes('/presets'))).to.be.false;
+  });
+
   it('does not set flow.id when selecting a preset and submits source_preset_id without id', async () => {
     const element = await mount();
     await (element as any).applyPresetSelection('preset-002');

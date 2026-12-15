@@ -15,7 +15,40 @@ from preloop.utils.encryption import decrypt_value, encrypt_value
 
 
 class ConnectionUnavailableError(ValueError):
-    """The requested server, principal or connection is unavailable."""
+    """The requested server, principal or connection is unavailable.
+
+    Attributes:
+        reason: Why no grant was selected. One of ``sign_in_required`` (no
+            grant), ``authorization_incomplete`` (the provider handshake has not
+            finished), ``reconnect_required`` (the grant was rejected, expired or
+            revoked), ``consent_required`` (a member assignment awaits its
+            owner's consent), ``assignment_required`` (a machine principal has no
+            explicit assignment) or ``member_unavailable`` (the grant owner is no
+            longer an active member). Only ``sign_in_required``,
+            ``authorization_incomplete`` and ``reconnect_required`` can be fixed
+            by the caller signing in.
+    """
+
+    def __init__(self, message: str, reason: str = "sign_in_required") -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+def _state_reason(row: models.UpstreamConnection | None) -> str:
+    """Map a non-connected grant to the recovery the caller needs."""
+    if row is None or row.state == "disconnected":
+        return "sign_in_required"
+    if row.state == "connecting":
+        return "authorization_incomplete"
+    return "reconnect_required"
+
+
+class UnassignedKeyError(ConnectionUnavailableError):
+    """An ordinary API key needs an explicit connection assignment."""
+
+    def __init__(self, key_id: UUID) -> None:
+        super().__init__("No upstream connection assigned.", "assignment_required")
+        self.key_id = key_id
 
 
 def record_use(db: Session, row: models.UpstreamConnection) -> None:
@@ -62,7 +95,7 @@ def member(db: Session, server: models.MCPServer, user_id: UUID) -> models.User:
         .one_or_none()
     )
     if user is None:
-        raise ConnectionUnavailableError("Member unavailable.")
+        raise ConnectionUnavailableError("Member unavailable.", "member_unavailable")
     return user
 
 
@@ -91,7 +124,9 @@ def principal(
                 == str(key.user_id)
             )
             return {"api_key_id": key.id}, key.user_id, personal
-    raise ConnectionUnavailableError("Machine principal unavailable.")
+    raise ConnectionUnavailableError(
+        "Machine principal unavailable.", "assignment_required"
+    )
 
 
 def owned(
@@ -157,25 +192,43 @@ def resolve(
                 or caller.credential_type != "legacy"
             ):
                 raise ConnectionUnavailableError(
-                    "Member key is unavailable for this caller."
+                    "Member key is unavailable for this caller.", "assignment_required"
                 )
             member(db, server, owner)
             personal = owned(db, server, {"user_id": owner})
             if personal and personal.state == "connected":
                 return personal
-            raise ConnectionUnavailableError("Sign-in required.")
+            raise ConnectionUnavailableError(
+                "Sign-in required.", _state_reason(personal)
+            )
         assignment = (
             db.query(models.UpstreamAssignment)
             .filter_by(server_id=server.id, **selector)
             .one_or_none()
         )
         if assignment is None:
-            raise ConnectionUnavailableError("No upstream connection assigned.")
+            if "api_key_id" in selector:
+                raise UnassignedKeyError(selector["api_key_id"])
+            raise ConnectionUnavailableError(
+                "No upstream connection assigned.", "assignment_required"
+            )
         row = (
             db.query(models.UpstreamConnection)
             .filter_by(id=assignment.connection_id, server_id=server.id)
             .one_or_none()
         )
+        if row is not None and row.user_id:
+            # Removal wins over consent: a removed member can never consent.
+            member(db, server, row.user_id)
+        if (
+            row is not None
+            and assignment.mode == "member"
+            and row.user_id
+            and not assignment.consented_at
+        ):
+            raise ConnectionUnavailableError(
+                "Connection assignment requires consent.", "consent_required"
+            )
         if row is None or not (
             (
                 assignment.mode == "service"
@@ -187,7 +240,9 @@ def resolve(
             or (assignment.mode == "owner" and owner and owner == row.user_id)
             or (assignment.mode == "member" and row.user_id and assignment.consented_at)
         ):
-            raise ConnectionUnavailableError("Connection assignment requires consent.")
+            raise ConnectionUnavailableError(
+                "Connection assignment is unavailable.", "assignment_required"
+            )
     else:
         if (
             not caller.user_id
@@ -196,13 +251,20 @@ def resolve(
             or caller.credential_type != "legacy"
         ):
             raise ConnectionUnavailableError(
-                "An assigned machine connection is required."
+                "An assigned machine connection is required.", "assignment_required"
             )
         row = owned(db, server, {"user_id": caller.user_id})
-    if row is None or row.state != "connected":
-        raise ConnectionUnavailableError("Sign-in required.")
-    if row.user_id:
+    if row is not None and row.user_id:
+        # Membership is checked before state so a removed member never receives
+        # a sign-in prompt that could not help.
         member(db, server, row.user_id)
+    if row is None or row.state != "connected":
+        if row is not None and not row.user_id:
+            # A machine grant is repaired by an administrator, not the caller.
+            raise ConnectionUnavailableError(
+                "Assigned connection is not connected.", "assignment_required"
+            )
+        raise ConnectionUnavailableError("Sign-in required.", _state_reason(row))
     return row
 
 

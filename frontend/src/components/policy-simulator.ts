@@ -41,13 +41,14 @@ export function recentCallLabel(call: RecentToolCall, focusField = ''): string {
   return words.length ? words.join(', ') : 'call';
 }
 
-/** Draft testing shared by the tool rule dialog and YAML editor. */
+/** Draft testing shared by the rule page and YAML editor. */
 @customElement('policy-simulator')
 export class PolicySimulator extends LitElement {
   @property({ attribute: false }) draftModel?: ModelIORule;
   @property({ attribute: false }) policyYaml = '';
   @property() toolName = '';
   @property() server = 'builtin';
+  @property({ attribute: false }) sampleContext: Record<string, unknown> = {};
   @property() draftYaml: string | undefined;
   @property({ attribute: false }) draftRule:
     Record<string, unknown> | undefined;
@@ -101,6 +102,7 @@ export class PolicySimulator extends LitElement {
       [
         'draftRule',
         'draftRuleId',
+        'sampleContext',
         'draftYaml',
         'toolName',
         'server',
@@ -113,6 +115,7 @@ export class PolicySimulator extends LitElement {
     ) {
       const snapshot = JSON.stringify([
         this.draftRuleId,
+        this.sampleContext,
         this.draftModel,
         this._modelText,
         this._args,
@@ -187,6 +190,7 @@ export class PolicySimulator extends LitElement {
         ...(this.draftYaml !== undefined
           ? { draft_yaml: this.draftYaml }
           : {
+              ...this.sampleContext,
               draft_rule: this.draftRule,
               // Test it among the tool's live rules: an earlier rule can
               // decide the call before this one is reached (governance-1).

@@ -12,13 +12,11 @@ import { customElement, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import {
   getInvitations,
-  createInvitation,
   resendInvitation,
   cancelInvitation,
-  getTeams,
   getFeatures,
 } from '../../../api';
-import type { UserInvitation, InvitationCreate, Team } from '../../../types';
+import type { UserInvitation } from '../../../types';
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
@@ -59,16 +57,7 @@ export class InvitationManagementView extends LitElement {
   private isCreateModalOpen = false;
 
   @state()
-  private newInvitation: Partial<InvitationCreate> = {};
-
-  @state()
   private activeTab: 'pending' | 'accepted' | 'all' = 'pending';
-
-  @state()
-  private teams: Team[] = [];
-
-  @state()
-  private isLoadingTeams = false;
 
   static styles = [
     unsafeCSS(consoleStyles),
@@ -174,20 +163,7 @@ export class InvitationManagementView extends LitElement {
     } catch {
       // If features endpoint fails, proceed optimistically
     }
-    await Promise.all([this.fetchInvitations(), this.fetchTeams()]);
-  }
-
-  async fetchTeams() {
-    this.isLoadingTeams = true;
-    try {
-      const response = await getTeams(0, 100);
-      this.teams = response.teams;
-    } catch (error) {
-      console.error('Failed to fetch teams:', error);
-      // Don't set a global error for teams, just log it
-    } finally {
-      this.isLoadingTeams = false;
-    }
+    await this.fetchInvitations();
   }
 
   async fetchInvitations() {
@@ -205,23 +181,6 @@ export class InvitationManagementView extends LitElement {
         error instanceof Error ? error.message : 'Failed to fetch invitations';
     } finally {
       if (requestId === this.requestId) this.isLoading = false;
-    }
-  }
-
-  async handleCreateInvitation() {
-    if (!this.editPermissions.allows('invite_users')) return;
-    if (!this.newInvitation.email) {
-      return;
-    }
-
-    try {
-      await createInvitation(this.newInvitation as InvitationCreate);
-      this.isCreateModalOpen = false;
-      this.newInvitation = {};
-      await this.fetchInvitations();
-    } catch (error) {
-      this.error =
-        error instanceof Error ? error.message : 'Failed to create invitation';
     }
   }
 
@@ -312,7 +271,7 @@ export class InvitationManagementView extends LitElement {
               @click=${() => (this.isCreateModalOpen = true)}
             >
               <sl-icon slot="prefix" name="envelope-plus"></sl-icon>
-              Send invitation
+              Invite people
             </sl-button></sl-tooltip
           >
         </div>

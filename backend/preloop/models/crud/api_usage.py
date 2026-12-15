@@ -11,6 +11,7 @@ import uuid
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
 from sqlalchemy import (
     Float,
+    Integer,
     String,
     and_,
     case,
@@ -2142,15 +2143,18 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             ApiUsage.estimated_cost.is_(None),
             ApiUsage.total_tokens > 0,
         )
+        # Subscription traffic is recorded at $0 on purpose and is not a
+        # pricing question, so "priced at zero" leaves it out. The count reads
+        # ix_api_usage_customer_zero_priced, which carries exactly these rows:
+        # an account that routes subscriptions through the gateway has
+        # hundreds of thousands of subscription zeros and a handful of others,
+        # and counting the former to subtract them cost seconds per request.
+        # Literals, not parameters, so a generic prepared plan can still prove
+        # the index predicate (see gateway_action_condition).
         zero_priced_condition = and_(
-            ApiUsage.estimated_cost.isnot(None),
-            ApiUsage.estimated_cost == 0,
-            ApiUsage.total_tokens > 0,
-        )
-        zero_priced_count = (
-            func.coalesce(func.sum(case((zero_priced_condition, 1), else_=0)), 0)
-            if include_zero_priced_count
-            else literal_column("0")
+            ApiUsage.estimated_cost == literal_column("0"),
+            ApiUsage.total_tokens > literal_column("0"),
+            ApiUsage.cost_source.is_distinct_from(literal_column("'subscription'")),
         )
         failed_condition = ApiUsage.status_code >= 400
         # One OR branch per model the caller asked about, which is bounded by
@@ -2190,7 +2194,6 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             func.coalesce(func.sum(case((unpriced_condition, 1), else_=0)), 0).label(
                 "unpriced_request_count"
             ),
-            zero_priced_count.label("zero_priced_request_count"),
             func.coalesce(func.sum(case((failed_condition, 1), else_=0)), 0).label(
                 "failed_request_count"
             ),
@@ -2285,34 +2288,32 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         if limit is not None:
             query = query.limit(limit)
         if include_zero_priced_count:
-            # Keep the main aggregate covered by the customer totals indexes.
-            # Read subscription provenance from the sparse subscription index.
-            subscription_zeros = (
+            # The main aggregate stays on the customer totals indexes, which
+            # do not carry cost_source. The zero-priced rows come from their
+            # own small covering index and join on the model identity.
+            zero_priced = (
                 base_query.with_entities(
                     *model_key,
-                    func.count().label("subscription_zero_count"),
+                    func.count().label("zero_priced_request_count"),
                 )
-                .filter(
-                    zero_priced_condition,
-                    ApiUsage.cost_source == literal_column("'subscription'"),
-                )
+                .filter(zero_priced_condition)
                 .group_by(*model_key)
                 .subquery()
             )
             totals = query.subquery()
             rows = (
-                db.query(totals, subscription_zeros.c.subscription_zero_count)
+                db.query(totals, zero_priced.c.zero_priced_request_count)
                 .outerjoin(
-                    subscription_zeros,
+                    zero_priced,
                     and_(
                         totals.c.ai_model_id.is_not_distinct_from(
-                            subscription_zeros.c.ai_model_id
+                            zero_priced.c.ai_model_id
                         ),
                         totals.c.model_alias.is_not_distinct_from(
-                            subscription_zeros.c.model_alias
+                            zero_priced.c.model_alias
                         ),
                         totals.c.provider_name.is_not_distinct_from(
-                            subscription_zeros.c.provider_name
+                            zero_priced.c.provider_name
                         ),
                     ),
                 )
@@ -2321,7 +2322,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             )
         else:
             rows = query.add_columns(
-                literal_column("0").label("subscription_zero_count")
+                literal_column("0").label("zero_priced_request_count")
             ).all()
         return [
             {
@@ -2334,8 +2335,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 "total_tokens": int(row.total_tokens or 0),
                 "estimated_cost": float(row.estimated_cost or 0.0),
                 "unpriced_request_count": int(row.unpriced_request_count or 0),
-                "zero_priced_request_count": int(row.zero_priced_request_count or 0)
-                - int(row.subscription_zero_count or 0),
+                "zero_priced_request_count": int(row.zero_priced_request_count or 0),
                 "failed_request_count": int(row.failed_request_count or 0),
                 "failed_request_count_since": int(row.failed_request_count_since or 0),
                 "last_request_at": row.last_request_at,
@@ -3729,6 +3729,110 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             .limit(1)
         ).first()
         return (row.duration, row.status_code) if row is not None else None
+
+    def execution_routing_page(
+        self,
+        db: Session,
+        *,
+        account_id: uuid.UUID,
+        execution_id: uuid.UUID,
+        skip: int,
+        limit: int,
+    ) -> tuple[dict[str, int], list[dict[str, Any]]]:
+        """Aggregate metadata and read a bounded page for an authorized run.
+
+        Explicit execution attribution wins. Keep both paths indexable and
+        include session summaries without replay or governance traffic.
+        """
+        if not 1 <= limit <= 50 or skip < 0:
+            raise ValueError("Invalid routing receipt page")
+        usage = models.ApiUsage
+        meta = usage.meta_data
+        retries = meta["upstream_retries"]
+        retry_count = case(
+            (
+                and_(
+                    func.jsonb_typeof(retries) == "number",
+                    retries.astext.op("~")("^[0-9]{1,9}$"),
+                ),
+                cast(retries.astext, Integer),
+            )
+        )
+        candidates = select(
+            usage.id,
+            usage.timestamp,
+            usage.is_retry,
+            usage.status_code,
+            retry_count.label("upstream_retries"),
+            meta["purpose"].astext.label("purpose"),
+        ).where(
+            usage.account_id == account_id,
+            gateway_action_condition(),
+            exclude_customer_overhead_condition(),
+        )
+        session_id = (
+            select(RuntimeSession.id)
+            .where(
+                RuntimeSession.account_id == account_id,
+                RuntimeSession.session_source_type == "flow_execution",
+                RuntimeSession.session_source_id == str(execution_id),
+            )
+            .scalar_subquery()
+        )
+        attributed = union_all(
+            candidates.where(usage.flow_execution_id == execution_id),
+            candidates.where(
+                usage.flow_execution_id.is_(None),
+                usage.runtime_session_id == session_id,
+            ),
+        ).subquery()
+        rows = attributed.c
+        totals = (
+            db.execute(
+                select(
+                    func.count().label("total"),
+                    func.count()
+                    .filter(rows.purpose == "session_summary")
+                    .label("session_summaries"),
+                    func.count().filter(rows.status_code >= 400).label("errors"),
+                    func.count()
+                    .filter(rows.is_retry.is_(True))
+                    .label("client_retries"),
+                    func.coalesce(func.sum(rows.upstream_retries), 0).label(
+                        "upstream_retries"
+                    ),
+                ).select_from(attributed)
+            )
+            .mappings()
+            .one()
+        )
+        page = (
+            select(attributed)
+            .order_by(rows.timestamp, rows.id)
+            .offset(skip)
+            .limit(limit)
+            .subquery()
+        )
+        # Do not hydrate ApiUsage or transfer its metadata document. Only the
+        # requested page needs routing details, never request/response data.
+        query = (
+            select(
+                page,
+                usage.provider_name,
+                usage.model_alias,
+                usage.upstream_request_id,
+                meta["requested_model"].label("requested_model"),
+                meta["upstream_provider"].label("upstream_provider"),
+                meta["gateway_attempt"].label("gateway_attempt"),
+                meta["upstream_parameters"]["model"].label("model"),
+                meta["upstream_parameters"]["provider"].label("preferences"),
+                meta["route_snapshot"].label("snapshot"),
+            )
+            .join_from(page, usage, usage.id == page.c.id)
+            .where(usage.account_id == account_id)
+            .order_by(page.c.timestamp, page.c.id)
+        )
+        return dict(totals), [dict(row) for row in db.execute(query).mappings()]
 
     def review_request_facts(
         self, db: Session, *, execution_id: Any, account_id: Any

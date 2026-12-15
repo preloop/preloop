@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import crud, models
 from preloop.models.crud.flow_execution import CRUDFlowExecution
+from preloop.models.models.flow_execution import SUMMARY_SNAPSHOT
 from preloop.models.schemas.flow_execution import FlowExecutionCreate
 from preloop.plugins.account_hooks import AuthorizationContext
 from preloop.schemas.ci_execution import EventReviewBinding
@@ -136,7 +137,17 @@ def _reserve_recovery(
             "recovery_automatic": operator_id is None,
         }
     )
+    from preloop.services.flow_review_privacy import (
+        execution_zdr_route,
+        summaries_disabled,
+    )
+
+    prior_route = execution_zdr_route(original.trigger_event_details)
     event = prepare_execution_routing(db, flow, event)
+    if summaries_disabled(original.trigger_event_details):
+        event[SUMMARY_SNAPSHOT] = True
+    if prior_route and execution_zdr_route(event) != prior_route:
+        raise EventReviewDeniedError("review_privacy_route_changed")
     attach_trigger_subject(event)
     row = executions.create(
         db,

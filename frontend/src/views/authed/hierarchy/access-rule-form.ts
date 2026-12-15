@@ -1,3 +1,4 @@
+import { roleGuide, roleStyles } from '../../../components/role-picker';
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { parseDocument, stringify } from 'yaml';
@@ -96,6 +97,7 @@ interface FixedResource {
 @customElement('access-rule-form')
 export class AccessRuleForm extends LitElement {
   static styles = css`
+    ${roleStyles}
     :host {
       display: block;
       min-width: 0;
@@ -382,6 +384,7 @@ export class AccessRuleForm extends LitElement {
                   ${!known && this.who !== 'tags' ? html`<option value=${this.who} .selected=${true}>${this.who} (name unavailable)</option>` : nothing}${options.map((s) => html`<option value=${`${s.kind}:${s.id}`} .selected=${this.who === `${s.kind}:${s.id}`}>${s.kind}: ${s.label}</option>`)}
                 </select></label
               >
+              ${roleGuide(options.flatMap((option) => (option.role ? [option.role] : [])))}
               ${
                 this.who === 'tags'
                   ? html`<label

@@ -187,6 +187,7 @@ nav:
       - Upstream connection modes: guide/tools/upstream-connection-modes.md
       - Connect your upstream account: guide/tools/member-connections.md
       - Tool sets: guide/tools/tool-sets.md
+      - Connect a custom agent: guide/tools/framework-agent.md
       - Inspect execute tool calls: guide/tools/code-call-inspection.md
       - Read-only production access: guide/examples/production-access/README.md
       - Policy generation: guide/tools/policy-generation.md

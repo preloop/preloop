@@ -63,7 +63,14 @@ class DiscoveredExtension(Base):
             "extension_kind IN ('plugin','skill','hook','command','mcp_server','subagent')",
             name="discovered_extension_extension_kind_check",
         ),
-        CheckConstraint("scope IN ('user','project')"),
+        CheckConstraint(
+            "scope IN ('user','project','managed')",
+            name="discovered_extension_scope_check",
+        ),
+        CheckConstraint(
+            "load_state IS NULL OR load_state = 'installed_but_not_loaded'",
+            name="discovered_extension_load_state_check",
+        ),
         CheckConstraint("enabled IN ('true','false','unknown')"),
         CheckConstraint(
             "content_hash_status IN ('ok','too_large','unreadable')",
@@ -95,6 +102,7 @@ class DiscoveredExtension(Base):
     source_kind: Mapped[str] = mapped_column(String(32))
     source_ref_hash: Mapped[str | None] = mapped_column(String(80))
     scope: Mapped[str] = mapped_column(String(16))
+    load_state: Mapped[str | None] = mapped_column(String(32))
     project_ref_hash: Mapped[str | None] = mapped_column(String(80))
     enabled: Mapped[str] = mapped_column(String(8), server_default="unknown")
     content_hash: Mapped[str | None] = mapped_column(String(80))

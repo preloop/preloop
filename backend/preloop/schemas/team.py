@@ -73,6 +73,7 @@ class TeamMemberResponse(BaseModel):
 class TeamResponse(BaseModel):
     """Response schema for team data."""
 
+    tool_set_name: str | None = None
     id: UUID
     account_id: UUID
     name: str

@@ -133,9 +133,14 @@ describe('MCPServerForm catalog', () => {
     const mode = el.shadowRoot!.querySelector(
       'sl-select[name="connection_mode"]'
     )!;
+    const notice = () => el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+    expect(notice()).to.include('Shared with everyone in');
+    expect(notice()).not.to.include('Each member connects separately');
     mode.value = 'per_member';
     mode.dispatchEvent(new Event('sl-change'));
     await el.updateComplete;
+    expect(notice()).to.include('Each member connects separately');
+    expect(notice()).not.to.include('Shared with everyone in');
     select.value = TOKEN_SERVER.endpoint_options['Separate tools'];
     select.dispatchEvent(new Event('sl-change'));
     (el as any).bearerToken = 'fixture';

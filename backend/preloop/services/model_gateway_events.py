@@ -478,10 +478,12 @@ class ModelGatewayEventEmitter:
         usage: ApiUsage,
         request_payload: Optional[dict],
         response_payload: Optional[dict],
+        suppress_previews: bool = False,
     ) -> None:
         """Persist and publish a normalized model-call event when possible."""
         event = self._build_event(
             usage=usage,
+            suppress_previews=suppress_previews,
             request_payload=request_payload,
             response_payload=response_payload,
         )
@@ -667,13 +669,26 @@ class ModelGatewayEventEmitter:
         usage: ApiUsage,
         request_payload: Optional[dict],
         response_payload: Optional[dict],
+        suppress_previews: bool = False,
     ) -> dict[str, Any]:
         meta_data = usage.meta_data or {}
-        error_detail = meta_data.get("error_detail")
+        # Only the gateway writes this snapshot. Drop both bodies before any
+        # preview, structured tool extraction, storage or realtime fan-out.
+        # emit_for_usage separately preserves the required review evidence.
+        snapshot = meta_data.get("route_snapshot")
+        strict = suppress_previews or (
+            isinstance(snapshot, dict) and snapshot.get("strict") is True
+        )
+        if strict:
+            request_payload = response_payload = None
+        error_detail = None if strict else meta_data.get("error_detail")
         conversation_preview = self._build_conversation_preview(
             request_payload=request_payload,
             response_payload=response_payload,
         )
+        capture_policy = self._build_capture_policy(conversation_preview)
+        if strict:
+            capture_policy.update(content_capture_enabled=False, content_redacted=True)
         api_key = self.db.get(ApiKey, usage.api_key_id) if usage.api_key_id else None
         managed_agent_id = self._resolve_managed_agent_id(usage=usage, api_key=api_key)
         # Sanitize once, then derive structure from the sanitized bodies: tool
@@ -711,7 +726,11 @@ class ModelGatewayEventEmitter:
                 "endpoint_kind": meta_data.get("endpoint_kind"),
                 "method": usage.method,
                 "status_code": usage.status_code,
-                "outcome": self._derive_outcome(usage.status_code, error_detail),
+                "outcome": "budget_denied"
+                if strict
+                and usage.status_code in (403, 429)
+                and meta_data.get("budget_denied") is True
+                else self._derive_outcome(usage.status_code, error_detail),
                 "duration_ms": int((usage.duration or 0) * 1000),
                 "first_response_at": meta_data.get("first_response_at"),
                 "user_id": str(usage.user_id) if usage.user_id else None,
@@ -792,7 +811,7 @@ class ModelGatewayEventEmitter:
                 },
                 "budget": meta_data.get("budget"),
                 "error_detail": error_detail,
-                "capture_policy": self._build_capture_policy(conversation_preview),
+                "capture_policy": capture_policy,
                 "conversation_preview": conversation_preview,
                 # Named tool calls and results for this exchange, recovered from
                 # the structured wire fields rather than left inside raw text.

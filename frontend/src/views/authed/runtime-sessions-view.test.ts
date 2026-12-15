@@ -1023,6 +1023,12 @@ describe('RuntimeSessionsView', () => {
       const hint = element.shadowRoot!.querySelector(
         '.titles-upsell-hint'
       ) as HTMLButtonElement;
+      expect(
+        element
+          .shadowRoot!.querySelector('[data-testid="toggle-filters"]')
+          ?.getAttribute('aria-expanded')
+      ).to.equal('false');
+      expect(hint.getClientRects().length).to.be.greaterThan(0);
       expect(hint.textContent).to.contain('AI titles');
       hint.click();
       expect(opened).to.deep.equal(['session_titles']);

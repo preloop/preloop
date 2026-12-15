@@ -110,8 +110,10 @@ describe('resource editors above actual page controls', function () {
         const panel = await waitForPanel(view);
         for (const name of ['access', 'tags']) {
           const trigger = control(panel, `${name}-control`);
+          const shown = width <= 640 ? oneEvent(panel, 'sl-after-show') : null;
           trigger.focus();
           await sendKeys({ press: 'Enter' });
+          await shown;
           await waitUntil(() => !!control(panel, 'editor-cancel'));
           if (width > 640) {
             await waitUntil(

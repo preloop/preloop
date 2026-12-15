@@ -42,6 +42,28 @@ export type DeviceNameSource =
   | 'runner_name'
   | 'enrollment_hostname';
 
+export interface CodexManagedPolicy {
+  sources: (
+    | 'system_requirements'
+    | 'system_config'
+    | 'system_hooks'
+    | 'legacy_managed_config'
+    | 'mdm_requirements'
+    | 'mdm_config'
+  )[];
+  blocks: (
+    | 'mcp_servers.allowlist'
+    | 'allow_managed_hooks_only'
+    | 'features.hooks_off'
+    | 'features.plugins_off'
+    | 'marketplaces.restricted'
+    | 'model_provider.enforced'
+  )[];
+  provider: 'preloop' | 'other' | 'none';
+  cloud: 'not_inspected';
+  incomplete?: boolean;
+}
+
 export interface DiscoveryDevice {
   fingerprint: string;
   name: string | null;
@@ -57,6 +79,7 @@ export interface DiscoveryDevice {
   reported_at: string | null;
   people: DevicePerson[];
   agents: DeviceAgent[];
+  codex_managed_policies?: CodexManagedPolicy[];
   extension_count: number;
   first_seen_at: string | null;
   last_seen_at: string | null;

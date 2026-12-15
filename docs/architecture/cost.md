@@ -125,6 +125,16 @@ newest unvacuumed rows, which are exactly the Spend window, pushed the planner
 to scan the whole table. A reprice rewrites its whole range and had the same
 effect until the next vacuum.
 
+The per-model breakdown also reports requests priced at exactly $0, leaving
+out subscription traffic, which is $0 on purpose. `cost_source` is not in the
+totals indexes, so that count has its own covering partial index,
+`ix_api_usage_customer_zero_priced` (`account_id`, `timestamp`, including the
+model identity, only zero-priced rows whose `cost_source` is not
+`subscription`). The count must not be derived by subtracting subscription
+rows: on an account that routes subscriptions through the gateway those are
+most of the traffic, and reading them through
+`ix_api_usage_gateway_subscription` fetches every row from the heap.
+
 The Sessions breakdown walks session/run keys newest first and counts the
 window's distinct sessions. Both read `ix_api_usage_customer_session_keys`
 (`account_id`, `timestamp DESC`, including `runtime_session_id` and

@@ -347,3 +347,162 @@ def test_concurrent_copy_loses_on_the_unique_index(
     assert second.json()["execution_id"] == first.json()["execution_id"]
     assert len(_executions(db_session, flow)) == 1
     assert [r.details["reason"] for r in _rejections(db_session, flow)] == ["replayed"]
+
+
+@pytest.mark.parametrize("mode", [None, "skip", "forward_as_note"])
+def test_signed_reuse_survives_completion(
+    db_session: Session, test_user: Any, mode: str | None
+) -> None:
+    """protects=each accepted id follows its execution through completion.
+    fails_when=reuse forgets an id or overwrites the original key.
+    no_claim=dispatch and note delivery are outside this test.
+    """
+    config = (
+        {"concurrency": {"mode": mode, "key": "project"}}
+        if mode
+        else {"dedupe_path": "resource"}
+    )
+    flow = _flow(db_session, test_user, delivery_id_path="id", **config)
+    bodies = [
+        json.dumps(
+            {"id": key, "resource": "monitor", "repository": {"full_name": "org/repo"}}
+        ).encode()
+        for key in ("first", "second", "third")
+    ]
+    first = _post(db_session, flow, bodies[0], _ts(bodies[0])).json()
+    (execution,) = _executions(db_session, flow)
+    execution.status = "RUNNING"
+    db_session.flush()
+    for body in bodies[1:]:
+        response = _post(db_session, flow, body, _ts(body))
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["execution_id"] == first["execution_id"]
+        assert result["deduplicated"] and not result.get("replayed")
+    assert execution.webhook_delivery_key == "delivery:id:first"
+    execution.status = "SUCCEEDED"
+    db_session.flush()
+    for body in bodies:
+        result = _post(db_session, flow, body, _ts(body)).json()
+        assert result["execution_id"] == first["execution_id"]
+        assert result["replayed"] and result["deduplicated"]
+    assert len(_executions(db_session, flow)) == 1
+    assert len(_rejections(db_session, flow)) == 3
+
+
+def test_signed_delivery_storage(db_session: Session, test_user: Any) -> None:
+    """protects=scope, atomicity, uniqueness and cascading retention.
+    fails_when=a receipt can cross flows, outlive a rollback or survive deletion.
+    no_claim=retention scheduling is tested separately.
+    """
+    from sqlalchemy.exc import IntegrityError
+
+    from preloop.models.crud import crud_flow_execution
+
+    first, other = [
+        _flow(db_session, test_user, delivery_id_path="id") for _ in range(2)
+    ]
+    for flow in (first, other):
+        assert _post(db_session, flow, BODY, _ts(BODY)).status_code == 200
+    (execution,) = _executions(db_session, first)
+    key = "delivery:id:evt_100"
+
+    def record(flow: Any, delivery_key: str) -> None:
+        crud_flow_execution.record_signed_delivery(
+            db_session,
+            flow_id=flow.id,
+            execution_id=execution.id,
+            delivery_key=delivery_key,
+        )
+        db_session.flush()
+
+    def lookup(flow: Any, delivery_key: str) -> FlowExecution | None:
+        return crud_flow_execution.get_signed_delivery_execution(
+            db_session,
+            flow_id=flow.id,
+            delivery_key=delivery_key,
+            since=None,
+        )
+
+    with pytest.raises(IntegrityError) as duplicate, db_session.begin_nested():
+        record(first, key)
+    assert duplicate.value.orig.diag.constraint_name == "uq_signed_webhook_delivery"
+    with pytest.raises(IntegrityError) as mismatch, db_session.begin_nested():
+        record(other, "delivery:id:wrong")
+    assert mismatch.value.orig.diag.sqlstate == "23503"
+    savepoint = db_session.begin_nested()
+    record(first, "delivery:id:rolled-back")
+    assert lookup(first, "delivery:id:rolled-back") is execution
+    savepoint.rollback()
+    assert lookup(first, "delivery:id:rolled-back") is None
+    assert lookup(first, key) is execution
+    crud_flow_execution.delete_where_in(db_session, column="id", values=[execution.id])
+    assert lookup(first, key) is None
+    assert lookup(other, key) is not None
+
+
+def test_reused_body_window_starts_at_acceptance(
+    db_session: Session, test_user: Any
+) -> None:
+    """protects=receipt window on a long-running execution.
+    fails_when=the original start governs reuse or the fingerprint never expires.
+    no_claim=elapsed time is simulated.
+    """
+    from datetime import UTC, datetime
+
+    from preloop.services.flow_webhook_signature import derive_delivery_key
+    from preloop.services.webhook_delivery_dedupe import find_execution_for_delivery
+
+    flow = _flow(
+        db_session,
+        test_user,
+        signature_scheme="body",
+        dedupe_path="resource",
+        replay_window_seconds=30,
+    )
+    first = b'{"resource":"monitor","value":1}'
+    second = b'{"resource":"monitor","value":2}'
+    original = _post(db_session, flow, first, _hex(first)).json()
+    _age_executions(db_session, flow, 3600)
+    joined = _post(db_session, flow, second, _hex(second)).json()
+    assert joined["execution_id"] == original["execution_id"]
+    assert not joined.get("replayed")
+    assert _post(db_session, flow, second, _hex(second)).json()["replayed"]
+    assert (
+        find_execution_for_delivery(
+            db_session,
+            flow_id=flow.id,
+            signed=True,
+            delivery_key=derive_delivery_key(flow.webhook_config, second, second),
+            now=datetime.now(UTC) + timedelta(seconds=40),
+            window_seconds=30,
+        )
+        is None
+    )
+
+
+def test_reused_key_wins_against_concurrent_insert(
+    db_session: Session, test_user: Any
+) -> None:
+    """protects=one winner across coalescing and insertion.
+    fails_when=a stale lookup creates another execution or returns an error.
+    no_claim=the losing request's initial lookup is simulated.
+    """
+    flow = _flow(db_session, test_user, delivery_id_path="id", dedupe_path="resource")
+    first = b'{"resource":"monitor","id":"one"}'
+    second = b'{"resource":"monitor","id":"two"}'
+    original = _post(db_session, flow, first, _ts(first)).json()
+    assert _post(db_session, flow, second, _ts(second)).json()["deduplicated"]
+    (execution,) = _executions(db_session, flow)
+    execution.status = "SUCCEEDED"
+    db_session.commit()
+    with patch(
+        "preloop.services.webhook_delivery_dedupe.find_execution_for_delivery",
+        return_value=None,
+    ):
+        replay = _post(db_session, flow, second, _ts(second))
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["replayed"]
+    assert replay.json()["execution_id"] == original["execution_id"]
+    assert len(_executions(db_session, flow)) == 1
+    assert len(_rejections(db_session, flow)) == 1

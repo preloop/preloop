@@ -1,3 +1,5 @@
+import type { Role } from './types';
+import { orderedRoles, roleTitle } from './utils/role-label';
 import { REST_API_PREFIX } from './api-path';
 /** Secret-free DTOs from the enforced account-hierarchy access API. */
 import {
@@ -118,6 +120,7 @@ export interface ResourceExplanation {
 }
 export interface SubjectOption {
   kind: 'user' | 'team' | 'role';
+  role?: Role;
   id: string;
   label: string;
 }
@@ -314,11 +317,14 @@ export async function loadSubjectOptions(
     }
     const roles = await getRoles();
     options.push(
-      ...roles.roles.slice(0, SUBJECT_DIRECTORY_LIMIT).map((role) => ({
-        kind: 'role' as const,
-        id: role.id,
-        label: role.name,
-      }))
+      ...orderedRoles(roles.roles)
+        .slice(0, SUBJECT_DIRECTORY_LIMIT)
+        .map((role) => ({
+          kind: 'role' as const,
+          id: role.id,
+          label: roleTitle(role),
+          role,
+        }))
     );
   }
   if (hasPermission(permissions, 'view_teams')) {

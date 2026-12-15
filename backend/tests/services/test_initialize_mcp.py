@@ -150,16 +150,21 @@ class TestInitializeMcpWithTools:
 
 @pytest.mark.asyncio
 class TestRegisteredToolBehaviour:
+    @pytest.mark.parametrize("source", ["builtin", "mcp"])
     async def test_approval_replay_uses_the_owning_live_server(
-        self, mcp_server: DynamicFastMCP
+        self, mcp_server: DynamicFastMCP, source: str
     ) -> None:
         """Creating another server must not redirect an earlier callback."""
         other_server = initialize_mcp_with_tools()
         tool = await mcp_server.get_tool("get_approval_status")
         request_id = uuid4()
         account_id = uuid4()
+        proxy_name = f"account_{str(account_id).replace('-', '_')}_get_issue"
+        mcp_server._registered_proxied_tools.add(proxy_name)
+        config = models.ToolConfiguration(id=uuid4(), tool_source=source)
         approval = models.ApprovalRequest(
-            tool_configuration_id=uuid4(),
+            tool_configuration_id=config.id,
+            tool_configuration=config,
             id=request_id,
             account_id=account_id,
             status="approved",
@@ -204,11 +209,9 @@ class TestRegisteredToolBehaviour:
         assert result["tool_result"] == {"text": "Replay completed"}
         assert result["approval_outcome"]["required"] is True
         assert result["approval_outcome"]["status"] == "approved"
-        # get_issue is built in: replayed under its own name. The namespaced
-        # name is refused as "not available" (no exception), so trying it
-        # first never reached the built-in tool (live rehearsal 2026-10-09).
+        # A registered proxy can share the built-in's name. Replay the recorded source.
         replay.assert_awaited_once_with(
-            "get_issue",
+            proxy_name if source == "mcp" else "get_issue",
             {"issue": "ABC-1"},
             account_id=str(account_id),
         )
@@ -265,6 +268,7 @@ class TestRegisteredToolBehaviour:
             tool_configuration_id=uuid4(),
             id=request_id,
             account_id=account_id,
+            execution_id=uuid4(),
             status="approved",
             tool_name="search_issues",
             tool_args={"query": "x"},
@@ -286,7 +290,9 @@ class TestRegisteredToolBehaviour:
             patch(
                 "preloop.services.dynamic_fastmcp_http.get_current_user_context",
                 return_value=SimpleNamespace(
-                    account_id=str(account_id), allowed_flow_tools=["search"]
+                    account_id=str(account_id),
+                    allowed_flow_tools=["search"],
+                    flow_execution_id=approval.execution_id,
                 ),
             ),
             patch("preloop.models.db.session.get_async_db_session", new=session),
@@ -313,8 +319,10 @@ class TestRegisteredToolBehaviour:
         request_id = uuid4()
         account_id = uuid4()
         internal = f"account_{str(account_id).replace('-', '_')}_{tool_name}"
+        config = models.ToolConfiguration(id=uuid4(), tool_source="mcp")
         approval = models.ApprovalRequest(
-            tool_configuration_id=uuid4(),
+            tool_configuration_id=config.id,
+            tool_configuration=config,
             id=request_id,
             account_id=account_id,
             status="approved",
@@ -359,6 +367,77 @@ class TestRegisteredToolBehaviour:
             internal, {"env": "dev"}, account_id=str(account_id)
         )
 
+    @pytest.mark.parametrize(
+        "channel,match",
+        [("api_key_id", True), ("api_key_id", False), ("oauth_client_id", False)],
+    )
+    async def test_tool_set_approval_replay_requires_original_caller(
+        self, mcp_server: DynamicFastMCP, channel: str, match: bool
+    ) -> None:
+        """The tool set endpoint preserves the original caller's replay authority."""
+        from preloop.services.dynamic_mcp_server import UserContext
+        from preloop.services.mcp_http import MCPPathRewriteMiddleware
+
+        account_id = str(uuid4())
+        caller = UserContext(str(uuid4()), account_id, "Member")
+        setattr(caller, channel, "original")
+        transport = AsyncMock()
+        middleware = MCPPathRewriteMiddleware(transport)
+        await middleware(
+            {"type": "http", "path": "/mcp/v1/sets/support"}, AsyncMock(), AsyncMock()
+        )
+        caller.tool_set_slug = transport.await_args.args[0]["preloop.tool_set_slug"]
+        original = caller.set_approval_caller()
+        if not match:
+            setattr(caller, channel, "other")
+        approval = models.ApprovalRequest(
+            tool_configuration_id=uuid4(),
+            id=uuid4(),
+            account_id=account_id,
+            status="approved",
+            tool_name="desk_read",
+            tool_args={},
+            responses=[],
+            rule_context={"tool_set_caller": original, "mcp_execution": "poll"},
+        )
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = approval
+        events = MagicMock()
+        events.scalars.return_value = []
+        db = AsyncMock()
+        db.execute.side_effect = [result, events, result]
+        db.run_sync.side_effect = lambda operation: operation(MagicMock())
+
+        @asynccontextmanager
+        async def session() -> AsyncIterator[AsyncMock]:
+            yield db
+
+        tool = await mcp_server.get_tool("get_approval_status")
+        with (
+            patch(
+                "preloop.services.dynamic_fastmcp_http.get_current_user_context",
+                return_value=caller,
+            ),
+            patch("preloop.models.db.session.get_async_db_session", new=session),
+            patch.object(
+                mcp_server,
+                "call_registered_tool_without_policy",
+                new=AsyncMock(return_value="Read"),
+            ) as replay,
+            patch(
+                "preloop.services.approval_service._log_approval_tool_executed_async"
+            ),
+        ):
+            response = json.loads(await tool.fn(request_id=str(approval.id)))
+        if match:
+            replay.assert_awaited_once()
+        else:
+            replay.assert_not_awaited()
+            assert response == {
+                "error": f"Approval request '{approval.id}' not found or access denied"
+            }
+            assert db.execute.await_count == 1
+
     async def test_approval_replay_refuses_tool_outside_flow_allow_list(
         self, mcp_server: DynamicFastMCP
     ) -> None:
@@ -372,6 +451,7 @@ class TestRegisteredToolBehaviour:
             tool_configuration_id=uuid4(),
             id=request_id,
             account_id=account_id,
+            execution_id=uuid4(),
             status="approved",
             tool_name="create_issue",
             tool_args={"title": "x"},
@@ -394,6 +474,7 @@ class TestRegisteredToolBehaviour:
                 "preloop.services.dynamic_fastmcp_http.get_current_user_context",
                 return_value=SimpleNamespace(
                     account_id=str(account_id),
+                    flow_execution_id=approval.execution_id,
                     allowed_flow_tools=["get_pull_request", "update_pull_request"],
                 ),
             ),
@@ -407,7 +488,9 @@ class TestRegisteredToolBehaviour:
             result = json.loads(await tool.fn(request_id=str(request_id)))
 
         replay.assert_not_awaited()
-        assert "not in this flow's allowed tools" in result["tool_execution_error"]
+        assert result == {
+            "error": f"Approval request '{request_id}' not found or access denied"
+        }
         assert approval.tool_result is None
 
     @pytest.mark.parametrize(
@@ -1114,3 +1197,120 @@ async def test_approval_replay_carries_the_original_call_correlation_id(
         lookup.assert_awaited_once_with(account_id, request_id)
     finally:
         _correlation_id_var.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_restricted_poll_lifecycle(mcp_server: DynamicFastMCP) -> None:
+    """Only the live originating session can claim or retrieve the operation."""
+    import asyncio
+
+    from preloop.models.crud import crud_restricted_runtime
+    from preloop.services.dynamic_mcp_server import UserContext
+
+    caller = UserContext(
+        str(uuid4()),
+        str(uuid4()),
+        "Member",
+        api_key_id=str(uuid4()),
+        managed_agent_id=str(uuid4()),
+        runtime_session_id=str(uuid4()),
+        credential_type="restricted_runtime",
+        api_key_scopes=("mcp:read", "mcp:write"),
+    )
+    caller.mcp_proxy_server_names = {"desk_read": "desk"}
+    config = models.ToolConfiguration(
+        id=uuid4(), tool_source="mcp", mcp_server_id=uuid4()
+    )
+    request = models.ApprovalRequest(
+        id=uuid4(),
+        account_id=caller.account_id,
+        managed_agent_id=caller.managed_agent_id,
+        api_key_id=caller.api_key_id,
+        runtime_session_id=caller.runtime_session_id,
+        tool_configuration=config,
+        tool_configuration_id=config.id,
+        status="pending",
+        tool_name="desk_read",
+        tool_args={"item": 1},
+        responses=[],
+        rule_context={
+            "mcp_execution": "poll",
+            "poll_resource": {"server_id": str(config.mcp_server_id), "tool": "read"},
+        },
+    )
+    tool = await mcp_server.get_tool("get_approval_status")
+    db = AsyncMock()
+    db.run_sync.side_effect = lambda operation: operation(MagicMock())
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def execute(name: str, arguments: dict, *, account_id: str) -> str:
+        assert name == f"account_{caller.account_id.replace('-', '_')}_desk_read"
+        assert arguments == {"item": 1} and account_id == caller.account_id
+        started.set()
+        await release.wait()
+        return "fixture"
+
+    async def poll() -> dict:
+        return json.loads(await tool.fn(request_id=str(request.id)))
+
+    @asynccontextmanager
+    async def session() -> AsyncIterator[AsyncMock]:
+        yield db
+
+    crud = "preloop.models.crud.approval_request."
+    with (
+        patch(
+            "preloop.services.dynamic_fastmcp_http.get_current_user_context",
+            return_value=caller,
+        ),
+        patch("preloop.models.db.session.get_async_db_session", new=session),
+        patch(crud + "get_replay_request_async", return_value=request),
+        patch(crud + "get_approval_request_async", return_value=request),
+        patch.object(crud_restricted_runtime, "authorize") as authorize,
+        patch(
+            "preloop.services.approval_service.ApprovalService.expire_if_overdue",
+            return_value=None,
+        ) as expire,
+        patch("preloop.services.approval_service.enqueue_approval_audit"),
+        patch(
+            "preloop.services.initialize_mcp._approval_correlation_id",
+            return_value=None,
+        ),
+        patch.object(
+            mcp_server, "call_registered_tool_without_policy", side_effect=execute
+        ) as replay,
+    ):
+        denied = {
+            "error": f"Approval request '{request.id}' not found or access denied"
+        }
+        for field in (
+            "account_id",
+            "api_key_id",
+            "managed_agent_id",
+            "runtime_session_id",
+        ):
+            with patch.object(caller, field, str(uuid4())):
+                assert await poll() == denied
+        with patch.object(caller, "api_key_scopes", ("mcp:read",)):
+            assert await poll() == denied
+        expire.assert_not_awaited()
+        assert (await poll())["status"] == "pending"
+        expire.assert_awaited_once()
+        assert authorize.call_args.kwargs["server_id"] == config.mcp_server_id
+        assert authorize.call_args.kwargs["upstream_tool"] == "read"
+        for status in ("expired", "declined", "cancelled"):
+            request.status = status
+            assert (await poll())["status"] == status
+        replay.assert_not_awaited()
+        request.status = "approved"
+        first = asyncio.create_task(poll())
+        await asyncio.wait_for(started.wait(), timeout=2)
+        assert (await poll())["status"] == "executing"
+        release.set()
+        assert (await first)["tool_result"] == {"text": "fixture"}
+        assert (await poll())["tool_result"] == {"text": "fixture"}
+        authorize.side_effect = crud_restricted_runtime.RestrictedRuntimeDeniedError(
+            "revoked"
+        )
+        assert await poll() == denied
+        replay.assert_awaited_once()
