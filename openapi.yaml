@@ -26487,6 +26487,61 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: execution:result-export:read
+  /api/v1/flows/executions/{execution_id}/cleanup:
+    post:
+      tags:
+      - Flows
+      summary: Cleanup Flow Execution
+      description: Preview with {}, then confirm the same selection as the signed-in
+        owner.
+      operationId: cleanup_flow_execution_api_v1_flows_executions__execution_id__cleanup_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: execution_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Execution Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExecutionCleanupRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Cleanup Flow Execution Api V1 Flows Executions  Execution
+                  Id  Cleanup Post
+        '403':
+          description: A signed-in primary account owner is required.
+        '404':
+          description: Execution not found in this account.
+        '409':
+          description: Execution is unfinished, protected, shared, awaiting publication
+            or already cleaned.
+        '412':
+          description: The selection changed or the confirmation expired. Preview
+            again.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/flows/executions/{execution_id}/refinalize:
     post:
       tags:
@@ -53904,6 +53959,18 @@ components:
       - last_at
       title: ErrorResponseGroup
       description: Individually recorded error responses with the same shape.
+    ExecutionCleanupRequest:
+      properties:
+        confirmation:
+          anyOf:
+          - type: string
+            pattern: ^[0-9]{10}\.[0-9a-f]{64}$
+          - type: 'null'
+          title: Confirmation
+      additionalProperties: false
+      type: object
+      title: ExecutionCleanupRequest
+      description: Omitting confirmation always previews the selected execution.
     ExecutionContinuationNavigation:
       properties:
         original_execution_id:

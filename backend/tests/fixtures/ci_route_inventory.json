@@ -605,6 +605,7 @@
   "POST /api/v1/flow-conversations/{conversation_id}/runtime": "deny",
   "POST /api/v1/flow-governor/evaluate": "deny",
   "POST /api/v1/flows": "deny",
+  "POST /api/v1/flows/executions/{execution_id}/cleanup": "deny",
   "POST /api/v1/flows/executions/{execution_id}/command": "execution:stop",
   "POST /api/v1/flows/executions/{execution_id}/continuation": "deny",
   "POST /api/v1/flows/executions/{execution_id}/platform-review": "execution:review:publish",

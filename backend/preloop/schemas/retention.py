@@ -149,3 +149,10 @@ class RetentionPurgePreview(BaseModel):
     purge_enabled: bool
     classes: List[Dict[str, Any]]
     total: int
+
+
+class ExecutionCleanupRequest(BaseModel):
+    """Omitting confirmation always previews the selected execution."""
+
+    model_config = ConfigDict(extra="forbid")
+    confirmation: str | None = Field(default=None, pattern=r"^[0-9]{10}\.[0-9a-f]{64}$")

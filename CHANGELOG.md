@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Account owners can preview and permanently remove stored content from
+  one finished flow execution with `preloop flow executions cleanup`.
+  Confirmation preserves published reviews and returns an audit receipt.
 - Codex CLI discovery shows readable managed policy, managed hooks and MCP
   servers, blocked extensions, and the required provider. Device detail shows
   these observations after a report and explains the cloud policy limit (#2858).

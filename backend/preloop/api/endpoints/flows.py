@@ -43,6 +43,7 @@ from preloop.cra.evidence_pack import (
     read_evidence_member,
 )
 from preloop.models import crud, models, schemas
+from preloop.models.crud import execution_cleanup
 from preloop.models.crud import (
     crud_account,
     crud_ai_model,
@@ -70,6 +71,7 @@ from preloop.models.schemas.flow import (
 from preloop.plugins.account_hooks import VISIBLE_FLOW, filter_viewable, get_authorizer
 from preloop.schemas.execution_outcome import ExecutionDefinitionPage, ExecutionOutcome
 from preloop.schemas.execution_refinalize import RefinalizeRequest
+from preloop.schemas.retention import ExecutionCleanupRequest
 from preloop.schemas.ci_execution import (
     CiExecutionResponse,
     CiExecutionResultResponse,
@@ -2527,6 +2529,47 @@ def get_execution_result_export(
         raise _halted_response() from None
     except (LookupError, PermissionError, ValueError, CiReviewUnavailableError) as exc:
         _result_export_error(exc)
+
+
+@router.post(
+    "/flows/executions/{execution_id}/cleanup",
+    responses={
+        403: {"description": "A signed-in primary account owner is required."},
+        404: {"description": "Execution not found in this account."},
+        409: {
+            "description": "Execution is unfinished, protected, shared, awaiting publication or already cleaned."
+        },
+        412: {
+            "description": "The selection changed or the confirmation expired. Preview again."
+        },
+    },
+)
+def cleanup_flow_execution(
+    execution_id: uuid.UUID,
+    body: ExecutionCleanupRequest,
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Preview with {}, then confirm the same selection as the signed-in owner."""
+    try:
+        result = execution_cleanup.cleanup(
+            db, current_user, execution_id, body.confirmation
+        )
+        if body.confirmation is not None:
+            db.commit()
+        return result
+    except PermissionError:
+        raise HTTPException(403, "Sign in as the account owner") from None
+    except LookupError:
+        raise HTTPException(404, "Flow execution not found") from None
+    except execution_cleanup.BlockedError as exc:
+        raise HTTPException(409, str(exc)) from None
+    except execution_cleanup.StaleError:
+        raise HTTPException(
+            412, "Selection changed or expired. Preview again."
+        ) from None
+    finally:
+        db.rollback()
 
 
 @router.post(
