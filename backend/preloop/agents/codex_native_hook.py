@@ -33,6 +33,8 @@ native rule a missing hook is logged and the run continues as before.
 
 from __future__ import annotations
 
+import inspect
+import re
 import shlex
 
 #: Pinned Preloop CLI release used when the image does not ship the CLI.
@@ -51,7 +53,7 @@ HOOK_READY_LINE = "PRELOOP_NATIVE_HOOK ready"
 
 _TRUST_SCRIPT = r"""
 import json, os, subprocess, sys, threading
-cmd = sys.argv[1]
+cmd, feedback = sys.argv[1:3]
 home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
 cwd = os.getcwd()
 def hooks():
@@ -77,25 +79,101 @@ def hooks():
         return []
     finally:
         timer.cancel(); p.kill()
-def ours(h):
-    return (str(h.get("eventName", "")).lower() == "pretooluse"
-        and h.get("command") == cmd and h.get("enabled")
-        and not h.get("async"))
-found = [h for h in hooks() if ours(h)]
-if not found:
+def find(rows, event, command):
+    return [h for h in rows if command and str(h.get("eventName", "")).lower() == event
+        and h.get("command") == command and h.get("enabled") and not h.get("async")]
+def trusted(h):
+    return h.get("trustStatus") in ("trusted", "managed")
+rows = hooks()
+policy = find(rows, "pretooluse", cmd)
+if not policy:
     sys.exit("hook not listed by codex hooks/list")
-if not all(h.get("trustStatus") in ("trusted", "managed") for h in found):
+pending = [h for h in policy + find(rows, "posttooluse", feedback) if not trusted(h)]
+if pending:
     with open(os.path.join(home, "config.toml"), "a") as f:
-        for h in found:
+        for h in pending:
             f.write("\n[hooks.state.%s]\ntrusted_hash = %s\n"
                 % (json.dumps(h["key"]), json.dumps(h["currentHash"])))
-    found = [h for h in hooks() if ours(h)]
-if not found or not all(h.get("trustStatus") in ("trusted", "managed") for h in found):
+    rows = hooks()
+    policy = find(rows, "pretooluse", cmd)
+if not policy or not all(map(trusted, policy)):
     sys.exit("hook not trusted")
+if feedback and not any(map(trusted, find(rows, "posttooluse", feedback))):
+    print("Preloop inspection feedback unavailable")
 """
 
 
-def codex_native_hook_block(*, required: bool) -> str:
+# This advisory hook never grants permission or supplies inspection evidence.
+# Use the actual command, never text echoed in the tool output. One atomic
+# marker bounds feedback even when the first shell calls run in parallel.
+_FEEDBACK = r"""
+import os, sys
+try:
+    os.mkdir(__file__ + ".checked")
+except OSError:
+    sys.exit(0)
+try:
+    event = json.load(sys.stdin)
+    command = event["tool_input"]["command"]
+except (KeyError, TypeError, ValueError):
+    sys.exit(0)
+if not command_reads_change(command, **target):
+    print(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PostToolUse",
+        "additionalContext": (
+            "Preloop could not verify this command as an inspection of the bound change. "
+            "Before continuing, run this standalone command and read its output: "
+            "git diff " + target["base"] + "..." + target["head"] +
+            "\nUse the literal commit IDs without a pipe, variable assignment or HEAD."
+        )
+    }}))
+"""
+
+_FEEDBACK_CMD = 'python3 -I -S "$CODEX_HOME/preloop-review.py"'
+
+
+def _feedback_setup(inspection: tuple[str, str, str] | None) -> str:
+    """Snapshot the checkout before the agent starts. Never run Git from the hook."""
+    if not inspection:
+        return ""
+    root, base, head = inspection
+    if not all(
+        re.fullmatch(r"[a-fA-F0-9]{40}|[a-fA-F0-9]{64}", sha) for sha in (base, head)
+    ):
+        return ""
+    from preloop.services import review_inspection
+
+    source = inspect.getsource(review_inspection)
+    args = " ".join(map(shlex.quote, (root, base, head)))
+    return rf"""
+if python3 -I -S - {args} <<'PL_FEEDBACK'
+import os, subprocess, sys
+root, base, head = sys.argv[1:]
+def git(*args):
+    return subprocess.check_output(["git", "-C", root, *args], timeout=5,
+                                   stderr=subprocess.DEVNULL).decode()
+try:
+    merge_base = git("merge-base", base, head).strip()
+    files = git("diff", "--no-renames", "--name-only", "-z", merge_base, head, "--").split("\0")
+    target = dict(root=root, base=base, head=head, merge_base=merge_base, files=files)
+    with open(os.path.join(os.environ["CODEX_HOME"], "preloop-review.py"), "x") as f:
+        f.write({source!r})
+        f.write("\ntarget = " + ascii(target) + "\n")
+        f.write({_FEEDBACK!r})
+except (OSError, UnicodeError, subprocess.SubprocessError):
+    sys.exit(1)
+PL_FEEDBACK
+then
+    _pl_feedback={shlex.quote(_FEEDBACK_CMD)}
+else
+    echo "WARNING: Preloop inspection feedback unavailable"
+fi
+"""
+
+
+def codex_native_hook_block(
+    *, required: bool, inspection: tuple[str, str, str] | None = None
+) -> str:
     """Shell that installs and trusts the Preloop hook before Codex starts.
 
     Must run after ``config.toml`` is written and before ``codex exec``.
@@ -103,6 +181,7 @@ def codex_native_hook_block(*, required: bool) -> str:
     Args:
         required: A native deny or approval-required rule applies to the
             flow, so a missing hook fails the run with ``approval_unavailable``.
+        inspection: Optional checkout root and bound revisions for early feedback.
 
     Returns:
         A bash fragment.
@@ -156,17 +235,25 @@ if [ -n "$_pl_cli" ] && [ -z "$_pl_hook_error" ]; then
     # credential names this execution, so an approval-required command parks
     # the run and the hook answers at once (#2137); the decision is applied
     # on resume, not inside this hook call.
-    python3 - "$_pl_hook_cmd" > "$CODEX_HOME/hooks.json" <<'PL_HOOKS'
+    _pl_feedback=""
+{_feedback_setup(inspection)}    python3 - "$_pl_hook_cmd" "$_pl_feedback" > "$CODEX_HOME/hooks.json" <<'PL_HOOKS'
 import json, sys
-print(json.dumps({{"hooks": {{"PreToolUse": [{{"matcher": "*", "hooks": [
-    {{"type": "command", "command": sys.argv[1], "timeout": 330}}]}}]}}}}))
+hooks = {{"PreToolUse": [{{"matcher": "*", "hooks": [
+    {{"type": "command", "command": sys.argv[1], "timeout": 330}}]}}]}}
+if sys.argv[2]:
+    hooks["PostToolUse"] = [{{"matcher": "Bash", "hooks": [
+        {{"type": "command", "command": sys.argv[2], "timeout": 5}}]}}]
+print(json.dumps({{"hooks": hooks}}))
 PL_HOOKS
     # Commands the agent runs must not see the runtime credential (under
     # either name); Codex hands its own environment to hooks and MCP
     # servers, not this table.
     printf '\\n[shell_environment_policy.set]\\nPRELOOP_FLOW_TOKEN = ""\\nPRELOOP_API_TOKEN = ""\\n' >> "$CODEX_HOME/config.toml"
-    if _pl_trust_out="$(python3 -c {trust} "$_pl_hook_cmd" 2>&1)"; then
+    if _pl_trust_out="$(python3 -c {trust} "$_pl_hook_cmd" "$_pl_feedback" 2>&1)"; then
         echo "{HOOK_READY_LINE}"
+        if [ "$_pl_trust_out" = "Preloop inspection feedback unavailable" ]; then
+            echo "WARNING: Preloop inspection feedback unavailable"
+        fi
     else
         _pl_hook_error="Codex did not accept the Preloop hook ($_pl_trust_out)"
     fi
@@ -196,6 +283,7 @@ AGENT_USER_LINE = "PRELOOP_AGENT_USER"
 LOCKED_CODEX_FILES = (
     "config.toml",
     "hooks.json",
+    "preloop-review.py",
     "auth.json",
     "managed_config.toml",
     "requirements.toml",

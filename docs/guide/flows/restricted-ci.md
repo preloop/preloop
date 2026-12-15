@@ -571,6 +571,15 @@ Result-field instructions follow the schema and configured bindings, including
 custom field names; they never request extra fields. Use the admitted base in
 `base_sha` when declared; it is distinct from `merge_base_sha`.
 
+**Early inspection feedback.** On hosted native Codex reviews with inspection
+required and shell access, a PostToolUse hook checks the first shell command
+against the bound change. If the command form does not qualify, the reviewer
+gets one reminder in the same session with the literal base and head commits
+for a standalone diff. The reminder carries no command output, does not
+execute a command, and cannot satisfy the inspection requirement. If the hook
+is unavailable or the reviewer ignores the reminder, the final check and
+continuation rules still apply.
+
 **Inspection continuation.** With `agent_config.native_result: true`, the
 Codex CLI ends a session when the model answers without a tool call and captures
 that answer as the result. If the session exits successfully without a qualifying
