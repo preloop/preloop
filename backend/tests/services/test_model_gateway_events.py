@@ -900,3 +900,71 @@ def test_published_gateway_event_is_flagged_as_already_stored():
     sent = _json.loads(publish.call_args.args[1])
     assert sent["persisted"] is True
     assert "persisted" not in event
+
+
+def test_strict_gateway_events_exclude_bodies_but_keep_review_evidence() -> None:
+    """Gateway logs and live events must not duplicate native review evidence."""
+    db = MagicMock()
+    db.get.return_value = None
+    emitter = ModelGatewayEventEmitter(db)
+    usage = _build_usage(
+        meta_data={"route_snapshot": {"strict": True}, "error_detail": "private-marker"}
+    )
+    request = {"input": "private-marker", "extra": {"opaque": "private-marker"}}
+    response = {
+        "output_text": "private-marker",
+        "output": [
+            {
+                "type": "function_call",
+                "name": "read",
+                "call_id": "call-1",
+                "arguments": "private-marker",
+            }
+        ],
+    }
+    with (
+        patch.object(settings, "model_gateway_capture_content", True),
+        patch(
+            "preloop.services.model_gateway_events.crud_flow_execution.append_log"
+        ) as append,
+        patch(
+            "preloop.models.crud.execution_tool_evidence.persist_tool_evidence"
+        ) as evidence,
+        patch("preloop.services.model_gateway_events.publish_realtime") as publish,
+        patch("preloop.services.model_gateway_events.emit_account_event") as account,
+        patch(
+            "preloop.services.execution_realtime.stamp_execution_event",
+            side_effect=lambda e: {**e, "seq": 1},
+        ),
+    ):
+        emitter.emit_for_usage(
+            usage=usage, request_payload=request, response_payload=response
+        )
+        assert "private-marker" not in repr(append.call_args)
+        publish.assert_called_once()
+        assert "private-marker" not in repr(publish.call_args)
+        assert "private-marker" not in repr(account.call_args_list)
+        stored = append.call_args.args[2]["payload"]
+        assert stored["capture_policy"]["content_capture_enabled"] is False
+        assert stored["total_tokens"] == 18
+        document = evidence.call_args.kwargs["document"]
+        assert document["content_capture_enabled"] is True
+        assert document["observations"][0]["value"] == "private-marker"
+        ordinary = emitter._build_event(
+            usage=_build_usage(), request_payload=request, response_payload=response
+        )
+        assert ordinary["payload"]["response"]["output_text"] == "private-marker"
+
+
+def test_strict_gateway_denials_keep_public_outcome_without_error_text() -> None:
+    emitter = ModelGatewayEventEmitter(MagicMock())
+    for status in (403, 429):
+        usage = _build_usage(
+            status_code=status,
+            meta_data={"route_snapshot": {"strict": True}, "budget_denied": True},
+        )
+        payload = emitter._build_event(
+            usage=usage, request_payload=None, response_payload=None
+        )["payload"]
+        assert payload["outcome"] == "budget_denied"
+        assert payload["error_detail"] is None

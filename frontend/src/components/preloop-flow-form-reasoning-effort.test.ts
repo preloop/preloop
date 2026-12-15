@@ -172,6 +172,8 @@ describe('PreloopFlowForm flow reasoning effort', () => {
     await element.updateComplete;
     expect((element as any).flow.runner_pool).to.equal('server');
     expect(element.shadowRoot!.textContent).to.contain('Safety Retention');
+    expect(element.shadowRoot!.textContent).to.contain('omit gateway previews');
+    expect(element.shadowRoot!.textContent).to.contain('tool evidence');
     expect(await submit(element)).to.include({
       require_zdr: true,
       native_result: true,

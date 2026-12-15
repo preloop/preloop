@@ -7,6 +7,13 @@ Managed runtimes send model traffic through Preloop's OpenAI- and Anthropic-comp
 Dedicated `gateway` processes install plugin request dependencies and run `on_gateway_startup` / `on_gateway_shutdown` hooks. A required gateway startup hook failure prevents serving traffic. API routes and API-only background workers remain in the `api` / `all` process. Plugins without gateway-specific resources inherit no-op lifecycle hooks.
 
 ## OpenAI-Compatible Model Gateway
+
+For strict hosted reviews, the runtime key and recorded route identify calls
+whose gateway events must omit message bodies and previews. This filtering
+precedes storage and realtime delivery. Tool evidence is collected separately
+for publication checks and can contain source code. Strict reviews skip
+gateway search indexing and automatic session summaries.
+
 *   **Purpose:** Centralize model traffic from managed runtimes behind Preloop control.
 *   **Ingress:** `GET /openai/v1/models`, `POST /openai/v1/chat/completions`, `POST /openai/v1/responses`, `POST /openai/v1/embeddings`
 *   **Additional Client Compatibility:** `POST /anthropic/v1/messages` for Anthropic-format clients such as `Claude Code`
