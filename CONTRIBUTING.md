@@ -27,6 +27,21 @@ All new features and bug fixes should include tests when practical.
 - Backend: `pytest`
 - Frontend: `cd frontend && npm run test`
 
+### On-demand GitLab CI
+
+GitHub runs the regular pull request checks. In the GitLab mirror, use
+**Build → Pipelines → New pipeline**, select a trusted branch and choose
+`OSS_MODE`. A push alone does not run the suite.
+
+- `full` runs the builds, checks, test deployment and integration suite.
+  You can also play `deploy:review` from that pipeline.
+- `review` builds both images and deploys a separate preview. Open the
+  environment link on `deploy:review`. Use `stop-review-env` to remove it
+  early. GitLab schedules automatic cleanup after one day.
+
+Use only code you trust with the project's CI and cluster credentials.
+Review builds leave the default branch's latest tags alone.
+
 ## Guide pages
 
 Pages under `docs/guide/` document shipped behaviour. A findings page or a

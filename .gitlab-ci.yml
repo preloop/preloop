@@ -7,7 +7,11 @@ image: alpine:3.22
 variables:
   CI_REGISTRY_IMAGE: $CI_REGISTRY/spacecode/preloop
   CI_REGISTRY_IMAGE_FRONTEND: $CI_REGISTRY/spacecode/preloop/frontend
-  GITLAB_TOKEN: $GITLAB_TOKEN
+  PRELOOP_DISABLE_TELEMETRY: "true"
+  OSS_MODE:
+    value: "full"
+    options: ["full", "review"]
+    description: "Run the full suite or build and deploy only a temporary review environment."
   PRELOOP_TEST_PASSWORD: $PRELOOP_TEST_PASSWORD
   PRELOOP_TEST_USERNAME: $PRELOOP_TEST_USERNAME
   PRELOOP_TEST_EMAIL: $PRELOOP_TEST_EMAIL
@@ -20,10 +24,12 @@ cache:
 
 workflow:
   rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
-      when: never
-    - if: $CI_COMMIT_BRANCH
+    - if: '$CI_COMMIT_BRANCH && ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && ($OSS_MODE == "full" || $OSS_MODE == "review")'
+    - if: '$CI_COMMIT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $OSS_MODE == "full"'
+
+.full-suite:
+  rules: &full-suite
+    - if: '$OSS_MODE == "full"'
 
 stages:
   - build
@@ -44,15 +50,21 @@ build:backend:
   script:
     - mkdir -p /kaniko/.docker
     - echo "{\"auths\":{\"$CI_REGISTRY\":{\"auth\":\"$(echo -n ${CI_REGISTRY_USER}:${CI_REGISTRY_PASSWORD} | base64 -w 0)\"}}}" > /kaniko/.docker/config.json
+    - |
+      set --
+      if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ] && [ "$OSS_MODE" = full ]; then
+        set -- --destination "$CI_REGISTRY_IMAGE:latest"
+      else
+        set -- --no-push-cache
+      fi
     - /kaniko/executor
       --context $CI_PROJECT_DIR
       --dockerfile $CI_PROJECT_DIR/Dockerfile
       --destination $CI_REGISTRY_IMAGE:$CI_COMMIT_SHA
-      --destination $CI_REGISTRY_IMAGE:latest
+      "$@"
       --cache=true
       --cache-repo $CI_REGISTRY_IMAGE/cache
       --cache-ttl 168h
-      --build-arg GITLAB_TOKEN=$GITLAB_TOKEN
 
 build:frontend:
   stage: build
@@ -62,30 +74,33 @@ build:frontend:
   script:
     - mkdir -p /kaniko/.docker
     - echo "{\"auths\":{\"$CI_REGISTRY\":{\"auth\":\"$(echo -n ${CI_REGISTRY_USER}:${CI_REGISTRY_PASSWORD} | base64 -w 0)\"}}}" > /kaniko/.docker/config.json
+    - |
+      set --
+      if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ] && [ "$OSS_MODE" = full ]; then
+        set -- --destination "$CI_REGISTRY_IMAGE_FRONTEND:latest"
+      else
+        set -- --no-push-cache
+      fi
     - /kaniko/executor
       --context $CI_PROJECT_DIR/frontend
       --dockerfile $CI_PROJECT_DIR/frontend/Dockerfile
       --build-arg BRAND=preloop
       --destination $CI_REGISTRY_IMAGE_FRONTEND:$CI_COMMIT_SHA
-      --destination $CI_REGISTRY_IMAGE_FRONTEND:latest
+      "$@"
       --cache=true
       --cache-repo $CI_REGISTRY_IMAGE_FRONTEND/cache
       --cache-ttl 168h
-  rules:
-    - changes:
-        - frontend/**/*
-      when: always
-    - when: always  # Always build on first run, cache handles efficiency
 
 # =============================================================================
 # TEST STAGE - Unit Tests & Static Analysis
 # =============================================================================
 
 pre-commit:
+  rules: *full-suite
   stage: test
   needs:
     - build:backend
-  image: $CI_REGISTRY_IMAGE:$CI_COMMIT_SHA
+  image: python:3.11-bookworm
   before_script:
     - apt-get update && apt-get install -y git nodejs npm
     - pip install -U pip pre-commit ruff
@@ -102,25 +117,26 @@ frontend:format-check:
   needs: []
   image: node:22-alpine
   before_script:
-    - cd frontend && npm install
+    - cd frontend && npm ci
   script:
     - npm run format:check
-  rules:
-    - changes:
-        - frontend/**/*
+  rules: *full-suite
 
 frontend:unit-tests:
+  rules: *full-suite
   stage: test
   needs: []
   image: mcr.microsoft.com/playwright:v1.63.0-noble
   before_script:
-    - cd frontend && npm install
+    - cd frontend && npm ci
   script:
+    - npx playwright install --only-shell chromium
     - npm run typecheck
     - npm run test
   # Run on every pipeline to match GitHub CI; catches frontend regressions from backend changes
 
 .test:unit:template:
+  rules: *full-suite
   stage: test
   needs:
     - build:backend
@@ -139,6 +155,7 @@ frontend:unit-tests:
       if [ "$TEST_PATHS" = "backend/tests/agents" ]; then
         apt-get update && apt-get install -y --no-install-recommends nodejs
       fi
+    - python -m ensurepip --upgrade --default-pip
     - pip install -U pip
     - pip install pytest pytest-cov loguru
     - pip install -e ".[dev]"
@@ -428,14 +445,11 @@ test:unit:cli:
   image: golang:1.26.12-alpine
   before_script:
     # python3 runs the private-runner result export the CLI tests execute.
-    - apk add --no-cache gcc musl-dev bash python3
+    - apk add --no-cache gcc musl-dev bash python3 git
   script:
     - cd cli
     - go test -v -race -count=1 ./...
-  rules:
-    - changes:
-        - cli/**/*
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  rules: *full-suite
   variables:
     CGO_ENABLED: "1"
     # Match GitHub CLI CI and EE GitLab. Login tests POST events/batch
@@ -458,12 +472,7 @@ test:unit:scripts:
     - sh scripts/test_install_cli_login_skip.sh
     - sh scripts/test_install_cli_instance_version.sh
     - pytest -v scripts/e2e-rig/tests
-  rules:
-    - changes:
-        - scripts/install-cli.sh
-        - scripts/test_install_cli_*.sh
-        - scripts/e2e-rig/**/*
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  rules: *full-suite
 
 # Standalone runtime plugins (Hermes Python + OpenClaw npm). Lightweight —
 # no postgres / backend image required.
@@ -482,10 +491,7 @@ test:unit:runtime-plugins:
     - export PYTHONPATH="backend:runtime-plugins/nanobot-preloop/src"
     - export PRELOOP_DISABLE_TELEMETRY=true
     - pytest -v runtime-plugins/tests runtime-plugins/hermes-preloop/tests runtime-plugins/nanobot-preloop/tests
-  rules:
-    - changes:
-        - runtime-plugins/**/*
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  rules: *full-suite
 
 test:unit:openclaw-preloop:
   stage: test
@@ -495,13 +501,10 @@ test:unit:openclaw-preloop:
     - cd runtime-plugins/openclaw-preloop && npm ci
   script:
     - npm test
-  rules:
-    - changes:
-        - runtime-plugins/openclaw-preloop/**/*
-        - runtime-plugins/tests/**/*
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  rules: *full-suite
 
 test:coverage:
+  rules: *full-suite
   stage: test
   needs:
     - test:unit:preloop-models
@@ -551,7 +554,7 @@ test:coverage:
     - test:unit:preloop-endpoints-websocket-db
     - test:unit:preloop-integration-gateway-e2e
     - test:unit:preloop-endpoints-extra
-  image: $CI_REGISTRY_IMAGE:$CI_COMMIT_SHA
+  image: python:3.11-bookworm
   before_script:
     - pip install coverage junitparser
   script:
@@ -635,6 +638,7 @@ test:coverage:
 # =============================================================================
 
 .deploy:template:
+  tags: [k8s]
   stage: deploy
   image: dtzar/helm-kubectl:3.13.2
   when: manual
@@ -645,10 +649,9 @@ test:coverage:
     SEED_ENABLED: "false"
     ENV_NAME: ""
   before_script:
-    - apk add --no-cache python3 py3-yaml
+    - apk add --no-cache python3 py3-yaml curl
   script:
     - helm repo add nats https://nats-io.github.io/k8s/helm/charts
-    - helm dependency update ./helm/preloop
     - helm dependency build ./helm/preloop
     # Do NOT helm uninstall before upgrade. Uninstall deletes the CNPG Cluster CR
     # while the old pod is still Terminating (stopDelay up to 30 min). The new
@@ -662,6 +665,13 @@ test:coverage:
           --set database.cnpg.lifecycle.terminationGracePeriodSeconds=180 \
           --set database.cnpg.resilience.enabled=true"
       fi
+    - |
+      if [ "$CI_JOB_NAME" = deploy:review ]; then
+        unset OPENAI_API_KEY ANTHROPIC_API_KEY SMTP_USERNAME SMTP_PASSWORD
+        unset APNS_AUTH_KEY FCM_CREDENTIALS_JSON
+        export APNS_ENABLED=false FCM_ENABLED=false
+      fi
+    - PREVIEW_JWT=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
     - helm upgrade --install ${ENV_NAME} ./helm/preloop
       --values ./helm/preloop/values-ci.yaml
       --post-renderer ./helm/preloop/ci-post-renderer.py
@@ -687,14 +697,14 @@ test:coverage:
       --set stripe.enabled=false
       --set worker.pools[0].name=polling
       --set worker.pools[0].replicaCount=1
-      --set worker.pools[0].tasks=poll_tracker
+      --set worker.pools[0].tasks[0]=poll_tracker
       --set worker.pools[1].name=maintenance
       --set worker.pools[1].replicaCount=1
       --set worker.pools[1].tasks[0]=notify_admins
       --set worker.pools[1].tasks[1]=cleanup_tracker_webhooks
       --set worker.pools[2].name=webhook
       --set worker.pools[2].replicaCount=1
-      --set worker.pools[2].tasks=process_webhook_event
+      --set worker.pools[2].tasks[0]=process_webhook_event
       --set worker.pools[3].name=flow-execution
       --set worker.pools[3].replicaCount=1
       --set worker.pools[3].tasks[0]=execute_flow
@@ -712,6 +722,7 @@ test:coverage:
       --set ingress.hosts[0].paths[0].pathType=ImplementationSpecific
       --set ingress.tls[0].hosts[0]=${TARGET_DOMAIN}
       --set ingress.tls[0].secretName=preloop-${ENV_NAME}-tls
+      --set-string environment.jwtSecret="${PREVIEW_JWT}"
       --set environment.preloopUrl=https://${TARGET_DOMAIN}
       --set database.cnpg.name=${DATABASE_NAME}
       --set imagePullSecrets[0].name=registry-secret
@@ -743,6 +754,7 @@ test:coverage:
       fi
 
 deploy:test:
+  rules: *full-suite
   extends: .deploy:template
   needs:
     - build:backend
@@ -752,45 +764,48 @@ deploy:test:
   variables:
     NAMESPACE: preloop-oss-test
     SEED_ENABLED: "true"
-    ENV_NAME: "oss-$CI_COMMIT_REF_SLUG"
-    TARGET_DOMAIN: "oss-$CI_COMMIT_REF_SLUG.test.preloop.ai"
+    ENV_NAME: "oss-$CI_PIPELINE_IID"
+    TARGET_DOMAIN: "oss-$CI_PIPELINE_IID.test.preloop.ai"
   environment:
-    # $CI_COMMIT_REF_NAME contains the raw branch/tag name (may include slashes:
-    # e.g. "ermi/architecture-review-20260516"). This is fine for environment
-    # names (display-only labels in the GitLab UI) but breaks DNS — URLs must
-    # use $CI_COMMIT_REF_SLUG which replaces slashes with dashes.
-    name: oss-test/$CI_COMMIT_REF_NAME
-    url: https://oss-$CI_COMMIT_REF_SLUG.test.preloop.ai
+    # Pipeline IDs fit Helm and DNS limits even for long, nested branch names.
+    name: oss-test/$CI_PIPELINE_IID
+    url: https://oss-$CI_PIPELINE_IID.test.preloop.ai
     on_stop: stop-test-env
     auto_stop_in: 2 hours
 
 deploy:review:
+  rules:
+    - if: '$OSS_MODE == "review"'
+      when: on_success
+    - when: manual
+      allow_failure: true
   extends: .deploy:template
   needs:
     - build:backend
     - build:frontend
   environment:
-    # Same reasoning as deploy:test above — REF_NAME for display, REF_SLUG for DNS.
-    name: oss-review/$CI_COMMIT_REF_NAME
-    url: https://oss-$CI_COMMIT_REF_SLUG.review.preloop.ai
+    name: oss-review/$CI_PIPELINE_IID
+    url: https://oss-$CI_PIPELINE_IID.review.preloop.ai
     on_stop: stop-review-env
+    auto_stop_in: 1 day
   variables:
     NAMESPACE: preloop-review
-    ENV_NAME: "oss-$CI_COMMIT_REF_SLUG"
+    ENV_NAME: "oss-$CI_PIPELINE_IID"
     SEED_ENABLED: "true"
-    TARGET_DOMAIN: "oss-$CI_COMMIT_REF_SLUG.review.preloop.ai"
+    TARGET_DOMAIN: "oss-$CI_PIPELINE_IID.review.preloop.ai"
 
 # =============================================================================
 # INTEGRATION STAGE - End-to-End Tests on Deployed Environment
 # =============================================================================
 
 .test:integration:template:
+  rules: *full-suite
   stage: integration
   needs:
     - deploy:test
   image: mcr.microsoft.com/playwright/python:v1.30.0-focal
   variables:
-    PRELOOP_TEST_URL: "https://oss-$CI_COMMIT_REF_SLUG.test.preloop.ai"
+    PRELOOP_TEST_URL: "https://oss-$CI_PIPELINE_IID.test.preloop.ai"
   before_script:
     - pip install pytest httpx certifi playwright fastapi dotenv sqlalchemy pytest-playwright
     - playwright install
@@ -868,6 +883,7 @@ test:integration:api:hermes:
 # name it PRELOOP_TEST_CLI_ONBOARD_API_KEY and define it in the GitLab CI/CD
 # settings — never hardcode a value here.
 test:integration:cli-onboard:
+  rules: *full-suite
   stage: integration
   when: manual
   needs:
@@ -876,7 +892,7 @@ test:integration:cli-onboard:
   variables:
     # Telemetry opt-out is mandatory for every test run.
     PRELOOP_DISABLE_TELEMETRY: "true"
-    PRELOOP_TEST_URL: "https://oss-$CI_COMMIT_REF_SLUG.test.preloop.ai"
+    PRELOOP_TEST_URL: "https://oss-$CI_PIPELINE_IID.test.preloop.ai"
     # Pure-Go build: no cgo toolchain needed for the CLI in this image.
     CGO_ENABLED: "0"
     CLI_ONBOARD_ARTIFACTS: "$CI_PROJECT_DIR/cli-onboard-artifacts"
@@ -896,6 +912,7 @@ test:integration:cli-onboard:
 # =============================================================================
 
 .stop-env:template:
+  tags: [k8s]
   stage: cleanup
   needs:
     - test:integration:ui
@@ -910,7 +927,7 @@ test:integration:cli-onboard:
   environment:
     action: stop
   script:
-    - helm delete ${ENV_NAME} --namespace $NAMESPACE || true
+    - helm uninstall "${ENV_NAME}" --namespace "$NAMESPACE" --ignore-not-found
     - kubectl delete job --namespace $NAMESPACE ${ENV_NAME}-preloop-migration-job ${ENV_NAME}-preloop-init-db-job ${ENV_NAME}-preloop-webhook-cleanup-job || true
     # CNPG graceful shutdown can take minutes; don't leave Terminating pods blocking
     # the PVC if this branch is redeployed before cleanup finishes.
@@ -927,22 +944,23 @@ test:integration:cli-onboard:
         --force --grace-period=0 || true
 
 stop-test-env:
+  rules: *full-suite
   extends: .stop-env:template
   variables:
     NAMESPACE: "preloop-oss-test"
-    ENV_NAME: "oss-$CI_COMMIT_REF_SLUG"
+    ENV_NAME: "oss-$CI_PIPELINE_IID"
   environment:
-    name: oss-test/$CI_COMMIT_REF_NAME
+    name: oss-test/$CI_PIPELINE_IID
 
 stop-review-env:
   extends: .stop-env:template
-  needs: []
+  needs: ["deploy:review"]
   when: manual
   variables:
     NAMESPACE: "preloop-review"
-    ENV_NAME: "oss-$CI_COMMIT_REF_SLUG"
+    ENV_NAME: "oss-$CI_PIPELINE_IID"
   environment:
-    name: oss-review/$CI_COMMIT_REF_NAME
+    name: oss-review/$CI_PIPELINE_IID
 
 smoke:
   stage: integration
