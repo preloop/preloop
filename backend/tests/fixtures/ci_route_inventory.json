@@ -673,6 +673,7 @@
   "POST /api/v1/retention/exports": "deny",
   "POST /api/v1/retention/holds": "deny",
   "POST /api/v1/retention/holds/{hold_id}/release": "deny",
+  "POST /api/v1/retention/reviews/{execution_id}/cleanup": "deny",
   "POST /api/v1/runner-sessions/{session_id}/stop": "deny",
   "POST /api/v1/runner-sessions/{session_id}/turns": "deny",
   "POST /api/v1/runners/register": "deny",

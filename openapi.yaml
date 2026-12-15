@@ -16327,6 +16327,53 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/retention/reviews/{execution_id}/cleanup:
+    post:
+      tags:
+      - Retention
+      summary: Cleanup Review
+      description: Preview with {}, then confirm the same selection as the signed-in
+        owner.
+      operationId: cleanup_review_api_v1_retention_reviews__execution_id__cleanup_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: execution_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Execution Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewCleanupRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Cleanup Review Api V1 Retention Reviews  Execution
+                  Id  Cleanup Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/audit-logs/actors:
     get:
       tags:
@@ -73288,6 +73335,18 @@ components:
       - result_sha256
       title: ReviewCapturedResult
       description: Capture evidence; the digest covers the restricted result projection.
+    ReviewCleanupRequest:
+      properties:
+        confirmation:
+          anyOf:
+          - type: string
+            pattern: ^[0-9]{10}\.[0-9a-f]{64}$
+          - type: 'null'
+          title: Confirmation
+      additionalProperties: false
+      type: object
+      title: ReviewCleanupRequest
+      description: Omitting confirmation always previews the selected review.
     ReviewCompletion:
       properties:
         agent_finished:
