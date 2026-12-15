@@ -1,6 +1,6 @@
 """Owner review cleanup against the real PostgreSQL schema."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -164,7 +164,14 @@ def test_scoped_cleanup(
         duration=1,
         meta_data={"request": "untouched"},
     )
-    db.add_all([usage, activity, other])
+    definition = models.OutcomeDefinition(
+        account_id=aid,
+        name="example",
+        unit_label="calls",
+        matcher_type="tool_call",
+        dedupe_key="call",
+    )
+    db.add_all([usage, activity, other, definition])
     db.flush()
     db.add(
         models.GatewayUsageSearchDocument(
@@ -184,6 +191,18 @@ def test_scoped_cleanup(
             content_hash="a" * 64,
         )
     )
+    event = models.OutcomeEvent(
+        account_id=aid,
+        definition_id=definition.id,
+        source_ref=f"activity:{activity.id}",
+        object_key="example",
+        subject="example",
+        occurred_at=stamp,
+        activity_id=activity.id,
+        runtime_session_id=runtime.id,
+        summary=activity.summary,
+    )
+    db.add(event)
     pack = models.FlowArtifact(
         account_id=aid,
         flow_id=review.flow_id,
@@ -200,11 +219,22 @@ def test_scoped_cleanup(
     db.commit()
     assert client.post(url, json={}).status_code == 409
     pack.legal_hold = False
+    pack.lease_until = stamp + timedelta(days=1)
     db.commit()
-    token = client.post(url, json={}).json()["confirmation"]
+    assert client.post(url, json={}).status_code == 409
+    assert pack.ciphertext and review.result
+    pack.lease_until = None
+    db.commit()
+    preview = client.post(url, json={}).json()
+    assert preview["counts"]["outcomes"] == 1
+    assert "supervisor session outcomes (summary and question)" in preview["retained"]
+    assert "agent control commands (body and envelope)" in preview["retained"]
+    assert "session replay and optimization payloads" in preview["retained"]
+    token = preview["confirmation"]
     response = client.post(url, json={"confirmation": token})
     assert response.status_code == 200, response.text
     db.expire_all()
+    assert event.summary is None
     assert runtime.summary is None
     assert activity.metadata_ is None
     assert usage.meta_data == {"funding": "platform"}
@@ -223,6 +253,7 @@ def test_scoped_cleanup(
         == 0
     )
     audit = db.get(models.AuditLog, response.json()["receipt_id"])
+    assert audit.details["retained"] == preview["retained"]
     assert audit.action == "review_content_cleaned" and "private payload" not in str(
         audit.details
     )
@@ -274,4 +305,42 @@ def test_audit_failure_rolls_back(
         .filter_by(execution_id=review.id)
         .count()
         == 1
+    )
+
+
+def test_shared_session_blocks_confirmation(
+    client: TestClient,
+    db_session: Session,
+    review: models.FlowExecution,
+    test_user: models.User,
+) -> None:
+    db = db_session
+    stamp = datetime.now(UTC)
+    runtime = models.RuntimeSession(
+        account_id=test_user.account_id,
+        session_source_type="flow_execution",
+        session_source_id=str(review.id),
+        started_at=stamp,
+        ended_at=stamp,
+        summary="keep",
+    )
+    other = models.FlowExecution(flow_id=review.flow_id, status="SUCCEEDED")
+    db.add_all([runtime, other])
+    db.commit()
+    url = PATH.format(review.id)
+    token = client.post(url, json={}).json()["confirmation"]
+    activity = models.RuntimeSessionActivity(
+        account_id=test_user.account_id,
+        runtime_session_id=runtime.id,
+        flow_execution_id=other.id,
+        activity_type="tool_call",
+        summary="untouched",
+        timestamp=stamp,
+    )
+    db.add(activity)
+    db.commit()
+    assert client.post(url, json={"confirmation": token}).status_code == 409
+    db.expire_all()
+    assert (
+        review.result and runtime.summary == "keep" and activity.summary == "untouched"
     )

@@ -90,6 +90,7 @@ def _clean_inventory(
     e = models.FlowExecution
     session = models.RuntimeSession
     activity = models.RuntimeSessionActivity
+    outcome = models.OutcomeEvent
     usage = models.ApiUsage
     artifact = models.RuntimeSessionArtifact
     pack = models.FlowArtifact
@@ -116,6 +117,16 @@ def _clean_inventory(
         "execution": (e, (e.id == execution_id,)),
         "sessions": (session, owned),
         "usage": (usage, calls),
+        "outcomes": (
+            outcome,
+            (
+                outcome.account_id == aid,
+                or_(
+                    outcome.flow_execution_id == execution_id,
+                    outcome.runtime_session_id.in_(sessions),
+                ),
+            ),
+        ),
         "logs": (log, (log.execution_id == execution_id,)),
         "artifacts": (
             pack,
@@ -162,7 +173,7 @@ def _clean_inventory(
             sizes[name] += row[2]
             fingerprint.update(f"{row[0]}:{row[1]}:{row[2]};".encode())
 
-    for m in (activity, usage):
+    for m in (activity, usage, outcome):
         if db.scalar(
             select(m.id)
             .where(
@@ -197,6 +208,7 @@ def _clean_inventory(
             "workspace and CLI snapshots, evidence and artifact payloads",
             "session summaries, activity details, digests and search documents",
             "gateway payloads and search documents",
+            "outcome event summaries copied from activity or execution",
         ],
         "retained": [
             "provider review and status",
@@ -205,6 +217,10 @@ def _clean_inventory(
             "separate approvals, governance findings, other executions and exports",
             "usage and audit history",
             "artifact manifests",
+            "supervisor session outcomes (summary and question)",
+            "agent control commands (body and envelope)",
+            "session replay and optimization payloads",
+            "outcome identifiers, subjects and deduplication keys",
             "backups until expiry",
         ],
     }
@@ -283,6 +299,7 @@ def _remove_content(
         "sessions": dict(title=None, summary=None, summary_failure_reason=None),
         "activities": dict(summary=None, metadata_=None, metadata_bytes=0),
         "usage": dict(meta_data=safe_usage),
+        "outcomes": dict(summary=None),
         "artifacts": dict(ciphertext=None, availability="expired"),
         "session_artifacts": dict(ciphertext=None, availability="expired"),
     }

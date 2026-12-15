@@ -190,13 +190,17 @@ The operation clears the saved result, prompt, summaries, tool logs,
 execution log rows, workspace and CLI snapshots, evidence payloads and
 artifact ciphertext. It removes linked gateway content and search documents
 and clears activity details, summaries, search documents and digests for
-the execution's dedicated runtime session. Recovery and re-finalization
+the execution's dedicated runtime session. It also clears the copied
+summary on linked outcome events. Recovery and re-finalization
 from those records will no longer work, including for a failed review.
 
 The provider review and status remain untouched. Preloop keeps the
 publication record, execution and trigger metadata, artifact manifests,
 billing and audit records. Separate approvals, governance findings, other
 executions, exports and external systems are outside this operation.
+Outcome subjects and deduplication keys, append-only supervisor session
+outcomes (summaries and questions), Agent Control command bodies and
+envelopes, replay and optimization payloads also remain.
 Those records can contain content. Backups expire on the operator's own
 schedule. Cleanup covers the selected records at confirmation time and
 does not prevent later writes. It is independent of scheduled retention.
