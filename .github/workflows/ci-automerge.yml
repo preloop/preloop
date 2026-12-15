@@ -1,0 +1,32 @@
+name: Merge opted-in green PRs
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-automerge
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    if: >-
+      github.repository == 'preloop/preloop' &&
+      github.ref == 'refs/heads/main' &&
+      vars.CI_AUTOMERGE == '1'
+    environment: ci-automerge
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/ci_control.py
+          sparse-checkout-cone-mode: false
+      # Use a non-bypass identity so the merge still generates a main push event.
+      - name: Check opt-in and merge at most one approved candidate
+        env:
+          GH_TOKEN: ${{ secrets.CI_AUTOMERGE_TOKEN }}
+        run: python3 scripts/ci_control.py merge

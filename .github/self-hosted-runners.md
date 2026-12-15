@@ -644,3 +644,22 @@ digest. Set a unique instance/slot suffix, pass the repository-scoped
 registration credential from the fleet's secret store, and keep spot
 termination handling and hosted recovery. Bake or pre-pull the image by digest
 for startup speed. No EE image has to be rebuilt to validate the OSS canary.
+
+## Optional automatic merge
+
+The `Merge opted-in green PRs` workflow runs after CI follow-up, or by manual
+dispatch on main. It is disabled until a maintainer sets the repository
+variable `CI_AUTOMERGE=1` and configures `CI_AUTOMERGE_TOKEN` for a dedicated
+non-bypass identity with read access to Actions, checks, commit statuses,
+issues (including label events), metadata and pull requests, plus contents
+write access. Merging workflow changes also requires Workflows write access.
+Use the `ci-automerge` environment restricted to main for the token. A separate identity lets the resulting main push trigger CI.
+
+A collaborator with write, maintain or admin access must apply `ci:automerge`.
+The controller checks the most recent label event and current permission.
+Remove the label to withdraw it. The controller checks the tested head and base, full backend
+selection when applicable, current approval, green checks, and resolved
+threads. It skips drafts, forks, held changes and non-main targets. A run
+merges at most one candidate. If the base advances, a new receipt is needed.
+Manually dispatch after late approvals or checks if no further CI follow-up
+will run. Unset the variable to disable automatic merging.
