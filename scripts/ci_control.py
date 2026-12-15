@@ -14,6 +14,7 @@ import subprocess
 from typing import Any
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -33,7 +34,7 @@ class GitHub:
         self, path: str, data: dict[str, Any] | None = None, *, method: str = "GET"
     ) -> Any:
         """Read or mutate a repository resource using structured input."""
-        if shutil.which("gh") is None:
+        if path == "graphql" or shutil.which("gh") is None:
             return self._http(path, data, method)
         args = ["gh", "api", f"repos/{self.repository}/{path}", "--method", method]
         if data is not None:
@@ -73,7 +74,9 @@ class GitHub:
         token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN", "")
         base = os.environ.get("GITHUB_API_URL", "https://api.github.com")
         request = urllib.request.Request(
-            f"{base}/repos/{self.repository}/{path}",
+            os.environ.get("GITHUB_GRAPHQL_URL", f"{base}/graphql")
+            if path == "graphql"
+            else f"{base}/repos/{self.repository}/{path}",
             data=json.dumps(data).encode() if data is not None else None,
             method=method,
             headers={
@@ -267,57 +270,80 @@ def merge_if_ready(api: GitHub, number: int, head: str, base: str) -> str:
     """Recheck the opt-in, reviews, threads and status rollup before merging."""
     owner, repo = api.repository.split("/")
     query = """
-    query($owner:String!, $repo:String!, $number:Int!) {
+    query($owner:String!, $repo:String!, $number:Int!, $cursor:String) {
       repository(owner:$owner, name:$repo) {
         pullRequest(number:$number) {
           reviewDecision
-          reviewThreads(first:100) { nodes { isResolved } pageInfo { hasNextPage } }
+          reviewThreads(first:100, after:$cursor) { nodes { isResolved } pageInfo { hasNextPage endCursor } }
           commits(last:1) { nodes { commit { oid statusCheckRollup { state } } } }
         }
       }
     }"""
-    data = json.loads(
-        subprocess.check_output(
-            [
-                "gh",
-                "api",
-                "graphql",
-                "-f",
-                f"query={query}",
-                "-f",
-                f"owner={owner}",
-                "-f",
-                f"repo={repo}",
-                "-F",
-                f"number={number}",
-            ],
-            timeout=45,
-            text=True,
+    cursor = None
+    for _ in range(10):
+        data = api.request(
+            "graphql",
+            {
+                "query": query,
+                "variables": {
+                    "owner": owner,
+                    "repo": repo,
+                    "number": number,
+                    "cursor": cursor,
+                },
+            },
+            method="POST",
         )
+        if data.get("errors"):
+            raise RuntimeError("GitHub could not verify review threads")
+        detail = data["data"]["repository"]["pullRequest"]
+        threads = detail["reviewThreads"]
+        commit = detail["commits"]["nodes"][0]["commit"]
+        if (
+            detail["reviewDecision"] != "APPROVED"
+            or any(not t["isResolved"] for t in threads["nodes"])
+            or commit["oid"] != head
+            or (commit["statusCheckRollup"] or {}).get("state") != "SUCCESS"
+        ):
+            return "waiting for approval, resolved threads and green checks"
+        if not threads["pageInfo"]["hasNextPage"]:
+            break
+        cursor = threads["pageInfo"]["endCursor"]
+        if not cursor:
+            raise RuntimeError("Missing review thread cursor")
+    else:
+        return "over 1000 review threads; manual merge required"
+
+    events = [
+        e
+        for e in api.pages(f"issues/{number}/events")
+        if e["event"] in {"labeled", "unlabeled"}
+        and e["label"]["name"].lower() == "ci:automerge"
+    ]
+    latest = max(events, key=lambda event: event["id"], default={})
+    actor = (latest.get("actor") or {}).get("login")
+    if latest.get("event") != "labeled" or not actor:
+        return "missing active opt-in event"
+    permission = api.request(
+        f"collaborators/{urllib.parse.quote(actor, safe='')}/permission"
     )
-    detail = data["data"]["repository"]["pullRequest"]
-    threads = detail["reviewThreads"]
-    commit = detail["commits"]["nodes"][0]["commit"]
-    if (
-        detail["reviewDecision"] != "APPROVED"
-        or threads["pageInfo"]["hasNextPage"]
-        or any(not t["isResolved"] for t in threads["nodes"])
-        or commit["oid"] != head
-        or (commit["statusCheckRollup"] or {}).get("state") != "SUCCESS"
-    ):
-        return "waiting for approval, resolved threads and green checks"
+    if permission.get("permission") not in {"write", "maintain", "admin"}:
+        return "opt-in requires repository write access"
     pr = api.request(f"pulls/{number}")
     labels = {item["name"].lower() for item in pr["labels"]}
     if (
         pr["state"] != "open"
         or pr["draft"]
         or pr["base"]["ref"] != "main"
-        or pr["head"]["repo"]["full_name"] != api.repository
+        or (pr["head"]["repo"] or {}).get("full_name") != api.repository
         or pr["head"]["sha"] != head
         or pr["base"]["sha"] != base
         or pr["mergeable_state"] != "clean"
         or "ci:automerge" not in labels
-        or any("hold" in label or "do not merge" in label for label in labels)
+        or any(
+            re.search(r"hold|do[ _/-]*n(?:o|')?t[ _/-]*merge", label)
+            for label in labels
+        )
         or not approved_head(pr, api.pages(f"pulls/{number}/reviews"))
     ):
         return "candidate changed or is not eligible for automatic merge"

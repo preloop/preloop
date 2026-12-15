@@ -421,13 +421,18 @@ def test_github_client_uses_https_without_the_gh_cli(
         "Bearer synthetic-token",
     )
     assert calls[1][1:3] == ("POST", json.dumps({"a": 1}).encode())
+    monkeypatch.setenv("GITHUB_GRAPHQL_URL", "https://api.example.test/graphql")
+    api.request("graphql", {"query": "{viewer{login}}"}, method="POST")
+    assert calls[-1][:2] == ("https://api.example.test/graphql", "POST")
+    monkeypatch.setenv("GITHUB_GRAPHQL_URL", "https://api.example.test/down")
+    with pytest.raises(RuntimeError, match="GitHub API unavailable"):
+        api.request("graphql", {}, method="POST")
 
 
 def test_automerge_checks_current_approval_and_exact_head(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Only explicit same-repository candidates with green current checks may merge."""
-    import json
     from unittest.mock import Mock
 
     forge = Forge()
@@ -446,16 +451,43 @@ def test_automerge_checks_current_approval_and_exact_head(
             ]
         },
     }
-    monkeypatch.setattr(
-        "ci_control.subprocess.check_output",
-        lambda *a, **k: json.dumps({"data": {"repository": {"pullRequest": detail}}}),
-    )
+    events = [
+        {
+            "id": 1,
+            "event": "labeled",
+            "label": {"name": "ci:automerge"},
+            "actor": {"login": "maintainer"},
+        }
+    ]
+    original_pages = forge.pages
+    permission = "write"
+
+    def pages(path: str, key: str = "") -> list[dict]:
+        if path == "issues/1/events":
+            return events
+        return original_pages(path, key)
+
+    monkeypatch.setattr(forge, "pages", pages)
     original = forge.request
     merge = Mock(return_value={"merged": True})
 
     def request(
         path: str, data: dict | None = None, *, method: str = "GET"
     ) -> dict | None:
+        if path == "graphql":
+            assert method == "POST" and data is not None
+            if data["variables"]["cursor"] is None:
+                page = copy.deepcopy(detail)
+                page["reviewThreads"] = {
+                    "nodes": [],
+                    "pageInfo": {"hasNextPage": True, "endCursor": "next"},
+                }
+            else:
+                assert data["variables"]["cursor"] == "next"
+                page = detail
+            return {"data": {"repository": {"pullRequest": page}}}
+        if path == "collaborators/maintainer/permission":
+            return {"permission": permission}
         if method == "PUT":
             return merge(path, data)
         return original(path, data, method=method)
@@ -467,11 +499,23 @@ def test_automerge_checks_current_approval_and_exact_head(
         {"draft": True},
         {"labels": []},
         {"mergeable_state": "blocked"},
+        {"head": {**pr["head"], "repo": {"id": 123, "full_name": "fork/project"}}},
+        {"base": {**pr["base"], "ref": "feature"}},
+        *(
+            {"labels": [{"name": "ci:automerge"}, {"name": label}]}
+            for label in ("do-not-merge", "dont-merge", "do_not_merge/wip")
+        ),
         {"labels": [{"name": "ci:automerge"}, {"name": "hold"}]},
     ):
         forge.pr = {**pr, **overrides}
         assert "not eligible" in approve_full(forge, 1, merge=True)
     forge.pr = pr
+    permission = "read"
+    assert "write access" in approve_full(forge, 1, merge=True)
+    permission = "write"
+    events.append({**events[0], "id": 2, "event": "unlabeled"})
+    assert "missing active" in approve_full(forge, 1, merge=True)
+    events.pop()
     forge.race = True
     assert "no approval" in approve_full(forge, 1, merge=True)
     forge.race = False
@@ -503,3 +547,28 @@ def test_merge_workflow_uses_only_trusted_dispatch() -> None:
         'gh workflow run ci-automerge.yml --repo "$GITHUB_REPOSITORY" --ref main'
         in follow
     )
+
+
+def test_merge_operation_stops_after_first_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ignore issues and stop before evaluating a stale second merge."""
+    from unittest.mock import Mock, call
+    import ci_control
+
+    api = Mock()
+    api.pages.return_value = [
+        {"number": 1},
+        *({"pull_request": {}, "number": n} for n in (2, 3, 4)),
+    ]
+    evaluate = Mock(side_effect=["waiting", "merged approved commit " + HEAD])
+    monkeypatch.setattr(ci_control, "GitHub", lambda repo: api)
+    monkeypatch.setattr(ci_control, "approve_full", evaluate)
+    monkeypatch.setattr(sys, "argv", ["ci_control.py", "merge"])
+    monkeypatch.setenv("GITHUB_REPOSITORY", "example/project")
+    ci_control.main()
+    api.pages.assert_called_once_with("issues?labels=ci%3Aautomerge&state=open")
+    assert evaluate.call_args_list == [
+        call(api, 2, merge=True),
+        call(api, 3, merge=True),
+    ]
