@@ -156,11 +156,17 @@ def test_runtime_session_summary_skips_recent_refresh():
 
 
 @pytest.mark.parametrize(
-    "degraded,hosted", [(False, False), (True, False), (True, True)]
+    "degraded,hosted,strict",
+    [
+        (False, False, False),
+        (True, False, False),
+        (True, True, False),
+        (False, False, True),
+    ],
 )
 @pytest.mark.parametrize("touch_times_out", [False, True])
 def test_gateway_request_recording_survives_activity_touch_timeout(
-    degraded: bool, hosted: bool, touch_times_out: bool
+    degraded: bool, hosted: bool, strict: bool, touch_times_out: bool
 ) -> None:
     """A best-effort runtime-session touch must not fail a logged gateway request."""
     account_id = uuid4()
@@ -183,6 +189,8 @@ def test_gateway_request_recording_survives_activity_touch_timeout(
             },
         },
     )
+    if strict:
+        api_key.context_data["zdr_route"] = "bound"
     usage_row = SimpleNamespace(
         id=usage_id,
         timestamp=observed_at,
@@ -271,7 +279,8 @@ def test_gateway_request_recording_survives_activity_touch_timeout(
         service._record_gateway_request(
             endpoint="/openai/v1/chat/completions",
             method="POST",
-            status_code=200,
+            status_code=502 if strict else 200,
+            error_detail="private-marker" if strict else None,
             duration=1.2,
             ai_model=ai_model,
             requested_model="gpt-test",
@@ -302,14 +311,22 @@ def test_gateway_request_recording_survives_activity_touch_timeout(
     recorded = log_usage.call_args.kwargs
     assert recorded["meta_data"]["ingest_degraded"] is degraded
     assert recorded["total_tokens"] == 12
-    assert recorded["status_code"] == 200
-    if degraded:
+    assert recorded["status_code"] == (502 if strict else 200)
+    assert recorded["meta_data"]["route_snapshot"]["strict"] is strict
+    assert recorded["meta_data"]["error_detail"] is None
+    assert log_audit.call_args.kwargs["error_detail"] is None
+    assert (
+        emitter.return_value.emit_for_usage.call_args.kwargs["suppress_previews"]
+        is strict
+    )
+    if degraded or strict:
         index_corpus.assert_not_called()
         search.assert_not_called()
         index_queue.assert_not_called()
-        event = emitter.return_value.emit_for_usage.call_args.kwargs
-        assert event["request_payload"] is None
-        assert event["response_payload"] is None
+        if degraded:
+            event = emitter.return_value.emit_for_usage.call_args.kwargs
+            assert event["request_payload"] is None
+            assert event["response_payload"] is None
     else:
         index_corpus.assert_called_once()
         search.return_value.build_index_document.assert_called_once()
@@ -318,7 +335,7 @@ def test_gateway_request_recording_survives_activity_touch_timeout(
         service.db.rollback.assert_called_once()
     else:
         service.db.rollback.assert_not_called()
-    if degraded or touch_times_out:
+    if degraded or touch_times_out or strict:
         refresh_summary.assert_not_called()
     else:
         refresh_summary.assert_called_once()

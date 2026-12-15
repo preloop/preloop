@@ -3438,8 +3438,10 @@ export class PreloopFlowForm extends LitElement {
               <p class="notifications-help">
                 Verify the OpenRouter account uses ZDR-only endpoints, excludes
                 Safety Retention and disallows training. Preloop cannot verify
-                these account settings. Review output and execution logs are
-                still stored in Preloop.
+                these account settings. Strict reviews omit gateway previews and
+                request and response bodies from gateway events. Preloop still
+                stores review output, execution logs and tool evidence, which
+                can contain code.
               </p>
               ${
                 config.zdr_route

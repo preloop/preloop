@@ -12510,6 +12510,11 @@ class OpenAIGatewayService:
         ingest_degraded = not model_billing_is_hosted(ai_model) and (
             should_degrade_gateway_analytics(str(self.auth_context.account_id))
         )
+        strict_review = review_privacy.strict_context(self.auth_context) is not None
+        if strict_review:
+            # Provider diagnostics can echo request text. Keep the error class
+            # and status for attribution without copying diagnostics to audit.
+            error_detail = None
         gateway_subject = getattr(self.auth_context, "gateway_subject", None)
         usage_row = crud_api_usage.log_gateway_request(
             self.db,
@@ -12644,7 +12649,9 @@ class OpenAIGatewayService:
                     if self._last_context_optimization
                     else None
                 ),
-                "tools_meta": None if ingest_degraded else self._last_tools_meta,
+                "tools_meta": None
+                if ingest_degraded or strict_review
+                else self._last_tools_meta,
                 "ingest_degraded": ingest_degraded,
                 "upstream_credential_type": self._last_upstream_credential_type,
                 "rate_limit": rate_limit_meta,
@@ -12661,8 +12668,7 @@ class OpenAIGatewayService:
                         getattr(ai_model, "credentials_secret_id", None)
                     ),
                     "managed": getattr(ai_model, "account_id", None) is None,
-                    "strict": review_privacy.strict_context(self.auth_context)
-                    is not None,
+                    "strict": strict_review,
                 },
             },
             gateway_subject_id=(
@@ -12849,6 +12855,7 @@ class OpenAIGatewayService:
         try:
             ModelGatewayEventEmitter(self.db).emit_for_usage(
                 usage=usage_row,
+                suppress_previews=strict_review,
                 request_payload=None if ingest_degraded else request_payload,
                 response_payload=None if ingest_degraded else response_payload,
             )
@@ -12860,10 +12867,7 @@ class OpenAIGatewayService:
             # request. Log the exception TYPE only; the payload that triggered
             # this can contain customer content.
             self._rollback_activity_recording(exc, context="gateway activity event")
-        if (
-            not ingest_degraded
-            and review_privacy.strict_context(self.auth_context) is None
-        ):
+        if not ingest_degraded and not strict_review:
             try:
                 # Build the bounded document here, write it elsewhere. Building
                 # reads the payloads once and keeps none of them, so the bodies
@@ -12911,7 +12915,11 @@ class OpenAIGatewayService:
                     commit=True,
                 )
                 if runtime_session is not None:
-                    if not ingest_degraded and self._seat_oauth_token() is None:
+                    if (
+                        not ingest_degraded
+                        and not strict_review
+                        and self._seat_oauth_token() is None
+                    ):
                         self._maybe_refresh_runtime_session_summary(
                             runtime_session=runtime_session,
                             usage=usage_row,

@@ -180,9 +180,16 @@ cannot silently switch an execution's approved route. Strict requests may
 retry the same approved route. Preloop skips automatic session summaries,
 uses local approval summaries and blocks incompatible model classifiers.
 
-The policy covers gateway inference for this review. Existing evidence,
-execution logs, content previews and retention settings in Preloop still
-apply. It does not control general sandbox network access, third-party tools
+Strict reviews omit conversation previews, request and response bodies and
+tool activity from stored and live gateway events. Usage and audit records
+keep the status and error class without the provider error text. This applies
+to new calls only. Preloop still stores review output, execution logs and
+separate tool evidence under the existing retention settings. Tool evidence
+can include arguments, results and source code. Review those requirements
+before using private code.
+
+The policy covers gateway inference for this review. It does not control
+general sandbox network access, third-party tools
 or independent downstream processing. Do not enable this option during a
 mixed-version rollout. Upgrade the API, gateway, flow workers and console
 first. Keep strict flows paused before rolling back to a version without
