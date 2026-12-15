@@ -954,3 +954,17 @@ def test_strict_gateway_events_exclude_bodies_but_keep_review_evidence() -> None
             usage=_build_usage(), request_payload=request, response_payload=response
         )
         assert ordinary["payload"]["response"]["output_text"] == "private-marker"
+
+
+def test_strict_gateway_denials_keep_public_outcome_without_error_text() -> None:
+    emitter = ModelGatewayEventEmitter(MagicMock())
+    for status in (403, 429):
+        usage = _build_usage(
+            status_code=status,
+            meta_data={"route_snapshot": {"strict": True}, "budget_denied": True},
+        )
+        payload = emitter._build_event(
+            usage=usage, request_payload=None, response_payload=None
+        )["payload"]
+        assert payload["outcome"] == "budget_denied"
+        assert payload["error_detail"] is None

@@ -156,17 +156,30 @@ def test_runtime_session_summary_skips_recent_refresh():
 
 
 @pytest.mark.parametrize(
-    "degraded,hosted,strict",
+    "degraded,hosted,status,detail,expected_type",
     [
-        (False, False, False),
-        (True, False, False),
-        (True, True, False),
-        (False, False, True),
+        (False, False, 200, None, None),
+        (True, False, 200, None, None),
+        (True, True, 200, None, None),
+        (False, False, 502, "private-marker", "upstream_error"),
+        (False, False, 429, "budget exceeded: private-marker", "budget_limit_exceeded"),
+        (
+            False,
+            False,
+            403,
+            "private-marker is not in this agent's allowed models",
+            "model_not_allowed",
+        ),
     ],
 )
 @pytest.mark.parametrize("touch_times_out", [False, True])
 def test_gateway_request_recording_survives_activity_touch_timeout(
-    degraded: bool, hosted: bool, strict: bool, touch_times_out: bool
+    degraded: bool,
+    hosted: bool,
+    status: int,
+    detail: str | None,
+    expected_type: str | None,
+    touch_times_out: bool,
 ) -> None:
     """A best-effort runtime-session touch must not fail a logged gateway request."""
     account_id = uuid4()
@@ -189,6 +202,7 @@ def test_gateway_request_recording_survives_activity_touch_timeout(
             },
         },
     )
+    strict = detail is not None
     if strict:
         api_key.context_data["zdr_route"] = "bound"
     usage_row = SimpleNamespace(
@@ -279,8 +293,8 @@ def test_gateway_request_recording_survives_activity_touch_timeout(
         service._record_gateway_request(
             endpoint="/openai/v1/chat/completions",
             method="POST",
-            status_code=502 if strict else 200,
-            error_detail="private-marker" if strict else None,
+            status_code=status,
+            error_detail=detail,
             duration=1.2,
             ai_model=ai_model,
             requested_model="gpt-test",
@@ -311,7 +325,14 @@ def test_gateway_request_recording_survives_activity_touch_timeout(
     recorded = log_usage.call_args.kwargs
     assert recorded["meta_data"]["ingest_degraded"] is degraded
     assert recorded["total_tokens"] == 12
-    assert recorded["status_code"] == (502 if strict else 200)
+    assert recorded["status_code"] == status
+    denied = status in (403, 429)
+    assert log_audit.call_args.kwargs["outcome"] == (
+        "budget_denied" if denied else "failed" if strict else "success"
+    )
+    assert log_audit.call_args.kwargs["error_type"] == expected_type
+    assert "private-marker" not in repr(recorded["meta_data"])
+    assert recorded["meta_data"].get("budget_denied", False) is denied
     assert recorded["meta_data"]["route_snapshot"]["strict"] is strict
     assert recorded["meta_data"]["error_detail"] is None
     assert log_audit.call_args.kwargs["error_detail"] is None

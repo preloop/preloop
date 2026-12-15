@@ -12510,6 +12510,16 @@ class OpenAIGatewayService:
         ingest_degraded = not model_billing_is_hosted(ai_model) and (
             should_degrade_gateway_analytics(str(self.auth_context.account_id))
         )
+        audit_error_type = (
+            self._audit_error_type(status_code, error_detail, error_class)
+            if status_code >= 400
+            else None
+        )
+        audit_outcome = (
+            "success"
+            if status_code < 400
+            else self._audit_outcome(status_code, error_detail)
+        )
         strict_review = review_privacy.strict_context(self.auth_context) is not None
         if strict_review:
             # Provider diagnostics can echo request text. Keep the error class
@@ -12593,6 +12603,11 @@ class OpenAIGatewayService:
                 "gateway_provider": runtime.model_gateway_provider,
                 "error_detail": error_detail,
                 "error_class": error_class,
+                **(
+                    {"budget_denied": True}
+                    if strict_review and audit_outcome == "budget_denied"
+                    else {}
+                ),
                 "budget": self._budget_meta_data(budget_result),
                 "finish_reason": self._extract_finish_reason(upstream_response or {})
                 if upstream_response
@@ -12781,11 +12796,7 @@ class OpenAIGatewayService:
             endpoint=endpoint,
             endpoint_kind=endpoint_kind,
             status_code=status_code,
-            outcome=(
-                "success"
-                if status_code < 400
-                else self._audit_outcome(status_code, error_detail)
-            ),
+            outcome=audit_outcome,
             requested_model=requested_model,
             model_alias=runtime.model_gateway_model_alias or requested_model,
             provider_name=ai_model.provider_name,
@@ -12821,11 +12832,7 @@ class OpenAIGatewayService:
             is_retry=is_retry,
             retry_of_api_usage_id=retry_of_api_usage_id,
             error_detail=error_detail,
-            error_type=(
-                self._audit_error_type(status_code, error_detail, error_class)
-                if status_code >= 400
-                else None
-            ),
+            error_type=audit_error_type,
             budget=self._budget_meta_data(budget_result),
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,

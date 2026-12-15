@@ -726,7 +726,11 @@ class ModelGatewayEventEmitter:
                 "endpoint_kind": meta_data.get("endpoint_kind"),
                 "method": usage.method,
                 "status_code": usage.status_code,
-                "outcome": self._derive_outcome(usage.status_code, error_detail),
+                "outcome": "budget_denied"
+                if strict
+                and usage.status_code in (403, 429)
+                and meta_data.get("budget_denied") is True
+                else self._derive_outcome(usage.status_code, error_detail),
                 "duration_ms": int((usage.duration or 0) * 1000),
                 "first_response_at": meta_data.get("first_response_at"),
                 "user_id": str(usage.user_id) if usage.user_id else None,
