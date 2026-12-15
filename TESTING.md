@@ -142,7 +142,8 @@ each selected suite to pass or have [verified identical-input evidence](docs/ci-
 A new push to the same pull request cancels its in-progress run. Docker image
 builds run on `main` and tags, not on pull requests.
 
-GitLab CI (`.gitlab-ci.yml`) splits the same suite into per-component
+GitLab CI runs on demand. In **Build → Pipelines → New pipeline**, select a
+trusted branch and set `OSS_MODE=full`. This splits the suite into per-component
 jobs for parallel execution and reporting, such as
 `test:unit:preloop-sync` and individual endpoint tests like
 `test:unit:preloop-endpoints-mcp`.
@@ -153,7 +154,12 @@ Integration and functional tests are designed to test the application as a whole
 
 ### Test Environment
 
-A dedicated test environment is set up in a Kubernetes cluster. The CI/CD pipeline automatically deploys feature branches to this environment, allowing for automated testing of new features.
+A full GitLab pipeline deploys a Kubernetes test environment for integration
+tests. Branch pushes alone do not start a pipeline. To evaluate a prototype,
+choose `OSS_MODE=review` to build both images and deploy an isolated preview
+without running the suite. Open the link in `deploy:review`. Use
+`stop-review-env` to remove it early or wait for automatic cleanup after
+one day. Only run trusted branches with project and cluster access.
 
 ### API Tests
 
