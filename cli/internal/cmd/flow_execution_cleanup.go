@@ -2,19 +2,20 @@ package cmd
 
 import (
 	"fmt"
+
 	"github.com/preloop/preloop/cli/internal/api"
 	"github.com/spf13/cobra"
 )
 
-func newReviewCleanupCmd() *cobra.Command {
+func newExecutionCleanupCmd() *cobra.Command {
 	var confirmation string
 	cmd := &cobra.Command{
 		Use:   "cleanup <execution-id>",
-		Short: "Preview review data removal or confirm a previous preview as the account owner",
+		Short: "Preview execution data removal or confirm a previous preview as the account owner",
 		Long: `Sign in as the account owner. Without --confirm, print a JSON inventory and
 a confirmation valid for ten minutes. Passing that confirmation permanently
 removes the selected content, including recovery data and the stored result.
-The provider review and status remain. Save the returned JSON receipt.`,
+External effects, including posted reviews and statuses, remain. Save the returned JSON receipt.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !uuidPattern.MatchString(args[0]) {
@@ -32,7 +33,7 @@ The provider review and status remain. Save the returned JSON receipt.`,
 				return err
 			}
 			var result map[string]any
-			if err := client.Post(api.RESTPrefix+"/retention/reviews/"+args[0]+"/cleanup", body, &result); err != nil {
+			if err := client.Post(flowsPath+"/executions/"+args[0]+"/cleanup", body, &result); err != nil {
 				return err
 			}
 			return writeJSON(cmd.OutOrStdout(), result)

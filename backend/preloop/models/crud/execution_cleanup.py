@@ -1,4 +1,4 @@
-"""One owner-confirmed, account-locked cleanup of a native review."""
+"""One owner-confirmed, account-locked cleanup of a flow execution."""
 
 import hashlib
 import hmac
@@ -11,12 +11,12 @@ from sqlalchemy.orm import Session
 
 from preloop.config import settings
 from preloop.models import models
-from preloop.models.crud import crud_audit_log
+from preloop.models.crud import crud_audit_log, crud_flow_execution
 from preloop.models.crud.history_policy import lock_account_for_retention
 
 
 class BlockedError(Exception):
-    """The selected review cannot safely be cleaned."""
+    """The selected execution cannot safely be cleaned."""
 
 
 class StaleError(Exception):
@@ -26,7 +26,7 @@ class StaleError(Exception):
 def cleanup(
     db: Session, actor: models.User, execution_id: UUID, confirmation: str | None
 ) -> dict[str, Any]:
-    """Inventory a review or apply an unchanged inventory inside the same transaction."""
+    """Inventory an execution or apply an unchanged inventory inside the same transaction."""
     if (
         not isinstance(actor, models.User)
         or not actor.is_active
@@ -43,7 +43,9 @@ def cleanup(
     e = models.FlowExecution
     p = models.PlatformReviewPublication
     run = db.execute(
-        select(e.status, e.end_time, e.legal_hold, e.evidence_receipt)
+        select(
+            e.status, e.end_time, e.legal_hold, e.evidence_receipt, e.ci_review_binding
+        )
         .join(models.Flow, models.Flow.id == e.flow_id)
         .where(e.id == execution_id, models.Flow.account_id == aid)
         .with_for_update(of=e)
@@ -56,17 +58,19 @@ def cleanup(
         .with_for_update()
         .execution_options(populate_existing=True)
     ).scalar_one_or_none()
-    if (
-        not publication
-        or publication.retryable
+    # The binding predates the publisher's first claim. A missing row on
+    # a bound review must never look like an ordinary execution.
+    if publication is None and run.ci_review_binding is not None:
+        raise BlockedError("Review publication has not been finalized")
+    if publication is not None and (
+        publication.retryable
         or publication.state not in {"posted", "status_only", "skipped", "failed"}
     ):
         raise BlockedError(
             "Requires a final native review publication record without pending retries"
         )
     if (
-        run.status
-        not in {"SUCCEEDED", "FAILED", "TIMED_OUT", "TIMEOUT", "CANCELLED", "STOPPED"}
+        run.status not in crud_flow_execution.TERMINAL_EXECUTION_STATUSES
         or not run.end_time
     ):
         raise BlockedError("Execution is not finished")
@@ -83,7 +87,7 @@ def _clean_inventory(
     actor: models.User,
     execution_id: UUID,
     confirmation: str | None,
-    publication: models.PlatformReviewPublication,
+    publication: models.PlatformReviewPublication | None,
 ) -> dict[str, Any]:
     """Lock scoped rows and bind the preview to PostgreSQL row versions."""
     aid = actor.account_id
@@ -148,8 +152,10 @@ def _clean_inventory(
             (model.account_id == aid, model.runtime_session_id.in_(sessions)),
         )
     fingerprint = hashlib.sha256(
-        f"cleanup-v1:{aid}:{actor.id}:{execution_id}:{publication.id}:{publication.state}".encode()
+        f"execution-cleanup-v1:{aid}:{actor.id}:{execution_id}".encode()
     )
+    if publication is not None:
+        fingerprint.update(f":{publication.id}:{publication.state}".encode())
     counts: dict[str, int] = {}
     sizes: dict[str, int] = {}
     for name, (model, filters) in targets.items():
@@ -200,7 +206,7 @@ def _clean_inventory(
 
     receipt = {
         "execution_id": str(execution_id),
-        "publication": publication.state,
+        "publication": publication.state if publication is not None else None,
         "counts": counts,
         "stored_column_bytes": sizes,
         "remove": [
@@ -211,8 +217,8 @@ def _clean_inventory(
             "outcome event summaries copied from activity or execution",
         ],
         "retained": [
-            "provider review and status",
-            "publication record",
+            "external effects, including published reviews and statuses",
+            "publication records where applicable",
             "execution, trigger event and routing metadata",
             "separate approvals, governance findings, other executions and exports",
             "usage and audit history",
@@ -242,7 +248,7 @@ def _clean_inventory(
         db,
         account_id=aid,
         user_id=actor.id,
-        action="review_content_cleaned",
+        action="execution_content_cleaned",
         resource_type="flow_execution",
         resource_id=str(execution_id),
         status="success",

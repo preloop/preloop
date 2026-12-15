@@ -80,7 +80,6 @@ Examples:
 		newReviewPostingStatusCmd(),
 		newReviewPostingPublishCmd(),
 		newReviewPostingRefinalizeCmd(),
-		newReviewCleanupCmd(),
 	)
 	return group
 }

@@ -160,14 +160,14 @@ not about records.
 - [API traffic and account health](api-traffic-and-account-health.md)
 - [Audit outbox](audit-outbox.md)
 
-## Remove content from one finished review
+## Remove content from one finished flow execution
 
 Sign in as the primary account owner. API keys, machine credentials and
-administrator roles alone cannot authorize this operation. Use a native
-review execution ID from the execution page. Preview first.
+administrator roles alone cannot authorize this operation. Use a flow
+execution ID from the execution page. Preview first.
 
 ```sh
-preloop flow review-posting cleanup "$EXECUTION_ID"
+preloop flow executions cleanup "$EXECUTION_ID"
 ```
 
 Check the execution ID, publication state, affected row counts and retained
@@ -177,14 +177,15 @@ To remove the content irreversibly, pass the returned confirmation within
 ten minutes. Save the JSON receipt with its audit ID.
 
 ```sh
-preloop flow review-posting cleanup "$EXECUTION_ID" --confirm "$CONFIRMATION"
+preloop flow executions cleanup "$EXECUTION_ID" --confirm "$CONFIRMATION"
 ```
 
-Both commands use `POST /api/v1/retention/reviews/{execution_id}/cleanup`.
+Both commands use `POST /api/v1/flows/executions/{execution_id}/cleanup`.
 Send `{}` to preview and `{"confirmation":"<value from preview>"}` to apply.
 A changed or expired preview returns 412. A hold, active recovery lease,
-shared session, pending publication, missing publication record or prior
-cleanup returns 409. Each execution requires a separate confirmation.
+shared session, unfinished execution or prior cleanup returns 409.
+An execution with a review binding also requires a final publication
+record. Pending or retryable publication blocks cleanup. Each execution requires a separate confirmation.
 
 The operation clears the saved result, prompt, summaries, tool logs,
 execution log rows, workspace and CLI snapshots, evidence payloads and
@@ -192,9 +193,9 @@ artifact ciphertext. It removes linked gateway content and search documents
 and clears activity details, summaries, search documents and digests for
 the execution's dedicated runtime session. It also clears the copied
 summary on linked outcome events. Recovery and re-finalization
-from those records will no longer work, including for a failed review.
+from those records will no longer work, including for a failed execution.
 
-The provider review and status remain untouched. Preloop keeps the
+External effects, including posted reviews and statuses, remain untouched. Preloop keeps the
 publication record, execution and trigger metadata, artifact manifests,
 billing and audit records. Separate approvals, governance findings, other
 executions, exports and external systems are outside this operation.

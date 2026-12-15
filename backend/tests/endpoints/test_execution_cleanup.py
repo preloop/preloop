@@ -1,4 +1,4 @@
-"""Owner review cleanup against the real PostgreSQL schema."""
+"""Owner execution cleanup against the real PostgreSQL schema."""
 
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -9,33 +9,53 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 
-PATH = "/api/v1/retention/reviews/{}/cleanup"
+PATH = "/api/v1/flows/executions/{}/cleanup"
 
 
-@pytest.fixture
-def review(db_session: Session, test_user: models.User) -> models.FlowExecution:
+def _execution(
+    db_session: Session, test_user: models.User, *, bound: bool
+) -> models.FlowExecution:
     db = db_session
     account = db.get(models.Account, test_user.account_id)
     account.primary_user_id = test_user.id
     test_user._auth_session_digest = "login"
     flow = models.Flow(
-        name="review", account_id=account.id, prompt_template="test", agent_config={}
+        name="example", account_id=account.id, prompt_template="test", agent_config={}
     )
     db.add(flow)
     db.flush()
     run = models.FlowExecution(
         flow_id=flow.id,
+        ci_review_binding={"version": 2, "source": "tracker_event"} if bound else None,
         status="SUCCEEDED",
         end_time=datetime.now(UTC).replace(tzinfo=None),
         resolved_input_prompt="private payload",
-        result={"review": "private payload"},
+        result={"output": "private payload"},
         workspace_snapshot=b"private payload",
     )
     db.add(run)
     db.flush()
     db.add(
+        models.FlowExecutionLog(
+            execution_id=run.id, log_type="log", message="private payload"
+        )
+    )
+    db.commit()
+    return run
+
+
+@pytest.fixture
+def execution(db_session: Session, test_user: models.User) -> models.FlowExecution:
+    return _execution(db_session, test_user, bound=False)
+
+
+@pytest.fixture
+def review(db_session: Session, test_user: models.User) -> models.FlowExecution:
+    db = db_session
+    run = _execution(db_session, test_user, bound=True)
+    db.add(
         models.PlatformReviewPublication(
-            account_id=account.id,
+            account_id=test_user.account_id,
             execution_id=run.id,
             state="posted",
             review_state="posted",
@@ -45,13 +65,50 @@ def review(db_session: Session, test_user: models.User) -> models.FlowExecution:
             head_sha="1" * 40,
         )
     )
-    db.add(
-        models.FlowExecutionLog(
-            execution_id=run.id, log_type="log", message="private payload"
-        )
-    )
     db.commit()
     return run
+
+
+@pytest.mark.parametrize(
+    "status", ["SUCCEEDED", "FAILED", "ABORTED", "SKIPPED", "CANCELED"]
+)
+def test_plain_execution(
+    client: TestClient,
+    db_session: Session,
+    execution: models.FlowExecution,
+    status: str,
+) -> None:
+    execution.status = status
+    db_session.commit()
+    url = PATH.format(execution.id)
+    preview = client.post(url, json={}).json()
+    assert preview["publication"] is None and not preview["applied"]
+    assert execution.result
+    response = client.post(url, json={"confirmation": preview["confirmation"]})
+    assert response.status_code == 200, response.text
+    assert response.json()["applied"] and response.json()["receipt_id"]
+    db_session.refresh(execution)
+    assert execution.result is None and execution.status == status
+
+
+def test_unfinished_and_unclaimed(
+    client: TestClient,
+    db_session: Session,
+    execution: models.FlowExecution,
+    test_user: models.User,
+) -> None:
+    url = PATH.format(execution.id)
+    execution.status = "RUNNING"
+    db_session.commit()
+    assert client.post(url, json={}).status_code == 409
+    execution.status = "SUCCEEDED"
+    db_session.commit()
+    token = client.post(url, json={}).json()["confirmation"]
+    bound = _execution(db_session, test_user, bound=True)
+    url = PATH.format(bound.id)
+    assert client.post(url, json={}).status_code == 409
+    assert client.post(url, json={"confirmation": token}).status_code == 409
+    assert bound.result
 
 
 def test_cleanup(
@@ -254,7 +311,7 @@ def test_scoped_cleanup(
     )
     audit = db.get(models.AuditLog, response.json()["receipt_id"])
     assert audit.details["retained"] == preview["retained"]
-    assert audit.action == "review_content_cleaned" and "private payload" not in str(
+    assert audit.action == "execution_content_cleaned" and "private payload" not in str(
         audit.details
     )
 

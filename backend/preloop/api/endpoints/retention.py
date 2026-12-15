@@ -38,13 +38,12 @@ from sqlalchemy.orm.attributes import flag_modified
 from preloop.api.auth import get_current_active_user
 from preloop.api.common import get_account_for_user
 from preloop.config import settings
-from preloop.models.crud import crud_audit_log, review_cleanup
+from preloop.models.crud import crud_audit_log
 from preloop.models.crud import legal_hold as crud_legal_hold
 from preloop.models.db.session import get_db_session
 from preloop.models.models.account import Account
 from preloop.models.models.user import User
 from preloop.schemas.retention import (
-    ReviewCleanupRequest,
     LegalHoldCreate,
     LegalHoldRead,
     LegalHoldRelease,
@@ -475,32 +474,3 @@ def create_period_export(
         media_type="application/gzip",
         headers=headers,
     )
-
-
-@router.post("/reviews/{execution_id}/cleanup")
-def cleanup_review(
-    execution_id: UUID,
-    body: ReviewCleanupRequest,
-    current_user: User = Depends(get_current_active_user),
-    db: Session = Depends(get_db_session),
-) -> dict[str, Any]:
-    """Preview with {}, then confirm the same selection as the signed-in owner."""
-    try:
-        result = review_cleanup.cleanup(
-            db, current_user, execution_id, body.confirmation
-        )
-        if body.confirmation is not None:
-            db.commit()
-        return result
-    except PermissionError:
-        raise HTTPException(403, "Sign in as the account owner") from None
-    except LookupError:
-        raise HTTPException(404, "Review not found") from None
-    except review_cleanup.BlockedError as exc:
-        raise HTTPException(409, str(exc)) from None
-    except review_cleanup.StaleError:
-        raise HTTPException(
-            412, "Selection changed or expired. Preview again."
-        ) from None
-    finally:
-        db.rollback()
