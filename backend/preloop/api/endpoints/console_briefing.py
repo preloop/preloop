@@ -233,6 +233,8 @@ def _labels(row: dict[str, Any]) -> None:
     for key in (
         "name",
         "agent_name",
+        "actor_name",
+        "object_name",
         "subject",
         "model",
         "provider",
@@ -249,9 +251,14 @@ def _labels(row: dict[str, Any]) -> None:
                 or value.lstrip()
                 .lower()
                 .startswith(("//", "/", "data:", "javascript:", "mailto:"))
+                or (key == "object_name" and re.fullmatch(r"[a-fA-F0-9-]{32,}", value))
                 or (
-                    key == "subject"
-                    and row.get("kind") in ("tool", "approval")
+                    (
+                        key == "object_name"
+                        or (
+                            key == "subject" and row.get("kind") in ("tool", "approval")
+                        )
+                    )
                     and not re.fullmatch(r"[a-zA-Z0-9._:-]{1,256}", value)
                 )
                 or (

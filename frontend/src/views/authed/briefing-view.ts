@@ -26,6 +26,7 @@ import {
   type BriefingRange,
 } from '../../console-briefing-api';
 import { keyed } from 'lit/directives/keyed.js';
+import { trackBriefingReturn } from '../../utils/briefing-visit';
 import { pageTitle } from '../../utils/page-title';
 import { focusFormTitle } from '../../services/console-form';
 import { currentConsoleSession } from '../../console-session';
@@ -451,6 +452,7 @@ export class BriefingView extends LitElement {
     this.observeLower();
     const title = this.renderRoot.querySelector('h1');
     if (title) focusConsoleHeading(title);
+    if (page) trackBriefingReturn(this, page, this.abort.signal);
   }
 
   /** Follow the actual width of the lower area, sidebar and all. */

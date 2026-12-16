@@ -20,18 +20,18 @@ import { getNavigation } from '../utils/console-preferences';
 import { CONSOLE_PAGE_SIZE } from '../console-paging';
 import { readStatus } from '../console-read-cache';
 import { currentConsoleSession } from '../console-session';
-import { randomUuid } from '../utils/random-uuid';
+import { briefingVisit, type BriefingVisit } from '../utils/briefing-visit';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { auditHref } from '../utils/audit-link';
 import {
   activitySentence,
+  activityStatus,
   failed,
   OUTPUT_WORDS,
   outputWords,
   plural,
   priorDelta,
   RANGE_LABEL,
-  statusWord,
 } from '../utils/briefing-format';
 import { formatCount } from '../utils/count-format';
 import { formatUsd } from '../utils/money';
@@ -197,6 +197,8 @@ const listStyles = css`
     .item .cost:not(:empty) {
       padding-bottom: var(--sl-spacing-small);
     }
+  }
+  @media (max-width: 767px), (pointer: coarse) {
     button.disclose {
       min-height: 44px;
     }
@@ -431,19 +433,6 @@ abstract class WorkFeed<
   }
 }
 
-// A Back visit may restore filters only in this exact authorized session.
-interface ActivityPlace {
-  range: BriefingRange;
-  filter: 'all' | 'errors' | 'work';
-  kind: string;
-  agent: string;
-  agentName: string;
-  open: string;
-  offset: number;
-  trail: string[];
-}
-const activityBookmarks = new WeakMap<object, Map<string, ActivityPlace>>();
-
 /**
  * Activity, expanded: tool call totals and the histogram with All, Errors
  * and Work; one newest-first list of case sentences, filtered by kind or
@@ -460,7 +449,7 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
   @state() private agent = '';
   @state() private copyFailed = false;
 
-  private visit?: string;
+  private visit?: BriefingVisit;
   @state() private copied = '';
   /** Names are limited to the authorized pages of this visit. */
   @property({ type: Number }) agentCount = 0;
@@ -530,12 +519,8 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
 
   connectedCallback(): void {
     super.connectedCallback();
-    if (!this.cache || !/^\/console\/?$/.test(location.pathname)) return;
-    // The shell clears its traversal flag before an asynchronously mounted
-    // section connects. Put only a random visit reference in history.
-    this.visit = history.state?.briefingVisit || randomUuid();
-    history.replaceState({ ...history.state, briefingVisit: this.visit }, '');
-    const saved = activityBookmarks.get(this.cache)?.get(this.visit!);
+    this.visit = briefingVisit();
+    const saved = this.visit?.activity;
     if (saved?.range === this.range) {
       this.filter = saved.filter;
       this.kind = saved.kind;
@@ -554,20 +539,18 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
       this.cache !== currentConsoleSession()?.cache
     )
       return;
-    const saved =
-      activityBookmarks.get(this.cache) ?? new Map<string, ActivityPlace>();
-    saved.set(this.visit, {
-      range: this.range,
-      filter: this.filter,
-      kind: this.kind,
-      agent: this.agent,
-      agentName: this.agents.get(this.agent) ?? '',
-      open: this.open,
-      trail: this.trail,
-      offset: this.offset,
-    });
-    if (saved.size > 20) saved.delete(saved.keys().next().value!);
-    activityBookmarks.set(this.cache, saved);
+    this.visit.activity = this.failedRead
+      ? undefined
+      : {
+          range: this.range,
+          filter: this.filter,
+          kind: this.kind,
+          agent: this.agent,
+          agentName: this.agents.get(this.agent) ?? '',
+          open: this.open,
+          trail: this.trail,
+          offset: this.offset,
+        };
   }
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
@@ -599,14 +582,10 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
     this.restore = undefined;
     // Avoid reloading the already visible preview on a normal return.
     if (!saved.trail.length && !saved.offset && !saved.open) return;
-    void this.page(saved.trail, saved.offset).then(async () => {
+    void this.page(saved.trail, saved.offset).then(() => {
       if (!this.isConnected || this.failedRead) return;
-      this.open = saved.open;
-      await this.updateComplete;
-      if (this.open)
-        this.renderRoot
-          .querySelector<HTMLButtonElement>('[aria-expanded="true"]')
-          ?.focus();
+      if (this.current?.items.some((item) => item.id === saved.open))
+        this.open = saved.open;
     });
   }
 
@@ -641,7 +620,7 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
       : null;
     return html`<div class="evidence" id=${'ev-' + item.id}>
       <span class="meta"
-        >${statusWord(item.status) || 'No state recorded'} ·
+        >${activityStatus(item) || 'No state recorded'} ·
         ${new Date(item.at).toLocaleString()}${
           item.count > 1
             ? html` · ${plural(item.count, 'identical call')} in a row`

@@ -1,7 +1,6 @@
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import type {
-  BriefingRange,
   BriefingSection,
   BudgetFact,
   GatewayDetails,
@@ -48,8 +47,7 @@ function renderSeries(
   since: string
 ) {
   const marks = trendMarks(series);
-  if (!marks.length)
-    return html`<p class="note">No history yet for this range.</p>`;
+
   return html`<figure class="series">
     <svg
       viewBox="0 0 ${TREND_WIDTH} ${TREND_HEIGHT}"
@@ -86,7 +84,7 @@ const seriesStyles = css`
 `;
 
 /** Budgets as a person reads them: period, soft and hard limit, spend. */
-function budgetLine(budget: BudgetFact, range: BriefingRange, asOf: string) {
+function budgetLine(budget: BudgetFact, asOf: string, sharedMissing: boolean) {
   const start = Date.parse(budget.start ?? ''),
     end = Date.parse(budget.end ?? ''),
     now = Date.parse(asOf);
@@ -106,31 +104,27 @@ function budgetLine(budget: BudgetFact, range: BriefingRange, asOf: string) {
       <span>${periodWord(budget.period)} limit</span>
       <span class="value">${limits || 'No limit set'}</span>
     </div>
-    <div class="budget meta">
-      <span
-        >${
-          budget.spend == null
-            ? 'Spend not recorded yet'
-            : `${formatUsd(budget.spend)} est. spent this period`
-        }</span
-      >
-      ${
-        forecast
-          ? html`<span
-              title="Projected spend at the current pace through the end of this budget period"
-              >Forecast ${formatUsd(budget.forecast)} by
-              ${new Date(end).toLocaleDateString()}</span
-            >`
-          : nothing
-      }
-    </div>
     ${
-      budget.matches_range
+      sharedMissing
         ? nothing
-        : html`<p class="note">
-            Calendar period, compared separately from the ${RANGE_LABEL[range]}
-            range.
-          </p>`
+        : html`<div class="budget meta">
+            <span
+              >${
+                budget.spend == null
+                  ? 'Spend not recorded yet'
+                  : `${formatUsd(budget.spend)} est. spent this period`
+              }</span
+            >
+            ${
+              forecast
+                ? html`<span
+                    title="Projected spend at the current pace through the end of this budget period"
+                    >Forecast ${formatUsd(budget.forecast)} by
+                    ${new Date(end).toLocaleDateString()}</span
+                  >`
+                : nothing
+            }
+          </div>`
     }
   </li>`;
 }
@@ -152,20 +146,13 @@ export class BriefingUsage extends LitElement {
     briefingBodyStyles,
     seriesStyles,
     css`
+      :host {
+        container-type: inline-size;
+      }
       .grid {
         display: grid;
-        grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
-        gap: var(--sl-spacing-medium) var(--sl-spacing-x-large);
-      }
-      @media (max-width: 767px) {
-        .grid .budget {
-          flex-direction: column;
-        }
-      }
-      @media (max-width: 899px) {
-        .grid {
-          grid-template-columns: minmax(0, 1fr);
-        }
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: var(--sl-spacing-small) var(--sl-spacing-x-large);
       }
       .budget {
         display: flex;
@@ -173,7 +160,19 @@ export class BriefingUsage extends LitElement {
         justify-content: space-between;
         gap: 0 var(--sl-spacing-medium);
       }
-      @media (max-width: 767px) {
+      .bar {
+        column-gap: var(--sl-spacing-small);
+        margin-bottom: var(--sl-spacing-x-small);
+      }
+      .grid > * {
+        min-width: 0;
+      }
+      @container (max-width: 40rem) {
+        .grid {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+      @container (max-width: 30rem) {
         .budget {
           flex-direction: column;
         }
@@ -187,8 +186,16 @@ export class BriefingUsage extends LitElement {
       p.line span + span::before {
         content: ' · ';
       }
-      ul.budgets {
-        margin-top: var(--sl-spacing-x-small);
+      ul.budgets > li {
+        padding-block: 2px;
+      }
+      @container (min-width: 62rem) {
+        .sparse {
+          margin-inline-start: auto;
+        }
+      }
+      .line span {
+        display: inline-block;
       }
       .foot {
         margin: var(--sl-spacing-x-small) 0 0;
@@ -222,173 +229,179 @@ export class BriefingUsage extends LitElement {
         ? priorDelta(data.headline, data.prior, data.range)
         : null;
     const tokens = (value: number | null | undefined, label: string) =>
-      value ? html`<span>${formatCount(value)} ${label}</span>` : nothing;
+      value != null
+        ? html`<span>${formatCount(value)} ${label}</span>`
+        : nothing;
     const budgets = (d.budgets ?? []).filter((b) => !b.subject_id);
+    const separate = budgets.filter((b) => !b.matches_range);
+    const sharedMissing =
+      budgets.length > 1 && budgets.every((b) => b.spend == null);
+    const chart = (series?.filter((v) => v != null).length ?? 0) >= 5;
     return html`<div class="grid">
-        <div class="left">
-          <div class="bar">
-            <select
-              aria-label="Unit"
-              .value=${this.unit}
-              ?disabled=${this.saving}
-              @change=${this.changeUnit}
-            >
-              <option value="dollars" ?selected=${this.unit === 'dollars'}>
-                $ est.
-              </option>
-              <option value="tokens" ?selected=${this.unit === 'tokens'}>
-                Tokens
-              </option>
-            </select>
-            <span
-              class="meta"
-              title=${current?.requests ? formatCountExact(current.requests) + ' requests' : ''}
-              >${range} ·
-              ${current?.requests ? plural(current.requests, 'request') : 'No model traffic'}</span
-            >
-          </div>
-          ${
-            current?.requests
-              ? html`<p class="line meta">
-                    ${
-                      this.unit === 'tokens'
-                        ? html`<span
-                            title=${current.dollars == null ? '' : formatUsdExact(current.dollars)}
-                            >${
-                              current.dollars == null
-                                ? 'Price unavailable'
-                                : formatUsd(current.dollars) + ' est.'
-                            }</span
-                          >`
-                        : html`<span
-                            >${
-                              current.tokens == null
-                                ? 'Tokens not reported'
-                                : plural(current.tokens, 'token')
-                            }</span
-                          >`
-                    }
-                    ${tokens(current.input, 'input')}
-                    ${tokens(current.output, 'output')}
-                    ${tokens(current.cache_read, 'cache read')}
-                    ${tokens(current.cache_creation, 'cache write')}
-                    ${tokens(current.reasoning, 'reasoning')}
-                  </p>
-                  <p class="line meta">
-                    ${
-                      current.failed
-                        ? html`<span
-                            >${formatCount(current.failed)} failed</span
-                          >`
-                        : nothing
-                    }
-                    ${
-                      d.tool_calls != null
-                        ? html`<span
-                            >${plural(d.tool_calls, 'tool call')}</span
-                          >`
-                        : nothing
-                    }
-                    ${delta ? html`<span>${delta}</span>` : nothing}
-                  </p>`
-              : d.tool_calls != null
-                ? html`<p class="note">${plural(d.tool_calls, 'tool call')}</p>`
-                : nothing
-          }
-          ${
-            budgets.length
-              ? html`<ul class="list budgets">
-                  ${budgets.map((b) => budgetLine(b, data.range, data.as_of))}
-                </ul>`
-              : data.coverage.budgets === 'unavailable'
-                ? nothing
-                : html`<p class="note">No account limit.</p>`
-          }
+      <div class="left">
+        <div class="bar">
+          <select
+            aria-label="Unit"
+            .value=${this.unit}
+            ?disabled=${this.saving}
+            @change=${this.changeUnit}
+          >
+            <option value="dollars" ?selected=${this.unit === 'dollars'}>
+              $ est.
+            </option>
+            <option value="tokens" ?selected=${this.unit === 'tokens'}>
+              Tokens
+            </option>
+          </select>
+          <span
+            class="meta"
+            title=${current?.requests ? formatCountExact(current.requests) + ' requests' : ''}
+            >${range} ·
+            ${current?.requests ? plural(current.requests, 'request') : 'No model traffic'}
+            ${current?.requests && d.source === 'model_gateway' ? '· Model gateway' : nothing}</span
+          >
+          ${current?.requests && !chart ? html`<span class="meta sparse">Too little traffic to chart</span>` : nothing}
         </div>
-        <div>
-          ${
-            current?.requests
-              ? renderSeries(
+        ${
+          current?.requests
+            ? html`<p class="line meta">
+                ${
+                  this.unit === 'tokens'
+                    ? html`<span
+                        title=${current.dollars == null ? '' : formatUsdExact(current.dollars)}
+                        >${
+                          current.dollars == null
+                            ? 'Price unavailable'
+                            : formatUsd(current.dollars) + ' est.'
+                        }</span
+                      >`
+                    : current.tokens == null
+                      ? html`<span>Tokens not reported</span>`
+                      : nothing
+                }
+                ${tokens(current.input, 'input')}
+                ${tokens(current.output, 'output')}
+                ${tokens(current.cache_read, 'cache read')}
+                ${tokens(current.cache_creation, 'cache write')}
+                ${tokens(current.reasoning, 'reasoning')}
+                ${
+                  current.failed != null
+                    ? html`<span>${formatCount(current.failed)} failed</span>`
+                    : nothing
+                }
+                ${
+                  d.tool_calls != null
+                    ? html`<span>${plural(d.tool_calls, 'tool call')}</span>`
+                    : nothing
+                }
+                ${delta ? html`<span>${delta}</span>` : nothing}
+              </p>`
+            : d.tool_calls != null
+              ? html`<p class="note">${plural(d.tool_calls, 'tool call')}</p>`
+              : nothing
+        }
+        ${
+          prior && current?.requests
+            ? html`<p class="note">
+                Previous ${range}:
+                ${
+                  this.unit === 'tokens'
+                    ? prior.tokens == null
+                      ? 'tokens unavailable'
+                      : plural(prior.tokens, 'token')
+                    : prior.dollars == null
+                      ? 'price unavailable'
+                      : formatUsd(prior.dollars) + ' est.'
+                },
+                ${plural(prior.requests, 'request')}.
+              </p>`
+            : nothing
+        }
+        ${
+          unpriced
+            ? html`<p class="note">
+                ${plural(unpriced, 'request')} without a price: spend counts
+                known prices only.
+                ${d.can_manage && (!getNavigation() || getNavigation()?.children.models?.includes('models')) ? html`<a href="/console/models">Set prices</a>` : nothing}
+              </p>`
+            : nothing
+        }
+        ${
+          missingTokens
+            ? html`<p class="note">
+                ${plural(missingTokens, 'request')} reported no token count.
+              </p>`
+            : nothing
+        }
+      </div>
+      <div>
+        ${
+          current?.requests && chart
+            ? renderSeries(
+                series,
+                trendLabel(
+                  this.unit === 'tokens' ? 'Tokens' : 'Estimated spend',
                   series,
-                  trendLabel(
-                    this.unit === 'tokens' ? 'Tokens' : 'Estimated spend',
-                    series,
-                    data.range
-                  ),
-                  data.since
-                )
-              : nothing
-          }
-          ${
-            prior && current?.requests
-              ? html`<p class="note">
-                  Previous ${range}:
-                  ${
-                    this.unit === 'tokens'
-                      ? prior.tokens == null
-                        ? 'tokens unavailable'
-                        : plural(prior.tokens, 'token')
-                      : prior.dollars == null
-                        ? 'price unavailable'
-                        : formatUsd(prior.dollars) + ' est.'
-                  },
-                  ${plural(prior.requests, 'request')}.
-                </p>`
-              : nothing
-          }
+                  data.range
+                ),
+                data.since
+              )
+            : nothing
+        }
+        ${data.coverage.budgets === 'unavailable' ? html`<p class="note">Budgets could not load.</p>` : nothing}
+        ${
+          budgets.length
+            ? html`<ul class="list budgets">
+                  ${budgets.map((b) => budgetLine(b, data.as_of, sharedMissing))}
+                </ul>
+                ${
+                  sharedMissing || separate.length
+                    ? html`<p class="note">
+                        ${sharedMissing ? 'Spend not recorded yet.' : nothing}
+                        ${
+                          separate.length
+                            ? html`${
+                                separate.length === budgets.length
+                                  ? 'Calendar limits'
+                                  : separate
+                                      .map((b) => periodWord(b.period))
+                                      .join(', ') + ' limits'
+                              }
+                              compared separately from the ${range} range.`
+                            : nothing
+                        }
+                      </p>`
+                    : nothing
+                }`
+            : data.coverage.budgets === 'unavailable'
+              ? nothing
+              : html`<p class="note">No account limit.</p>`
+        }
+        <div class="bar foot">
+          ${d.scoped_budgets ? html`<span class="meta">${plural(d.scoped_budgets, 'scoped budget')}</span>` : nothing}
+          <span class="end">
+            ${
+              d.can_manage
+                ? html`<button
+                    class="link"
+                    @click=${() =>
+                      this.dispatchEvent(
+                        new CustomEvent('configure-limits', {
+                          bubbles: true,
+                          composed: true,
+                        })
+                      )}
+                  >
+                    Configure limits
+                  </button>`
+                : nothing
+            }
+            <a href="/console/spend/budgets">Budgets</a>
+            <a href="/console/spend">Spend</a>
+          </span>
         </div>
       </div>
-      ${
-        unpriced
-          ? html`<p class="note">
-              ${plural(unpriced, 'request')} without a price: spend counts known
-              prices only.
-              ${d.can_manage && (!getNavigation() || getNavigation()?.children.models?.includes('models')) ? html`<a href="/console/models">Set prices</a>` : nothing}
-            </p>`
-          : nothing
-      }
-      ${
-        missingTokens
-          ? html`<p class="note">
-              ${plural(missingTokens, 'request')} reported no token count.
-            </p>`
-          : nothing
-      }
-      ${
-        data.coverage.budgets === 'unavailable'
-          ? html`<p class="note">Budgets could not load.</p>`
-          : nothing
-      }
-      <div class="bar foot">
-        <span class="meta"
-          >Model
-          gateway${
-            d.scoped_budgets
-              ? html` · ${plural(d.scoped_budgets, 'scoped budget')}`
-              : nothing
-          }</span
-        >
-        <span class="end">
-          ${
-            d.can_manage
-              ? html`<button
-                  class="link"
-                  @click=${() =>
-                    this.dispatchEvent(
-                      new CustomEvent('configure-limits', {
-                        bubbles: true,
-                        composed: true,
-                      })
-                    )}
-                >
-                  Configure limits
-                </button>`
-              : nothing
-          }
-          <a href="/console/spend/budgets">Budgets</a>
-          <a href="/console/spend">Spend</a>
-        </span>
-      </div>`;
+    </div>`;
   }
 }
 

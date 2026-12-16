@@ -76,7 +76,7 @@ const section = (name: string) => ({
   section: name,
   scope: 's'.repeat(64),
   range: '30d',
-  since: asOf,
+  since: new Date(Date.parse(asOf) - 60_000).toISOString(),
   until: asOf,
   prior_since: asOf,
   prior_until: asOf,
@@ -96,6 +96,7 @@ describe('Home in the new frame', () => {
   let read: Record<string, unknown>;
   let plan: ConsolePlan;
   let go: sinon.SinonStub;
+  let delayActivity: Promise<void> | undefined;
 
   const mount = async (): Promise<BriefingView> => {
     const view = await fixture<BriefingView>(
@@ -109,6 +110,7 @@ describe('Home in the new frame', () => {
   beforeEach(async () => {
     await loadShoelaceTokens();
     localStorage.setItem('accessToken', 'test-only');
+    delayActivity = undefined;
     read = outcomes();
     plan = railPlan;
     go = sinon.stub(Router, 'go');
@@ -118,6 +120,7 @@ describe('Home in the new frame', () => {
       if (url.pathname.endsWith('/console/plan')) return json(plan);
       if (url.pathname.includes('/console/inbox'))
         return json({ items: [], next_cursor: null, waiting: 0, by_kind: {} });
+      if (url.pathname.endsWith('/briefing/activity')) await delayActivity;
       if (url.pathname.includes('/console/briefing/'))
         return json(section(url.pathname.split('/').pop()!));
       return json({ organization_name: 'Example Co' });
@@ -190,6 +193,78 @@ describe('Home in the new frame', () => {
     expect(
       root.querySelector<HTMLElement>('briefing-sections')!.offsetWidth
     ).to.equal(lower.clientWidth);
+  });
+
+  it('restores a nested link and the scroll port on Back when the row arrives late', async () => {
+    const original = location.href;
+    const state = history.state;
+    const cache = new ConsoleReadCache({
+      scope: 'one',
+      person: 'p',
+      effectivePerson: 'p',
+      account: 'a',
+      accessRevision: '1',
+    });
+    setConsoleSession({ enabled: true, permissions: [], cache });
+    const port = await fixture<HTMLElement>(
+      html`<main id="console-main" style="height:150px;overflow:auto"></main>`
+    );
+    const open = async () => {
+      const home = document.createElement('briefing-view');
+      port.append(home);
+      await home.updateComplete;
+      return home;
+    };
+    const destination = (v: BriefingView) =>
+      v
+        .shadowRoot!.querySelector('briefing-sections')
+        ?.shadowRoot?.querySelector('briefing-activity')
+        ?.shadowRoot?.querySelector<HTMLAnchorElement>(
+          'a[href^="/console/audit?since="]'
+        );
+    const cancel = (event: Event) => event.preventDefault();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    document.addEventListener('click', cancel);
+    try {
+      history.replaceState({}, '', '/console');
+      const first = await open();
+      await waitUntil(() => !!destination(first));
+      const link = destination(first)!;
+      link.focus();
+      const position = port.scrollTop;
+      expect(position).to.be.greaterThan(0);
+      link.click();
+      expect(Object.keys(history.state)).to.deep.equal(['briefingVisit']);
+      history.pushState({}, '', '/console/audit');
+      first.remove();
+      cache.invalidate('console.briefing.activity');
+      delayActivity = gate;
+      const back = new Promise<void>((done) =>
+        window.addEventListener('popstate', () => done(), { once: true })
+      );
+      history.back();
+      await back;
+      port.scrollTop = 0;
+      const second = await open();
+      expect(!!destination(second)).to.equal(false);
+      release();
+      await waitUntil(
+        () => !!destination(second)?.matches(':focus'),
+        'Back to the original link'
+      );
+      expect(port.scrollTop).to.equal(position);
+      destination(second)!.click();
+      second.remove();
+      cache.dispose();
+      const other = await open();
+      await waitUntil(() => !!destination(other));
+      expect(destination(other)!.matches(':focus')).to.equal(false);
+    } finally {
+      release();
+      document.removeEventListener('click', cancel);
+      history.replaceState(state, '', original);
+    }
   });
 
   it('puts pins below the sections unless they fit beside, and the last Unpin reclaims the width', async () => {
