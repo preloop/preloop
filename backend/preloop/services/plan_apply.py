@@ -18,7 +18,8 @@ from preloop.models.crud import action_plan, agent_hold
 from preloop.services import builtin_management as host
 from preloop.services import code_planner as planner
 from preloop.services import management_tools as bridge
-from preloop.services.agent_holds import Decisions, digest
+from preloop.services import plan_workflows
+from preloop.services.agent_holds import Decisions, batch_payload, digest
 from preloop.services.dynamic_mcp_server import UserContext
 from preloop.services.management_auth import Admission
 from preloop.tools.builtin_defs import CALL_OPERATION, CODE_MODE
@@ -90,16 +91,21 @@ def decision(
     plan: models.ActionPlan,
     request: Request,
     proof: str,
+    *,
+    lock: bool = False,
 ) -> dict[str, Any]:
     """Bind consent to current authority and exact recipient access samples."""
     service = agent_review.bridge_for(request)
     _check_authorizer("view_owner_consent", {"current_user": user, "db": db})
     _check_authorizer("decide_owner_consent", {"current_user": user, "db": db})
     samples = []
-    workflow = plan.payload["policy"]["workflow"]
+    independent = plan_workflows.inspect(db, plan, user, lock=lock)
+    state = independent.state
+    workflow = state not in {"none", "approved"}
     for item in writes(plan.payload):
+        if state in {"denied", "expired", "stale"}:
+            break
         payload = item["payload"]
-        workflow = workflow or item["policy"]["workflow"] or bool(payload["workflows"])
         if payload["operation_id"] != planner.INVITE:
             continue
         # The same immutable review as a standalone invitation. It is never
@@ -116,9 +122,19 @@ def decision(
         )
         sample = agent_review.review(db, user, hold, service, proof, request)
         samples.append(sample)
-        workflow = workflow or not sample["can_approve"]
+        if not sample["owner_eligible"] or (
+            sample["workflow_required"] and not item["policy"]["workflow"]
+        ):
+            state = "unavailable"
+            workflow = True
+    if independent.requests and plan.result.get("review_scope") != digest(samples):
+        state = "stale"
+        workflow = True
     return dict(
-        revision=digest([plan.digest, samples, workflow]),
+        revision=digest([plan.digest, samples, workflow, state, independent.revision]),
+        deadline=independent.deadline,
+        workflow_status=state,
+        cases=dict(independent.requests),
         samples=samples,
         workflow=workflow,
     )
@@ -138,6 +154,7 @@ def advance(
     if plan.status not in PENDING:
         return
     if plan.expires_at <= datetime.now(UTC):
+        action_plan.cancel_requests(db, plan)
         plan.status = "expired"
         action_plan.save(db, plan)
         return
@@ -150,7 +167,12 @@ def advance(
     if plan.status == "awaiting":
         if action == "apply":
             return
-        review = decision(db, user, plan, request, proof)
+        review = decision(db, user, plan, request, proof, lock=True)
+        if review["workflow_status"] in {"denied", "expired", "stale"}:
+            plan.status = review["workflow_status"]
+            action_plan.cancel_requests(db, plan)
+            action_plan.save(db, plan)
+            return
         if not revision or review["revision"] != revision:
             raise HTTPException(409, CHANGED)
         if action == "deny":
@@ -161,6 +183,7 @@ def advance(
                 approved=False,
                 reason=(reason or "").strip() or None,
             )
+            action_plan.cancel_requests(db, plan)
             plan.status = "denied"
             action_plan.save(db, plan)
             return
@@ -184,15 +207,29 @@ def advance(
         if current != data["frozen"]:
             raise ToolError(CHANGED)
     except (ToolError, LookupError, ValueError):
+        action_plan.cancel_requests(db, plan)
         plan.status = "stale"
         action_plan.save(db, plan)
         return
     if needs and action == "apply":
+        if plan_workflows.groups(plan):
+            initial = decision(db, user, plan, request, proof)
+            plan_workflows.file_requests(
+                db,
+                plan,
+                str(caller.flow_execution_id),
+                str(caller.flow_id),
+                initial["samples"],
+            )
         plan.status = "awaiting"
         action_plan.save(db, plan)
         return
     account, owner, plan_id = plan.account_id, plan.user_id, plan.id
     if needs and revision:
+        # A long preflight can outlive the review window.
+        refreshed = decision(db, user, plan, request, proof, lock=True)
+        if refreshed["workflow"] or refreshed["revision"] != revision:
+            raise HTTPException(409, CHANGED)
         action_plan.record_consent(db, plan, revision, approved=True)
     plan.status = "applying"
     action_plan.save(db, plan)
@@ -288,23 +325,54 @@ def dispatch(
             return None
         return await bridge.run_db_async(lambda session: current(session)[2])
 
+    route = item["policy"].get("route")
+    approvals = []
+    workflows: frozenset[str] = frozenset()
+    expires = row.expires_at.astimezone(UTC)
+    if route:
+        from preloop.models.crud import crud_user
+
+        actor = crud_user.get(db, id=owner)
+        if not actor:
+            raise ToolError(CHANGED)
+        verified_review = plan_workflows.inspect(db, row, actor)
+        matching = [
+            (workflow, key)
+            for workflow, key in verified_review.requests
+            if workflow == route["id"]
+        ]
+        if verified_review.state != "approved" or len(matching) != 1:
+            raise ToolError(CHANGED)
+        workflows = frozenset(workflow for workflow, _ in matching)
+        approvals = [key for _, key in matching]
+        if verified_review.deadline:
+            expires = min(expires, verified_review.deadline)
+    release = batch_payload(item, payload, approvals)
+    release_digest = digest({**release, "expires_at": expires.isoformat()})
+
     def locked(session: Session, actor: models.User, hold: models.AgentHold) -> None:
         """Guard the mutation again inside the handler's commit transaction."""
         active, _, _, _ = current(session)
-        if hold.request_id != key or hold.payload.get("plan_id") != str(plan_id):
+        if (
+            hold.request_id != key
+            or hold.digest != release_digest
+            or digest(hold.payload) != release_digest
+        ):
             raise HTTPException(409, CHANGED)
         if payload["operation_id"] in {planner.PAUSE, planner.RETIRE} and grant.batch:
             flow_id = UUID(payload["arguments"]["path"]["flow_id"])
             if action_plan.last_run(session, flow_id) != item["last_run"]:
                 raise HTTPException(409, CHANGED)
         if any(held(change) for change in writes(active.payload)):
-            review = decision(session, actor, active, request, proof)
+            review = decision(session, actor, active, request, proof, lock=True)
             if review["workflow"] or revision != review["revision"]:
                 raise HTTPException(409, CHANGED)
 
     dispatcher = copy(service)
     dispatcher.admit = admit
-    approval = Decisions(item["digest"], owner, frozenset(), row.expires_at, locked)
+    approval = Decisions(
+        release_digest, owner, workflows, expires, locked, tuple(approvals)
+    )
 
     async def send() -> dict[str, Any]:
         """Never pass a script, proof or decision through a public tool."""
@@ -317,6 +385,7 @@ def dispatch(
     if (
         not hold
         or result.get("status") != "committed"
+        or hold.digest != release_digest
         or hold.payload.get("plan_id") != str(plan_id)
     ):
         raise ValueError("Incomplete receipt")
@@ -348,7 +417,18 @@ def reconcile(db: Session, plan: models.ActionPlan) -> tuple[str, list[dict[str,
             or hold.payload.get("plan_index") != item["index"]
         ):
             break
-        if any(hold.payload.get(k) != v for k, v in item["payload"].items()):
+        route = item["policy"].get("route")
+        refs = plan.result.get("workflow_requests", {})
+        if route and route["id"] not in refs:
+            break
+        ids = [refs[route["id"]]["id"]] if route else []
+        try:
+            expected = batch_payload(item, item["payload"], ids)
+        except ToolError:
+            break
+        if digest(hold.payload) != hold.digest or any(
+            hold.payload.get(k) != v for k, v in expected.items()
+        ):
             break
         try:
             receipts.extend(agent_hold.committed_receipts(db, hold))

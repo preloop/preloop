@@ -99,6 +99,9 @@ def read_action_plan(
                 )
                 if status == "awaiting":
                     review = plan_apply.decision(db, current_user, plan, request, proof)
+                    if review["workflow_status"] in {"denied", "expired", "stale"}:
+                        status = review["workflow_status"]
+                        review = None
             except (ToolError, LookupError, ValueError):
                 status = "stale"
     receipts = {r["object_id"]: r["audit_id"] for r in verified}
@@ -128,7 +131,9 @@ def read_action_plan(
                         planner.RETIRE: "Retire",
                         planner.INVITE: "Invite",
                     }.get(op, "Change"),
-                    rule="Built-in rule"
+                    rule="Built-in rule and " + item["policy"]["label"]
+                    if payload["consent"] and item["policy"]["workflow"]
+                    else "Built-in rule"
                     if payload["consent"]
                     else item["policy"]["label"],
                     held=plan_apply.held(item),
@@ -137,6 +142,23 @@ def read_action_plan(
                     audit_id=audit if state["can_audit"] else None,
                 )
             )
+    page = rows[offset : offset + limit]
+    expires = data["expires_at"]
+    if review:
+        deadline = review.pop("deadline")
+        if deadline:
+            expires = deadline.isoformat()
+        visible = {r["index"] for r in page}
+        routes = {
+            route["id"]
+            for item in plan_apply.writes(data)
+            if item["index"] in visible and (route := item["policy"].get("route"))
+        }
+        review["cases"] = [
+            case
+            for key, case in review["cases"].items()
+            if key in routes and state["can_decisions"]
+        ]
     return dict(
         id=plan.id,
         conversation_id=plan.conversation_id,
@@ -145,7 +167,7 @@ def read_action_plan(
         condition=data["condition"],
         source=data["source"],
         created_at=data["created_at"],
-        expires_at=data["expires_at"],
+        expires_at=expires,
         total=len(rows),
         applied=len(receipts),
         held=sum(row["held"] for row in rows),
@@ -157,7 +179,7 @@ def read_action_plan(
         if state["can_audit"]
         else None,
         review=review,
-        items=rows[offset : offset + limit],
+        items=page,
     )
 
 

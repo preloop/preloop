@@ -235,6 +235,7 @@ def review(
             ),
             can_decide=can_decide,
             can_approve=can_approve and not workflow_required,
+            owner_eligible=can_approve,
             workflow_required=workflow_required,
             preview=preview,
         )

@@ -237,6 +237,7 @@ def conversation_events(
             else [],
         )
         for row in agent_hold.conversation_decisions(db, thread, offset=0, limit=50)
+        if row.status != "held" or "plan_id" not in row.payload
     ]
     # Discard open reviews when either operation or preview rights change,
     # even if the owner can still read this conversation's history.
@@ -257,6 +258,7 @@ def conversation_events(
                 state["can_invite"],
                 state["can_pause"],
                 state["can_audit"],
+                state["can_decisions"],
                 tool_sets.can_manage(db, current_user),
             ]
         )
