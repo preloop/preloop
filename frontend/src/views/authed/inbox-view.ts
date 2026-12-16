@@ -454,6 +454,18 @@ export class InboxView extends LitElement {
         flex: 1 1 12rem;
         min-width: 0;
       }
+      /* Personal views revalidate on entry. Keep the space for Pin and
+         Unpin without making either action available before that check. */
+      .pin-slot {
+        display: flex;
+        flex: 0 0 7rem;
+        min-height: 2rem;
+      }
+      @media (min-width: 768px) {
+        .filters:has(.pin-slot) input[type='search'] {
+          flex-basis: 10rem;
+        }
+      }
       .filters input {
         font: inherit;
         color: inherit;
@@ -489,6 +501,11 @@ export class InboxView extends LitElement {
         background: var(--console-surface);
         border-radius: var(--sl-border-radius-large);
         padding: var(--sl-spacing-x-small) var(--sl-spacing-large);
+      }
+      /* The reduced-motion rule supplies a tiny duration even to elements
+         with no authored transition. Spacer heights must settle in this layout. */
+      .list > div[aria-hidden='true'] {
+        transition-property: none;
       }
       article + article {
         border-top: 1px solid var(--console-hairline);
@@ -720,6 +737,9 @@ export class InboxView extends LitElement {
         }
       }
       @media (max-width: 767px), (pointer: coarse) {
+        .pin-slot {
+          min-height: 44px;
+        }
         .filters sl-select {
           --sl-input-height-small: 44px;
         }
@@ -1851,7 +1871,13 @@ export class InboxView extends LitElement {
             >`
           : nothing
       }
-      <pin-view .pin=${inboxPin(this.filters)}></pin-view>
+      ${
+        currentConsoleSession()?.enabled
+          ? html`<span class="pin-slot"
+              ><pin-view .pin=${inboxPin(this.filters)}></pin-view
+            ></span>`
+          : nothing
+      }
       <span class="count" data-skeleton-count role="status" aria-live="polite"
         >${
           matched === undefined
@@ -2217,7 +2243,8 @@ export class InboxView extends LitElement {
               html`<div class="more">
                 <sl-button
                   size="small"
-                  ?loading=${pager.loading}
+                  ?disabled=${pager.loading && !pager.loadingMore}
+                  ?loading=${pager.loadingMore}
                   @click=${() => this.moveWindow(1)}
                   >Show ${CONSOLE_PAGE_SIZE} more</sl-button
                 >

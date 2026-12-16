@@ -3,6 +3,7 @@ import {
   expect,
   test,
   type Browser,
+  type CDPSession,
   type Page,
   type Response,
   type Locator,
@@ -16,7 +17,7 @@ import {
   readSize,
   observe,
   measureFrames,
-  timingTick,
+  projectTrace,
   type Destination,
   type Mode,
   type Sample,
@@ -513,6 +514,35 @@ function finishObservation() {
   return window.consoleObservation;
 }
 
+// dataCollected parses 64-bit trace IDs into rounded JS numbers before
+// Playwright delivers them. Read the original integers in memory instead.
+async function collectFrames(
+  client: CDPSession,
+  ticks: Tick[]
+): Promise<boolean> {
+  const done = new Promise<{ stream?: string; dataLossOccurred?: boolean }>(
+    (resolve) => client.once('Tracing.tracingComplete', resolve)
+  );
+  await client.send('Tracing.end');
+  const { stream, dataLossOccurred } = await done;
+  if (!stream) return false;
+  try {
+    let json = '';
+    for (;;) {
+      const { data, eof, base64Encoded } = await client.send('IO.read', {
+        handle: stream,
+      });
+      if (base64Encoded || json.length + data.length > 64 * 1024 * 1024)
+        return false;
+      json += data;
+      if (eof) break;
+    }
+    return projectTrace(json, ticks) && !dataLossOccurred;
+  } finally {
+    await client.send('IO.close', { handle: stream });
+  }
+}
+
 async function measure(
   page: Page,
   frame: Frame,
@@ -555,19 +585,8 @@ async function measure(
   if (mode === 'focus') await link.focus();
   if (mode !== 'cold') await page.waitForTimeout(250);
   const client = await page.context().newCDPSession(page);
-  let incomplete = false;
-  client.on('Tracing.dataCollected', ({ value }) => {
-    for (const event of value) {
-      const tick = timingTick(event);
-      if (!tick) continue;
-      if (ticks.length >= 50_000) {
-        incomplete = true;
-        break;
-      }
-      ticks.push(tick);
-    }
-  });
   await client.send('Tracing.start', {
+    transferMode: 'ReturnAsStream',
     categories:
       'blink.user_timing,devtools.timeline,disabled-by-default-devtools.timeline.frame,benchmark,latencyInfo',
   });
@@ -617,14 +636,7 @@ async function measure(
     )
       await exercise(page, journey);
     const state = await page.evaluate(finishObservation);
-    const done = new Promise<void>((resolve) =>
-      client.once('Tracing.tracingComplete', ({ dataLossOccurred }) => {
-        if (dataLossOccurred) incomplete = true;
-        resolve();
-      })
-    );
-    await client.send('Tracing.end');
-    await done;
+    const complete = await collectFrames(client, ticks);
     if (!state) {
       return {
         issues: [...issues, 'remounted shell', 'missing first visible fact'],
@@ -635,7 +647,7 @@ async function measure(
       state,
       mode,
       Object.keys(journey.sections ?? {}),
-      incomplete
+      !complete
     );
     sample.issues.push(...issues);
     return sample;

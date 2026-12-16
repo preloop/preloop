@@ -12,11 +12,12 @@ import {
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import {
   resetConsolePreferencesForTest,
+  setConsoleFramesAvailable,
   setNewConsoleForTest,
+  takeInitialViews,
 } from '../../utils/console-preferences';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import type { InboxView } from './inbox-view';
-import { setConsoleFramesAvailable } from '../../utils/console-preferences';
 import { readPins } from '../../console-pins';
 import './inbox-view';
 import './attention-view';
@@ -845,6 +846,48 @@ describe('Inbox, the routed queue', () => {
     expect(root(view).querySelector('.more sl-button')).to.exist;
   });
 
+  it('keeps Show more readable on a cached refresh and shows progress for a new page', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'one',
+      person: 'p',
+      effectivePerson: 'p',
+      account: 'a',
+      accessRevision: '1',
+    });
+    setConsoleSession({ enabled: true, permissions: [], cache });
+    const page = () => json({ items: [approval(1)], next_cursor: 'c1' });
+    let refresh!: (response: Response) => void;
+    let append!: (response: Response) => void;
+    try {
+      pages = page;
+      const first = await mount();
+      await ready(first);
+      first.remove();
+      pages = (url) =>
+        new Promise((resolve) => {
+          if (url.searchParams.has('cursor')) append = resolve;
+          else refresh = resolve;
+        });
+      const view = await mount();
+      await ready(view);
+      const more = root(view).querySelector<HTMLElement>('.more sl-button')!;
+      expect(more.hasAttribute('loading')).to.be.false;
+      expect(more.hasAttribute('disabled')).to.be.true;
+      expect(more.shadowRoot!.querySelector('sl-spinner')).to.equal(null);
+      refresh(page());
+      await waitUntil(() => !more.hasAttribute('disabled'));
+      more.click();
+      await waitUntil(() => more.hasAttribute('loading'));
+      expect(more.shadowRoot!.querySelector('sl-spinner')).to.exist;
+      append(json({ items: [approval(2)], next_cursor: null }));
+      await waitUntil(() => !more.isConnected);
+      expect(view['pager']?.rows).to.have.length(2);
+    } finally {
+      cache.dispose();
+      setConsoleSession(null);
+    }
+  });
+
   it('pages by cursor and keeps the rows above in place', async () => {
     pages = (url) =>
       url.searchParams.get('cursor')
@@ -869,6 +912,25 @@ describe('Inbox, the routed queue', () => {
     expect(offset()).to.equal(top);
     const second = requests.filter((u) => u.searchParams.get('cursor'));
     expect(second[0].searchParams.get('cursor')).to.equal('c1');
+  });
+
+  it('applies virtual row height corrections without a transition', async () => {
+    pages = () =>
+      json({
+        items: Array.from({ length: 50 }, (_, i) => approval(i)),
+        next_cursor: null,
+      });
+    const view = await mount();
+    await ready(view);
+    await nextFrame();
+    const spacers = root(view).querySelectorAll<HTMLElement>(
+      '.list > div[aria-hidden="true"]'
+    );
+    expect(spacers.length).to.be.greaterThan(0);
+    for (const spacer of spacers) {
+      expect(spacer.offsetHeight).to.be.greaterThan(0);
+      expect(getComputedStyle(spacer).transitionProperty).to.equal('none');
+    }
   });
 
   it('follows the shell scroll port even if it mounts after the list', async () => {
@@ -1105,6 +1167,86 @@ describe('Inbox, the routed queue', () => {
       root(view).querySelector('pin-view')?.shadowRoot?.querySelector('button')
     ).not.to.exist;
   });
+
+  for (const [width, pane] of [
+    [390, 358],
+    [820, 724],
+    [1280, 984],
+    [1440, 1144],
+  ]) {
+    it(`keeps Inbox filters in place while revalidating Pin view at ${width}px`, async () => {
+      await setViewport({ width, height: 900 });
+      const cache = new ConsoleReadCache({
+        scope: 'one',
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        accessRevision: '1',
+      });
+      setConsoleSession({ enabled: true, permissions: [], cache });
+      const prefs = {
+        scope: 'one',
+        pin_scope: 'personal',
+        new_console: true,
+        pins: [],
+        revision: 'r'.repeat(64),
+        revealed: [],
+        sections: {},
+      };
+      let release!: (response: Response) => void;
+      const pending = new Promise<Response>((resolve) => {
+        release = resolve;
+      });
+      try {
+        fetchStub
+          .withArgs(sinon.match(/console\/me$/))
+          .onFirstCall()
+          .resolves(json(prefs))
+          .onSecondCall()
+          .returns(pending);
+        await setConsoleFramesAvailable(true);
+        takeInitialViews();
+        const view = await mount('/console/inbox/approvals');
+        view.style.width = pane + 'px';
+        await ready(view);
+        // Compare the fill after the page's entrance has finished moving.
+        await Promise.all(
+          root(view)
+            .querySelector('.page')!
+            .getAnimations()
+            .map((animation) => animation.finished)
+        );
+        await nextFrame();
+        const pin = root(view).querySelector('pin-view')!;
+        expect(pin.hidden).to.be.true;
+        const positions = () =>
+          [
+            'input[type=search]',
+            width < 768 ? '.filter-toggle' : 'sl-select',
+            '.count',
+            '.list',
+          ].map((selector) => {
+            const { x, y, width } = root(view)
+              .querySelector(selector)!
+              .getBoundingClientRect();
+            expect(width).to.be.greaterThan(0);
+            return [x, y, width];
+          });
+        const before = positions();
+        release(json(prefs));
+        await waitUntil(() => pin.shadowRoot?.querySelector('button'));
+        await nextFrame();
+        expect(positions()).to.deep.equal(before);
+        expect(pin.getBoundingClientRect().right).to.be.at.most(
+          view.getBoundingClientRect().right
+        );
+      } finally {
+        release(json(prefs));
+        cache.dispose();
+        setConsoleSession(null);
+      }
+    });
+  }
 
   it('pins the filtered view to the person and toggles to Unpin view', async () => {
     const cache = new ConsoleReadCache({
