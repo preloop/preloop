@@ -320,7 +320,11 @@ def _approval_access(
     # A verified browser session is distinct from a personal API key.
     # A requester without that separate sign-in can only follow the request.
     eligible = and_(
-        routed, ~same, ~legacy, literal(True) if digest or key is not None else ~own_key
+        routed,
+        ~same,
+        ~legacy,
+        or_(row.rule_context["agent_plan"].as_string().is_(None), ~own_key),
+        literal(True) if digest or key is not None else ~own_key,
     )
     return visible, eligible, or_(own_key, same)
 

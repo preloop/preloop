@@ -49,6 +49,8 @@ interface Plan {
   review: {
     revision: string;
     workflow: boolean;
+    workflow_status?: 'none' | 'waiting' | 'approved' | 'unavailable';
+    cases?: string[];
     samples: { preview: HeldCard['preview'] }[];
   } | null;
   items: PlanRow[];
@@ -69,6 +71,33 @@ const labels: Record<string, string> = {
   unknown: 'Unknown',
   skipped: 'Skipped',
 };
+
+function validWorkflow(review: NonNullable<Plan['review']>): boolean {
+  const cases = review.cases ?? [];
+  if (
+    !Array.isArray(cases) ||
+    cases.length > 200 ||
+    !cases.every(
+      (id) =>
+        typeof id === 'string' &&
+        /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)
+    )
+  )
+    return false;
+  switch (review.workflow_status) {
+    case undefined:
+      return !cases.length;
+    case 'none':
+      return !review.workflow && !cases.length;
+    case 'approved':
+      return !review.workflow;
+    case 'waiting':
+    case 'unavailable':
+      return review.workflow;
+    default:
+      return false;
+  }
+}
 
 function value(input: unknown): string {
   if (typeof input === 'boolean') return input ? 'On' : 'Off';
@@ -319,6 +348,7 @@ export class AgentPlan extends LitElement {
         (plan.review &&
           (!Array.isArray(plan.review.samples) ||
             typeof plan.review.workflow !== 'boolean' ||
+            !validWorkflow(plan.review) ||
             !plan.review.samples.every(
               ({ preview }) =>
                 !preview ||
@@ -381,6 +411,7 @@ export class AgentPlan extends LitElement {
       const status = (error as { status?: number }).status;
       if (status && [401, 403, 404].includes(status)) {
         this.lost();
+        if (previous) await this.focusError();
         return;
       }
       this.error =
@@ -396,9 +427,15 @@ export class AgentPlan extends LitElement {
         status === 429 ||
         status >= 500;
       if (action || status === 409) this.plan = undefined;
+      if (previous) await this.focusError();
     } finally {
       if (!signal.aborted) this.busy = false;
     }
+  }
+
+  private async focusError(): Promise<void> {
+    await this.updateComplete;
+    this.renderRoot.querySelector<HTMLElement>('[role=alert]')?.focus();
   }
 
   private async decide(action: Action): Promise<void> {
@@ -474,7 +511,7 @@ export class AgentPlan extends LitElement {
       </footer>`;
     if (plan.status === 'awaiting' && plan.review)
       return html`<footer>
-        ${plan.review.workflow ? html`<p>An independent approval is still required. Your approval cannot replace it.</p>` : html`<sl-button size="small" variant="primary" ?disabled=${this.busy} @click=${() => void this.decide('approve')}>Approve</sl-button>`}
+        ${plan.review.workflow ? html`<button ?disabled=${this.busy} @click=${() => void this.load(this.offset)}>Check again</button>` : html`<sl-button size="small" variant="primary" ?disabled=${this.busy} @click=${() => void this.decide('approve')}>Approve</sl-button>`}
         <sl-button
           size="small"
           ?disabled=${this.busy}
@@ -495,7 +532,7 @@ export class AgentPlan extends LitElement {
   render(): unknown {
     const plan = this.plan;
     const error = this.error
-      ? html`<p role="alert">
+      ? html`<p role="alert" tabindex="-1">
           ${this.error}
           ${this.retry ? html`<button ?disabled=${this.busy} @click=${() => void this.load(this.offset)}>Retry</button>` : nothing}
         </p>`
@@ -528,7 +565,9 @@ export class AgentPlan extends LitElement {
             (plan.total === 1 ? ' flow' : ' flows')
           : 'Review ' + plan.total + (plan.total === 1 ? ' change' : ' changes')
         : plan.status === 'awaiting'
-          ? 'Approve changes'
+          ? plan.review?.workflow
+            ? 'Review changes'
+            : 'Approve changes'
           : plan.applied + ' of ' + plan.total + ' applied';
     const summary: Record<string, string> = {
       applying: 'Applying the reviewed changes in order.',
@@ -536,7 +575,14 @@ export class AgentPlan extends LitElement {
         plan.effect === 'Pause'
           ? 'Nothing has changed. Pausing stops new starts. Active runs can finish.'
           : 'Nothing has changed. Applying stops at the first mismatch.',
-      awaiting: 'No changes yet. Denying a held change cancels the whole list.',
+      awaiting:
+        plan.review?.workflow_status === 'unavailable'
+          ? 'No changes yet. Preloop cannot verify an independent approval for this list. Deny it or revise your request.'
+          : plan.review?.workflow
+            ? 'No changes yet. Waiting for independent approval. Deny cancels the whole list.'
+            : plan.review?.workflow_status === 'approved'
+              ? 'Independent approval verified. Approve to apply this list or deny to cancel it.'
+              : 'No changes yet. Denying a held change cancels the whole list.',
       applied: 'Each change has its own Audit log event.',
       denied: 'No changes were made.',
       expired: 'Start another dry run.',
@@ -552,7 +598,14 @@ export class AgentPlan extends LitElement {
         ${statusBadge(labels[plan.status], plan.status === 'applied' ? 'success' : plan.status === 'awaiting' ? 'warning' : 'neutral')}
         <h3 tabindex="-1">${title}</h3>
       </div>
-      <p class="intro">${summary[plan.status]}</p>
+      <p class="intro" role="status">${summary[plan.status]}</p>
+      ${
+        plan.status === 'awaiting' && plan.review?.cases?.length
+          ? html`<div class="row">
+              ${plan.review.cases.map((id, index, cases) => html`<a href=${'/console/approvals/' + encodeURIComponent(id)}>Open approval case${cases.length > 1 ? ' ' + (index + 1) : ''}</a>`)}
+            </div>`
+          : nothing
+      }
       ${['refused', 'stopped', 'unknown'].includes(plan.status) ? html`<p class="meta">${plan.total - plan.applied} changes remaining</p>` : nothing}
       ${plan.retires || plan.effect === 'Retire' ? html`<p>New starts and retries stop. History stays. Restoring returns the flow to Paused.</p>` : nothing}
       <p class="meta">

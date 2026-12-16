@@ -18,6 +18,7 @@ from preloop.models.crud import action_plan, crud_flow, crud_user
 from preloop.plugins.account_hooks import VISIBLE_FLOW, filter_viewable
 from preloop.schemas.invitation import InvitationCreate
 from preloop.services import management_tools as bridge
+from preloop.services import plan_workflows
 from preloop.services.agent_holds import digest
 from preloop.services.dynamic_mcp_server import UserContext
 from preloop.services.management_auth import Admission
@@ -181,10 +182,27 @@ def rule(
         item.get("error") for item in trace
     ):
         raise ToolError(REFUSED)
-    surface = caller.tool_surface.decision(None, name) if caller.tool_surface else None
+    surface = (
+        caller.tool_surface.decision(None, name, args) if caller.tool_surface else None
+    )
+    if surface and surface[0] not in {"allow", "require_approval"}:
+        raise ToolError(REFUSED)
+    required = policy.action == "require_approval" or bool(
+        surface and surface[0] == "require_approval"
+    )
+    workflow_id = policy.approval_workflow_id
+    if required and policy.action == "allow":
+        from preloop.models.crud import crud_approval_workflow
+
+        default = crud_approval_workflow.get_default(db, str(grant.account_id))
+        workflow_id = default.id if default else None
     return {
-        "workflow": policy.action == "require_approval"
-        or bool(surface and surface[0] == "require_approval"),
+        "workflow": required,
+        **(
+            {"route": plan_workflows.route(db, grant.account_id, workflow_id)}
+            if required
+            else {}
+        ),
         "revision": digest(
             [
                 policy.action,

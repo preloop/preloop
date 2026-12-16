@@ -629,6 +629,7 @@ class ApprovalService:
         self.db = db
         self.base_url = base_url
         self._token_bearer_id = token_bearer_id
+        self.plan_voter: tuple[uuid.UUID, uuid.UUID, uuid.UUID] | None = None
         # A returned terminal row may belong to a competing decision. Track
         # whether this call committed the resolution, including expiry.
         self.resolved_in_this_call = False
@@ -1905,6 +1906,19 @@ class ApprovalService:
             logger.info("Ignoring repeated vote on approval %s", request.id)
             await self._end_read_transaction()
             return request
+        if (request.rule_context or {}).get("agent_plan"):
+            from fastapi import HTTPException
+            from preloop.services.plan_workflows import check_vote
+
+            identity = self.plan_voter
+            if not user_id or not identity or identity[:2] != (request.id, user_id):
+                raise HTTPException(403, "Use your signed-in console session.")
+            await self.db.run_sync(
+                lambda db: check_vote(
+                    db, request, identity[1], identity[2], approving=approving
+                )
+            )
+
         return None
 
     async def approve_request(
@@ -1951,6 +1965,16 @@ class ApprovalService:
         if guarded is not None:
             return guarded
 
+        if (approval_request.rule_context or {}).get("agent_plan"):
+            from fastapi import HTTPException
+
+            if scope != "once" or result is not None or structured_answer is not None:
+                raise HTTPException(422, "Approve only this list.")
+            if (
+                approval_request.approval_workflow.require_reason
+                and not (comment or "").strip()
+            ):
+                raise HTTPException(422, "Give a reason for this approval.")
         comment = self._item_decision_text(approval_request, comment, approving=True)
         result_fields = await self._external_decision_fields(approval_request, result)
         approval_workflow = approval_request.approval_workflow
@@ -2043,6 +2067,12 @@ class ApprovalService:
             at=accepted_at,
             status="approved" if resolves else "pending",
         )
+        if (approval_request.rule_context or {}).get("agent_plan"):
+            from preloop.services.plan_workflows import seal_votes
+
+            if not self.plan_voter:
+                raise ValueError("Missing authenticated voter")
+            seal_votes(approval_request, self.plan_voter[2])
         if resolves:
             # Quorum met - resolve as approved
             update = ApprovalRequestUpdate(
@@ -2293,7 +2323,11 @@ class ApprovalService:
                 await self._broadcast_approval_update(updated_request, "declined")
             return updated_request
         else:
-            # Still possible to reach quorum - just record the vote
+            # A plan ends on the first refusal even if its workflow could
+            # otherwise collect further votes. Preserve the actual vote.
+            if (approval_request.rule_context or {}).get("agent_plan"):
+                approval_request.status = "cancelled"
+                approval_request.resolved_at = datetime.utcnow()
             if result_fields:
                 from preloop.models.crud import external_approval as handoff_crud
 

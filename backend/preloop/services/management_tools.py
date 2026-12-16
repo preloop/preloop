@@ -514,9 +514,21 @@ class ManagementBridge:
                 raise ToolError(
                     "The target or policy changed. Review the change again."
                 )
-            payload.update(
-                plan_id=frozen_call["plan_id"], plan_index=frozen_call["index"]
+            payload = agent_holds.batch_payload(
+                frozen_call, payload, list(decisions.approval_ids)
             )
+            expected = digest(
+                {**payload, "expires_at": decisions.expires_at.isoformat()}
+            )
+            if (
+                grant.human_release != request_id
+                or decisions.requester != grant.user_id
+                or decisions.expires_at <= datetime.now(UTC)
+                or not hmac.compare_digest(decisions.digest, expected)
+                or decisions.workflows != frozenset(payload["workflows"])
+                or not decisions.verify_review
+            ):
+                raise ToolError("This decision does not authorize the request.")
         if prior:
             agent_holds.check_frozen(prior, payload)
         if args.get("dry_run"):
@@ -529,13 +541,17 @@ class ManagementBridge:
             }
         frozen = await run_db_async(
             lambda db: agent_holds.freeze(
-                db, grant.account_id, grant.user_id, request_id, payload, grant.revision
+                db,
+                grant.account_id,
+                grant.user_id,
+                request_id,
+                payload,
+                grant.revision,
+                expires_at=decisions.expires_at
+                if frozen_call is not None and decisions
+                else None,
             )
         )
-        if frozen_call is not None and decisions:
-            from dataclasses import replace
-
-            decisions = replace(decisions, digest=frozen)
         if (consent or projection.workflows) and decisions is None:
             return {"status": "held", "request_id": str(request_id), "digest": frozen}
         live, current = await self.access(caller, CALL_OPERATION)
