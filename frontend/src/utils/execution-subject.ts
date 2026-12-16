@@ -292,6 +292,54 @@ export function isSafeSubjectUrl(url: string): boolean {
 }
 
 /**
+ * The handle a title needs from a subject: the request or issue number when
+ * the subject names one ("#482"), otherwise its first part. Repository,
+ * event and commit stay in the full subject under "Triggered by".
+ */
+export function shortSubject(subject: string): string {
+  const first = subject.split(' · ')[0].trim();
+  const reference = first.match(/(?:^|\s)([#!]\d+)$/);
+  return reference ? reference[1] : first;
+}
+
+/**
+ * The run case title: one sentence naming the flow, what happened and the
+ * subject. "Posted" is said only with a provider receipt; a finished run
+ * without one says it finished.
+ */
+export function executionCaseSentence(
+  exec: ExecutionSubjectSource & { status?: string | null },
+  flowName: string,
+  { verified = false }: { verified?: boolean } = {}
+): string {
+  const subject = shortSubject(subjectOf(exec));
+  const on = subject ? ` on ${subject}` : '';
+  const name = flowName.trim() || 'This run';
+  switch ((exec.status || '').toUpperCase()) {
+    case 'PENDING':
+    case 'STARTING':
+    case 'INITIALIZING':
+    case 'RUNNING':
+      return `${name} is running${on}`;
+    case 'WAITING_FOR_HUMAN':
+    case 'PARKED':
+      return `${name} is waiting${on}`;
+    case 'FAILED':
+    case 'TIMEOUT':
+      return `${name} could not finish${on}`;
+    case 'CANCELLED':
+    case 'STOPPED':
+      return `${name} was stopped${on}`;
+    case 'SUCCEEDED':
+      return verified
+        ? `${name} posted a review${on}`
+        : `${name} finished${on}`;
+    default:
+      return `${name}${on}`;
+  }
+}
+
+/**
  * A subject already projected by the server (the grouped run reads send
  * `subject` and `subject_url`). The same rule applies: only http(s) and
  * console-relative URLs become links, external ones open in a new tab, and

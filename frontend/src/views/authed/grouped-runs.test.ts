@@ -275,6 +275,30 @@ describe('Runs grouped behind the personal switch', () => {
     expect(getComputedStyle(row).contentVisibility).to.equal('auto');
   });
 
+  it('keeps model and cost on one line and Stop running apart from Columns', async () => {
+    await setViewport({ width: 1440, height: 900 });
+    const view = await mount(true);
+    await waitUntil(() =>
+      page(view)?.shadowRoot?.querySelector('button.toggle')
+    );
+    const root = page(view)!.shadowRoot!;
+    root.querySelector<HTMLButtonElement>('button.toggle')!.click();
+    await waitUntil(() => root.querySelector('.member td.numeric'));
+    const tools = root.querySelector('.group-tools')!;
+    const stop = tools.querySelector<HTMLElement>('.stop-group')!;
+    const columns = tools.querySelector<HTMLElement>('.columns-tool')!;
+    expect(stop.textContent!.trim()).to.equal('Stop running');
+    // The view tool sits last at the edge, behind a divider.
+    expect(
+      stop.compareDocumentPosition(columns) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).to.not.equal(0);
+    expect(getComputedStyle(columns).paddingInlineStart).to.not.equal('0px');
+    for (const cell of root.querySelectorAll<HTMLElement>('.member td.numeric'))
+      expect(getComputedStyle(cell).whiteSpace).to.equal('nowrap');
+    const model = root.querySelector<HTMLElement>('.member .execution-model');
+    if (model) expect(getComputedStyle(model).flexWrap).to.equal('nowrap');
+  });
+
   it('expands one group in place with its first 50 runs and Show more', async () => {
     const view = await mount(true);
     await waitUntil(
