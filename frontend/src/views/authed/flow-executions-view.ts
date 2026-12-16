@@ -1,10 +1,3 @@
-import { bindRetryAccess, retryDisplayedRun } from './execution-retry';
-import {
-  canReadCost,
-  executionPermissions,
-  visibleExecution,
-} from './execution-cost';
-import { hasPermission } from '../../permissions';
 import { consoleHref } from '../../console-route-aliases';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { flowRuntimeLabel } from '../../utils/flow-runtime';
@@ -1574,23 +1567,22 @@ export class FlowExecutionsView extends AuthedElement {
     const allowed = this.retryAllowed;
     this.retryPending = true;
     try {
-      await retryDisplayedRun(
-        execution,
-        flow,
-        signal,
-        () =>
-          this.isConnected &&
-          this.executions.includes(execution) &&
-          this.flowMap.get(execution.flow_id) === flow &&
-          allowed(),
-        () => !!flow?.ci_only,
-        (id) => {
-          window.location.href = router.urlForPath(
-            consoleHref(`/console/flows/executions/${id}`)
-          );
-        },
-        (message) => this.showToast(message),
-        () => void this.loadExecutions()
+      const result = await retryFlowExecution(execution.id);
+      if (result?.id) {
+        window.location.href = router.urlForPath(
+          consoleHref(`/console/flows/executions/${result.id}`)
+        );
+        return;
+      }
+      // The retry was accepted but named no run, so there is nowhere to go:
+      // say so rather than leaving the click looking ignored.
+      this.showToast(
+        'The retry did not return a new run. Check the executions list.'
+      );
+      await this.loadExecutions();
+    } catch (error) {
+      this.showToast(
+        error instanceof Error ? error.message : 'Could not retry the run'
       );
     } finally {
       this.retryPending = false;

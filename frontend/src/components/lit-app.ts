@@ -2,11 +2,7 @@ import { withWeeklyReportRoutes } from '../weekly-report-routes';
 import { REST_API_PREFIX } from '../api-path';
 import { installSupportAssistant } from '../support-loader';
 import { runtimeSessionPathRedirect } from '../utils/runtime-session-route';
-import { beginOverviewShell } from '../utils/overview-bootstrap';
-import {
-  isNewConsole,
-  prepareConsoleFrame,
-} from '../utils/console-preferences';
+import { isNewConsole } from '../utils/console-preferences';
 import { consoleHref, withConsoleAliases } from '../console-route-aliases';
 import { consumeLoginReturn } from '../utils/login-return';
 import { releaseBlogFallback } from '../release-blog';
@@ -235,7 +231,6 @@ export function consoleChildRoutes(): Route[] {
       path: 'settings/subscriptions',
       component: 'subscriptions-view',
     },
-    { path: 'settings/roles', component: 'roles-view' },
     { path: 'settings/users', component: 'user-management-view' },
     {
       path: 'settings/users/:userId',

@@ -1,12 +1,5 @@
 import { consoleHref } from '../../console-route-aliases';
-import {
-  LitElement,
-  html,
-  css,
-  unsafeCSS,
-  nothing,
-  type TemplateResult,
-} from 'lit';
+import { LitElement, html, css, unsafeCSS, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import {

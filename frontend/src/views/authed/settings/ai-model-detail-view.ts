@@ -1,4 +1,3 @@
-import { SessionCostAccess } from '../../../controllers/session-cost-access';
 import { isNewConsole } from '../../../utils/console-preferences';
 import { consoleHref, legacyConsolePath } from '../../../console-route-aliases';
 import {

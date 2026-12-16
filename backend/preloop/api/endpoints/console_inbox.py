@@ -1,0 +1,153 @@
+"""Routed Inbox reads shared by the console Inbox, Home and the badge."""
+
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from preloop.api.auth import get_current_active_user
+from preloop.api.auth.permissions import get_user_permissions
+from preloop.api.endpoints.console_navigation import operator_id
+from preloop.models import models
+from preloop.models.crud import console_inbox
+from preloop.models.db.session import get_db_session
+from preloop.plugins.account_hooks import AuthorizationContext, authorize
+from preloop.utils.permissions import members_have_full_access
+
+router = APIRouter()
+
+RANGES = {
+    "24h": timedelta(hours=24),
+    "7d": timedelta(days=7),
+    "30d": timedelta(days=30),
+    "1y": timedelta(days=365),
+}
+Range = Literal["24h", "7d", "30d", "1y"]
+Kind = Literal[
+    "approvals",
+    "questions",
+    "access",
+    "discoveries",
+    "failures",
+    "limits",
+    "assignments",
+]
+
+
+class InboxPage(BaseModel):
+    """One page of routed items in tab order."""
+
+    items: list[dict[str, Any]]
+    next_cursor: str | None
+
+
+class InboxCount(BaseModel):
+    """Independent counts; ``waiting`` is what the badge and Home show."""
+
+    waiting: int
+    decided: int
+    mine: int
+    by_kind: dict[str, int]
+
+
+class InboxDismissed(BaseModel):
+    """Advisory rows hidden by a dismissal that still matches."""
+
+    items: list[dict[str, Any]]
+
+
+def inbox_access(db: Session, user: models.User) -> console_inbox.InboxAccess:
+    """Resolve the caller's rights per source once, before any read.
+
+    Args:
+        db: Active session.
+        user: The signed-in caller.
+
+    Returns:
+        The caller's rights for every Inbox source.
+    """
+    permissions = (
+        None if members_have_full_access() else set(get_user_permissions(user, db))
+    )
+    context = AuthorizationContext(db=db, user=user, account_id=user.account_id)
+
+    def can(action: str) -> bool:
+        return (permissions is None or action in permissions) and authorize(
+            context, action
+        ).allowed
+
+    return console_inbox.InboxAccess(
+        view_approvals=can("view_approvals"),
+        decide_approvals=can("decide_approvals"),
+        manage_agents=can("manage_agents"),
+        view_flows=can("view_flows"),
+        view_cost=can("view_cost"),
+        manage_budgets=can("manage_budgets"),
+    )
+
+
+def _since(range_: Range) -> datetime:
+    return datetime.now(UTC) - RANGES[range_]
+
+
+@router.get("/inbox")
+def read_inbox(
+    state: Literal["waiting", "decided"] = "waiting",
+    kind: Kind | None = None,
+    q: str | None = Query(None, max_length=200),
+    range_: Range = Query("30d", alias="range"),
+    cursor: str | None = Query(None, max_length=512),
+    limit: int = Query(50, ge=1, le=50),
+    user: models.User = Depends(get_current_active_user),
+    _operator: UUID | None = Depends(operator_id),
+    db: Session = Depends(get_db_session),
+) -> InboxPage:
+    """Return one page of the caller's routed queue.
+
+    Authorization and routing apply before sorting, counting and paging.
+    """
+    try:
+        items, next_cursor = console_inbox.read_page(
+            db,
+            user,
+            inbox_access(db, user),
+            state=state,
+            kind=kind,
+            search=q,
+            since=_since(range_),
+            cursor=cursor,
+            limit=limit,
+        )
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return InboxPage(items=items, next_cursor=next_cursor)
+
+
+@router.get("/inbox/count")
+def read_inbox_count(
+    q: str | None = Query(None, max_length=200),
+    range_: Range = Query("30d", alias="range"),
+    user: models.User = Depends(get_current_active_user),
+    _operator: UUID | None = Depends(operator_id),
+    db: Session = Depends(get_db_session),
+) -> InboxCount:
+    """Count waiting and decided items with the same routing as the list."""
+    counts = console_inbox.read_counts(
+        db, user, inbox_access(db, user), search=q, since=_since(range_)
+    )
+    return InboxCount(**counts)
+
+
+@router.get("/inbox/dismissed")
+def read_inbox_dismissed(
+    user: models.User = Depends(get_current_active_user),
+    _operator: UUID | None = Depends(operator_id),
+    db: Session = Depends(get_db_session),
+) -> InboxDismissed:
+    """List dismissed advisory rows with reason, actor and time for Restore."""
+    return InboxDismissed(
+        items=console_inbox.read_dismissed(db, user, inbox_access(db, user))
+    )

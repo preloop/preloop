@@ -1,20 +1,4 @@
-import { bindRetryAccess, retryDisplayedRun } from './execution-retry';
-import {
-  consoleSessionReady,
-  currentConsoleSession,
-  matchesConsoleReader,
-} from '../../console-session';
-import { getConsoleReaderIdentity } from '../../utils/console-auth-identity';
-import {
-  canReadCost,
-  executionPermissions,
-  visibleExecution,
-  visibleEvent,
-} from './execution-cost';
-import {
-  isNewConsole,
-  subscribeConsolePreferences,
-} from '../../utils/console-preferences';
+import { isNewConsole } from '../../utils/console-preferences';
 import { consoleHref } from '../../console-route-aliases';
 import { ExecutionSequence } from '../../utils/execution-sequence';
 import { repeat } from 'lit/directives/repeat.js';
@@ -6083,40 +6067,16 @@ ${log.payload.content}</pre>
         cancelLabel: 'Cancel',
         variant: 'primary',
       });
-      if (!confirmed || !current()) return;
-      if (!(await this.renewRecoveryAccess()) || !ready()) {
-        if (current())
-          showToast(
-            this.isLoading
-              ? 'The run is refreshing. No request was sent. Try again when it finishes.'
-              : 'We couldn’t verify your access. No request was sent. Try again.',
-            'warning'
-          );
-        return;
-      }
-
-      let outcome: RecoveryOutcome = { unknown: true };
-      action.recoverySent = true;
-      try {
-        const result = await recoverNativeReview(id, signal, ready, revision);
-        if (
-          typeof result?.id === 'string' &&
-          /^[\w-]+$/.test(result.id) &&
-          result.id.toLowerCase() !== id.toLowerCase() &&
-          result.flow_id === flow_id
-        ) {
-          outcome = { child: result.id };
-        }
-      } catch (error) {
-        // A transport or decoding error cannot tell us whether a run exists.
-        if (
-          error instanceof Error &&
-          !(error instanceof TypeError) &&
-          !(error instanceof SyntaxError)
-        )
-          outcome = { refusal: error.message };
-      }
-      await this.finishRecovery(action, outcome);
+      if (!confirmed) return;
+      const result = await recoverNativeReview(this.executionId);
+      window.location.href = consoleHref(
+        `/console/flows/executions/${result.id}`
+      );
+    } catch (error) {
+      showToast(
+        error instanceof Error ? error.message : 'Failed to recover the review',
+        'danger'
+      );
     } finally {
       if (this.pendingAction === action) this.pendingAction = undefined;
     }
@@ -6138,31 +6098,12 @@ ${log.payload.content}</pre>
     return this.hasRecoveryProfile();
   }
 
-  /** Keep the result private until both the reader and the row are current. */
-  private async finishRecovery(
-    owner: RunAction,
-    outcome: RecoveryOutcome
-  ): Promise<void> {
-    if (this.pendingAction !== owner) return;
-    const { controller, current } = owner;
-    // Consume this continuation before any await, including a double click.
-    const checking = { controller, current, recoverySent: true };
-    this.pendingAction = checking;
-    try {
-      if (!current()) return;
-      const failedCheck =
-        !this.isLoading && !(await this.renewRecoveryAccess());
-      if (!current()) return;
-
-      // Either read can start while we wait for the other. Only a fresh
-      // detail can resume automatically. A failed access check needs a click.
-      if (this.isLoading || !this.hasRecoveryProfile()) {
-        const deferred: RunAction = { ...checking };
-        const resume = () => void this.finishRecovery(deferred, outcome);
-        if (this.isLoading && !failedCheck) deferred.afterRefresh = resume;
-        else deferred.checkAccess = resume;
-        this.pendingAction = deferred;
-        return;
+      // Navigate to the new execution
+      // Backend returns { id, status, flow_id }
+      if (result.id) {
+        window.location.href = consoleHref(
+          `/console/flows/executions/${result.id}`
+        );
       }
 
       if ('child' in outcome) {
