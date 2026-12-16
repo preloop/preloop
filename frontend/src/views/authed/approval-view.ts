@@ -264,6 +264,14 @@ export class ApprovalView extends AuthedElement {
       .case-details-body {
         margin-top: 12px;
       }
+      .case-decision {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .case-decision .decision-comment {
+        flex: none;
+      }
       .case-votes {
         list-style: none;
         margin: 8px 0 0;
@@ -2336,7 +2344,8 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
 
   private caseSteps(
     request: ApprovalRequest,
-    data: ApprovalCase | null
+    data: ApprovalCase | null,
+    countdown: string | null = null
   ): CaseStep[] {
     const who = approvalRequesterName(request);
     const unknown = 'Cannot tell yet.';
@@ -2393,10 +2402,8 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
               ? `${approvers.join(' or ')} can decide in Inbox.`
               : 'Any approver can decide in Inbox.'
           }${quorum}${
-            request.expires_at
-              ? ` If nobody decides by ${new Date(
-                  parseUTCDate(request.expires_at)
-                ).toLocaleTimeString()}, ${timeout}.`
+            countdown
+              ? ` If nobody decides ${countdown.replace(/^(expires|auto-approves) /, '')}, ${timeout}.`
               : ''
           }`
         : html`${approvalStatusLabel(request.status)}${
@@ -2485,6 +2492,59 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
     ];
   }
 
+  /** Comment and standing-allow choices sent with the header decision. */
+  private renderCaseDecision(request: ApprovalRequest) {
+    return html`<div class="case-decision">
+      <sl-input
+        class="decision-comment"
+        size="small"
+        placeholder="Comment (optional), sent with your decision"
+        aria-label="Comment, sent with your decision"
+        .value=${this.comment}
+        @sl-input=${(e: any) => (this.comment = e.target.value)}
+        ?disabled=${this.submitting}
+      ></sl-input>
+      ${
+        this.canWriteAgentRules(request) && !askedByArgumentRule(request)
+          ? html`<sl-checkbox
+              class="always-allow"
+              size="small"
+              ?checked=${this.alwaysAllow}
+              ?disabled=${this.submitting}
+              @sl-change=${(e: any) => (this.alwaysAllow = e.target.checked)}
+            >
+              Always allow ${request.tool_name} for
+              ${request.managed_agent_name || 'this agent'}
+            </sl-checkbox>`
+          : nothing
+      }
+      ${
+        this.runnerFlowGrantTarget(request)
+          ? html`<sl-checkbox
+              class="always-allow always-allow-flow"
+              size="small"
+              ?checked=${this.alwaysAllowFlow}
+              ?disabled=${this.submitting}
+              @sl-change=${(e: any) => (this.alwaysAllowFlow = e.target.checked)}
+            >
+              Always allow
+              ${request.rule_context?.runner_flow?.flow?.name || 'this flow'} on
+              ${request.rule_context?.runner_flow?.runner?.name || 'this runner'}
+              until revoked
+            </sl-checkbox>`
+          : nothing
+      }
+      ${
+        this.requesterCredentialError
+          ? html`<p class="decision-error" role="alert">
+              This request was raised from your own session. Someone else, or
+              you from another sign-in, has to decide it.
+            </p>`
+          : nothing
+      }
+    </div>`;
+  }
+
   private renderCase(
     request: ApprovalRequest,
     parts: {
@@ -2506,7 +2566,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
       : `${who} asked to run ${request.tool_name}`;
     const facts = [
       request.requested_at ? formatRelativeTime(request.requested_at) : '',
-      parts.countdown ? `expires in ${parts.countdown}` : '',
+      parts.countdown ?? '',
       'cost not metered',
     ].filter(Boolean);
     const blocked = data && !data.can_decide ? data.cannot_decide_reason : null;
@@ -2579,7 +2639,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
       chip=${chip.label}
       chipTone=${chip.tone}
       .facts=${facts}
-      .steps=${this.caseSteps(request, data)}
+      .steps=${this.caseSteps(request, data, parts.countdown)}
       .links=${data?.links ?? []}
       .record=${data?.record}
       ?loading=${!data && !this.caseError}
@@ -2625,16 +2685,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
             </p>`
           : nothing
       }
-      ${
-        decidable
-          ? this.renderDecisionBar(
-              request,
-              parts.countdown,
-              parts.expiringSoon,
-              false
-            )
-          : nothing
-      }
+      ${decidable ? this.renderCaseDecision(request) : nothing}
       <details class="case-details" ?open=${isQuestion && parts.isPending}>
         <summary>Arguments, reasoning and history</summary>
         <div class="case-details-body">${parts.cardBody}</div>
@@ -3015,8 +3066,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
   private renderDecisionBar(
     request: ApprovalRequest,
     countdown: string | null,
-    expiringSoon: boolean,
-    withButtons = true
+    expiringSoon: boolean
   ) {
     const requester = approvalRequesterName(request);
     return html`
@@ -3090,34 +3140,30 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
               </sl-checkbox>`
             : ''
         }
-        ${
-          withButtons
-            ? html`<div class="decision-buttons">
-                <sl-button
-                  class="approve"
-                  variant="success"
-                  title="Approve (A)"
-                  @click=${this.handleApprove}
-                  ?loading=${this.submitting}
-                  ?disabled=${this.submitting}
-                >
-                  <sl-icon slot="prefix" name="check-circle"></sl-icon>
-                  Approve<kbd aria-hidden="true">A</kbd>
-                </sl-button>
-                <sl-button
-                  class="deny"
-                  variant="danger"
-                  outline
-                  title="Deny (D)"
-                  @click=${this.handleDeny}
-                  ?disabled=${this.submitting}
-                >
-                  <sl-icon slot="prefix" name="x-circle"></sl-icon>
-                  Deny<kbd aria-hidden="true">D</kbd>
-                </sl-button>
-              </div>`
-            : nothing
-        }
+        <div class="decision-buttons">
+          <sl-button
+            class="approve"
+            variant="success"
+            title="Approve (A)"
+            @click=${this.handleApprove}
+            ?loading=${this.submitting}
+            ?disabled=${this.submitting}
+          >
+            <sl-icon slot="prefix" name="check-circle"></sl-icon>
+            Approve<kbd aria-hidden="true">A</kbd>
+          </sl-button>
+          <sl-button
+            class="deny"
+            variant="danger"
+            outline
+            title="Deny (D)"
+            @click=${this.handleDeny}
+            ?disabled=${this.submitting}
+          >
+            <sl-icon slot="prefix" name="x-circle"></sl-icon>
+            Deny<kbd aria-hidden="true">D</kbd>
+          </sl-button>
+        </div>
         ${
           this.requesterCredentialError
             ? html`<p class="decision-error" role="alert">

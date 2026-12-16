@@ -273,7 +273,7 @@ export class WorkCase extends LitElement {
         display: flex;
         gap: 4px;
         border-bottom: 1px solid var(--sl-color-neutral-200);
-        margin-bottom: 16px;
+        margin-bottom: 0;
         overflow-x: auto;
       }
       nav.tabs button {

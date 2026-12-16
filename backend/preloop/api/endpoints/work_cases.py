@@ -534,7 +534,8 @@ def read_approval_case(
             CaseLink(
                 kind="session",
                 id=str(row.runtime_session_id),
-                label="Session",
+                label=getattr(getattr(row, "session", None), "subject", None)
+                or "Session",
                 href=f"/console/sessions/{row.runtime_session_id}",
             )
         )
@@ -549,7 +550,7 @@ def read_approval_case(
             CaseLink(
                 kind="run",
                 id=str(execution_id),
-                label="Run",
+                label=getattr(execution, "flow_name", None) or "Run",
                 href=f"/console/runs/{execution_id}",
             )
         )
@@ -610,18 +611,24 @@ def _run_cost(db: Session, rows: Any) -> RunCost:
         logger.warning(
             "Run case metrics unavailable for %s: %s", execution.id, type(exc).__name__
         )
+        stored = execution.estimated_cost
         return RunCost(
-            estimated_cost=None,
+            estimated_cost=float(stored) if stored else None,
             total_tokens=execution.total_tokens,
-            metered=False,
+            metered=bool(stored),
             spend_href=spend_href,
         )
     usage = metrics.get("token_usage") or {}
     priced = metrics.get("has_pricing")
     requests = int(metrics.get("api_requests") or 0)
+    estimated = metrics.get("estimated_cost")
+    stored = execution.estimated_cost
+    # Runs without gateway usage rows keep the rollup the runner wrote.
+    if (estimated is None or requests == 0) and stored:
+        estimated, priced = float(stored), True
     return RunCost(
-        estimated_cost=metrics.get("estimated_cost"),
-        total_tokens=usage.get("total_tokens"),
+        estimated_cost=estimated,
+        total_tokens=usage.get("total_tokens") or execution.total_tokens,
         input_tokens=usage.get("input_tokens"),
         output_tokens=usage.get("output_tokens"),
         api_requests=requests,

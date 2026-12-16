@@ -562,6 +562,14 @@ def test_run_case_marks_partial_price_and_unmetered(
         cost = client.get(f"/api/v1/cases/run/{run.id}").json()["cost"]
     assert cost["metered"] is False and cost["estimated_cost"] is None
 
+    stored = _run(db_session, flow, estimated_cost=0.25)
+    with patch(
+        target,
+        return_value=_metrics(api_requests=0, estimated_cost=0.0, has_pricing=False),
+    ):
+        cost = client.get(f"/api/v1/cases/run/{stored.id}").json()["cost"]
+    assert cost["metered"] is True and cost["estimated_cost"] == 0.25
+
     with patch(target, side_effect=RuntimeError("down")):
         cost = client.get(f"/api/v1/cases/run/{run.id}").json()["cost"]
     assert cost["metered"] is False
