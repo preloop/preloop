@@ -10,6 +10,7 @@ import {
   normalizeFindText,
   pageResults,
   rankFindLabel,
+  nameSearch,
   searchAgents,
   NO_MATCH,
   FIND_DEBOUNCE_MS,
@@ -65,7 +66,7 @@ function launchers(a: NavAccess) {
   const tree = navigationTree(a);
   const foot = navigationFoot(a);
   const actions = addActionsFor(a, tree, foot);
-  return { tree, foot, actions, pages: pageResults(tree, foot) };
+  return { tree, foot, actions, pages: pageResults(tree, foot, a) };
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -106,9 +107,9 @@ describe('plain-text matching', () => {
         href: '/console/agents/1',
       },
     ]);
-    expect(groups.map((g) => g.label)).to.eql(['Pages and objects', 'Actions']);
-    expect(groups[0].results.map((r) => r.label)).to.include('Flow bot');
-    expect(groups[1].results.map((r) => r.label)).to.eql(['New flow']);
+    expect(groups.map((g) => g.label)).to.eql(['Pages', 'Agents', 'Actions']);
+    expect(groups[1].results.map((r) => r.label)).to.include('Flow bot');
+    expect(groups[2].results.map((r) => r.label)).to.eql(['New flow']);
   });
 
   it('keeps duplicate names apart by id and drops exact duplicates', () => {
@@ -156,6 +157,60 @@ describe('Add descriptors', () => {
         (a) => a.id
       )
     ).to.eql(['model.create']);
+  });
+
+  it('finds old names and moved tabs without revealing forbidden pages', () => {
+    const { pages } = launchers(access([...ALL_PERMISSIONS, 'manage_account']));
+    const restricted = launchers(access([])).pages;
+    for (const [text, path] of Object.entries({
+      users: 'people',
+      policies: 'rules',
+      cost: 'spend',
+      executions: 'runs',
+      budget: 'spend/budgets',
+      'tool set': 'tools/tool-sets',
+      'approval workflow': 'rules/approval-workflows',
+      extension: 'agents/extensions',
+      'sign-on': 'settings/account?tab=sso',
+      sso: 'settings/account?tab=sso',
+      yaml: 'rules/policy-file',
+      preview: 'rules/policy-file',
+      'connected clients': 'agents/connections',
+    })) {
+      const match = findGroups(text, pages, [])[0]?.results[0];
+      expect(match?.href, text).to.equal('/console/' + path);
+      expect(findGroups(text, restricted, []), text).to.deep.equal([]);
+    }
+    expect(findGroups('overview', restricted, [])[0].results[0].href).to.equal(
+      '/console'
+    );
+    expect(new Set(pages.map((row) => row.href)).size).to.equal(pages.length);
+  });
+
+  it('matches task words only where the destination or form is available', () => {
+    const allowed = access([
+      ...ALL_PERMISSIONS,
+      'view_access_grants',
+      'manage_kill_switch',
+    ]);
+    allowed.capability = (key) => key === 'account_hierarchy';
+    const { pages, actions } = launchers(allowed);
+    for (const [query, path] of Object.entries({
+      access: 'people/access',
+      connections: 'agents/connections',
+      'create flow': 'flows/new',
+      presets: 'flows/new',
+      build: 'flows/new',
+      pause: 'flows',
+      'connect a model': 'models',
+    })) {
+      const match = findGroups(query, pages, actionResults(actions)).flatMap(
+        (g) => g.results
+      );
+      expect(match[0]?.href, query).to.equal('/console/' + path);
+      expect(findGroups(query, launchers(access([])).pages, []), query).to.be
+        .empty;
+    }
   });
 
   it('only finds pages of the permitted tree', () => {
@@ -265,16 +320,24 @@ describe('console-find-dialog', () => {
     const el = await render();
     await el.open();
     await type(el, 'flow');
+    const warm = sinon.spy();
+    const opened = sinon.spy();
+    el.addEventListener('find-open', opened);
+    el.warm = warm;
     const first = options(el)[0];
+    first.dispatchEvent(new PointerEvent('pointerenter'));
+    expect(warm.calledWith(first.dataset.href)).to.be.true;
     expect(first.getAttribute('aria-selected')).to.equal('true');
     expect(input(el).getAttribute('aria-activedescendant')).to.equal(first.id);
     key(el, 'ArrowDown');
     await el.updateComplete;
     const second = options(el)[1];
+    expect(warm.calledWith(second.dataset.href)).to.be.true;
     expect(second.getAttribute('aria-selected')).to.equal('true');
     key(el, 'Enter');
     await el.updateComplete;
     expect(go.calledOnceWith(second.dataset.href)).to.equal(true);
+    expect(opened.firstCall.args[0].detail).to.equal(second.dataset.href);
     expect(el.isOpen).to.equal(false);
   });
 
@@ -306,7 +369,7 @@ describe('console-find-dialog', () => {
       'button.primary'
     ) as HTMLButtonElement;
     expect(primary.disabled).to.equal(true);
-    expect(root(el).textContent).to.contain('No matching page or action');
+    expect(root(el).textContent).to.contain('No matches');
   });
 
   it('closes with Escape, keeps the page and returns focus', async () => {
@@ -376,6 +439,18 @@ describe('console-find-dialog', () => {
       '/console/agents/agent',
     ]);
     expect(seen).to.include('agent');
+  });
+
+  it('promises an open match only when a local result exists', async () => {
+    const el = await render(async () => []);
+    await el.open();
+    await type(el, 'zzqx');
+    const text = () =>
+      root(el).querySelector('[data-testid=find-server-row]')?.textContent;
+    expect(text()).to.contain('Searching');
+    expect(text()).not.to.contain('open');
+    await type(el, 'agents');
+    expect(text()).to.contain('open');
   });
 
   it('keeps the words and offers Retry when server matches fail', async () => {
@@ -492,26 +567,106 @@ describe('console-find-dialog', () => {
 });
 
 describe('agent name search', () => {
+  it('only submits permitted searches, carries cancellation and keeps partial matches', async () => {
+    const urls: string[] = [];
+    const controller = new AbortController();
+    const stub = sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/flows/summary?') || url.includes('/agents?')) {
+        urls.push(url);
+        expect(init?.signal).to.equal(controller.signal);
+      }
+      if (url.includes('/flows/summary?'))
+        return Response.json([
+          { name: 'Example Flow', id: 'aa 1', is_enabled: true },
+        ]);
+      return new Response(null, { status: 503 });
+    });
+    localStorage.setItem('accessToken', 'test-access-token');
+    try {
+      expect(nameSearch(access([]))).to.equal(null);
+      const rows = await nameSearch(access(['view_flows']))!(
+        'example flow',
+        controller.signal
+      );
+      expect(urls).to.have.length(1);
+      expect(urls[0]).to.contain('q=example+flow');
+      expect(rows[0]).to.include({
+        group: 'Flows',
+        href: '/console/flows/aa%201',
+      });
+      const result = await nameSearch(access())!(
+        'example flow',
+        controller.signal
+      ).catch((error) => error);
+      expect(result.matches).to.deep.equal(rows);
+      expect(urls).to.have.length(3);
+    } finally {
+      stub.restore();
+      localStorage.removeItem('accessToken');
+    }
+  });
+
+  it('distinguishes same-titled sessions and keeps prompts out of results', async () => {
+    const controller = new AbortController();
+    const stub = sinon.stub(window, 'fetch').callsFake(async (url, options) => {
+      expect(String(url)).to.match(/runtime-sessions\?limit=8$/);
+      expect(options?.signal).to.equal(controller.signal);
+      expect(JSON.parse(String(options?.body))).to.deep.equal({
+        query: 'Review',
+      });
+      return Response.json({
+        items: ['one', 'two'].map((id) => ({
+          id,
+          title: 'Review',
+          agent_name: 'Agent ' + id,
+          activity_status: 'ended',
+          started_at: new Date().toISOString(),
+          first_prompt: 'private prompt',
+        })),
+      });
+    });
+    localStorage.setItem('accessToken', 'test-token');
+    try {
+      const rows = await nameSearch(access(['view_runtime_sessions']))!(
+        'Review',
+        controller.signal
+      );
+      expect(rows.map((r) => r.group)).to.eql(['Sessions', 'Sessions']);
+      expect(rows[0].detail).to.contain('Agent one').and.contain('ended');
+      expect(rows[1].detail).to.contain('Agent two');
+      expect(rows[0].href).to.equal('/console/sessions?sessionId=one');
+      expect(JSON.stringify(rows)).not.to.contain('private prompt');
+    } finally {
+      stub.restore();
+      localStorage.removeItem('accessToken');
+    }
+  });
+
   it('reads the scoped agents list and links each agent', async () => {
-    const stub = sinon.stub(window, 'fetch').resolves(
-      new Response(
-        JSON.stringify({
-          items: [
-            {
-              id: 'a 1',
-              display_name: 'Review bot',
-              agent_kind: 'claude_code',
-            },
-          ],
-          total: 1,
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
+    const stub = sinon.stub(window, 'fetch').callsFake(
+      async () =>
+        new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: 'a 1',
+                display_name: 'Review bot',
+                agent_kind: 'claude_code',
+              },
+            ],
+            total: 1,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
     );
     localStorage.setItem('accessToken', 'test-access-token');
     try {
       const rows = await searchAgents('review', new AbortController().signal);
-      const url = String(stub.firstCall.args[0]);
+      const url = String(
+        stub.getCalls().find(({ args }) => String(args[0]).includes('/agents?'))
+          ?.args[0]
+      );
       expect(url).to.contain('/agents?');
       expect(url).to.contain('query=review');
       expect(rows).to.have.length(1);

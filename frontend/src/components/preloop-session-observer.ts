@@ -1322,6 +1322,17 @@ export class PreloopSessionObserver extends LitElement {
   }
 
   willUpdate(changed: Map<string | number | symbol, unknown>): void {
+    // When the authorized detail replaces its loading region, transfer
+    // focus only if the reader still owns it and the same session won.
+    if (
+      (changed.has('activeSessionId') || changed.has('pinnedSessionPending')) &&
+      this.selectedSessionId &&
+      this.activeSessionId === this.selectedSessionId &&
+      !this.pinnedSessionPending &&
+      this.shadowRoot?.activeElement?.id === 'session-detail'
+    ) {
+      void this.focusDetail();
+    }
     if (
       changed.has('selectedSessionId') &&
       changed.get('selectedSessionId') !== undefined

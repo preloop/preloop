@@ -880,6 +880,7 @@ def _page_viewable_flows(
     limit: int,
     lightweight: bool,
     lookup: Literal["ci", "chat"] | None = None,
+    name_query: str = "",
 ) -> list[Any]:
     """Return one page of the flows the caller may view, and set the total.
 
@@ -895,16 +896,22 @@ def _page_viewable_flows(
         limit: Maximum number of flows to return.
         lightweight: Load only the summary columns.
         lookup: Load only selector inputs.
+        name_query: Literal substring of the display name.
 
     Returns:
         The requested page of visible flows, in creation order.
     """
     projection: dict[str, Any] = {"lookup": lookup} if lookup else {}
+    if name_query:
+        projection["name_query"] = name_query
     if get_authorizer() is None:
         # Nothing is hidden per row, so page and count in SQL.
         response.headers["X-Total-Count"] = str(
             crud_flow.count_multi(
-                db, account_id=current_user.account_id, include_shared=True
+                db,
+                account_id=current_user.account_id,
+                include_shared=True,
+                **({"name_query": name_query} if name_query else {}),
             )
         )
         return list(
@@ -1074,6 +1081,7 @@ def read_flow_summaries(
     limit: int = Query(100, ge=1, le=500),
     include_stats: bool = False,
     stats_since: Optional[datetime] = None,
+    q: Annotated[str, Query(max_length=200, description="Match flow names")] = "",
     current_user: User = Depends(get_current_active_user),
 ) -> List[FlowSummaryResponse]:
     """List flow metadata, optionally including the stated window's statistics.
@@ -1084,7 +1092,13 @@ def read_flow_summaries(
     flows the caller can see.
     """
     rows = _page_viewable_flows(
-        db, current_user, response, skip=skip, limit=limit, lightweight=True
+        db,
+        current_user,
+        response,
+        skip=skip,
+        limit=limit,
+        lightweight=True,
+        name_query=q.strip(),
     )
     if include_stats:
         # The list prints the window's spend and tokens, never the lifetime

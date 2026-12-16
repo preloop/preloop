@@ -1960,7 +1960,8 @@ export class RuntimeSessionsView extends LitElement {
     });
   };
 
-  private async focusSelectedDetail(): Promise<void> {
+  /** Focus the selected session after a local or global search. */
+  public async focusSelectedDetail(): Promise<void> {
     await this.updateComplete;
     const observer = this.renderRoot.querySelector(
       'preloop-session-observer'
