@@ -90,6 +90,51 @@ describe('Flows shared list behind the personal switch', () => {
     invalidateApiCaches();
   });
 
+  it('retires usage sorting and columns on a cost permission change', async () => {
+    setConsoleSession({
+      enabled: true,
+      cache,
+      permissions: ['view_flows', 'view_cost'],
+    });
+    const view = await fixture<FlowsView>(html`<flows-view></flows-view>`);
+    await waitUntil(() => !!list(view));
+    view.table.setSorting([
+      { id: 'cost', desc: true },
+      { id: 'runs', desc: true },
+    ]);
+    await view.updateComplete;
+    expect(view.table.headers.map((h) => h.column.id)).to.include('cost');
+    const restricted = new ConsoleReadCache({
+      ...cache.scope,
+      accessRevision: '2',
+    });
+    fetchStub.resetHistory();
+    setConsoleSession({
+      enabled: true,
+      cache: restricted,
+      permissions: ['view_flows'],
+    });
+    view.requestUpdate();
+    await view.updateComplete;
+    await waitUntil(() => fetchStub.called);
+    const permitted = view.table.pickerColumns.map((column) => column.id);
+    expect(permitted).to.include('runs');
+    expect(permitted).not.to.include('cost');
+    expect(permitted).not.to.include('tokens');
+    expect(
+      view.shadowRoot!.querySelector(
+        'option[value*="cost"],option[value*="tokens"]'
+      )
+    ).to.equal(null);
+    const sorts = fetchStub
+      .getCalls()
+      .flatMap((c) =>
+        new URL(String(c.args[0]), location.origin).searchParams.getAll('sort')
+      );
+    expect(sorts).to.include('-runs');
+    expect(sorts.join(',')).not.to.match(/cost|tokens/);
+  });
+
   it('distinguishes an empty account from a list still loading', async () => {
     page = async () => response([]);
     const view = await mount(cache);

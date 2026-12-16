@@ -336,9 +336,13 @@ export class PreloopExecutionTree extends LitElement {
         <span class="times">
           ${formatLocalTime(node.start_time)}${duration ? ` · ${duration}` : ''}
         </span>
-        <span class="cost" data-testid="execution-tree-row-cost">
-          ${refused ? '—' : formatEstimatedCost(node.estimated_cost)}
-        </span>
+        ${
+          this.tree?.rollup.total_estimated_cost != null
+            ? html`<span class="cost" data-testid="execution-tree-row-cost">
+                ${refused ? '—' : formatEstimatedCost(node.estimated_cost)}
+              </span>`
+            : nothing
+        }
       </div>
       ${open ? children.map((child) => this.renderRow(child, depth + 1)) : nothing}
     `;
@@ -387,17 +391,32 @@ export class PreloopExecutionTree extends LitElement {
             <span class="figure" data-testid="execution-tree-refused"
               ><b>${this.countOf(REFUSED_STATUS)}</b> refused</span
             >
-            <span class="figure" data-testid="execution-tree-subtree-cost"
-              ><b>${formatEstimatedCost(rollup.total_estimated_cost)}</b>
-              subtree cost</span
-            >
-            <span class="figure" data-testid="execution-tree-subtree-tokens"
-              ><b>${formatTokenCount(rollup.total_tokens)}</b> tokens</span
-            >
-            <span class="figure own-cost" data-testid="execution-tree-own-cost"
-              ><b>${formatEstimatedCost(this.tree.execution.estimated_cost)}</b>
-              this run</span
-            >
+            ${
+              rollup.total_estimated_cost != null && rollup.total_tokens != null
+                ? html`<span
+                      class="figure"
+                      data-testid="execution-tree-subtree-cost"
+                      ><b
+                        >${formatEstimatedCost(rollup.total_estimated_cost)}</b
+                      >
+                      subtree cost</span
+                    >
+                    <span
+                      class="figure"
+                      data-testid="execution-tree-subtree-tokens"
+                      ><b>${formatTokenCount(rollup.total_tokens)}</b>
+                      tokens</span
+                    >
+                    <span
+                      class="figure own-cost"
+                      data-testid="execution-tree-own-cost"
+                      ><b
+                        >${formatEstimatedCost(this.tree.execution.estimated_cost)}</b
+                      >
+                      this run</span
+                    >`
+                : nothing
+            }
           </span>
         </div>
         ${children.map((child) => this.renderRow(child, 0))}

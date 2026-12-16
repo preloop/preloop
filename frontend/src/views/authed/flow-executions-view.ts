@@ -1,6 +1,9 @@
 import { pressConsoleLink } from '../../console-transition';
 import { isNewConsole } from '../../utils/console-preferences';
 import { consoleHref } from '../../console-route-aliases';
+import { hasPermission } from '../../permissions';
+import { currentConsoleSession } from '../../console-session';
+import { keyed } from 'lit/directives/keyed.js';
 import { resolvedFlowListSession, type FlowListSession } from './flows-route';
 import './grouped-runs';
 import { ConsoleStatus } from '../../controllers/console-status';
@@ -646,6 +649,29 @@ export class FlowExecutionsView extends AuthedElement {
   /** Set before connection by the frame; the new console mounts grouped Runs. */
   consoleSession?: FlowListSession;
   @state() private grouped?: FlowListSession;
+  private get canViewCost(): boolean {
+    return (
+      !this.consoleSession?.cache.disposed &&
+      hasPermission(this.consoleSession?.permissions, 'view_cost')
+    );
+  }
+
+  protected willUpdate(): void {
+    // The shell replaces the cache whenever access changes. Recreate the
+    // grouped page so no visited rows or sort state cross that boundary.
+    if (!this.consoleSession?.cache.disposed) return;
+    const session = currentConsoleSession();
+    if (session?.enabled && this.grouped) {
+      this.consoleSession = this.grouped = session;
+    } else if (!this.grouped && session && !session.enabled) {
+      this.executions = [];
+      this.table.setSorting([]);
+      this.requestGeneration++;
+      this.executionsAbort?.abort();
+      this.consoleSession = session;
+      void this.loadExecutions();
+    }
+  }
 
   async connectedCallback(): Promise<void> {
     super.connectedCallback();
@@ -1167,6 +1193,7 @@ export class FlowExecutionsView extends AuthedElement {
         header: 'Tokens',
         pickerLabel: 'Total',
         group: 'Tokens',
+        available: () => this.canViewCost,
         width: 92,
         numeric: true,
         sort: 'number',
@@ -1182,6 +1209,7 @@ export class FlowExecutionsView extends AuthedElement {
         header: 'In',
         pickerLabel: 'Input',
         group: 'Tokens',
+        available: () => this.canViewCost,
         width: 72,
         numeric: true,
         sort: 'number',
@@ -1194,6 +1222,7 @@ export class FlowExecutionsView extends AuthedElement {
         header: 'Out',
         pickerLabel: 'Output',
         group: 'Tokens',
+        available: () => this.canViewCost,
         width: 72,
         numeric: true,
         sort: 'number',
@@ -1206,6 +1235,7 @@ export class FlowExecutionsView extends AuthedElement {
         header: 'Cached',
         pickerLabel: 'Cached',
         group: 'Tokens',
+        available: () => this.canViewCost,
         width: 84,
         numeric: true,
         sort: 'number',
@@ -1221,6 +1251,7 @@ export class FlowExecutionsView extends AuthedElement {
       },
       {
         id: 'cost',
+        available: () => this.canViewCost,
         header: '$ est.',
         width: 60,
         numeric: true,
@@ -1688,9 +1719,10 @@ export class FlowExecutionsView extends AuthedElement {
 
   render() {
     if (this.grouped)
-      return html`<console-runs-page
-        .session=${this.grouped}
-      ></console-runs-page>`;
+      return keyed(
+        this.grouped.cache,
+        html`<console-runs-page .session=${this.grouped}></console-runs-page>`
+      );
     const showTable = !this.narrowViewport || this.mobileTableExpanded;
     return html`
       <view-header headerText="Flow executions" width="wide"></view-header>
@@ -1897,7 +1929,7 @@ export class FlowExecutionsView extends AuthedElement {
    */
   private renderResumeLine(exec: FlowExecution) {
     const resumeOf = exec.resume_of;
-    const totals = exec.resume_totals;
+    const totals = this.canViewCost ? exec.resume_totals : null;
     if (!resumeOf && !totals) return nothing;
     const chain =
       totals != null

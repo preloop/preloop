@@ -349,6 +349,22 @@ async def test_live_run_usage_is_projected_per_connection(
             assert "estimated_cost" not in sent["payload"]
             if event["type"] == "model_gateway_call":
                 assert sent["payload"]["response"] == {"text": "OK"}
+    # Re-checking the same socket must withhold metering even while the
+    # other topic permissions are being resolved.
+    seen: list[bool] = []
+
+    async def restrict(check: Callable[[Session], bool]) -> bool:
+        seen.append(manager.cost_visibility.get("full", False))
+        return False
+
+    monkeypatch.setattr(websockets, "run_db_async", restrict)
+    await websockets._set_topic_visibility("full", test_user)
+    await manager.broadcast_json(_gateway_event(), account_id=str(test_user.account_id))
+    hidden = json.loads(sockets["full"].send_text.await_args.args[0])
+    assert "estimated_cost" not in hidden["payload"]
+    assert "total_tokens" not in hidden["payload"]
+    assert seen and not any(seen)
+    assert not manager.approval_visibility["full"]
     manager.disconnect("full")
     assert "full" not in manager.cost_visibility
 

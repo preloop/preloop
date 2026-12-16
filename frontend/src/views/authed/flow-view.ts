@@ -99,6 +99,7 @@ import {
   renderFlowSteps,
 } from '../../components/flow-edit-review';
 import { previewFlowEdit, type FlowEditReview } from '../../flow-edit-api';
+import type { ConsoleReadCache } from '../../console-read-cache';
 import { currentConsoleSession } from '../../console-session';
 import {
   CASE_FILTERS,
@@ -817,7 +818,25 @@ export class FlowView extends LitElement {
   private canEditFlows = false;
   @state() private canRunFlows = false;
   @state() private canDeleteFlows = false;
-  @state() private canViewCost = false;
+  @state() private profileCostAccess = false;
+  private costScope?: ConsoleReadCache;
+  private removeCostListener?: () => void;
+
+  private get canViewCost(): boolean {
+    const session = currentConsoleSession();
+    return session
+      ? hasPermission(session.permissions, 'view_cost')
+      : !this.costScope?.disposed && this.profileCostAccess;
+  }
+
+  protected willUpdate(): void {
+    const scope = currentConsoleSession()?.cache;
+    if (scope && this.costScope !== scope) {
+      this.removeCostListener?.();
+      this.costScope = scope;
+      this.removeCostListener = scope.onDispose(() => this.requestUpdate());
+    }
+  }
   @state() private editChanged = false;
 
   /** The caller's rights are read; until then the primary keeps its place. */
@@ -926,6 +945,9 @@ export class FlowView extends LitElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    this.removeCostListener?.();
+    this.costScope = undefined;
+    this.profileCostAccess = false;
     this.newWebhookSecret = null;
     ++this.flowLoadGeneration;
     this.casesRead?.abort();
@@ -950,7 +972,10 @@ export class FlowView extends LitElement {
           currentUser.permissions,
           'delete_flows'
         );
-        this.canViewCost = hasPermission(currentUser.permissions, 'view_cost');
+        this.profileCostAccess = hasPermission(
+          currentUser.permissions,
+          'view_cost'
+        );
         this.canEditFlows = hasPermission(
           currentUser.permissions,
           'edit_flows'
@@ -3376,6 +3401,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
           }
           ${this.renderFailingSince()}
           ${
+            this.canViewCost &&
             isNewConsole() &&
             (
               this.flow.git_clone_config as
@@ -3458,7 +3484,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
     if (!stats) return nothing;
     const total = Number(stats.total_execs || 0);
     const running = Number(stats.running_execs || 0);
-    const cost = Number(stats.estimated_cost || 0);
+    const cost = stats.estimated_cost;
     const finished = this.recentExecutions.filter((exec: any) =>
       ['SUCCEEDED', 'FAILED', 'STOPPED', 'CANCELLED', 'TIMEOUT'].includes(
         String(exec.status || '').toUpperCase()
@@ -3505,7 +3531,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
                 >`
             : nothing
         }
-        ${sep}<span title=${formatUsdExact(cost)}>${formatUsd(cost)} est.</span>
+        ${this.canViewCost && cost != null ? html`${sep}<span title=${formatUsdExact(cost)}>${formatUsd(cost)} est.</span>` : nothing}
         ${
           finished.length
             ? html`${sep}<span

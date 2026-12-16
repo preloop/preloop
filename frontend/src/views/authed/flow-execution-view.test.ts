@@ -31,6 +31,11 @@ describe('FlowExecutionView', () => {
         const url = typeof input === 'string' ? input : input.toString();
         const method = (init?.method || 'GET').toUpperCase();
 
+        if (url.endsWith('/auth/users/me'))
+          return new Response(
+            JSON.stringify({ permissions: ['view_flows', 'view_cost'] })
+          );
+
         if (
           url.includes('/api/v1/flows/executions/exec-1/gateway-events') &&
           method === 'GET'

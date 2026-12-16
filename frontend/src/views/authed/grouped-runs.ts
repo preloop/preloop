@@ -307,19 +307,27 @@ export class ConsoleRunsPage extends LitElement {
   private departing = false;
   private groupWindow = new RunWindow();
   private memberWindow = new RunWindow();
-  private readonly columns = runColumns(
-    (row) => this.runStatus(row),
-    (event, row) => this.rememberLink(event, row, 'flow')
-  );
+  private get canViewCost(): boolean {
+    return hasPermission(this.session.permissions, 'view_cost');
+  }
+  private get columns() {
+    return this.table.columns.filter((column) => column.available?.() ?? true);
+  }
   private readonly table = new ListTable<RunRow>(this, {
     listId: 'flow-executions',
-    columns: this.columns,
+    columns: runColumns(
+      (row) => this.runStatus(row),
+      (event, row) => this.rememberLink(event, row, 'flow'),
+      () => this.canViewCost
+    ),
     mode: 'server',
     getRowId: (row) => row.id,
     onQueryChange: ({ sorting }) => {
       const order =
-        sorting.map((entry) => (entry.desc ? '-' : '') + entry.id).join(',') ||
-        '-started';
+        sorting
+          .filter(({ id }) => this.columns.some((col) => col.id === id))
+          .map((entry) => (entry.desc ? '-' : '') + entry.id)
+          .join(',') || '-started';
       if (order === this.state.sort) return;
       this.memberPages.clear();
       this.state = { ...this.state, sort: order };
@@ -1199,7 +1207,7 @@ export class ConsoleRunsPage extends LitElement {
             : nothing
         }
         ${
-          run.resume_totals
+          this.canViewCost && run.resume_totals
             ? html`<dt>Combined</dt>
                 <dd>
                   ${formatCount(run.resume_totals.total_tokens)} tokens ·
@@ -1339,7 +1347,7 @@ export class ConsoleRunsPage extends LitElement {
   }
 
   private groupStat(group: RunGroup): unknown {
-    const partial = group.priced_runs < group.runs;
+    const partial = group.priced_runs != null && group.priced_runs < group.runs;
     const spend =
       !group.priced_runs || group.estimated_cost_usd === null
         ? 'No price'
@@ -1355,9 +1363,15 @@ export class ConsoleRunsPage extends LitElement {
             >`
           : nothing
       }
-      <span class="meta" title=${partial ? 'No price for some requests' : ''}
-        >${spend}</span
-      >
+      ${
+        this.canViewCost && group.priced_runs != null
+          ? html`<span
+              class="meta"
+              title=${partial ? 'No price for some requests' : ''}
+              >${spend}</span
+            >`
+          : nothing
+      }
     </span>`;
   }
 

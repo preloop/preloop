@@ -240,6 +240,16 @@ describe('Execution tree', () => {
     expect(ids()).to.not.contain('grandchild-fix');
   });
 
+  it('keeps delegated outcomes without inventing restricted totals', async () => {
+    answer.rollup.total_tokens = null;
+    answer.rollup.total_estimated_cost = null;
+    const element = await mount();
+    expect(text(element, 'execution-tree-launched')).to.equal('4 launched');
+    expect(rows(element)).to.have.length(3);
+    for (const id of ['subtree-cost', 'subtree-tokens', 'own-cost', 'row-cost'])
+      expect(find(element, 'execution-tree-' + id)).to.equal(null);
+  });
+
   it('totals the subtree cost from the same fixture the backend rollup uses', async () => {
     const element = await mount();
 

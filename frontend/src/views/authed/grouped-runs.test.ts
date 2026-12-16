@@ -355,6 +355,38 @@ describe('Runs grouped behind the personal switch', () => {
     expect(root.querySelector('[data-anchor^="stop:"],.menu')).to.equal(null);
   });
 
+  it('drops restricted sorts and price coverage without losing the permitted sort', async () => {
+    history.replaceState(null, '', '?sort=-cost,subject,-tokens-cached');
+    const view = await mount(true, ['view_flows']);
+    await waitUntil(() =>
+      page(view)?.shadowRoot?.querySelector('button.toggle')
+    );
+    const root = page(view)!.shadowRoot!;
+    root.querySelector<HTMLButtonElement>('button.toggle')!.click();
+    await waitUntil(() => root.querySelector('.member'));
+    expect(root.textContent).not.to.match(
+      /priced|No price|\$1\.50|Estimated cost/
+    );
+    expect(
+      root.querySelector(
+        '[data-sort-key="cost"],[data-sort-key^="tokens"],option[value*="tokens"],option[value*="cost"]'
+      )
+    ).to.equal(null);
+    const reads = calls.filter((url) => url.pathname.endsWith('/runs'));
+    expect(reads.map((url) => url.searchParams.get('sort'))).to.deep.equal([
+      'subject',
+    ]);
+    expect(new URLSearchParams(location.search).get('sort')).to.equal(
+      'subject'
+    );
+    const classic = await mount(false, ['view_flows']);
+    await classic.updateComplete;
+    const columns = classic['table'].pickerColumns.map((column) => column.id);
+    expect(columns).to.include('tools');
+    expect(columns.filter((id) => id.startsWith('tokens') || id === 'cost')).to
+      .be.empty;
+  });
+
   it('preserves filters, focus and a windowed multi-page expansion on Back', async () => {
     history.replaceState(
       null,

@@ -699,6 +699,12 @@ describe('session-case-view', () => {
     it('keeps Verify beside Apply and uses touch targets at narrow widths', async () => {
       const el = await mount('?mode=optimize', null, true);
       await waitUntil(() => shadow(el, 'article'));
+      await waitUntil(() => shadow(el, 'talk-composer'));
+      const dock = shadow(el, 'talk-composer')!;
+      await waitUntil(() => shadow(dock, 'sl-textarea'));
+      const field = shadow(dock, 'sl-textarea')!;
+      expect(field.getAttribute('resize')).to.equal('none');
+      expect(field.getClientRects()).to.have.length(0);
       for (const width of [390, 820, 1280, 1440]) {
         await setViewport({ width, height: width === 390 ? 844 : 900 });
         const panel = shadow(el, 'section.analysis')!;
@@ -782,7 +788,8 @@ describe('session-case-view', () => {
         composer,
         '[data-testid=composer-input]'
       ) as HTMLElement & { value: string };
-      draft.value = 'Keep this draft';
+      const message = 'Keep this draft\nSecond line\nThird line';
+      draft.value = message;
       draft.dispatchEvent(new CustomEvent('sl-input'));
       mode(el, 'optimize');
       await waitUntil(() => shadow(el, '[data-inspect]'));
@@ -801,6 +808,10 @@ describe('session-case-view', () => {
         ).turnId
       ).to.equal('early-turn');
       expect(shadow(el, 'talk-composer')).to.equal(composer);
+      expect(draft.getAttribute('resize')).to.equal('auto');
+      const input = shadow(draft, 'textarea')!;
+      expect(input.clientHeight).to.be.greaterThan(0);
+      expect(input.clientHeight).to.be.at.least(input.scrollHeight);
       expect(shadow(el, '[data-testid=case-release]')).to.exist;
       shadow(el, '.return-analysis')!.click();
       await waitUntil(
@@ -808,7 +819,7 @@ describe('session-case-view', () => {
       );
       expect(location.search).to.contain('turn=original');
       expect(shadow(el, 'talk-composer')).to.equal(composer);
-      expect(draft.value).to.equal('Keep this draft');
+      expect(draft.value).to.equal(message);
       expect(released).to.equal(0);
     });
 

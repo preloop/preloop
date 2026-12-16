@@ -250,6 +250,9 @@ describe('FlowView in the new console', () => {
     await el.updateComplete;
     expect(q(el, 'review-cost')).to.equal(null);
     expect(text(el.shadowRoot)).to.contain('Cost is outside your access.');
+    expect(
+      fetch.getCalls().some((c) => String(c.args[0]).includes('/review-cost'))
+    ).to.equal(false);
   });
 
   it('shows lifetime facts, a first run and only supported case costs', async () => {
