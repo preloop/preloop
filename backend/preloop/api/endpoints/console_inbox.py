@@ -95,6 +95,7 @@ def inbox_access(db: Session, user: models.User) -> console_inbox.InboxAccess:
         view_flows=can("view_flows"),
         view_cost=can("view_cost"),
         manage_budgets=can("manage_budgets"),
+        view_policies=can("view_policies"),
     )
 
 

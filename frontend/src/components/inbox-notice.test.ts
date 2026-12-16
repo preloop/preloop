@@ -1,0 +1,240 @@
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+import type { InboxRow } from '../console-inbox-item';
+import './inbox-notice';
+import { noticeSource, type InboxNotice } from './inbox-notice';
+
+function row(
+  kind: InboxRow['kind'],
+  evidence: Record<string, unknown>,
+  extra: Partial<InboxRow> = {}
+): InboxRow {
+  return {
+    id: 'notice:1',
+    kind,
+    priority: 4,
+    deadline: null,
+    requested_at: new Date().toISOString(),
+    decided_at: null,
+    revision: '1',
+    eligible: true,
+    title: 'Example notice',
+    detail: 'Example detail',
+    evidence,
+    case_id: null,
+    fingerprint: 'fp-1',
+    state: 'waiting',
+    ...extra,
+  };
+}
+
+async function mount(
+  item: InboxRow,
+  permissions: string[] | null = null
+): Promise<InboxNotice> {
+  const element = await fixture<InboxNotice>(
+    html`<inbox-notice .row=${item} .permissions=${permissions}></inbox-notice>`
+  );
+  await element.updateComplete;
+  return element;
+}
+
+const text = (element: InboxNotice) =>
+  element.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+
+describe('inbox-notice', () => {
+  afterEach(() => {
+    sinon.restore();
+    localStorage.removeItem('accessToken');
+  });
+
+  it('names the source of core and registered rows', () => {
+    expect(noticeSource(row('failures', { flow_id: 'f' }))).to.equal('flow');
+    expect(noticeSource(row('limits', { price_gap: true }))).to.equal(
+      'price_gap'
+    );
+    expect(noticeSource(row('limits', {}))).to.equal('budget');
+    expect(noticeSource(row('failures', { source: 'policy' }))).to.equal(
+      'policy'
+    );
+  });
+
+  it('shows the policy rule, count, last match and redacted excerpt', async () => {
+    const element = await mount(
+      row('failures', {
+        source: 'policy',
+        rule_id: 'notify-secrets',
+        target: 'tool_args',
+        count: 4,
+        last_at: new Date().toISOString(),
+        last_excerpt: 'token=[redacted]',
+        last_username: 'Jane Doe',
+        last_latency_ms: 42,
+        last_cache_hit: true,
+      })
+    );
+    const words = text(element);
+    expect(words).to.contain('notify-secrets');
+    expect(words).to.contain('matched tool arguments 4 times');
+    expect(words).to.contain('token=[redacted]');
+    expect(words).to.contain('by Jane Doe');
+    expect(words).to.contain('42 ms (cached)');
+    expect(
+      element.shadowRoot!.querySelector('a')!.getAttribute('href')
+    ).to.equal('/console/policies');
+  });
+
+  it('lists model failures newest first with status and error class', async () => {
+    const element = await mount(
+      row('failures', {
+        source: 'model',
+        model: 'example-model',
+        ai_model_id: 'model-1',
+        count: 3,
+        failures: [
+          {
+            at: new Date().toISOString(),
+            status_code: 502,
+            error_class: 'upstream_error',
+            provider: 'example-provider',
+          },
+        ],
+      })
+    );
+    expect(text(element)).to.contain('3 requests to example-model failed');
+    expect(text(element)).to.contain('502 · upstream_error');
+    expect(
+      element.shadowRoot!.querySelector('a')!.getAttribute('href')
+    ).to.equal('/console/models/model-1');
+  });
+
+  it('shows unpriced requests with Set price and no dismissal', async () => {
+    const element = await mount(
+      row(
+        'limits',
+        {
+          price_gap: true,
+          model: 'example',
+          requests: 7,
+          first_at: null,
+          last_at: null,
+        },
+        { fingerprint: null }
+      )
+    );
+    expect(text(element)).to.contain('7 requests have no price');
+    expect(text(element)).to.contain('A measured zero is not listed here');
+    expect(element.shadowRoot!.querySelector('sl-button')).not.to.exist;
+    expect(element.shadowRoot!.querySelector('a')!.textContent).to.equal(
+      'Set price'
+    );
+  });
+
+  it('shows spend outlier numbers and Spend alerts only for budget managers', async () => {
+    const evidence = {
+      source: 'spend_outlier',
+      rule: 'daily_spend',
+      rule_label: 'Unusual daily spend',
+      user_name: 'Jane Doe',
+      day: '2026-12-01',
+      details: {
+        spend_usd: 90,
+        median_usd: 10,
+        multiple: 9,
+        threshold_multiple: 3,
+      },
+    };
+    const reader = await mount(row('limits', { ...evidence, can_edit: false }));
+    expect(text(reader)).to.contain('9.0x (alert at 3x)');
+    expect(
+      Array.from(reader.shadowRoot!.querySelectorAll('sl-button')).some((b) =>
+        b.textContent!.includes('Spend alerts')
+      )
+    ).to.equal(false);
+    const manager = await mount(row('limits', { ...evidence, can_edit: true }));
+    const opened = sinon.spy();
+    manager.addEventListener('inbox-spend-alerts', opened);
+    Array.from(manager.shadowRoot!.querySelectorAll<HTMLElement>('sl-button'))
+      .find((b) => b.textContent!.includes('Spend alerts'))!
+      .click();
+    expect(opened.calledOnce).to.equal(true);
+  });
+
+  it('lists report proposals with stale and tracker chips', async () => {
+    const element = await mount(
+      row('failures', {
+        source: 'delivery_report',
+        report_id: 'report-1',
+        proposals: [
+          {
+            key: 'a',
+            kind: 'issue',
+            title: 'Close stale issue',
+            stale_reason: 'Closed already',
+          },
+          {
+            key: 'b',
+            kind: 'issue',
+            title: 'Link the pull request',
+            unconfirmed: true,
+          },
+        ],
+      })
+    );
+    expect(text(element)).to.contain('Close stale issue');
+    expect(text(element)).to.contain('Stale');
+    expect(text(element)).to.contain('Check tracker');
+    expect(
+      element.shadowRoot!.querySelector('a')!.getAttribute('href')
+    ).to.equal('/console/delivery-reports/report-1#needs-you');
+  });
+
+  it('asks the Inbox to dismiss with the chosen reason', async () => {
+    const element = await mount(
+      row('failures', { source: 'policy', rule_id: 'r', count: 1 })
+    );
+    const heard = sinon.spy();
+    element.addEventListener('inbox-notice-dismiss', heard);
+    Array.from(element.shadowRoot!.querySelectorAll<HTMLElement>('sl-button'))
+      .find((b) => b.textContent!.includes('Expected'))!
+      .click();
+    expect(heard.firstCall.args[0].detail.reason).to.equal('expected');
+  });
+
+  it('decides a server finding only with the matching permission', async () => {
+    const finding = {
+      id: 'finding-1',
+      server_id: 'example-server',
+      registry_revision: '1',
+      evidence_class: 'configured_route',
+      source: 'account_registry',
+      approval_state: 'unknown',
+      state: 'open',
+      first_seen_at: new Date().toISOString(),
+      last_seen_at: new Date().toISOString(),
+      ignored_until: null,
+      agent_id: null,
+      person_id: null,
+      limitation: 'Configuration only; no call was observed.',
+    };
+    const reader = await mount(row('failures', { source: 'mcp', finding }), [
+      'view_policies',
+    ]);
+    expect(reader.shadowRoot!.querySelector('sl-button')).not.to.exist;
+    localStorage.setItem('accessToken', 'test-only');
+    const fetchStub = sinon
+      .stub(window, 'fetch')
+      .resolves(new Response('{}', { status: 200 }));
+    const approver = await mount(row('failures', { source: 'mcp', finding }), [
+      'approve_mcp_servers',
+    ]);
+    const decided = sinon.spy();
+    approver.addEventListener('inbox-decided', decided);
+    approver.shadowRoot!.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => decided.called);
+    expect(String(fetchStub.firstCall.args[0])).to.contain(
+      '/mcp-findings/finding-1/approve'
+    );
+    expect(text(approver)).to.contain('Saved.');
+  });
+});
