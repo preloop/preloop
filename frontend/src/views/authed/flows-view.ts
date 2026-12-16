@@ -3,7 +3,9 @@ import type SlDialog from '@shoelace-style/shoelace/dist/components/dialog/dialo
 import {
   GROUPING_KEY,
   LARGE_FLOW_ACCOUNT,
+  addressFilters,
   addressGrouping,
+  filterAddress,
   readGrouping,
   savedGrouping,
   PagedFlows,
@@ -52,8 +54,16 @@ import {
 } from '../../utils/console-snapshot';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { tableScrollStyles } from '../../styles/table-scroll';
-import { flowAmount, flowPrice } from './flow-price';
-import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
+import { formatUsd, formatUsdExact } from '../../utils/money';
+import {
+  LitElement,
+  html,
+  css,
+  nothing,
+  unsafeCSS,
+  type PropertyValues,
+} from 'lit';
+import { replaceListFilters } from '../../utils/list-filter-url';
 import { customElement, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { ListTable, dataTableStyles, listTableStyles } from '../../table';
@@ -1281,6 +1291,15 @@ export class FlowsView extends LitElement {
           }))
         );
       }
+      // The address wins over the restored visit for whatever it names, so a
+      // shared or reloaded link shows the same status, type and range.
+      const named = addressFilters();
+      this.filters = {
+        ...this.filters,
+        statuses: named.statuses ?? this.filters.statuses,
+        presets: named.presets ?? this.filters.presets,
+      };
+      if (named.range) this.range = named.range;
       this.paneWidth = this.clientWidth || innerWidth;
       this.observer = new ResizeObserver(([entry]) => {
         if (entry.contentRect.width) this.paneWidth = entry.contentRect.width;
@@ -2114,6 +2133,21 @@ export class FlowsView extends LitElement {
     return shown === total
       ? `${shown} ${noun}`
       : `${shown} of ${total} ${total === 1 ? 'flow' : 'flows'}`;
+  }
+
+  /**
+   * The new list writes status, type and range into its address as they
+   * change, keeping every other parameter and the anchor. Replace, not push:
+   * Back leaves the list rather than stepping through each filter.
+   */
+  protected updated(changed: PropertyValues): void {
+    super.updated(changed);
+    if (
+      this.paged &&
+      (changed.has('filters') || changed.has('range')) &&
+      /^\/console\/flows\/?$/.test(location.pathname)
+    )
+      replaceListFilters(filterAddress(this.filters, this.range));
   }
 
   private get hasActiveFilters(): boolean {

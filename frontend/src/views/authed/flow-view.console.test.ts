@@ -372,6 +372,124 @@ describe('FlowView in the new console', () => {
     expect(visible).not.to.include('$90');
   });
 
+  it('keeps the cost range in the address and draws each local day truthfully', async () => {
+    const seen: URL[] = [];
+    fetch = stubApi({
+      cost: (url) => {
+        seen.push(url);
+        return json({
+          days: Number(url.searchParams.get('days')),
+          cost: 0.05,
+          attempts: 3,
+          posted: 1,
+          unpriced_requests: 0,
+          complete: false,
+          unmetered_cases: 1,
+          priced_cases: 2,
+          unpriced_cases: 0,
+          per_review: null,
+          first_posted: null,
+          latest_posted: null,
+          timezone: 'UTC',
+          since: '2026-12-09T12:00:00Z',
+          until: '2026-12-16T12:00:00Z',
+          daily: [
+            {
+              day: '2026-12-10',
+              attempts: 2,
+              cost: 0.02,
+              unpriced_cases: 0,
+              unmetered_cases: 1,
+            },
+            {
+              day: '2026-12-15',
+              attempts: 1,
+              cost: 0.03,
+              unpriced_cases: 0,
+              unmetered_cases: 0,
+            },
+          ],
+        });
+      },
+    });
+    const el = await mount('?tab=cost&cost_days=7&keep=1');
+    await waitUntil(() => !!q(el, 'review-cost'));
+    const card = q(el, 'review-cost')!;
+    await waitUntil(() => !!card.shadowRoot!.querySelector('cost-days'));
+    expect(seen[0].searchParams.get('days')).to.equal('7');
+    expect(seen[0].searchParams.get('tz')).to.be.a('string').and.not.empty;
+    expect((q(card, 'select') as HTMLSelectElement).value).to.equal('7');
+    const days = card.shadowRoot!.querySelector('cost-days')!;
+    await days.updateComplete;
+    const bars = days.shadowRoot!.querySelectorAll('.bar');
+    // Eight calendar days from the 9th to the 16th, both partial.
+    expect(bars.length).to.equal(8);
+    expect(bars[1].classList.contains('partial')).to.equal(true);
+    expect(bars[2].classList.contains('none')).to.equal(true);
+    expect(
+      days.shadowRoot!.querySelector('.bars')!.getAttribute('aria-hidden')
+    ).to.equal('true');
+    const details = days.shadowRoot!.querySelector('details')!;
+    details.open = true;
+    details.dispatchEvent(new Event('toggle'));
+    await days.updateComplete;
+    const table = text(q(days, 'table'));
+    expect(table).to.include('$0.02 subtotal');
+    expect(table).to.include('1 case not fully priced');
+    expect(table).to.include('No attempts');
+    expect(table).not.to.include('$0.00');
+
+    const select = q(card, 'select') as HTMLSelectElement;
+    select.value = '90';
+    select.dispatchEvent(new Event('change'));
+    const params = new URLSearchParams(location.search);
+    expect(params.get('cost_days')).to.equal('90');
+    expect(params.get('keep')).to.equal('1');
+    select.value = '30';
+    select.dispatchEvent(new Event('change'));
+    expect(new URLSearchParams(location.search).has('cost_days')).to.equal(
+      false
+    );
+  });
+
+  it('says what could not be read instead of the browser network error', async () => {
+    const { readableError } = await import('../../utils/read-error');
+    expect(
+      readableError(
+        new TypeError('Failed to fetch'),
+        'Could not review the change.'
+      )
+    ).to.equal('Could not review the change. The server could not be reached.');
+    expect(readableError(new TypeError('Load failed'), 'X.')).to.equal(
+      'X. The server could not be reached.'
+    );
+    expect(readableError(new Error('Flow not found'), 'X.')).to.equal(
+      'Flow not found'
+    );
+    expect(readableError(null, 'X.')).to.equal('X.');
+  });
+
+  it('announces its title once loaded so a full load can focus it', async () => {
+    fetch = stubApi();
+    const heard: Event[] = [];
+    const listener = (event: Event) => heard.push(event);
+    document.addEventListener('console-view-heading-ready', listener);
+    try {
+      const el = await mount();
+      await waitUntil(
+        () => text(q(el, '[data-testid="flow-title"]')) !== 'Flow'
+      );
+      await el.updateComplete;
+      expect(heard.length).to.be.greaterThan(0);
+      const before = heard.length;
+      el.requestUpdate();
+      await el.updateComplete;
+      expect(heard.length).to.equal(before);
+    } finally {
+      document.removeEventListener('console-view-heading-ready', listener);
+    }
+  });
+
   it('drops all old prices when a cached cost refresh refuses access', async () => {
     const cache = new ConsoleReadCache({
       person: 'p',

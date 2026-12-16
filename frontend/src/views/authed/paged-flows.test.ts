@@ -98,6 +98,136 @@ describe('Flows shared list behind the personal switch', () => {
     invalidateApiCaches();
   });
 
+  it('retires usage sorting and columns on a cost permission change', async () => {
+    setConsoleSession({
+      enabled: true,
+      cache,
+      permissions: ['view_flows', 'view_cost'],
+    });
+    const view = await fixture<FlowsView>(html`<flows-view></flows-view>`);
+    await waitUntil(() => !!list(view));
+    view.table.setSorting([
+      { id: 'cost', desc: true },
+      { id: 'runs', desc: true },
+    ]);
+    await view.updateComplete;
+    expect(view.table.headers.map((h) => h.column.id)).to.include('cost');
+    const restricted = new ConsoleReadCache({
+      ...cache.scope,
+      accessRevision: '2',
+    });
+    fetchStub.resetHistory();
+    setConsoleSession({
+      enabled: true,
+      cache: restricted,
+      permissions: ['view_flows'],
+    });
+    view.requestUpdate();
+    await view.updateComplete;
+    await waitUntil(() => fetchStub.called);
+    const permitted = view.table.pickerColumns.map((column) => column.id);
+    expect(permitted).to.include('runs');
+    expect(permitted).not.to.include('cost');
+    expect(permitted).not.to.include('tokens');
+    expect(
+      view.shadowRoot!.querySelector(
+        'option[value*="cost"],option[value*="tokens"]'
+      )
+    ).to.equal(null);
+    const sorts = fetchStub
+      .getCalls()
+      .flatMap((c) =>
+        new URL(String(c.args[0]), location.origin).searchParams.getAll('sort')
+      );
+    expect(sorts).to.include('-runs');
+    expect(sorts.join(',')).not.to.match(/cost|tokens/);
+  });
+
+  it('reads status, type and range from the address and writes them back', async () => {
+    history.replaceState(
+      null,
+      '',
+      '/console/flows?status=paused,bogus&range=7d&keep=1#row-3'
+    );
+    const view = await mount(cache);
+    const state = view as unknown as {
+      filters: { statuses: string[]; presets: string[] };
+      range: string;
+    };
+    await waitUntil(() =>
+      fetchStub
+        .getCalls()
+        .some((call) => String(call.args[0]).includes('/flows/summary'))
+    );
+    expect(state.filters.statuses).to.deep.equal(['paused']);
+    expect(state.range).to.equal('week');
+    const summary = fetchStub
+      .getCalls()
+      .map((call) => new URL(String(call.args[0]), location.origin))
+      .find((url) => url.pathname.endsWith('/flows/summary'))!;
+    expect(summary.searchParams.getAll('status').join(',')).to.contain(
+      'paused'
+    );
+    // The unknown value leaves the address; others and the anchor stay.
+    await view.updateComplete;
+    const first = new URLSearchParams(location.search);
+    expect(first.get('status')).to.equal('paused');
+    expect(first.get('range')).to.equal('7d');
+    expect(first.get('keep')).to.equal('1');
+    expect(location.hash).to.equal('#row-3');
+
+    state.filters = { ...state.filters, statuses: ['failing', 'draft'] };
+    state.range = 'month';
+    await view.updateComplete;
+    const params = new URLSearchParams(location.search);
+    expect(params.get('status')).to.equal('failing,draft');
+    expect(params.has('range')).to.equal(false);
+    expect(params.get('keep')).to.equal('1');
+    expect(location.hash).to.equal('#row-3');
+
+    state.filters = { ...state.filters, statuses: [], presets: ['custom'] };
+    await view.updateComplete;
+    const last = new URLSearchParams(location.search);
+    expect([...last.keys()].sort()).to.deep.equal(['keep', 'type']);
+    expect(last.get('type')).to.equal('custom');
+  });
+
+  it('distinguishes an empty account from a list still loading', async () => {
+    page = async () => response([]);
+    const view = await mount(cache);
+    await waitUntil(
+      () => view.shadowRoot!.querySelector('h2')?.textContent === 'No flows yet'
+    );
+    expect(list(view)).to.equal(null);
+    expect(view.shadowRoot!.textContent).to.contain(
+      'Flows run agents when an event happens.'
+    );
+  });
+
+  it('opens Pause without selecting a target or sending a write', async () => {
+    page = async () =>
+      response([{ ...flow(0), trigger_event_source: 'manual' }]);
+    const view = await mount(cache, ['view_flows', 'edit_flows']);
+    await waitUntil(() => !!list(view)?.rows.length);
+    const request = new AbortController();
+    await view.openConsoleForm({ id: 'flow.pause', signal: request.signal });
+    const dialog = view.shadowRoot!.querySelector('sl-dialog')!;
+    await waitUntil(() => dialog.querySelector('sl-option'));
+    expect(dialog.querySelector('sl-option')!.textContent).to.contain('Manual');
+    expect(dialog.open).to.be.true;
+    expect(dialog.querySelector('sl-select')!.value).to.equal('');
+    expect(
+      dialog
+        .querySelector('sl-button[variant=primary]')!
+        .hasAttribute('disabled')
+    ).to.be.true;
+    expect(fetchStub.getCalls().some((c) => c.args[1]?.method === 'PUT')).to.be
+      .false;
+    request.abort();
+    await view.updateComplete;
+    expect(dialog.isConnected).to.be.false;
+  });
+
   it('keeps the keyboard ring when the Flows list replaces its loading title', async () => {
     trackInputModality();
     try {

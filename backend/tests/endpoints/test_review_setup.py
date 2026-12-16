@@ -1049,3 +1049,54 @@ def test_candidate_scope_and_protocol(
     model.meta_data = {**model.meta_data, "gateway": {"enabled": True}}
     db_session.flush()
     assert set(client.get(path, params=params).json()["choices"]) == {str(model.id)}
+
+
+def test_review_cost_by_local_day_keeps_coverage_and_gaps(
+    client: Any, db_session: Session, test_user: models.User, model: Any, preset: Any
+) -> None:
+    """Days follow the reader's zone; an unmetered day has no invented cost."""
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
+
+    tracker = _tracker(db_session, test_user, "github")
+    project = _project(db_session, tracker)
+    flow_id = _enable(client, tracker, project, model).json()["flow_id"]
+    midnight = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    late = midnight - timedelta(minutes=30)
+    early = midnight - timedelta(days=2, hours=-12)
+    for start, cost in ((late, 0.03), (early, 0.02), (early, None)):
+        run = _attempt(db_session, flow_id)
+        run.start_time = start.replace(tzinfo=None)
+        if cost is not None:
+            _usage(db_session, test_user, run, cost)
+    db_session.flush()
+    url = f"/api/v1/flows/{flow_id}/review-cost?days=7"
+
+    assert "daily" not in client.get(url).json()
+    tokyo = client.get(url + "&tz=Asia/Tokyo").json()
+    utc = client.get(url + "&tz=UTC").json()
+
+    def local(when: datetime, zone: str) -> str:
+        return when.astimezone(ZoneInfo(zone)).date().isoformat()
+
+    assert [row["day"] for row in utc["daily"]] == [
+        local(early, "UTC"),
+        local(late, "UTC"),
+    ]
+    assert [row["day"] for row in tokyo["daily"]] == [
+        local(early, "Asia/Tokyo"),
+        local(late, "Asia/Tokyo"),
+    ]
+    first, second = tokyo["daily"]
+    assert first["attempts"] == 2 and first["unmetered_cases"] == 1
+    assert first["cost"] == pytest.approx(0.02)
+    assert second == {
+        "day": local(late, "Asia/Tokyo"),
+        "attempts": 1,
+        "cost": pytest.approx(0.03),
+        "unpriced_cases": 0,
+        "unmetered_cases": 0,
+    }
+    assert sum(row["attempts"] for row in tokyo["daily"]) == tokyo["attempts"]
+    assert tokyo["timezone"] == "Asia/Tokyo" and tokyo["since"].endswith("Z")
+    assert client.get(url + "&tz=Mars/Base").status_code == 422

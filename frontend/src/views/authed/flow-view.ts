@@ -129,6 +129,7 @@ import {
 } from '../../flow-edit-api';
 import { readStatus, type ConsoleReadCache } from '../../console-read-cache';
 import { pageTitle } from '../../utils/page-title';
+import { readableError } from '../../utils/read-error';
 import { backToFlows } from './flows-route';
 import { RunWindow } from './run-window';
 import { readCount, scrollerOf } from './grouped-list';
@@ -827,6 +828,7 @@ export class FlowView extends LitElement {
     window.removeEventListener('scroll', this.measureCases);
     this.caseResize?.disconnect();
     cancelAnimationFrame(this.caseFrame);
+    this.headingAnnounced = false;
     if (this.consolePage && document.title === this.flowDocumentTitle)
       document.title = pageTitle('Console');
     this.costScope = undefined;
@@ -972,10 +974,7 @@ export class FlowView extends LitElement {
         if (generation !== this.flowLoadGeneration) return;
         // A deleted flow, a stale link, no access or a server error: say so
         // and offer a way back instead of spinning forever.
-        this.loadError =
-          error instanceof Error && error.message
-            ? error.message
-            : 'The flow could not be loaded.';
+        this.loadError = readableError(error, 'The flow could not be loaded.');
         this.loadProblem = flowLoadProblem(error);
         if (this.consolePage) {
           this.casesRead?.abort();
@@ -1305,6 +1304,7 @@ export class FlowView extends LitElement {
   }
 
   private flowDocumentTitle = '';
+  private headingAnnounced = false;
 
   protected updated(): void {
     if (!this.consolePage || !this.isConnected) return;
@@ -1314,6 +1314,20 @@ export class FlowView extends LitElement {
     );
     if (document.title !== this.flowDocumentTitle)
       document.title = this.flowDocumentTitle;
+    // The frame focuses a page's title once it exists. A full load can
+    // render this title after the frame looked, so say when it is there.
+    if (
+      !this.headingAnnounced &&
+      this.shadowRoot?.querySelector('.flow-head h1')
+    ) {
+      this.headingAnnounced = true;
+      this.dispatchEvent(
+        new CustomEvent('console-view-heading-ready', {
+          bubbles: true,
+          composed: true,
+        })
+      );
+    }
     if (this.consoleTab !== 'activity' || this.isEditing) return;
     this.measureCases();
     const place = this.caseReturn;
@@ -1516,9 +1530,7 @@ export class FlowView extends LitElement {
       Router.go('/console/flows');
     } catch (error) {
       showToast(
-        error instanceof Error && error.message
-          ? error.message
-          : 'Could not delete the flow. Try again.',
+        readableError(error, 'Could not delete the flow. Try again.'),
         'danger'
       );
     }
@@ -2916,10 +2928,10 @@ export class FlowView extends LitElement {
         this.editStale = true;
       } else {
         this.editReview = null;
-        this.editError =
-          error instanceof Error && error.message
-            ? error.message
-            : 'Could not review the change. Try again.';
+        this.editError = readableError(
+          error,
+          'Could not review the change. Try again.'
+        );
       }
     } finally {
       if (!controller.signal.aborted) this.editBusy = false;
@@ -3008,10 +3020,10 @@ export class FlowView extends LitElement {
     } catch (error) {
       if (error instanceof FlowRevisionConflictError) this.editStale = true;
       else
-        this.editError =
-          error instanceof Error && error.message
-            ? error.message
-            : 'Could not save. Your changes are still here.';
+        this.editError = readableError(
+          error,
+          'Could not save. Your changes are still here.'
+        );
     } finally {
       this.editSaving = false;
     }
@@ -4117,10 +4129,10 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
       );
     } catch (error) {
       console.error('Failed to toggle flow enabled state:', error);
-      const detail =
-        error instanceof Error && error.message
-          ? error.message
-          : 'Failed to update flow. Please try again.';
+      const detail = readableError(
+        error,
+        'Failed to update flow. Please try again.'
+      );
       showToast(detail, 'danger');
     }
   }
@@ -4139,9 +4151,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
       console.error('Failed to trigger flow execution:', error);
       // The server says why (a read-only review flow names its CI route).
       showToast(
-        error instanceof Error && error.message
-          ? error.message
-          : 'Could not start the run. Try again.',
+        readableError(error, 'Could not start the run. Try again.'),
         'danger'
       );
     }
