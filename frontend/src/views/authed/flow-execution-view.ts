@@ -1,3 +1,4 @@
+import { pressConsoleLink } from '../../console-transition';
 import { runtimeSessionPathRedirect } from '../../utils/runtime-session-route';
 import { openSessionWindow, sessionHref } from '../../utils/session-window';
 import { currentConsoleSession } from '../../console-session';
@@ -535,6 +536,9 @@ export class FlowExecutionView extends LitElement {
     unsafeCSS(executionSubjectCss),
     unsafeCSS(executionModelCss),
     css`
+      sl-button.pending {
+        opacity: 0.7;
+      }
       :host {
         display: block;
       }
@@ -1237,6 +1241,7 @@ export class FlowExecutionView extends LitElement {
   @state() private runCase: RunCase | null = null;
   @state() private runCaseError = false;
   @state() private repairOpen = false;
+  private trackerReturn = '';
   private runCaseKey = '';
   private runCaseAbort?: AbortController;
 
@@ -1619,6 +1624,7 @@ export class FlowExecutionView extends LitElement {
   /** Whether the viewer may edit flows, which "Publish again" requires. */
   @state() private canEditFlows = false;
   @state() private canEditTrackers = false;
+  @state() private canEditRules = false;
 
   @state() private canViewCost = false;
   private accessReady?: Promise<void>;
@@ -1642,7 +1648,11 @@ export class FlowExecutionView extends LitElement {
       this.tokenUsage = null;
       this.totalTokens = this.budgetUsed = 0;
       this.hasPricing = this.canViewCost = false;
-      this.canViewSessions = this.canEditFlows = this.canEditTrackers = false;
+      this.canViewSessions =
+        this.canEditFlows =
+        this.canEditTrackers =
+        this.canEditRules =
+          false;
       this.unsubscribe?.();
       this.unsubscribe = undefined;
       this.unsubscribeState?.();
@@ -1664,11 +1674,17 @@ export class FlowExecutionView extends LitElement {
           'view_runtime_sessions'
         );
         this.canEditFlows = hasPermission(user.permissions, 'edit_flows');
+        this.canEditRules = hasPermission(user.permissions, 'manage_policies');
         this.canEditTrackers = hasPermission(user.permissions, 'edit_trackers');
         this.canViewCost = hasPermission(user.permissions, 'view_cost');
       })
       .catch(() => {
-        this.canEditFlows = this.canViewCost = false;
+        this.canEditFlows =
+          this.canViewCost =
+          this.canEditRules =
+          this.canEditTrackers =
+          this.canViewSessions =
+            false;
       });
   }
 
@@ -5407,8 +5423,20 @@ ${execution.resolved_input_prompt}</pre>
         this.runCaseError = false;
         const url = new URL(location.href);
         if (url.searchParams.get('step') === 'repair' && value.can_retry) {
+          const tracker = url.searchParams.get('trackerId');
+          const project = url.searchParams.get('project');
+          const original = execution.trigger_event_details;
+          this.trackerReturn =
+            tracker &&
+            (tracker !== original?.tracker_id ||
+              (project && project !== original?.project_id))
+              ? 'The returned tracker or repository differs. Recheck uses only the original destination.'
+              : tracker
+                ? 'Tracker updated. Recheck before retrying.'
+                : 'No tracker change confirmed. Recheck before retrying.';
           this.repairOpen = true;
-          url.searchParams.delete('step');
+          for (const field of ['step', 'trackerId', 'project'])
+            url.searchParams.delete(field);
           history.replaceState(history.state, '', url);
         }
       },
@@ -5570,7 +5598,7 @@ ${execution.resolved_input_prompt}</pre>
       params.set('project', project);
       back.searchParams.set('project', project);
     }
-    params.set('returnTo', back.pathname + back.search);
+    params.set('returnTo', back.pathname + back.search + location.hash);
     return target + '?' + params;
   }
 
@@ -5586,11 +5614,18 @@ ${execution.resolved_input_prompt}</pre>
       .errorLine=${errorLine}
       .failureCategory=${execution.failure_category ?? ''}
       .canEditFlows=${this.canEditFlows}
+      .canEditRules=${this.canEditRules}
+      .canViewCost=${this.canViewCost}
+      .canEditTrackers=${this.canEditTrackers}
       .signinHref=${this.trackerRepairHref(execution)}
+      .trackerReturn=${this.trackerReturn}
       .ruleHref=${consoleHref('/console/rules')}
       .flowEditHref=${consoleHref(`/console/flows/${execution.flow_id}?edit=true`)}
-      ?open=${this.repairOpen}
-      @repair-close=${() => (this.repairOpen = false)}
+      ?open=${this.repairOpen && this.runCase?.id === execution.id && this.runCase.can_retry}
+      @repair-close=${() => {
+        this.repairOpen = false;
+        this.trackerReturn = '';
+      }}
       @repair-inspect=${() => {
         this.repairOpen = false;
         this.selectCaseTab('timeline');
@@ -5650,6 +5685,7 @@ ${execution.resolved_input_prompt}</pre>
               slot="actions"
               size="small"
               variant="primary"
+              @pointerdown=${pressConsoleLink}
               @click=${() => (this.repairOpen = true)}
               >Fix and run again</sl-button
             >`

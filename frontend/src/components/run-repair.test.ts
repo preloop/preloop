@@ -94,7 +94,18 @@ describe('Fix and run again', () => {
         (path.startsWith('flows/executions/run/repairs/')
           ? reply['reconcile']
           : undefined);
-      return handler ? handler() : json({});
+      if (!handler) return json({});
+      const response = await handler();
+      if (
+        response.ok &&
+        (path.endsWith('/repair') || path.includes('/repairs/'))
+      ) {
+        const receipt = await response.json();
+        if (receipt.request_id === 'x')
+          receipt.request_id = applies().at(-1)?.body.request_id;
+        return json(receipt);
+      }
+      return response;
     });
   });
 
@@ -173,6 +184,19 @@ describe('Fix and run again', () => {
     expect(root(el).querySelector('pre')!.textContent).to.equal('Review it');
   });
 
+  it('shows estimates only while the case grants cost access', async () => {
+    const el = await open({ canViewCost: true });
+    await choose(el, 'Already fixed elsewhere');
+    await toReview(el);
+    expect(root(el).textContent).to.include('$0.04');
+    el.canViewCost = false;
+    await el.updateComplete;
+    expect(root(el).textContent).not.to.include('$0.04');
+    expect(root(el).textContent).not.to.include('Average of 9');
+    expect(root(el).textContent).to.include('Original event');
+    expect(applies()).to.be.empty;
+  });
+
   it('saves the change and opens the linked new case', async () => {
     const el = await open();
     const applied = sinon.spy();
@@ -247,7 +271,7 @@ describe('Fix and run again', () => {
     await toReview(el);
     await confirm(el);
     await click(el, 'Run again');
-    await waitUntil(() => root(el).textContent!.includes('Nothing was saved'));
+    await waitUntil(() => root(el).textContent!.includes('No receipt yet'));
     reply['flows/executions/run/repair'] = () => json(started);
     await click(el, 'Run again');
     await waitUntil(() => root(el).textContent!.includes('Step 4 of 4'));
@@ -344,6 +368,94 @@ describe('Fix and run again', () => {
     expect(root(el).textContent).to.include('fresh event');
     expect(root(el).querySelector('sl-checkbox')).to.be.null;
     expect(button(el, 'Run again')!.hasAttribute('disabled')).to.equal(true);
+  });
+
+  it('binds the selected check and displays the reviewed destination and revision', async () => {
+    reply['flows/executions/run/repair-preview'] = () =>
+      json(
+        plan({
+          target: {
+            repository: 'example/api',
+            number: '7',
+            head: 'abcdef',
+            branch: 'main',
+          },
+          preview: {
+            sentence: 'Check {flow} on {run}.',
+            what_this_allows: false,
+          },
+        })
+      );
+    const el = await open({ canEditRules: false });
+    await choose(el, 'A rule');
+    await toReview(el);
+    expect(posts[0]!.body.check).to.equal('rule');
+    expect(root(el).textContent).to.include('Check PR reviewer on this run.');
+    expect(root(el).textContent).to.include('example/api #7');
+    expect(root(el).textContent).to.include('abcdef');
+    await confirm(el);
+    await click(el, 'Run again');
+    await waitUntil(() => !!button(el, 'Open new case'));
+    expect(applies()[0]!.body.check).to.equal('rule');
+  });
+
+  it('discards a late check when the case changes', async () => {
+    let finish!: () => void;
+    reply['flows/executions/run/repair-preview'] = () =>
+      new Promise((resolve) => {
+        finish = () => resolve(json(plan()));
+      });
+    const el = await open();
+    await choose(el, 'Tracker sign-in');
+    await click(el, 'Continue');
+    await click(el, 'Recheck');
+    await waitUntil(() => !!finish);
+    expect(posts[0]!.body.check).to.equal('signin');
+    el.executionId = 'different';
+    await el.updateComplete;
+    finish();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(root(el).textContent).to.include('Step 1 of 4');
+    expect(root(el).querySelector('sl-checkbox')).to.be.null;
+    expect(applies()).to.be.empty;
+  });
+
+  it('withdraws a reviewed change when access is revoked during apply', async () => {
+    reply['flows/executions/run/repair'] = () =>
+      json({ detail: 'Revoked' }, 403);
+    const el = await open();
+    await choose(el, 'Prompt or model');
+    await toReview(el, 'Edited');
+    await confirm(el);
+    await click(el, 'Save change and run again');
+    await waitUntil(() =>
+      root(el).textContent!.includes('outside your access')
+    );
+    expect(root(el).textContent).not.to.include('Edited');
+    expect(root(el).querySelector('sl-checkbox')).to.be.null;
+    expect(applies()).to.have.length(1);
+  });
+
+  it('reads back the same pending save through a late response without another POST', async () => {
+    reply['flows/executions/run/repair'] = () => json({}, 504);
+    reply.reconcile = () =>
+      json({ ...started, state: 'saved', child_execution_id: null });
+    const el = await open();
+    await choose(el, 'Prompt or model');
+    await toReview(el, 'Edited');
+    await confirm(el);
+    await click(el, 'Save change and run again');
+    await waitUntil(() => !!button(el, 'Check receipt'));
+    expect(root(el).textContent).to.include('Change saved as revision 5');
+    expect(button(el, 'Retry this run only')).to.be.undefined;
+    reply.reconcile = () => json({ ...started, request_id: 'other' });
+    await click(el, 'Check receipt');
+    await waitUntil(() => root(el).textContent!.includes('Could not match'));
+    expect(button(el, 'Open new case')).to.be.undefined;
+    reply.reconcile = () => json(started);
+    await click(el, 'Check receipt');
+    await waitUntil(() => !!button(el, 'Open new case'));
+    expect(applies()).to.have.length(1);
   });
 
   it('returns focus to the opener on close', async () => {

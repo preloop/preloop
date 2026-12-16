@@ -361,6 +361,42 @@ describe('FlowExecutionView in the new console', () => {
     ).to.have.length(1);
   });
 
+  for (const [result, message] of [
+    ['', 'No tracker change confirmed'],
+    ['&trackerId=selected', 'Tracker updated'],
+    ['&trackerId=different', 'original destination'],
+  ] as const) {
+    it('returns to repair for a tracker callback with ' + message, async () => {
+      history.replaceState(
+        {},
+        '',
+        '/console/runs/exec-1?tab=logs&step=repair&project=project-1' +
+          result +
+          '#event'
+      );
+      stubFetch(
+        execution({
+          trigger_event_details: {
+            tracker_id: 'selected',
+            project_id: 'project-1',
+          },
+        }),
+        runCase()
+      );
+      const { view } = await mount();
+      const repair = view.shadowRoot!.querySelector('run-repair')!;
+      await waitUntil(() => text(repair.shadowRoot).includes(message));
+      expect(text(repair.shadowRoot)).to.include('Recheck');
+      expect(location.search + location.hash).to.equal('?tab=logs#event');
+      expect(
+        fetchStub
+          .getCalls()
+          .some((call) => String(call.args[0]).endsWith('/repair'))
+      ).to.be.false;
+      expect(retries).to.equal(0);
+    });
+  }
+
   it('marks a partial price and never says posted without a receipt', async () => {
     stubFetch(
       execution({ status: 'SUCCEEDED', error_message: null }),

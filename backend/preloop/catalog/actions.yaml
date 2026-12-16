@@ -1348,7 +1348,8 @@ actions:
       trigger: {type: string, enum: [opened, updates]}
       request_id: {type: string, format: uuid}
       rights_confirmed: {const: true}
-    required: [tracker_id, project_id, ai_model_id, request_id, rights_confirmed]
+      plan_digest: {type: string, minLength: 64, maxLength: 64}
+    required: [tracker_id, project_id, ai_model_id, request_id, rights_confirmed, plan_digest]
     additionalProperties: false
   preview:
     sentence: '{reviewer} will read and comment on new pull requests in {repositories}
@@ -1359,13 +1360,13 @@ actions:
   apply: POST /api/v1/flows/review-setup/enable
   status: existing
   operation_id: enable_review_api_v1_flows_review_setup_enable_post
-  body_fields: [tracker_id, project_id, ai_model_id, trigger, request_id, rights_confirmed]
+  body_fields: [tracker_id, project_id, ai_model_id, trigger, request_id, rights_confirmed, plan_digest]
   related:
   - apply: GET /api/v1/flows/review-setup/coverage
     status: existing
     operation_id: read_review_coverage_api_v1_flows_review_setup_coverage_get
-    requires: [view_flows, view_trackers, view_organizations, view_projects]
-    query_fields: [tracker_id, project_id, trigger]
+    requires: [view_flows, create_flows, view_trackers, view_organizations, view_projects, view_ai_models]
+    query_fields: [tracker_id, project_id, trigger, ai_model_id]
   undo:
   - {target: flow.pause, seconds: 600, condition: per new flow}
 
@@ -1401,6 +1402,7 @@ actions:
     type: object
     properties:
       execution_id: {type: string, format: uuid}
+      check: {type: string, enum: [signin, rule, prompt, external]}
       changes:
         type: object
         properties:
@@ -1420,13 +1422,13 @@ actions:
   apply: POST /api/v1/flows/executions/{execution_id}/repair
   status: existing
   operation_id: apply_run_repair_api_v1_flows_executions__execution_id__repair_post
-  body_fields: [changes, revision, plan_digest, request_id]
+  body_fields: [changes, revision, plan_digest, request_id, check]
   related:
   - apply: POST /api/v1/flows/executions/{execution_id}/repair-preview
     status: existing
     operation_id: preview_run_repair_api_v1_flows_executions__execution_id__repair_preview_post
     requires: [execute_flows]
-    body_fields: [changes]
+    body_fields: [changes, check]
   - apply: GET /api/v1/flows/executions/{execution_id}/repairs/{request_id}
     status: existing
     operation_id: read_run_repair_api_v1_flows_executions__execution_id__repairs__request_id__get

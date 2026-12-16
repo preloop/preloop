@@ -36233,9 +36233,10 @@ paths:
         \nCoverage is guidance: the enable call reserves events atomically and is\
         \ the\nonly authority. Reviewers the caller cannot see are counted, not named.\n\
         \nArgs:\n    db: Database session.\n    tracker_id: Tracker of the repositories.\n\
-        \    project_id: Repositories to check, at most 100.\n    trigger: ``opened``\
-        \ or ``updates`` (opened and later changes).\n    current_user: Caller.\n\n\
-        Returns:\n    ``repositories`` with their coverage and an ``estimate``."
+        \    ai_model_id: Selected reviewer model.\n    response: For private cache\
+        \ controls.\n    project_id: Repositories to check, at most 100.\n    trigger:\
+        \ ``opened`` or ``updates`` (opened and later changes).\n    current_user:\
+        \ Caller.\n\nReturns:\n    ``repositories`` with their coverage and an ``estimate``."
       operationId: read_review_coverage_api_v1_flows_review_setup_coverage_get
       security:
       - bearerAuth: []
@@ -36247,6 +36248,15 @@ paths:
           type: string
           format: uuid
           title: Tracker Id
+      - name: ai_model_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Ai Model Id
       - name: project_id
         in: query
         required: false
@@ -36343,9 +36353,9 @@ paths:
       description: "Return the first and latest attempts and the first posted review.\n\
         \nOnly a publication receipt from the reviewer's provider that carries the\n\
         provider's review id counts as posted. A finished run does not.\n\nArgs:\n\
-        \    db: Database session.\n    flow_id: Reviewer flow.\n    current_user:\
-        \ Caller.\n\nReturns:\n    ``first_attempt``, ``latest_attempt`` and ``first_posted``,\
-        \ each or None."
+        \    db: Database session.\n    response: For private cache controls.\n  \
+        \  flow_id: Reviewer flow.\n    current_user: Caller.\n\nReturns:\n    ``first_attempt``,\
+        \ ``latest_attempt`` and ``first_posted``, each or None."
       operationId: read_review_receipts_api_v1_flows_review_setup_receipts_get
       security:
       - bearerAuth: []
@@ -38603,10 +38613,10 @@ paths:
         \ flow revision, the original trigger and what a new attempt\nmay repeat.\
         \ Its ``plan_digest`` and ``revision`` bind the later apply:\nany change to\
         \ the flow, its scope or the draft makes the apply refuse.\n\nArgs:\n    db:\
-        \ Database session.\n    execution_id: The failed run.\n    body: Draft edit.\n\
-        \    current_user: Caller.\n\nReturns:\n    The plan, its blockers and earlier\
-        \ repairs of this run.\n\nRaises:\n    HTTPException: 404 when the run or\
-        \ flow is outside the caller's scope."
+        \ Database session.\n    response: For private cache controls.\n    execution_id:\
+        \ The failed run.\n    body: Draft edit.\n    current_user: Caller.\n\nReturns:\n\
+        \    The plan, its blockers and earlier repairs of this run.\n\nRaises:\n\
+        \    HTTPException: 404 when the run or flow is outside the caller's scope."
       operationId: preview_run_repair_api_v1_flows_executions__execution_id__repair_preview_post
       security:
       - bearerAuth: []
@@ -38653,11 +38663,11 @@ paths:
       - Flows
       summary: Read Run Repair
       description: "Reconcile a repair after a lost response, by the caller's request\
-        \ id.\n\nArgs:\n    db: Database session.\n    execution_id: The original\
-        \ run.\n    request_id: The request id the caller submitted.\n    current_user:\
-        \ Caller. Only the caller's own receipts are visible.\n\nReturns:\n    The\
-        \ receipt.\n\nRaises:\n    HTTPException: 404 when this caller never submitted\
-        \ the id for the run."
+        \ id.\n\nArgs:\n    db: Database session.\n    response: For private cache\
+        \ controls.\n    execution_id: The original run.\n    request_id: The request\
+        \ id the caller submitted.\n    current_user: Caller. Only the caller's own\
+        \ receipts are visible.\n\nReturns:\n    The receipt.\n\nRaises:\n    HTTPException:\
+        \ 404 when this caller never submitted the id for the run."
       operationId: read_run_repair_api_v1_flows_executions__execution_id__repairs__request_id__get
       security:
       - bearerAuth: []
@@ -90253,6 +90263,17 @@ components:
         CLI export.
     RepairApplyRequest:
       properties:
+        changes:
+          $ref: '#/components/schemas/RepairChanges'
+        check:
+          type: string
+          enum:
+          - signin
+          - rule
+          - prompt
+          - external
+          title: Check
+          default: external
         request_id:
           type: string
           format: uuid
@@ -90265,8 +90286,6 @@ components:
         revision:
           type: integer
           title: Revision
-        changes:
-          $ref: '#/components/schemas/RepairChanges'
       type: object
       required:
       - request_id
@@ -90295,6 +90314,15 @@ components:
       properties:
         changes:
           $ref: '#/components/schemas/RepairChanges'
+        check:
+          type: string
+          enum:
+          - signin
+          - rule
+          - prompt
+          - external
+          title: Check
+          default: external
       type: object
       title: RepairPreviewRequest
       description: Draft of a repair, previewed without writing anything.
@@ -91073,12 +91101,18 @@ components:
           type: boolean
           title: Rights Confirmed
           default: false
+        plan_digest:
+          type: string
+          maxLength: 64
+          minLength: 64
+          title: Plan Digest
       type: object
       required:
       - request_id
       - tracker_id
       - project_id
       - ai_model_id
+      - plan_digest
       title: ReviewEnableRequest
       description: Enable one hosted reviewer on one repository.
     ReviewGrant:

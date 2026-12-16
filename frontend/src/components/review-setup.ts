@@ -1,3 +1,7 @@
+import './console-windowed-list';
+import { enterConsolePage, pressConsoleLink } from '../console-transition';
+import './what-this-allows';
+import { currentConsoleSession } from '../console-session';
 import { REVIEW_PERMISSIONS } from '../views/authed/flows-route';
 /**
  * Set up review: hosted pull request reviews in four steps (#3260).
@@ -22,12 +26,10 @@ import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
 import {
   getAccountOrganization,
   getAIModels,
-  getCiProjects,
   getFlowPreset,
   getFlowPresetSummaries,
   getTrackers,
   getUserProfile,
-  listOrganizations,
 } from '../api';
 import { consoleHref } from '../console-route-aliases';
 import { hasPermission } from '../permissions';
@@ -37,6 +39,10 @@ import {
   newRequestId,
   readReviewCoverage,
   readReviewCost,
+  reviewProjectCount,
+  reviewProjects,
+  reviewSentence,
+  type ReviewProject,
   readReviewReceipts,
   type ReviewCost,
   type ReviewCoverage,
@@ -45,7 +51,7 @@ import {
   type ReviewerRef,
 } from '../repair-api';
 import consoleStyles from '../styles/console-styles.css?inline';
-import type { AIModel, Organization, Project } from '../types';
+import type { AIModel } from '../types';
 
 export const REVIEW_SLUG = 'pull-request-reviewer';
 /** Providers in the order the mock gives them equal space. */
@@ -121,8 +127,29 @@ export function receiptLine(receipts: ReviewReceipts): {
 } {
   if (receipts.first_posted) return { label: 'Posted', tone: 'success' };
   const latest = receipts.latest_attempt;
+  if (receipts.target_available === false)
+    return {
+      label: 'Repository unavailable. Check tracker access.',
+      tone: 'warning',
+    };
   if (!receipts.is_enabled && !latest)
     return { label: 'Paused. Resume to receive events.', tone: 'neutral' };
+  if (!latest && receipts.delayed)
+    return {
+      label: 'Event received. Waiting for the run to start.',
+      tone: 'warning',
+    };
+  if (latest?.status === 'WAITING_FOR_HUMAN')
+    return { label: 'Waiting for a response', tone: 'warning' };
+  if (latest?.status === 'WAITING_FOR_CHILDREN')
+    return { label: 'Waiting for linked runs', tone: 'warning' };
+  if (
+    latest &&
+    ['AWAITING_APPROVAL', 'WAITING_FOR_APPROVAL', 'HELD'].includes(
+      latest.status
+    )
+  )
+    return { label: 'Waiting for approval', tone: 'warning' };
   if (!latest)
     return { label: 'Waiting for the next pull request', tone: 'neutral' };
   if (latest.publication === 'already_reviewed')
@@ -145,6 +172,11 @@ export class ReviewSetup extends LitElement {
         display: block;
       }
       .sheet {
+        box-sizing: border-box;
+        overflow-wrap: anywhere;
+        display: flex;
+        flex-direction: column;
+        max-height: calc(100dvh - 10rem);
         max-width: 40rem;
         margin: var(--sl-spacing-x-large) auto;
         background: var(--console-surface-raised);
@@ -155,6 +187,102 @@ export class ReviewSetup extends LitElement {
       .inside,
       footer {
         padding: var(--sl-spacing-large);
+      }
+      .inside {
+        overflow: auto;
+        min-height: 0;
+      }
+      .sheet {
+        font-size: var(--console-text-body);
+        line-height: var(--sl-line-height-normal);
+      }
+      .sheet.loading {
+        height: calc(100dvh - 10rem);
+      }
+      .sheet.loading .inside {
+        flex: 1;
+        align-content: start;
+      }
+      .sheet.confirm .inside {
+        gap: var(--sl-spacing-small);
+      }
+      ul[aria-live] {
+        max-height: min(45dvh, 30rem);
+      }
+      ul[aria-live] li > div {
+        width: 100%;
+        min-width: 0;
+      }
+      ul[aria-live] .row-end {
+        justify-content: flex-start;
+        gap: var(--sl-spacing-medium);
+      }
+      .sheet.confirm header,
+      .sheet.confirm footer {
+        padding-block: var(--sl-spacing-medium);
+      }
+      .sheet.confirm .stack {
+        gap: var(--sl-spacing-small);
+      }
+      .sheet.confirm ul {
+        max-height: 12rem;
+      }
+      .sheet.confirm ul:has(li:only-child) {
+        max-height: none;
+      }
+      .sheet.confirm ul:has(li:only-child) li {
+        padding: 0;
+      }
+      .sheet.confirm .inside {
+        padding-block: var(--sl-spacing-small);
+      }
+      @media (max-width: 767px) {
+        .sheet {
+          position: fixed;
+          inset: 0;
+          z-index: var(--sl-z-index-dialog);
+          width: 100%;
+          height: 100dvh;
+          max-height: 100dvh !important;
+          max-width: none;
+        }
+        .inside {
+          flex: 1;
+          align-content: start;
+        }
+        footer {
+          padding-bottom: max(
+            var(--sl-spacing-medium),
+            env(safe-area-inset-bottom)
+          );
+        }
+      }
+      sl-button.pending {
+        opacity: 0.7;
+      }
+      .stack {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .meta {
+        display: block;
+      }
+      li {
+        border-bottom: 1px solid var(--console-hairline);
+        padding-block: var(--sl-spacing-2x-small);
+      }
+      li:last-child {
+        border-bottom: none;
+      }
+      .row-end .grow {
+        margin-right: auto;
+      }
+      li > span {
+        min-width: 0;
+      }
+      .placeholder {
+        height: 2.5rem;
+        background: var(--console-hairline);
+        border-radius: var(--sl-border-radius-medium);
       }
       header {
         border-bottom: 1px solid
@@ -235,12 +363,12 @@ export class ReviewSetup extends LitElement {
         min-height: 2rem;
         min-width: 0;
       }
-      li label {
-        display: flex;
-        gap: var(--sl-spacing-small);
-        align-items: center;
-        min-width: 0;
-        overflow-wrap: anywhere;
+      console-windowed-list {
+        --console-list-height: 15rem;
+      }
+      li {
+        content-visibility: auto;
+        contain-intrinsic-block-size: auto 3rem;
       }
       .row-end {
         display: flex;
@@ -257,6 +385,7 @@ export class ReviewSetup extends LitElement {
       }
       @media (max-width: 767px), (pointer: coarse) {
         .sheet {
+          max-height: calc(100dvh - 8rem);
           margin: 0;
           border-radius: 0;
         }
@@ -264,6 +393,19 @@ export class ReviewSetup extends LitElement {
           min-height: 44px;
           flex-wrap: wrap;
         }
+        .inside,
+        header,
+        footer {
+          padding: var(--sl-spacing-medium);
+        }
+        a,
+        sl-checkbox::part(base) {
+          display: inline-flex;
+          align-items: center;
+          min-height: 44px;
+        }
+        select,
+        input[type='search'],
         sl-button::part(base) {
           min-height: 44px;
         }
@@ -297,8 +439,25 @@ export class ReviewSetup extends LitElement {
   @state() private receipts: Record<string, ReviewReceipts> = {};
   @state() private minutes: number | null = null;
   private trackers: Tracker[] = [];
-  private projects: Project[] = [];
-  private orgs: Organization[] = [];
+  @state() private projects: ReviewProject[] = [];
+  @state() private matched = 0;
+  @state() private offset = 0;
+  private preferred = '';
+  @state() private paging = false;
+  @state() private pageError = '';
+  @state() private receiptErrors: Record<string, string> = {};
+  @state() private estimate?: ReviewCoverage['estimate'];
+  @state() private estimateError = '';
+  @state() private selectedSample = '';
+  private unbind?: () => void;
+  private stopEntry?: () => void;
+  private readGeneration = 0;
+  private estimateGeneration = 0;
+  private pageGeneration = 0;
+  private searchTimer?: ReturnType<typeof setTimeout>;
+  private canConnect = false;
+  private canEdit = false;
+  private canViewCost = false;
   private models: AIModel[] = [];
   private modelReason = '';
   private canAddModel = false;
@@ -309,16 +468,52 @@ export class ReviewSetup extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     document.addEventListener('visibilitychange', this.onVisibility);
+    this.unbind = currentConsoleSession()?.cache.onDispose(() => this.revoke());
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
     document.removeEventListener('visibilitychange', this.onVisibility);
+    this.stopEntry?.();
+    this.cancelReads();
+    this.unbind?.();
+  }
+
+  private cancelReads(): void {
+    ++this.generation;
+    ++this.pageGeneration;
+    ++this.estimateGeneration;
+    ++this.readGeneration;
+    clearTimeout(this.searchTimer);
     this.stopPolling();
   }
 
+  private revoke(): void {
+    this.cancelReads();
+    this.blocked =
+      'You cannot create flows or see this repository. Ask an administrator for access.';
+    this.loading = this.busy = this.confirmed = false;
+    this.coverage = null;
+    this.projects = [];
+    this.receipts = {};
+    this.outcomes = {};
+    this.error = '';
+  }
+
   protected firstUpdated(): void {
+    const body = this.shadowRoot?.querySelector<HTMLElement>('.inside');
+    if (body) this.stopEntry = enterConsolePage(body);
     void this.load();
+  }
+
+  protected updated(changed: Map<string, unknown>): void {
+    if (changed.has('step') && !this.loading) {
+      const body = this.shadowRoot?.querySelector<HTMLElement>('.inside');
+      if (body) body.scrollTop = 0;
+      this.shadowRoot
+        ?.querySelector<HTMLElement>('#review-title')
+        ?.focus({ preventScroll: true });
+    }
   }
 
   private readonly onVisibility = () => {
@@ -346,11 +541,23 @@ export class ReviewSetup extends LitElement {
   }
 
   private async load(): Promise<void> {
+    this.cancelReads();
+    const generation = this.generation;
     this.loading = true;
+    this.busy = this.confirmed = false;
+    this.coverage = null;
+    this.outcomes = {};
+    this.receipts = {};
+    this.offset = 0;
+    this.query = '';
     this.error = '';
     this.blocked = '';
     try {
       const user = await getUserProfile();
+      if (generation !== this.generation) return;
+      this.canConnect = hasPermission(user.permissions, 'create_trackers');
+      this.canEdit = hasPermission(user.permissions, 'edit_flows');
+      this.canViewCost = hasPermission(user.permissions, 'view_cost');
       const missing = REVIEW_PERMISSIONS.filter(
         (key) => !hasPermission(user.permissions, key)
       );
@@ -363,12 +570,21 @@ export class ReviewSetup extends LitElement {
       }
       this.canAddModel = hasPermission(user.permissions, 'create_ai_models');
       this.key = 'review-setup:' + user.account_id + ':' + user.id;
-      const catalog = await getFlowPresetSummaries();
+      const scope = currentConsoleSession()?.cache.scope;
+      if (scope) this.key += ':' + scope.person;
+      const [catalog, trackers, models, account] = await Promise.all([
+        getFlowPresetSummaries(),
+        getTrackers(),
+        getAIModels(),
+        getAccountOrganization(),
+      ]);
+      if (generation !== this.generation) return;
       const summary = catalog.find(
         (p: { slug?: string; account_id?: string | null }) =>
           p.slug === REVIEW_SLUG && !p.account_id
       );
       const preset = summary && (await getFlowPreset(summary.id));
+      if (generation !== this.generation) return;
       if (
         preset?.slug !== REVIEW_SLUG ||
         preset.agent_type !== 'codex' ||
@@ -383,21 +599,12 @@ export class ReviewSetup extends LitElement {
           'The built-in pull request reviewer with delivery verification is unavailable. Ask an administrator to update the preset catalog.';
         return;
       }
-      const [trackers, orgs, projects, models, account] = await Promise.all([
-        getTrackers(),
-        listOrganizations(),
-        getCiProjects(),
-        getAIModels(),
-        getAccountOrganization(),
-      ]);
       this.trackers = (trackers as Tracker[]).filter(
         (t) =>
           t.is_active &&
           t.is_valid &&
           t.tracker_type.toLowerCase() in REVIEW_PROVIDERS
       );
-      this.orgs = orgs;
-      this.projects = projects;
       this.minutes = account.hosted_minutes_remaining ?? null;
       this.models = (models as AIModel[]).filter(supportsReviewer);
       this.modelReason =
@@ -423,7 +630,8 @@ export class ReviewSetup extends LitElement {
         model:
           this.models.find((m) => m.id === modelId)?.id ||
           this.models.find((m) => m.id === saved.model)?.id ||
-          this.models[0]?.id ||
+          this.models.find((m) => m.is_default)?.id ||
+          (this.models.length === 1 ? this.models[0]?.id : '') ||
           '',
         trigger: saved.trigger === 'updates' ? 'updates' : 'opened',
         step: 0,
@@ -433,15 +641,31 @@ export class ReviewSetup extends LitElement {
             ? saved.requests
             : {},
       };
-      const valid = new Set(this.repositoriesFor(tracker).map((p) => p.id));
+      this.preferred = tracker === trackerId ? projectId || '' : '';
+      if (tracker && saved.step !== 3) await this.readPage();
+      if (generation !== this.generation) return;
+      const returnedProject =
+        projectId &&
+        tracker === trackerId &&
+        (this.projects.find(
+          (row) => row.tracker_id === tracker && row.id === projectId
+        ) ??
+          this.projects.find(
+            (row) => row.tracker_id === tracker && row.identifier === projectId
+          ));
       this.draft = {
         ...this.draft,
-        projects: trackerId
-          ? projectId && tracker === trackerId && valid.has(projectId)
-            ? [projectId]
-            : []
-          : (saved.projects || []).filter((id) => valid.has(id)),
+        projects: returnedProject
+          ? [returnedProject.id]
+          : !trackerId &&
+              saved.tracker === tracker &&
+              Array.isArray(saved.projects)
+            ? saved.projects
+            : [],
       };
+      if (projectId && !returnedProject)
+        this.error =
+          'That project is unavailable or outside this tracker. Choose a repository.';
       // Waiting for the first review survives reload. Earlier steps resume
       // without the rights confirmation.
       if (this.draft.flows.length && saved.step === 3) {
@@ -452,6 +676,7 @@ export class ReviewSetup extends LitElement {
           ? Math.min(saved.step ?? 0, 1)
           : 0;
         if (trackerId || modelId) {
+          if (trackerId) this.step = 0;
           this.confirmed = false;
           if (modelId && modelId !== this.draft.model)
             this.error =
@@ -459,44 +684,178 @@ export class ReviewSetup extends LitElement {
           if (trackerId && trackerId !== tracker)
             this.error =
               'That tracker is unavailable. Choose a connected tracker.';
-          else if (projectId && !valid.has(projectId))
-            this.error =
-              'That project is unavailable. Choose a project on this tracker.';
           this.save();
           for (const key of ['ai_model_id', 'trackerId', 'project'])
             url.searchParams.delete(key);
           history.replaceState(history.state, '', url);
         }
+        if (this.step === 1) void this.readEstimate();
       }
     } catch {
+      if (generation !== this.generation) return;
       this.error = 'Could not load choices. Retry to keep your entries.';
     } finally {
-      this.loading = false;
+      if (generation === this.generation) this.loading = false;
     }
   }
 
-  private repositoriesFor(tracker: string): Project[] {
-    const orgs = new Set(
-      this.orgs.filter((o) => o.tracker_id === tracker).map((o) => o.id)
-    );
-    return this.projects.filter((p) => orgs.has(p.organization_id));
+  private async readPage(cursor = 0): Promise<void> {
+    const preferred = this.preferred;
+    clearTimeout(this.searchTimer);
+    const generation = ++this.pageGeneration;
+    const tracker = this.draft.tracker;
+    const search = this.query.trim();
+    const cache = currentConsoleSession()?.cache;
+    const query = {
+      resource: 'review-projects',
+      filters: { tracker, search, preferred, cursor },
+    };
+    const load = async (signal?: AbortSignal) => {
+      const [page, counts] = await Promise.all([
+        reviewProjects(tracker, search, cursor, preferred, signal),
+        reviewProjectCount(tracker, search, signal),
+      ]);
+      if (
+        !Array.isArray(page.items) ||
+        page.items.some((item) => item.tracker_id !== tracker) ||
+        !Number.isInteger(counts.matched)
+      )
+        throw new Error('Invalid project list');
+      return { projects: page.items, matched: counts.matched };
+    };
+    this.pageError = '';
+    this.paging = true;
+    const previous = cursor ? this.projects.slice(0, cursor) : [];
+    try {
+      const cached = cache?.read(query, load);
+      if (cached?.hit) {
+        this.projects = [...previous, ...cached.hit.value.projects];
+        this.matched = cached.hit.value.matched;
+        const saved = this.restore();
+        if (!preferred && !saved.step && !saved.projects?.length)
+          this.loading = false;
+      } else if (!cursor) this.projects = [];
+      const result = await (cached?.refresh ?? load());
+      if (generation !== this.pageGeneration) return;
+      const merged = [...previous, ...result.projects];
+      if (
+        new Set(merged.map((row) => row.id)).size !== merged.length ||
+        (result.matched > cursor && !result.projects.length)
+      ) {
+        this.pageError =
+          'The repository list changed. Refresh before continuing.';
+        return;
+      }
+      this.projects = merged;
+      this.matched = result.matched;
+    } catch (error) {
+      if (generation !== this.pageGeneration) return;
+      if (
+        error instanceof RepairApiError &&
+        [401, 403, 404].includes(error.status)
+      ) {
+        this.revoke();
+        return;
+      }
+      this.pageError = 'Could not read repositories.';
+    } finally {
+      if (generation === this.pageGeneration) this.paging = false;
+    }
   }
 
-  private get repositories(): Project[] {
-    return this.repositoriesFor(this.draft.tracker);
+  private async selectAll(): Promise<void> {
+    const generation = ++this.pageGeneration;
+    const ids = new Set<string>();
+    this.paging = true;
+    try {
+      let cursor: number | null = 0;
+      while (cursor !== null) {
+        const page = await reviewProjects(
+          this.draft.tracker,
+          this.query.trim(),
+          cursor,
+          this.preferred
+        );
+        if (generation !== this.pageGeneration) return;
+        for (const row of page.items) ids.add(row.id);
+        const next: number | null =
+          page.nextCursor === null ? null : Number(page.nextCursor);
+        if (next !== null && (!Number.isInteger(next) || next <= cursor))
+          throw new Error();
+        cursor = next;
+      }
+      if (ids.size !== this.matched) throw new Error();
+      this.update_({
+        projects: [...new Set([...this.draft.projects, ...ids])],
+      });
+    } catch (error) {
+      if (generation !== this.pageGeneration) return;
+      if (
+        error instanceof RepairApiError &&
+        [401, 403].includes(error.status)
+      ) {
+        this.revoke();
+        return;
+      }
+      this.pageError =
+        'The repository list changed. Refresh before selecting all.';
+    } finally {
+      if (generation === this.pageGeneration) this.paging = false;
+    }
   }
 
-  private get trackerKind(): string {
-    return (
-      this.trackers
-        .find((t) => t.id === this.draft.tracker)
-        ?.tracker_type.toLowerCase() || 'github'
-    );
+  private async readEstimate(): Promise<void> {
+    const generation = ++this.estimateGeneration;
+    this.estimate = undefined;
+    this.estimateError = '';
+    const { tracker, model, trigger } = this.draft;
+    if (!model || this.exhausted) return;
+    try {
+      const value = await readReviewCoverage(tracker, [], trigger, model);
+      if (generation === this.estimateGeneration)
+        this.estimate = value.estimate;
+    } catch (error) {
+      if (generation !== this.estimateGeneration) return;
+      if (
+        error instanceof RepairApiError &&
+        [401, 403].includes(error.status)
+      ) {
+        this.revoke();
+        return;
+      }
+      this.estimateError =
+        error instanceof RepairApiError
+          ? error.message
+          : 'Could not check the model price.';
+    }
   }
 
-  private repoName(project: Project): string {
-    const org = this.orgs.find((o) => o.id === project.organization_id);
-    return (org ? org.name + '/' : '') + project.name;
+  private pagination(total: number, go: (offset: number) => void) {
+    if (total <= SHOWN) return nothing;
+    return html`<div class="row-end">
+      <span class="meta grow"
+        >${this.offset + 1}–${Math.min(this.offset + SHOWN, total)} of
+        ${total}</span
+      >
+      <sl-button
+        size="small"
+        ?disabled=${!this.offset || this.busy || this.paging}
+        @click=${() => go(this.offset - SHOWN)}
+        >Previous</sl-button
+      >
+      <sl-button
+        size="small"
+        ?disabled=${this.offset + SHOWN >= total || this.busy || this.paging}
+        @click=${() => go(this.offset + SHOWN)}
+        >Next</sl-button
+      >
+    </div>`;
+  }
+
+  private repoName(project: ReviewProject): string {
+    return project.name.includes('/')
+      ? project.name
+      : project.organization + '/' + project.name;
   }
 
   private get exhausted(): boolean {
@@ -505,7 +864,22 @@ export class ReviewSetup extends LitElement {
 
   /** Any change clears the rights confirmation and the coverage read. */
   private update_(patch: Partial<Draft>): void {
+    if (!('requests' in patch)) {
+      ++this.generation;
+      this.busy = false;
+      this.error = '';
+      this.outcomes = {};
+      this.coverage = null;
+      if ('tracker' in patch || 'model' in patch || 'trigger' in patch)
+        patch.requests = {};
+    }
     this.draft = { ...this.draft, ...patch };
+    if ('tracker' in patch) {
+      this.preferred = '';
+      this.query = '';
+      void this.readPage();
+    }
+    if ('model' in patch || 'trigger' in patch) void this.readEstimate();
     this.confirmed = false;
     if ('tracker' in patch || 'projects' in patch || 'trigger' in patch)
       this.coverage = null;
@@ -520,23 +894,57 @@ export class ReviewSetup extends LitElement {
   }
 
   private async checkCoverage(): Promise<void> {
+    if (this.busy) return;
     const generation = ++this.generation;
+    ++this.estimateGeneration;
     this.busy = true;
     this.error = '';
+    this.confirmed = false;
+    this.outcomes = {};
+    const { tracker, projects, model, trigger } = this.draft;
     try {
-      const coverage = await readReviewCoverage(
-        this.draft.tracker,
-        this.draft.projects,
-        this.draft.trigger
-      );
-      if (generation !== this.generation) return;
+      let coverage: ReviewCoverage | undefined;
+      for (let i = 0; i < projects.length; i += SHOWN) {
+        const ids = projects.slice(i, i + SHOWN);
+        const page = await readReviewCoverage(tracker, ids, trigger, model);
+        if (generation !== this.generation) return;
+        if (
+          page.repositories.length !== ids.length ||
+          ids.some(
+            (id) => !page.repositories.some((row) => row.project_id === id)
+          )
+        )
+          throw new Error();
+        if (!coverage) coverage = page;
+        else {
+          if (
+            page.preset_id !== coverage.preset_id ||
+            page.events.join() !== coverage.events.join()
+          )
+            throw new Error();
+          coverage.repositories.push(...page.repositories);
+        }
+      }
+      if (!coverage) throw new Error();
       this.coverage = coverage;
+      this.estimate = coverage.estimate;
+      this.selectedSample = '';
+      this.offset = 0;
       this.step = 2;
       this.save();
-    } catch {
-      if (generation === this.generation)
-        this.error =
-          'Could not check existing reviewers. Try again before enabling.';
+    } catch (error) {
+      if (generation !== this.generation) return;
+      if (
+        error instanceof RepairApiError &&
+        [401, 403].includes(error.status)
+      ) {
+        this.revoke();
+        return;
+      }
+      this.error =
+        error instanceof RepairApiError
+          ? error.message
+          : 'Could not check existing reviewers. Try again before enabling.';
     } finally {
       if (generation === this.generation) this.busy = false;
     }
@@ -544,17 +952,32 @@ export class ReviewSetup extends LitElement {
 
   private get uncovered(): string[] {
     const rows = this.coverage?.repositories ?? [];
-    return rows.filter((r) => r.state === 'uncovered').map((r) => r.project_id);
+    return rows
+      .filter(
+        (r) =>
+          r.state === 'uncovered' &&
+          !r.blocker &&
+          r.plan_digest &&
+          r.samples?.length &&
+          !this.outcomes[r.project_id]
+      )
+      .map((r) => r.project_id);
   }
 
   private async enable(only?: string[]): Promise<void> {
     if (this.busy || !this.confirmed || !this.draft.model) return;
+    const generation = ++this.generation;
+    const plans = new Map(
+      this.coverage?.repositories.map((row) => [row.project_id, row])
+    );
     this.busy = true;
     this.error = '';
     try {
       const account = await getAccountOrganization();
+      if (generation !== this.generation) return;
       this.minutes = account.hosted_minutes_remaining ?? null;
       if (this.exhausted) {
+        this.confirmed = false;
         this.error =
           'Hosted minutes are exhausted. Ask your account administrator to restore hosted compute.';
         return;
@@ -567,6 +990,14 @@ export class ReviewSetup extends LitElement {
       this.confirmed = true;
       const outcomes = { ...this.outcomes };
       for (const projectId of targets) {
+        const plan = plans.get(projectId);
+        if (
+          generation !== this.generation ||
+          !plan?.plan_digest ||
+          plan.blocker ||
+          plan.state !== 'uncovered'
+        )
+          return;
         try {
           const result = await enableReview({
             request_id: requests[projectId]!,
@@ -575,15 +1006,42 @@ export class ReviewSetup extends LitElement {
             ai_model_id: this.draft.model,
             trigger: this.draft.trigger,
             rights_confirmed: true,
+            plan_digest: plan.plan_digest,
           });
+          if (generation !== this.generation) return;
           outcomes[projectId] = { state: result.state, flowId: result.flow_id };
+          this.draft = {
+            ...this.draft,
+            flows: [...new Set([...this.draft.flows, result.flow_id])],
+          };
+          this.save();
         } catch (error) {
+          if (generation !== this.generation) return;
+          if (
+            error instanceof RepairApiError &&
+            [401, 403].includes(error.status)
+          ) {
+            this.revoke();
+            return;
+          }
           const detail =
             error instanceof RepairApiError ? error.detail : undefined;
           const reviewer =
             detail && typeof detail === 'object' && 'reviewer' in detail
               ? (detail as { reviewer: ReviewerRef }).reviewer
               : undefined;
+          if (
+            error instanceof RepairApiError &&
+            ((error.status === 409 && !reviewer) ||
+              [404, 412, 422].includes(error.status))
+          ) {
+            this.confirmed = false;
+            this.error = error.message;
+            this.coverage = null;
+            this.step = 1;
+            this.save();
+            return;
+          }
           outcomes[projectId] =
             error instanceof RepairApiError && error.status === 409
               ? { state: 'conflict', reviewer, message: error.message }
@@ -605,32 +1063,64 @@ export class ReviewSetup extends LitElement {
         ...this.draft,
         flows: [...new Set([...this.draft.flows, ...flows])],
       };
-      if (flows.length && !failed) {
-        this.step = 3;
-        this.save();
-        await this.refreshReceipts();
+      if (
+        flows.length &&
+        !failed &&
+        !Object.values(outcomes).some((o) => o.state === 'conflict')
+      ) {
+        await this.showReceipts();
       } else {
         this.save();
       }
     } catch {
+      if (generation !== this.generation) return;
+      this.confirmed = false;
       this.error = 'Could not verify or enable the reviewer. Try again.';
     } finally {
-      this.busy = false;
+      if (generation === this.generation) this.busy = false;
     }
   }
 
+  private async showReceipts(): Promise<void> {
+    this.offset = 0;
+    this.step = 3;
+    this.confirmed = false;
+    this.save();
+    await this.refreshReceipts();
+  }
+
   private async refreshReceipts(): Promise<void> {
-    const flows = this.draft.flows.slice(0, SHOWN);
+    if (
+      document.visibilityState !== 'visible' ||
+      this.step !== 3 ||
+      !this.isConnected
+    )
+      return;
+    const generation = ++this.readGeneration;
+    const flows = this.draft.flows.slice(this.offset, this.offset + SHOWN);
     const results = await Promise.allSettled(
       flows.map((id) => readReviewReceipts(id))
     );
-    const receipts = { ...this.receipts };
+    if (generation !== this.readGeneration || this.step !== 3) return;
+    const receipts: Record<string, ReviewReceipts> = {};
+    const errors: Record<string, string> = {};
     results.forEach((result, index) => {
-      if (result.status === 'fulfilled') receipts[flows[index]!] = result.value;
+      const id = flows[index]!;
+      if (result.status === 'fulfilled' && result.value.flow_id === id)
+        receipts[id] = result.value;
+      else {
+        const reason = result.status === 'rejected' ? result.reason : null;
+        errors[id] =
+          reason instanceof RepairApiError &&
+          [401, 403, 404].includes(reason.status)
+            ? 'This reviewer is outside your access.'
+            : 'Could not read this receipt. Check again.';
+      }
     });
     this.receipts = receipts;
-    const done = flows.every((id) => receipts[id]?.first_posted);
-    if (done) this.stopPolling();
+    this.receiptErrors = errors;
+    if (flows.every((id) => receipts[id]?.first_posted || errors[id]))
+      this.stopPolling();
     else this.startPolling();
   }
 
@@ -651,7 +1141,10 @@ export class ReviewSetup extends LitElement {
   private connectHref(): string {
     const params = new URLSearchParams({
       dialog: 'connect',
-      returnTo: '/console/flows/new?setup=reviews',
+      returnTo:
+        location.pathname === '/console/flows/new'
+          ? location.pathname + location.search + location.hash
+          : '/console/flows/new?setup=reviews',
     });
     return consoleHref('/console/trackers') + '?' + params;
   }
@@ -686,18 +1179,18 @@ export class ReviewSetup extends LitElement {
       return html`<div class="stack">
         <p>Reviews need a repository and reviewer model. No agent install.</p>
         <p>
-          <a href=${this.connectHref()}>Connect a tracker</a>: GitHub, GitLab,
-          Azure DevOps or Bitbucket. You return here with your choices kept.
+          ${this.canConnect ? html`<a href=${this.connectHref()}>Connect a tracker</a>` : 'Ask an administrator to connect a tracker'}.
+          GitHub, GitLab, Azure DevOps or Bitbucket. You return here with your
+          choices kept.
         </p>
       </div>`;
-    const query = this.query.trim().toLowerCase();
-    const matching = this.repositories.filter(
-      (p) => !query || this.repoName(p).toLowerCase().includes(query)
-    );
     const selected = new Set(this.draft.projects);
     return html`<div class="stack">
       <div>
-        <b class="name">Hosted review</b>
+        <div class="row-end">
+          <b class="name grow">Hosted review</b>
+          ${this.canConnect && this.projects.length ? html`<a href=${this.connectHref()} @click=${() => this.save()}>Connect a tracker</a>` : nothing}
+        </div>
         <span class="meta">No agent install. No unrelated setup prompts.</span>
       </div>
       <label class="field"
@@ -719,70 +1212,76 @@ export class ReviewSetup extends LitElement {
               </option>`
           )}
         </select>
-        <span class="meta"
-          >Hooks verified on
-          ${REVIEW_PROVIDERS[this.trackerKind] ?? 'this tracker'}</span
-        >
       </label>
       ${
-        this.repositories.length
+        this.projects.length || this.query || this.paging || this.pageError
           ? html`<label class="field"
                 >Repositories
                 <input
                   type="search"
                   placeholder="Find a repository"
                   .value=${this.query}
-                  @input=${(event: Event) =>
-                    (this.query = (event.target as HTMLInputElement).value)}
+                  @input=${(event: Event) => {
+                    this.query = (event.target as HTMLInputElement).value;
+                    ++this.pageGeneration;
+                    this.projects = [];
+                    this.paging = true;
+                    clearTimeout(this.searchTimer);
+                    this.searchTimer = setTimeout(
+                      () => void this.readPage(),
+                      180
+                    );
+                  }}
               /></label>
               <div class="row-end">
                 <span class="meta grow"
-                  >${selected.size} selected · ${matching.length} matching</span
+                  >${selected.size} selected ·
+                  ${this.paging ? '…' : this.matched} matching</span
                 >
                 <sl-button
                   size="small"
-                  @click=${() =>
-                    this.update_({
-                      projects: [
-                        ...new Set([
-                          ...this.draft.projects,
-                          ...matching.map((p) => p.id),
-                        ]),
-                      ],
-                    })}
-                  >Select all ${matching.length}</sl-button
+                  ?disabled=${this.paging || !this.matched}
+                  @click=${() => void this.selectAll()}
+                  >Select all ${this.matched}</sl-button
                 >
               </div>
-              <ul>
-                ${matching.slice(0, SHOWN).map(
-                  (p) =>
-                    html`<li>
-                      <label
-                        ><input
-                          type="checkbox"
-                          .checked=${selected.has(p.id)}
-                          @change=${(event: Event) =>
-                            this.toggle(
-                              p.id,
-                              (event.target as HTMLInputElement).checked
-                            )}
-                        />${this.repoName(p)}</label
-                      >
-                    </li>`
-                )}
-              </ul>
-              ${
-                matching.length > SHOWN
-                  ? html`<p class="meta">
-                      Showing ${SHOWN} of ${matching.length}. Search to narrow
-                      the list.
-                    </p>`
-                  : nothing
-              }`
+              <console-windowed-list
+                embedded
+                label="Repositories"
+                .rows=${this.projects}
+                .fetching=${this.paging}
+                .more=${!this.pageError && this.projects.length < this.matched}
+                .count=${{ matched: this.matched }}
+                @load-more=${() => {
+                  if (!this.paging) void this.readPage(this.projects.length);
+                }}
+                .present=${(p: ReviewProject) => ({
+                  id: p.id,
+                  name: this.repoName(p),
+                  facts: [],
+                  href: '',
+                  content: html`<label
+                    style="display:flex; align-items:center; gap:var(--sl-spacing-small); min-height:var(--hit); overflow-wrap:anywhere"
+                  >
+                    <input
+                      type="checkbox"
+                      .checked=${selected.has(p.id)}
+                      @change=${(event: Event) => this.toggle(p.id, (event.target as HTMLInputElement).checked)}
+                    />
+                    <span style="flex:1">${this.repoName(p)}</span>
+                    <span
+                      style="color:var(--console-meta-color);font-size:var(--console-text-meta)"
+                    >
+                      ${p.state === 'verified' ? 'Hook verified' : p.state === 'denied' ? 'Hook refused' : p.state === 'registered' ? 'Hook registered' : p.state === 'manual' ? 'Manual hook setup' : 'Hook unconfirmed'}
+                    </span>
+                  </label>`,
+                })}
+              ></console-windowed-list>
+              ${this.pageError ? html`<p role="alert">${this.pageError} <sl-button @click=${() => void this.readPage()}>Refresh</sl-button></p>` : this.paging ? html`<span aria-busy="true">Checking repositories…</span>` : !this.projects.length ? html`<p>No matching repositories.</p>` : nothing} `
           : html`<p>
               No repositories are synced for this tracker.
-              <a href=${this.connectHref()}>Connect a tracker</a> or grant
-              repository access, then return here.
+              ${this.canConnect ? html`<a href=${this.connectHref()}>Connect a tracker</a>` : 'Ask an administrator to connect a tracker'}
+              or grant repository access, then return here.
             </p>`
       }
     </div>`;
@@ -792,7 +1291,10 @@ export class ReviewSetup extends LitElement {
     if (!this.canAddModel) return nothing;
     const params = new URLSearchParams({
       dialog: 'add',
-      return_to: '/console/flows/new?setup=reviews',
+      return_to:
+        location.pathname === '/console/flows/new'
+          ? location.pathname + location.search + location.hash
+          : '/console/flows/new?setup=reviews',
     });
     return html`<a
       href=${'/console/models?' + params}
@@ -819,6 +1321,7 @@ export class ReviewSetup extends LitElement {
           @change=${(event: Event) =>
             this.update_({ model: (event.target as HTMLSelectElement).value })}
         >
+          ${!this.draft.model ? html`<option value="">Choose a reviewer model</option>` : nothing}
           ${this.models.map(
             (m) =>
               html`<option value=${m.id} .selected=${m.id === this.draft.model}>
@@ -832,10 +1335,15 @@ export class ReviewSetup extends LitElement {
         >
       </label>
       ${this.addModelLink()}
-      <a
-        href=${'/console/models/' + encodeURIComponent(this.draft.model) + '?tab=usage&range=30d'}
-        >Review model usage</a
-      >
+      ${this.estimate ? this.renderEstimate(this.estimate) : this.estimateError ? html`<p role="alert">${this.estimateError} <sl-button size="small" @click=${() => void this.readEstimate()}>Retry</sl-button></p>` : nothing}
+      ${
+        this.canViewCost && this.draft.model
+          ? html`<a
+              href=${consoleHref('/console/models/' + encodeURIComponent(this.draft.model) + '?tab=usage&range=30d')}
+              >Review model usage</a
+            >`
+          : nothing
+      }
       <label class="field"
         >Trigger
         <select
@@ -869,33 +1377,67 @@ export class ReviewSetup extends LitElement {
         >An existing reviewer you cannot see.</span
       >`;
     return html`<a href=${consoleHref(`/console/flows/${ref.id}`)}
-      >${ref.is_enabled === false ? 'Edit existing (paused)' : 'Edit existing'}</a
+      >${this.canEdit ? 'Edit existing' : 'Open reviewer'}${ref.is_enabled === false ? ' (paused)' : ''}</a
     >`;
+  }
+
+  private money(value: number, estimate: ReviewCoverage['estimate']): string {
+    return new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: estimate.currency || 'USD',
+      minimumFractionDigits: 2,
+      maximumFractionDigits: value < 0.01 ? 6 : 4,
+    }).format(value);
+  }
+
+  private renderEstimate(estimate: ReviewCoverage['estimate']) {
+    if (!this.canViewCost) return nothing;
+    const { per_review, low, high } = estimate;
+    return html`<div>
+      <b class="name"
+        >${per_review == null ? 'Estimate unavailable' : 'est. ' + this.money(per_review, estimate) + ' per review'}</b
+      >
+      ${low != null && high != null ? html`<span>Range ${this.money(low, estimate)} – ${this.money(high, estimate)}</span>` : nothing}
+      <span class="meta"
+        >${estimate.basis.replace(/^Estimate unavailable[:.] (.)/, (_, letter: string) => letter.toUpperCase())}</span
+      >
+    </div>`;
   }
 
   private renderConfirm() {
     const coverage = this.coverage!;
     const byId = new Map(this.projects.map((p) => [p.id, p]));
     const model = this.models.find((m) => m.id === this.draft.model);
-    const estimate = coverage.estimate.per_review;
     const trigger =
       this.draft.trigger === 'updates' ? 'On open and updates' : 'On open';
+    const rows = coverage.repositories.slice(this.offset, this.offset + SHOWN);
+    const sample =
+      rows.find((r) => r.project_id === this.selectedSample) ??
+      rows.find((r) => r.samples?.length);
+    const price = this.canViewCost ? coverage.estimate.per_review : null;
+    const sentence = reviewSentence(
+      coverage.preview,
+      {
+        reviewer: 'The hosted reviewer',
+        repositories:
+          this.uncovered.length === 1
+            ? coverage.repositories.find(
+                (r) => r.project_id === this.uncovered[0]
+              )?.name || 'the selected repository'
+            : this.uncovered.length + ' repositories',
+        model: model?.name || 'the selected model',
+        estimate:
+          price == null
+            ? 'an unknown cost'
+            : this.money(price, coverage.estimate) + ' per review',
+      },
+      sample?.samples
+    );
     return html`<div class="stack">
-      <div>
-        <b class="name"
-          >${model?.name ?? 'Model'} · ${trigger} ·
-          ${
-            estimate != null
-              ? `est. $${estimate.toFixed(2)} per review`
-              : 'Estimate unavailable'
-          }</b
-        >
-        <span class="meta"
-          >${coverage.estimate.basis.replace(/^Estimate unavailable: /, '')}</span
-        >
-      </div>
+      <b class="name">${model?.name ?? 'Model'} · ${trigger}</b>
+      ${this.renderEstimate(coverage.estimate)}
       <ul>
-        ${coverage.repositories.map((row) => {
+        ${rows.map((row) => {
           const project = byId.get(row.project_id);
           const outcome = this.outcomes[row.project_id];
           const label = outcome
@@ -906,22 +1448,32 @@ export class ReviewSetup extends LitElement {
                 : outcome.state === 'conflict'
                   ? this.chip('Overlaps', 'warning')
                   : this.chip('Failed', 'danger')
-            : row.state === 'uncovered'
-              ? this.chip('Will enable')
-              : row.state === 'covered'
-                ? this.chip('Covered')
-                : row.state === 'paused'
-                  ? this.chip('Paused')
-                  : row.state === 'partial'
-                    ? this.chip('Partly covered', 'warning')
-                    : this.chip('Unavailable');
+            : row.blocker
+              ? this.chip('Blocked', 'danger')
+              : row.state === 'uncovered' &&
+                  (!row.samples?.length || !row.plan_digest)
+                ? this.chip('Check unavailable', 'warning')
+                : row.state === 'uncovered'
+                  ? this.chip('Will enable')
+                  : row.state === 'covered'
+                    ? this.chip('Covered')
+                    : row.state === 'paused'
+                      ? this.chip('Paused')
+                      : row.state === 'partial'
+                        ? this.chip('Partly covered', 'warning')
+                        : this.chip('Unavailable');
           return html`<li>
-            <span>${project ? this.repoName(project) : row.project_id}</span>
+            <span
+              >${row.name || (project ? this.repoName(project) : 'Repository unavailable')}
+              ${row.blocker ? html`<span class="meta">${row.blocker}</span>` : nothing}
+              ${row.samples?.length && rows.length > 1 ? html`<sl-button size="small" variant="text" @click=${() => (this.selectedSample = row.project_id)}>Review access</sl-button>` : nothing}
+            </span>
             <span class="row-end"
               >${label}
               ${
                 row.state !== 'uncovered'
-                  ? this.reviewerLink(row.reviewers?.[0]) || nothing
+                  ? (row.reviewers?.map((ref) => this.reviewerLink(ref)) ??
+                    nothing)
                   : nothing
               }
               ${
@@ -945,27 +1497,26 @@ export class ReviewSetup extends LitElement {
           </li>`;
         })}
       </ul>
+      ${this.pagination(coverage.repositories.length, (offset) => {
+        this.offset = offset;
+        this.selectedSample = '';
+      })}
       <section class="stack" aria-label="What this allows">
-        <b>What this allows</b>
-        <div>
-          ${this.chip('Allowed', 'success')} The hosted reviewer can read the
-          selected repositories.
-        </div>
-        <div>
-          ${this.chip('Cannot tell yet')} Posting a review depends on
-          ${REVIEW_PROVIDERS[this.trackerKind] ?? 'tracker'} permissions.
-        </div>
-        <div>
-          ${this.chip('Refused')} Other repositories are outside this selection.
-        </div>
+        ${sample?.samples?.length ? html`<what-this-allows review subjectName="PR reviewer" .samples=${sample.samples} .allowCustom=${false}></what-this-allows>` : html`<span class="meta">No new reviewer checked on this page.</span>`}
       </section>
-      <p class="meta">
-        The hosted reviewer can read changes and post comments on every selected
-        pull request. Each review uses hosted minutes and may incur model
-        charges.
-      </p>
+      ${this.draft.flows.length && !this.busy ? html`<sl-button @click=${() => void this.showReceipts()}>View receipts</sl-button>` : nothing}
       ${
-        this.uncovered.length
+        this.uncovered.length ||
+        Object.values(this.outcomes).some((o) => o.state === 'failed')
+          ? html`<p class="meta">
+              ${sentence || 'The hosted reviewer can read changes and post comments on every selected pull request.'}
+              Each review uses hosted minutes and may incur model charges.
+            </p>`
+          : nothing
+      }
+      ${
+        this.uncovered.length ||
+        Object.values(this.outcomes).some((o) => o.state === 'failed')
           ? html`<sl-checkbox
               .checked=${this.confirmed}
               ?disabled=${this.busy}
@@ -973,58 +1524,100 @@ export class ReviewSetup extends LitElement {
                 (this.confirmed = (event.target as HTMLInputElement).checked)}
               >I confirm this sign-in can post reviews.</sl-checkbox
             >`
-          : html`<p>Every selected repository already has a reviewer.</p>`
+          : html`<p>No new reviewers can be enabled for this selection.</p>`
       }
     </div>`;
   }
 
+  private postedLink(): string | undefined {
+    for (const id of this.draft.flows.slice(this.offset, this.offset + SHOWN)) {
+      const url = this.receipts[id]?.first_posted?.review_url;
+      if (url && /^https:\/\//i.test(url)) return url;
+    }
+    return undefined;
+  }
+
   private renderReceipt() {
-    const flows = this.draft.flows.slice(0, SHOWN);
+    const flows = this.draft.flows.slice(this.offset, this.offset + SHOWN);
+    const postedCount = flows.filter(
+      (id) => this.receipts[id]?.first_posted
+    ).length;
     return html`<div class="stack">
       <div>
-        <b class="name">Waiting for the first review</b>
+        <b class="name"
+          >${postedCount ? 'First review posted' : 'Waiting for the first review'}</b
+        >
         <span class="meta"
-          >The next matching pull request starts a hosted run. A review counts
-          only after the tracker confirms delivery.</span
+          >${postedCount ? 'The tracker confirmed delivery. Open the review or inspect the run.' : 'The next matching pull request starts a hosted run. A review counts only after the tracker confirms delivery.'}</span
         >
       </div>
-      <ul>
+      <sl-button
+        size="small"
+        @click=${() => {
+          ++this.readGeneration;
+          this.stopPolling();
+          this.step = this.offset = 0;
+          this.draft = { ...this.draft, projects: [], requests: {}, flows: [] };
+          this.receipts = {};
+          this.coverage = null;
+          this.outcomes = {};
+          this.query = '';
+          this.save();
+          if (this.draft.tracker) void this.readPage();
+        }}
+        >Set up another review</sl-button
+      >
+      <ul aria-live="polite">
         ${flows.map((id) => {
           const receipts = this.receipts[id];
           if (!receipts)
             return html`<li>
-              <span class="meta">Checking…</span>
+              <span class="meta">${this.receiptErrors[id] || 'Checking…'}</span>
             </li>`;
           const line = receiptLine(receipts);
           const posted = receipts.first_posted;
+          const first = receipts.first_attempt;
           const latest = receipts.latest_attempt;
+          const repo = posted?.repository || receipts.repository || 'Reviewer';
+          const attempt = (label: string, row: NonNullable<typeof first>) =>
+            html`<div>
+              <a href=${consoleHref('/console/runs/' + row.id)}>${label}</a>
+              <span class="meta"
+                >${row.status.toLowerCase().replace(/_/g, ' ')}
+                ${this.canViewCost && row.estimated_cost != null ? ' · est. $' + row.estimated_cost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 }) : ''}
+                ${row.start_time ? ' · ' + new Date(row.start_time).toLocaleString() : ''}</span
+              >
+            </div>`;
           return html`<li>
-            <span
-              >${
-                posted
-                  ? `${posted.repository} #${posted.pull_request}`
-                  : 'Reviewer'
-              }</span
-            >
-            <span class="row-end">
+            <div>
+              <b>${repo}${posted ? ' #' + posted.pull_request : ''}</b>
               ${this.chip(line.label, line.tone)}
-              ${
-                posted
-                  ? html`<a
-                      href=${consoleHref(`/console/runs/${posted.execution_id}`)}
-                      >Open case</a
-                    >`
-                  : latest
-                    ? html`<a href=${consoleHref(`/console/runs/${latest.id}`)}
-                        >Open case</a
+              ${posted && !posted.review_url ? html`<span class="meta">Delivery confirmed. No direct review link was returned.</span>` : nothing}
+              ${posted && latest && latest.id !== posted.execution_id ? html`<span class="meta">Latest attempt · ${receiptLine({ ...receipts, first_posted: receipts.latest_posted ?? null }).label}</span>` : nothing}
+              ${receipts.latest_posted?.review_url && receipts.latest_posted.execution_id !== posted?.execution_id && /^https:\/\//i.test(receipts.latest_posted.review_url) ? html`<a href=${receipts.latest_posted.review_url} rel="noreferrer">Open latest review</a>` : nothing}
+              ${first ? attempt('First attempt', first) : nothing}
+              ${latest && latest.id !== first?.id ? attempt('Latest attempt', latest) : nothing}
+              <div class="row-end">
+                ${posted?.review_url && /^https:\/\//i.test(posted.review_url) && flows.length > 1 ? html`<a href=${posted.review_url} rel="noreferrer">Open review</a>` : nothing}
+                ${posted ? html`<a href=${consoleHref('/console/runs/' + posted.execution_id)}>Open case</a>` : nothing}
+                ${
+                  this.canViewCost
+                    ? html`<a
+                        href=${consoleHref('/console/flows/' + id + '?tab=cost')}
+                        >Review cost</a
                       >`
                     : nothing
-              }
-              <a href=${consoleHref(`/console/flows/${id}`)}>Tune reviewer</a>
-            </span>
+                }
+                <a href=${consoleHref('/console/flows/' + id)}>Tune reviewer</a>
+              </div>
+            </div>
           </li>`;
         })}
       </ul>
+      ${this.pagination(this.draft.flows.length, (offset) => {
+        this.offset = offset;
+        void this.refreshReceipts();
+      })}
     </div>`;
   }
 
@@ -1035,8 +1628,12 @@ export class ReviewSetup extends LitElement {
     const back =
       this.step > 0 && this.step < 3
         ? html`<sl-button
+            @pointerdown=${pressConsoleLink}
             ?disabled=${this.busy}
             @click=${() => {
+              ++this.generation;
+              this.offset = 0;
+              if (this.step === 1) void this.readPage();
               this.step -= 1;
               this.confirmed = false;
               this.save();
@@ -1047,19 +1644,22 @@ export class ReviewSetup extends LitElement {
     let primary;
     if (this.step === 0)
       primary = html`<sl-button
+        @pointerdown=${pressConsoleLink}
         variant="primary"
-        ?disabled=${!this.draft.projects.length}
+        ?disabled=${this.paging || !this.draft.projects.length}
         @click=${() => {
           this.step = 1;
+          void this.readEstimate();
           this.save();
         }}
         >Continue</sl-button
       >`;
     else if (this.step === 1)
       primary = html`<sl-button
+        @pointerdown=${pressConsoleLink}
         variant="primary"
         ?loading=${this.busy}
-        ?disabled=${this.busy || !this.draft.model || this.exhausted}
+        ?disabled=${this.busy || !this.draft.model || this.exhausted || !!this.estimateError}
         @click=${() => void this.checkCoverage()}
         >Check coverage</sl-button
       >`;
@@ -1069,6 +1669,7 @@ export class ReviewSetup extends LitElement {
         .map(([id]) => id);
       primary = failed.length
         ? html`<sl-button
+            @pointerdown=${pressConsoleLink}
             variant="primary"
             ?loading=${this.busy}
             ?disabled=${this.busy || !this.confirmed}
@@ -1076,18 +1677,28 @@ export class ReviewSetup extends LitElement {
             >Retry ${failed.length} failed</sl-button
           >`
         : html`<sl-button
+            @pointerdown=${pressConsoleLink}
             variant="primary"
             ?loading=${this.busy}
             ?disabled=${this.busy || !this.confirmed || !this.uncovered.length}
             @click=${() => void this.enable()}
             >Enable reviews</sl-button
           >`;
-    } else
+    } else {
+      const url = this.postedLink();
+      const receipt = Object.values(this.receipts)[0];
+      const hint = reviewSentence(receipt?.preview, {
+        flow: receipt?.repository || 'this reviewer',
+      });
       primary = html`<sl-button
-        variant="primary"
-        @click=${() => void this.refreshReceipts()}
-        >Check for review</sl-button
-      >`;
+          @pointerdown=${pressConsoleLink}
+          variant=${url ? 'default' : 'primary'}
+          title=${hint}
+          @click=${() => void this.refreshReceipts()}
+          >${url ? 'Refresh' : 'Check for review'}</sl-button
+        >
+        ${url ? html`<sl-button @pointerdown=${pressConsoleLink} variant="primary" href=${url} rel="noreferrer">Open review</sl-button>` : nothing}`;
+    }
     return html`<footer>${cancel}${back}${primary}</footer>`;
   }
 
@@ -1095,6 +1706,12 @@ export class ReviewSetup extends LitElement {
     const body = this.loading
       ? html`<div class="stack" aria-busy="true">
           <p class="meta">${STEPS.join(' · ')}</p>
+          <span class="meta">Tracker</span>
+          <div class="placeholder"></div>
+          <span class="meta">Repositories</span>
+          <div class="placeholder"></div>
+          <div class="placeholder"></div>
+          <div class="placeholder"></div>
         </div>`
       : this.blocked
         ? html`<p>${this.blocked}</p>`
@@ -1104,13 +1721,16 @@ export class ReviewSetup extends LitElement {
             () => this.renderConfirm(),
             () => this.renderReceipt(),
           ][this.step]!();
-    return html`<section class="sheet" aria-labelledby="review-title">
+    return html`<section
+      class=${this.loading ? 'sheet loading' : this.step === 2 ? 'sheet confirm' : 'sheet'}
+      aria-labelledby="review-title"
+    >
       <header>
         <span class="eyebrow"
           >Step ${this.step + 1} of 4 · ${STEPS[this.step]}</span
         >
-        <h1 id="review-title">Set up review</h1>
-        <span class="meta">Preloop runs the reviewer for you.</span>
+        <h1 id="review-title" tabindex="-1">Set up review</h1>
+        ${this.step < 2 ? html`<span class="meta">Preloop runs the reviewer for you.</span>` : nothing}
       </header>
       <div class="inside stack">
         ${body}
@@ -1125,7 +1745,7 @@ export class ReviewSetup extends LitElement {
             : nothing
         }
       </div>
-      ${this.loading || this.blocked ? nothing : this.renderFoot()}
+      ${this.loading ? html`<footer><sl-button disabled variant="primary">Continue</sl-button></footer>` : this.blocked ? html`<footer><a href=${consoleHref('/console/flows')}>Back to flows</a></footer>` : this.renderFoot()}
     </section>`;
   }
 }

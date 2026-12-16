@@ -1,3 +1,4 @@
+import { pressConsoleLink } from '../console-transition';
 /**
  * Fix and run again (#3260): a guided repair of one failed run.
  *
@@ -16,11 +17,15 @@ import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
+import './what-this-allows';
+import { currentConsoleSession } from '../console-session';
 import { getAIModels, getFlow } from '../api';
 import { consoleHref } from '../console-route-aliases';
 import {
   RepairApiError,
   applyRepair,
+  readRepair,
+  reviewSentence,
   newRequestId,
   previewRepair,
   type RepairChanges,
@@ -54,6 +59,29 @@ export class RunRepair extends LitElement {
       sl-dialog::part(panel) {
         width: min(40rem, 100vw);
       }
+      sl-dialog {
+        --header-spacing: var(--sl-spacing-medium);
+        --body-spacing: var(--sl-spacing-medium);
+        --footer-spacing: var(--sl-spacing-medium);
+      }
+      sl-dialog::part(header) {
+        border-bottom: 1px solid var(--console-hairline);
+      }
+      sl-dialog::part(footer) {
+        border-top: 1px solid var(--console-hairline);
+      }
+      sl-button.pending {
+        opacity: 0.7;
+      }
+      .stack {
+        font-size: var(--console-text-body);
+      }
+      dd .meta {
+        display: block;
+      }
+      code {
+        font-size: var(--console-text-meta);
+      }
       .step {
         display: block;
         color: var(--console-meta-color);
@@ -77,6 +105,14 @@ export class RunRepair extends LitElement {
       .meta {
         color: var(--console-meta-color);
         font-size: var(--console-text-meta);
+      }
+      .stack,
+      fieldset {
+        min-inline-size: 0;
+        overflow-wrap: anywhere;
+      }
+      a {
+        color: var(--console-link-color);
       }
       fieldset {
         border: 0;
@@ -160,6 +196,13 @@ export class RunRepair extends LitElement {
         .diff {
           grid-template-columns: minmax(0, 1fr);
         }
+        a,
+        sl-checkbox::part(base) {
+          display: inline-flex;
+          align-items: center;
+          min-height: 44px;
+        }
+        select,
         sl-button::part(base) {
           min-height: 44px;
         }
@@ -173,8 +216,10 @@ export class RunRepair extends LitElement {
   @property() failureCategory = '';
   @property({ type: Boolean }) open = false;
   @property({ type: Boolean }) canEditFlows = false;
+  @property({ type: Boolean }) canViewCost = false;
   /** Reconnect link that returns here with ?step=repair. */
   @property() signinHref = '';
+  @property() trackerReturn = '';
   @property() ruleHref = '';
   @property() flowEditHref = '';
 
@@ -197,18 +242,175 @@ export class RunRepair extends LitElement {
   /** Exactly what the current plan previewed; apply sends these. */
   private previewed: RepairChanges = {};
   private loadedFor = '';
+  private generation = 0;
+  private unbind?: () => void;
+  @state() private stale = false;
+  @state() private pending = false;
+  @state() private denied = false;
+  @property({ type: Boolean }) canEditTrackers = false;
+  @property({ type: Boolean }) canEditRules = false;
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    this.unbind = currentConsoleSession()?.cache.onDispose(() => {
+      this.reset();
+      this.denied = true;
+      this.open = false;
+    });
+  }
+  disconnectedCallback(): void {
+    ++this.generation;
+    this.unbind?.();
+    super.disconnectedCallback();
+  }
+
+  private get receiptKey(): string {
+    const scope = currentConsoleSession()?.cache.scope;
+    return scope
+      ? 'repair:' +
+          JSON.stringify([
+            scope.account,
+            scope.person,
+            scope.effectivePerson,
+            this.executionId,
+          ])
+      : '';
+  }
+  private remember(value: string): void {
+    const key = this.receiptKey;
+    if (!key) return;
+    try {
+      if (value) sessionStorage.setItem(key, value);
+      else sessionStorage.removeItem(key);
+    } catch {
+      /* Storage is optional. */
+    }
+  }
+  private async reconcile(): Promise<void> {
+    if (this.busy) return;
+    const generation = this.generation;
+    this.busy = true;
+    this.error = '';
+    try {
+      const receipt = await readRepair(this.executionId, this.requestId);
+      if (generation !== this.generation) return;
+      this.accept(receipt);
+    } catch (error) {
+      if (generation !== this.generation) return;
+      if (
+        error instanceof RepairApiError &&
+        [401, 403].includes(error.status)
+      ) {
+        this.revoke();
+        return;
+      }
+      if (
+        error instanceof RepairApiError &&
+        error.status === 404 &&
+        !this.receipt
+      ) {
+        this.pending = false;
+        this.confirmed = false;
+        if (!this.plan) {
+          this.planKey = '';
+          if (this.canEditFlows) void this.loadFlow();
+        }
+      }
+      this.error =
+        'No receipt yet. Check again before submitting another repair.';
+    } finally {
+      if (generation === this.generation) this.busy = false;
+    }
+  }
+
+  private accept(receipt: RepairReceipt): void {
+    if (
+      receipt.execution_id !== this.executionId ||
+      receipt.flow_id !== this.flowId ||
+      receipt.request_id !== this.requestId
+    ) {
+      this.pending = true;
+      this.error = 'Could not match this receipt to your repair. Check again.';
+      return;
+    }
+    this.receipt = receipt;
+    this.step = 3;
+    this.pending = ['applying', 'saved'].includes(receipt.state);
+    if (!this.pending) this.remember('');
+    this.dispatchEvent(
+      new CustomEvent('repair-applied', {
+        detail: receipt,
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
+  private revoke(): void {
+    this.reset();
+    this.denied = true;
+  }
   private opener: Element | null = null;
 
   protected willUpdate(changed: Map<string, unknown>): void {
-    if (changed.has('open') && this.open) {
-      this.opener = document.activeElement;
-      this.branch = branchFor(this.failureCategory);
-      if (this.step === 3 && this.receipt) this.reset();
-      void this.loadFlow();
+    if (
+      !['open', 'flowId', 'executionId', 'canEditFlows'].some((key) =>
+        changed.has(key)
+      )
+    )
+      return;
+    this.reset();
+    if (this.open) {
+      let opener = document.activeElement;
+      while (opener?.shadowRoot?.activeElement)
+        opener = opener.shadowRoot.activeElement;
+      this.opener = opener;
+      this.branch = this.trackerReturn
+        ? 'signin'
+        : branchFor(this.failureCategory);
+      if (this.trackerReturn) this.step = 1;
+      try {
+        this.requestId =
+          (this.receiptKey && sessionStorage.getItem(this.receiptKey)) || '';
+      } catch {
+        /* Storage is optional. */
+      }
+      if (this.requestId) {
+        this.pending = true;
+        void this.reconcile();
+      } else if (this.canEditFlows) void this.loadFlow();
+    }
+  }
+
+  protected updated(changed: Map<string, unknown>): void {
+    if (changed.has('step') && this.open) {
+      const dialog = this.shadowRoot?.querySelector('sl-dialog');
+      const body =
+        dialog?.shadowRoot?.querySelector<HTMLElement>('[part=body]');
+      if (body) body.scrollTop = 0;
+      this.shadowRoot
+        ?.querySelector<HTMLElement>('.title')
+        ?.focus({ preventScroll: true });
     }
   }
 
   private reset(): void {
+    ++this.generation;
+    this.busy =
+      this.pending =
+      this.stale =
+      this.denied =
+      this.flowReady =
+        false;
+    this.models = [];
+    this.previewed = {};
+    this.prompt =
+      this.model =
+      this.savedModel =
+      this.savedPrompt =
+      this.loadedFor =
+      this.loadError =
+        '';
     this.step = 0;
     this.plan = null;
     this.receipt = null;
@@ -221,17 +423,24 @@ export class RunRepair extends LitElement {
   private async loadFlow(): Promise<void> {
     if (!this.flowId || this.loadedFor === this.flowId) return;
     this.loadError = '';
+    const generation = this.generation;
     try {
       const [flow, models] = await Promise.all([
         getFlow(this.flowId),
         this.canEditFlows ? getAIModels().catch(() => []) : Promise.resolve([]),
       ]);
+      if (generation !== this.generation) return;
+      if (flow.id !== this.flowId) {
+        this.revoke();
+        return;
+      }
       this.savedPrompt = this.prompt = flow.prompt_template || '';
       this.savedModel = this.model = flow.ai_model_id || '';
       this.models = models as AIModel[];
       this.loadedFor = this.flowId;
       this.flowReady = true;
     } catch {
+      if (generation !== this.generation) return;
       this.loadError = 'Could not read the flow. Retry to edit the prompt.';
     }
   }
@@ -255,56 +464,100 @@ export class RunRepair extends LitElement {
   }
 
   private async check(): Promise<void> {
+    if (this.busy || this.pending || this.denied) return;
+    const generation = this.generation;
+    this.confirmed = false;
     this.busy = true;
     this.error = '';
     const changes = this.changes;
     try {
-      const plan = await previewRepair(this.executionId, changes);
+      const plan = await previewRepair(this.executionId, changes, this.branch);
+      if (generation !== this.generation) return;
+      if (
+        plan.execution_id !== this.executionId ||
+        plan.flow_id !== this.flowId ||
+        (Object.keys(changes).length && !plan.can_save)
+      ) {
+        this.revoke();
+        return;
+      }
+      this.stale = false;
       this.previewed = changes;
       const key = plan.plan_digest;
       // A new plan gets a new request id; the same plan keeps its id.
       if (key !== this.planKey) {
+        if (!this.requestId || this.planKey) this.requestId = newRequestId();
         this.planKey = key;
-        this.requestId = newRequestId();
         this.confirmed = false;
       }
       this.plan = plan;
       this.step = 2;
     } catch (error) {
+      if (generation !== this.generation) return;
+      if (
+        error instanceof RepairApiError &&
+        [401, 403, 404].includes(error.status)
+      ) {
+        this.revoke();
+        return;
+      }
       this.error =
         error instanceof RepairApiError
           ? error.message
           : 'Check failed. Reconnect or correct the change.';
     } finally {
-      this.busy = false;
+      if (generation === this.generation) this.busy = false;
     }
   }
 
   private async apply(): Promise<void> {
     const plan = this.plan;
-    if (!plan || this.busy || !this.confirmed) return;
+    if (
+      !plan?.can_retry ||
+      this.stale ||
+      this.busy ||
+      this.pending ||
+      !this.confirmed ||
+      this.denied
+    )
+      return;
+    const generation = this.generation;
     this.busy = true;
     this.error = '';
+    this.remember(this.requestId);
     try {
-      this.receipt = await applyRepair(
+      const receipt = await applyRepair(
         this.executionId,
         plan,
         this.previewed,
-        this.requestId
+        this.requestId,
+        undefined,
+        this.branch
       );
-      this.step = 3;
-      this.dispatchEvent(
-        new CustomEvent('repair-applied', {
-          detail: this.receipt,
-          bubbles: true,
-          composed: true,
-        })
-      );
+      if (generation !== this.generation) return;
+      this.accept(receipt);
     } catch (error) {
+      if (generation !== this.generation) return;
+      if (error instanceof RepairApiError && error.status !== 0)
+        this.remember('');
+      if (
+        error instanceof RepairApiError &&
+        [401, 403, 404].includes(error.status)
+      ) {
+        this.revoke();
+        return;
+      }
+      if (
+        error instanceof RepairApiError &&
+        error.status === 0 &&
+        error.detail !== 'absent'
+      )
+        this.pending = true;
       if (
         error instanceof RepairApiError &&
         [409, 412].includes(error.status)
       ) {
+        this.stale = true;
         this.error = error.message === 'Request failed' ? STALE : error.message;
         this.confirmed = false;
       } else {
@@ -312,12 +565,13 @@ export class RunRepair extends LitElement {
           error instanceof Error ? error.message : 'Run did not start.';
       }
     } finally {
-      this.busy = false;
+      if (generation === this.generation) this.busy = false;
     }
   }
 
   /** After "Change saved. Run did not start.": retry the run alone. */
   private async retryOnly(): Promise<void> {
+    this.planKey = this.requestId = '';
     this.branch = 'external';
     this.step = 1;
     this.receipt = null;
@@ -369,19 +623,24 @@ export class RunRepair extends LitElement {
   private renderFix() {
     if (this.branch === 'signin' || this.branch === 'rule') {
       const signin = this.branch === 'signin';
+      const editable = signin
+        ? this.canEditTrackers && this.signinHref.includes('dialog=connect')
+        : this.canEditRules;
       return html`<div class="stack">
+        ${signin && this.trackerReturn ? html`<p role="status">${this.trackerReturn}</p>` : nothing}
         <p>
           ${
             signin
-              ? 'Reconnect the tracker in its own dialog. You come back here with this run selected.'
-              : 'Edit the rule in Rules and review its impact there. Then recheck here.'
+              ? 'Recheck the tracker sign-in against the original pull request and its current revision.'
+              : 'Simulate the current rules for reading the diff and posting a review. Recheck after any rule change.'
           }
         </p>
         <p>
           <a href=${signin ? this.signinHref : this.ruleHref}
-            >${signin ? 'Reconnect a tracker' : 'Edit rules'}</a
+            >${editable ? (signin ? 'Reconnect a tracker' : 'Edit rules') : signin ? 'Open Trackers' : 'Open Rules'}</a
           >
         </p>
+        ${!editable ? html`<p>Ask the owner to make any needed change, then recheck here.</p>` : nothing}
         <p class="meta">
           Access is never changed by this repair. Recheck runs every check again
           with your current rights.
@@ -420,6 +679,7 @@ export class RunRepair extends LitElement {
       <label class="field"
         >Prompt
         <textarea
+          ?disabled=${this.busy}
           .value=${this.prompt}
           @input=${(event: Event) =>
             (this.prompt = (event.target as HTMLTextAreaElement).value)}
@@ -430,6 +690,7 @@ export class RunRepair extends LitElement {
           ? html`<label class="field"
               >Model
               <select
+                ?disabled=${this.busy}
                 @change=${(event: Event) =>
                   (this.model = (event.target as HTMLSelectElement).value)}
               >
@@ -452,11 +713,28 @@ export class RunRepair extends LitElement {
 
   private renderReview() {
     const plan = this.plan!;
+    const sentence = reviewSentence(
+      plan.preview,
+      { flow: plan.flow_name, run: 'this run' },
+      plan.samples
+    );
+    const original = plan.trigger.event_type?.replace(/_/g, ' ');
+    const provider =
+      (
+        {
+          github: 'GitHub',
+          gitlab: 'GitLab',
+          bitbucket: 'Bitbucket',
+          bitbucket_dc: 'Bitbucket',
+          azure_devops: 'Azure DevOps',
+        } as Record<string, string>
+      )[plan.trigger.source || ''] ?? plan.trigger.source;
     const cost =
       plan.estimated_cost != null
-        ? `est. $${plan.estimated_cost.toFixed(2)}`
+        ? `est. $${plan.estimated_cost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 })}`
         : 'Estimate unavailable';
     return html`<div class="stack">
+      ${sentence ? html`<p>${sentence}</p>` : nothing}
       ${
         plan.changes.length
           ? plan.changes.map(
@@ -475,39 +753,63 @@ export class RunRepair extends LitElement {
                   </div>
                 </div>`
             )
-          : html`<p>No change is saved. The flow runs as it is now.</p>`
+          : html`<p>
+              ${plan.samples?.length && !plan.blockers.length ? 'Tracker read check passed. ' : ''}No
+              change is saved.
+            </p>`
       }
-      <dl>
+      <dl aria-label=${sentence || 'Repair details'}>
         <dt>Flow</dt>
         <dd>${plan.flow_name} · revision ${plan.revision}</dd>
         <dt>Original event</dt>
         <dd>
           ${
-            [plan.trigger.event_type, plan.trigger.source]
+            [
+              original && original[0]!.toUpperCase() + original.slice(1),
+              provider,
+            ]
               .filter(Boolean)
               .join(' · ') || 'Recorded trigger'
           }
         </dd>
-        <dt>Cost</dt>
-        <dd>
-          ${cost}
-          <span class="meta"
-            >${plan.cost_basis.replace(/^Estimate unavailable: /, '')}</span
-          >
-        </dd>
+        ${
+          plan.target
+            ? html`<dt>Destination</dt>
+                <dd>
+                  ${plan.target.repository} #${plan.target.number}
+                  ${plan.target.branch ? '→ ' + plan.target.branch : ''}
+                </dd>
+                <dt>Reviewed head</dt>
+                <dd><code>${plan.target.head}</code></dd>`
+            : nothing
+        }
+        ${
+          this.canViewCost
+            ? html`<dt>Cost</dt>
+                <dd>
+                  ${cost}
+                  <span class="meta"
+                    >${plan.cost_basis.replace(/^Estimate unavailable: (.)/, (_, letter: string) => letter.toUpperCase())}</span
+                  >
+                </dd>`
+            : nothing
+        }
       </dl>
+      ${plan.samples?.length ? html`<what-this-allows review .samples=${plan.samples} .allowCustom=${false} subjectName="PR reviewer"></what-this-allows>` : nothing}
       ${plan.effects.map((effect) => html`<p class="meta">${effect}</p>`)}
       ${
         plan.blockers.length
           ? html`<div role="alert">
               ${plan.blockers.map((blocker) => html`<p>${blocker}</p>`)}
             </div>`
-          : html`<sl-checkbox
-              .checked=${this.confirmed}
-              @sl-change=${(event: Event) =>
-                (this.confirmed = (event.target as HTMLInputElement).checked)}
-              >I understand a new attempt may post again.</sl-checkbox
-            >`
+          : this.stale
+            ? nothing
+            : html`<sl-checkbox
+                .checked=${this.confirmed}
+                @sl-change=${(event: Event) =>
+                  (this.confirmed = (event.target as HTMLInputElement).checked)}
+                >I understand a new attempt may post again.</sl-checkbox
+              >`
       }
     </div>`;
   }
@@ -542,6 +844,11 @@ export class RunRepair extends LitElement {
         </p>
         ${receipt.error ? html`<p class="meta">${receipt.error}</p>` : nothing}
       </div>`;
+    if (receipt.state === 'saved')
+      return html`<p>
+        Change saved as revision ${receipt.revision_after}. Waiting for the new
+        attempt.
+      </p>`;
     if (receipt.state === 'applying')
       return html`<p>
         This repair is still being applied. Check again shortly.
@@ -552,12 +859,31 @@ export class RunRepair extends LitElement {
   }
 
   private renderFoot() {
+    if (this.pending)
+      return html`<div slot="footer" class="foot">
+        <sl-button
+          @pointerdown=${pressConsoleLink}
+          variant="primary"
+          ?disabled=${this.busy}
+          @click=${() => void this.reconcile()}
+          >Check receipt</sl-button
+        >
+      </div>`;
+    if (this.denied)
+      return html`<sl-button
+        @pointerdown=${pressConsoleLink}
+        slot="footer"
+        @click=${() => this.close()}
+        >Close</sl-button
+      >`;
     const back =
       this.step > 0 && this.step < 3
         ? html`<sl-button
+            @pointerdown=${pressConsoleLink}
             ?disabled=${this.busy}
             @click=${() => {
               this.error = '';
+              this.confirmed = false;
               this.step -= 1;
             }}
             >Back</sl-button
@@ -566,12 +892,14 @@ export class RunRepair extends LitElement {
     let primary;
     if (this.step === 0)
       primary = html`<sl-button
+        @pointerdown=${pressConsoleLink}
         variant="primary"
         @click=${() => (this.step = 1)}
         >Continue</sl-button
       >`;
     else if (this.step === 1)
       primary = html`<sl-button
+        @pointerdown=${pressConsoleLink}
         variant="primary"
         ?loading=${this.busy}
         ?disabled=${
@@ -582,16 +910,18 @@ export class RunRepair extends LitElement {
         >${this.branch === 'prompt' && this.canEditFlows ? 'Check change' : 'Recheck'}</sl-button
       >`;
     else if (this.step === 2) {
-      const stale = this.error === STALE;
+      const stale = this.stale;
       const saves = !!this.plan?.changes.length;
       primary = stale
         ? html`<sl-button
+            @pointerdown=${pressConsoleLink}
             variant="primary"
             ?loading=${this.busy}
             @click=${() => void this.check()}
             >Compare again</sl-button
           >`
         : html`<sl-button
+            @pointerdown=${pressConsoleLink}
             variant="primary"
             ?loading=${this.busy}
             ?disabled=${this.busy || !this.confirmed || !this.plan?.can_retry}
@@ -603,18 +933,23 @@ export class RunRepair extends LitElement {
       primary =
         receipt?.state === 'started' && receipt.child_execution_id
           ? html`<sl-button
+              @pointerdown=${pressConsoleLink}
               variant="primary"
               href=${consoleHref(`/console/runs/${receipt.child_execution_id}`)}
               >Open new case</sl-button
             >`
           : receipt?.state === 'retry_failed'
             ? html`<sl-button
+                @pointerdown=${pressConsoleLink}
                 variant="primary"
                 ?loading=${this.busy}
                 @click=${() => void this.retryOnly()}
                 >Retry this run only</sl-button
               >`
-            : html`<sl-button variant="primary" @click=${() => this.close()}
+            : html`<sl-button
+                @pointerdown=${pressConsoleLink}
+                variant="primary"
+                @click=${() => this.close()}
                 >Close</sl-button
               >`;
     }
@@ -622,13 +957,18 @@ export class RunRepair extends LitElement {
   }
 
   render() {
-    const body = [
-      () => this.renderCause(),
-      () => this.renderFix(),
-      () => this.renderReview(),
-      () => this.renderReceipt(),
-    ][this.step]!();
+    const body = this.denied
+      ? html`<p role="alert">This run or change is outside your access.</p>`
+      : this.pending && !this.receipt
+        ? html`<p>Checking the original repair receipt.</p>`
+        : [
+            () => this.renderCause(),
+            () => this.renderFix(),
+            () => this.renderReview(),
+            () => this.renderReceipt(),
+          ][this.step]!();
     return html`<sl-dialog
+      data-console-form
       ?open=${this.open}
       @sl-request-close=${(event: CustomEvent) => {
         if (this.busy) event.preventDefault();
@@ -640,7 +980,7 @@ export class RunRepair extends LitElement {
       <span slot="label"
         ><span class="step"
           >Step ${this.step + 1} of 4 · ${STEPS[this.step]}</span
-        ><span class="title">Fix and run again</span></span
+        ><span class="title" tabindex="-1">Fix and run again</span></span
       >
       <div class="stack">
         ${body}
