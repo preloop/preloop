@@ -285,10 +285,11 @@ export const recordStyles = css`
   .record-grid > div {
     min-width: 0;
   }
+  /* The hairline spans the column, as in the mock; capping the strip itself
+     left a short stray line. The columns are capped instead. */
   .record-facts {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
-    max-width: 48rem;
+    grid-template-columns: repeat(auto-fit, minmax(8rem, 16rem));
     gap: var(--sl-spacing-small) var(--sl-spacing-x-large);
     border-top: 1px solid var(--console-hairline);
     padding-block: var(--sl-spacing-medium);

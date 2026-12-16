@@ -516,6 +516,12 @@ export class CostView extends AuthedElement {
           gap: var(--sl-spacing-medium);
         }
 
+        /* The header owns the gap below it; the column gap doubled it and
+           left an empty band between the tabs and the budget summary. */
+        .page.budgets-page > view-header {
+          margin-bottom: 0;
+        }
+
         .console-breakdowns > summary {
           cursor: pointer;
           color: var(--console-meta-color);
@@ -5094,7 +5100,7 @@ export class CostView extends AuthedElement {
         type &&
         id &&
         ['managed_agent', 'ai_model', 'team', 'user', 'api_key'].includes(type);
-      return html`<div class="page">
+      return html`<div class="page ${isNewConsole() ? 'budgets-page' : ''}">
         <view-header
           headerText="Budgets"
           description=${isNewConsole() ? 'Warnings apply to each period. New priced calls must fit every limit.' : ''}

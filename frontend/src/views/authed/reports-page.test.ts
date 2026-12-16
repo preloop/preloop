@@ -108,6 +108,25 @@ describe('Reports in the new frame', () => {
         expect(root.querySelector('console-windowed-list')).to.equal(null);
       }
     );
+  it('says the pitch once when no week and no schedule exist', async () => {
+    setup([
+      { path: path + '/page', method: 'POST', body: { items: [] } },
+      { path: path + '/count', method: 'POST', body: { matched: 0, total: 0 } },
+      { path: path + '/schedules', body: schedules },
+    ]);
+    const el = await fixture(
+      html`<delivery-reports-view></delivery-reports-view>`
+    );
+    const root = el.shadowRoot!;
+    const pitch = 'A weekly report brings delivery and cost together.';
+    await waitUntil(() => root.textContent?.includes(pitch));
+    const header = root.querySelector('view-header')!;
+    expect(header.getAttribute('description')).to.equal(
+      'No weekly report is scheduled.'
+    );
+    expect(root.textContent!.split(pitch).length - 1).to.equal(1);
+  });
+
   it('previews the wall time and scope before sending the reviewed version', async () => {
     const post: MockRoute = {
       path: path + '/schedules',
