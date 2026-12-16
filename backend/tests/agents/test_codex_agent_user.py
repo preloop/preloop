@@ -88,7 +88,9 @@ def test_block_locks_the_hook_files_and_cli():
     assert 'chmod 0711 "$_pl_bin"' in block
     assert "${_pl_cli:-}" in block
     assert "--no-new-privs" in _LAUNCHER
-    assert "--bounding-set=-all" in _LAUNCHER
+    assert "--bounding-set" not in _LAUNCHER
+    assert "--ambient-caps=-all" in _LAUNCHER
+    assert "PRELOOP_SETUP_FAILED agent_user_switch_failed" in block
     assert "--inh-caps=-all" in _LAUNCHER
 
 
@@ -210,7 +212,7 @@ def test_root_takes_the_workspace_back_before_its_own_git_steps():
     assert last_round < reclaim_at
     assert reclaim_at < script.index("# Exit with codex's exit code")
     block = codex_reclaim_workspace_block()
-    assert f"pkill -KILL -u {AGENT_USER}" in block
+    assert f'"$PRELOOP_AS_AGENT" /usr/bin/pkill -KILL -u {AGENT_USER}' in block
     assert "chown -R root:root /workspace" in block
     assert 'rm -rf "$_pl_gitdir/config" "$_pl_gitdir/hooks"' in block
     assert "GIT_CONFIG_VALUE_0=/dev/null" in block
