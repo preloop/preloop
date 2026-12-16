@@ -5,6 +5,8 @@ import './appearance-view';
 import type { SharedResourceView } from '../hierarchy/shared-resource-view';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { setViewport } from '@web/test-runner-commands';
+import { loadShoelaceTokens } from '../../../utils/test-shoelace-theme';
 import { invalidateApiCaches } from '../../../api';
 import { consolePage } from '../../../components/console-page';
 import {
@@ -269,6 +271,76 @@ describe('Settings in the new console', () => {
     show.click();
     await waitUntil(() => urls.length > reads);
     expect(urls.slice(reads).some((u) => u.includes('state=all'))).to.be.true;
+  });
+
+  it('limits key selection to loaded active rows across pages and filters', async () => {
+    const keys = Array.from({ length: 51 }, (_, i) => ({
+      id: 'key-' + i,
+      name: 'Example key ' + i,
+      created_at: '2026-01-01T00:00:00Z',
+    }));
+    sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const url = new URL(String(input), location.origin);
+      if (url.pathname.endsWith('/inventory/count'))
+        return response({ matched: 51, total: 52 });
+      if (!url.pathname.endsWith('/inventory')) return response([]);
+      if (url.searchParams.get('state') === 'all')
+        return response([
+          keys[0],
+          { ...keys[1], activity_status: 'revoked' },
+          { ...keys[2], expires_at: '2000-01-01T00:00:00Z' },
+        ]);
+      if (url.searchParams.get('offset') === '50')
+        return response(keys.slice(50));
+      const first = response(keys.slice(0, 50));
+      first.headers.set('X-Next-Cursor', '50');
+      return first;
+    });
+    const view = await fixture<ApiKeysView>(
+      html`<api-keys-view></api-keys-view>`
+    );
+    const root = view.shadowRoot!;
+    const all = () =>
+      root.querySelector<HTMLInputElement>('[data-select-all]')!;
+    await waitUntil(() => !!all());
+    expect(all().labels![0].textContent!.trim()).to.equal(
+      'Select all loaded keys'
+    );
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    try {
+      await loadShoelaceTokens();
+      await setViewport({ width: 390, height: 844 });
+      const search =
+        root.querySelector<HTMLInputElement>('input[type=search]')!;
+      const state = root.querySelector('select')!;
+      const toolbar = search.closest('.settings-controls')!;
+      const box = search.getBoundingClientRect();
+      expect(box.width).to.be.greaterThan(150);
+      expect(state.getBoundingClientRect().top).to.equal(box.top);
+      expect(all().labels![0].getBoundingClientRect().top).to.be.at.least(
+        box.bottom
+      );
+      expect(toolbar.scrollWidth).to.equal(toolbar.clientWidth);
+    } finally {
+      await setViewport(viewport);
+    }
+    all().click();
+    await view.updateComplete;
+    expect(view.selection.count).to.equal(50);
+    root
+      .querySelector('api-key-inventory-list')!
+      .dispatchEvent(new Event('load-more'));
+    await waitUntil(() => view.selection.order.length === 51);
+    expect(view.selection.count).to.equal(50);
+    expect(all().indeterminate).to.be.true;
+    root.querySelector<HTMLButtonElement>('[data-show-all] button')!.click();
+    await waitUntil(() => view.selection.order.length === 1);
+    expect(view.selection.count).to.equal(0);
+    expect(all().labels![0].textContent!.trim()).to.equal(
+      'Select all loaded active keys'
+    );
+    all().click();
+    expect(view.selection.selectedIds).to.deep.equal(['key-0']);
   });
 
   it('drops key material and historical device credentials before caching', () => {

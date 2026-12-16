@@ -1246,15 +1246,17 @@ export class ApiKeysView extends LitElement {
         ${
           this.selection.count
             ? html`<div class="settings-controls">
-                ${this.selection.count} selected
-                ${
-                  pager?.hasMore
-                    ? html`<span class="settings-meta"
-                        >of ${this.apiKeys.length} loaded. Scroll to load
-                        more.</span
-                      >`
-                    : nothing
-                }
+                <span aria-live="polite">
+                  ${this.selection.count}
+                  selected${
+                    pager?.hasMore
+                      ? html`<span class="settings-meta">
+                          of ${selectable} active keys loaded. Scroll to load
+                          more.</span
+                        >`
+                      : nothing
+                  }
+                </span>
                 <sl-button @click=${() => this.selection.clear()}
                   >Clear</sl-button
                 >
@@ -1645,8 +1647,15 @@ export class ApiKeysView extends LitElement {
          viewport in Safari. The wrapper is a plain block, which every engine
          positions against, and the bar still covers only the header row
          because it is anchored to the top and sized by its own content. */
-        /* A hairline footer, not a card: the count of what is not on screen and
-         the one control that reveals it. */
+        .settings-controls input[type='search'] {
+          flex-basis: 18ch;
+        }
+        @media (max-width: 767px) {
+          .settings-controls .key-count {
+            width: auto;
+            min-inline-size: 0;
+          }
+        }
         .key-count {
           min-inline-size: 16ch;
           display: flex;
@@ -1671,6 +1680,8 @@ export class ApiKeysView extends LitElement {
             min-height: 44px;
           }
         }
+        /* A hairline footer, not a card: the count of what is not on screen and
+         the one control that reveals it. */
         .table-footnote {
           border-top: 1px solid
             var(--console-hairline, var(--sl-color-neutral-200));
