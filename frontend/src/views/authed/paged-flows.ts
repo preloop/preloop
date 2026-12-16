@@ -59,7 +59,13 @@ type FlowAnchor = ListAnchor & { pageScroll?: number };
 
 const anchors = new WeakMap<
   ConsoleReadCache,
-  { anchor?: FlowAnchor; query: FlowQuery; since?: string; visit?: string }
+  {
+    anchor?: FlowAnchor;
+    query: FlowQuery;
+    since?: string;
+    visit?: string;
+    grouping: FlowGroupBy | '';
+  }
 >();
 const initial: FlowQuery = {
   filters: { query: '', presets: [], statuses: [] },
@@ -109,19 +115,49 @@ function project(summary: FlowSummary): FlowListItem {
 
 export const GROUPING_KEY = 'preloop.console.flows.group';
 
-/** The person's last grouping on this device; ungrouped by default. */
-export function readGrouping(): FlowGroupBy | '' {
+/** Flows at or above this count open grouped by preset, unless chosen. */
+export const LARGE_FLOW_ACCOUNT = 300;
+
+function grouping(
+  value: string | null | undefined
+): FlowGroupBy | 'none' | null {
+  return value === 'preset' ||
+    value === 'tracker' ||
+    value === 'pool' ||
+    value === 'state' ||
+    value === 'none'
+    ? value
+    : null;
+}
+
+/**
+ * The person's last explicit grouping on this device, `none` for an explicit
+ * flat list, or null when they never chose.
+ */
+export function savedGrouping(): FlowGroupBy | 'none' | null {
   try {
-    const value = localStorage.getItem(GROUPING_KEY);
-    return value === 'preset' ||
-      value === 'tracker' ||
-      value === 'pool' ||
-      value === 'state'
-      ? value
-      : '';
+    return grouping(localStorage.getItem(GROUPING_KEY));
   } catch {
-    return '';
+    return null;
   }
+}
+
+/** The grouping a Flows address names (`?group=`), or null when it names none. */
+export function addressGrouping(
+  search: string = location.search
+): FlowGroupBy | 'none' | null {
+  return grouping(new URLSearchParams(search).get('group'));
+}
+
+/**
+ * The address first, so a shared or reopened link shows the same view, then
+ * the saved choice; ungrouped when neither names one.
+ */
+export function readGrouping(
+  search: string = location.search
+): FlowGroupBy | '' {
+  const chosen = addressGrouping(search) ?? savedGrouping();
+  return chosen && chosen !== 'none' ? chosen : '';
 }
 
 export function rangeStartDate(range: FlowRange): string {
@@ -230,7 +266,7 @@ export function warmFlowsList(session: FlowListSession): () => void {
     cache: session.cache,
     allowed: () =>
       session.enabled &&
-      !readGrouping() &&
+      (savedGrouping() ?? 'none') === 'none' &&
       hasPermission(session.permissions, 'view_flows'),
     load: consoleRouteLoaders['flows-view'],
     query: { ...listQuery(initial), cursor: null },
@@ -284,11 +320,16 @@ export class PagedFlows {
     return this.back ? anchors.get(this.cache)?.query : undefined;
   }
 
-  private grouped = false;
+  /** Return to an automatically grouped visit even after applying filters. */
+  get backGrouping(): FlowGroupBy | '' | undefined {
+    return this.back ? anchors.get(this.cache)?.grouping : undefined;
+  }
+
+  private grouped: FlowGroupBy | '' = '';
   /** A grouped visit, including Back, has one cutoff for all pages and writes. */
   groupSince?: string;
 
-  update(query: FlowQuery, grouped = false): void {
+  update(query: FlowQuery, grouped: FlowGroupBy | '' = ''): void {
     if (!this.allowed || !this.connected) return;
     const key = JSON.stringify(listQuery(query));
     if (key === this.key && this.grouped === grouped) return;
@@ -343,7 +384,11 @@ export class PagedFlows {
     return this.host.renderRoot.querySelector('flow-windowed-list');
   }
 
-  connect(query: FlowQuery, refreshActive: () => void, grouped = false): void {
+  connect(
+    query: FlowQuery,
+    refreshActive: () => void,
+    grouped: FlowGroupBy | '' = ''
+  ): void {
     if (!this.allowed) return;
     this.update(query, grouped);
     const unsubscribe = unifiedWebSocketManager.subscribe(
@@ -421,6 +466,7 @@ export class PagedFlows {
         anchor: anchor && { ...anchor, pageScroll: this.pageScroll },
         query: this.query,
         since: this.groupSince,
+        grouping: this.grouped,
         visit: this.visit,
       });
     if (this.cache.disposed) anchors.delete(this.cache);

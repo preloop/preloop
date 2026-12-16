@@ -13,7 +13,10 @@ import {
   setNewConsoleForTest,
 } from '../../utils/console-preferences';
 import { pageTitle } from '../../utils/page-title';
-import { executionCaseSentence } from '../../utils/execution-subject';
+import {
+  executionCaseSentence,
+  shortSubject,
+} from '../../utils/execution-subject';
 import type { RunCase } from '../../work-case-api';
 
 /** Rendered text with template line wrapping collapsed. */
@@ -123,6 +126,24 @@ describe('executionCaseSentence', () => {
     expect(executionCaseSentence({ status: 'RUNNING' }, '')).to.equal(
       'This run is running'
     );
+  });
+
+  it('keeps the outcome and the request number, not the whole subject', () => {
+    const run = {
+      status: 'CANCELLED',
+      trigger_subject: 'example/service #482 · Merge request updated · 0a1b2c3',
+    };
+    expect(executionCaseSentence(run, 'PR reviewer')).to.equal(
+      'PR reviewer was stopped on #482'
+    );
+    expect(shortSubject('example/service !12 · Pushed · 0a1b2c3')).to.equal(
+      '!12'
+    );
+    // A subject without a number keeps its first part only.
+    expect(shortSubject('example/service@main · Pushed · 0a1b2c3')).to.equal(
+      'example/service@main'
+    );
+    expect(shortSubject('#7')).to.equal('#7');
   });
 });
 

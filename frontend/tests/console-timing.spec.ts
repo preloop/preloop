@@ -116,9 +116,21 @@ const journeys = (frame: Frame): Journey[] => {
       list: '.flow-identity,.flow-card,tr.data[data-id]',
       api: /^flows(\/summary)?$/,
     },
+    ...(modern
+      ? [
+          {
+            name: 'Grouped Flows',
+            link: 'a[href="/console/flows"]',
+            leaf: 'flows-view',
+            useful: '.group[data-anchor] .name',
+            list: '.group[data-anchor]',
+            api: /^flows\/groups$/,
+          },
+        ]
+      : []),
     {
       name: 'Flow detail',
-      source: '/flows',
+      source: modern ? '/flows?group=none' : '/flows',
       link:
         '.flow-identity .row-link,.flow-title a,' +
         'tr.data[data-id] td.name a',
@@ -515,6 +527,10 @@ function listRead(
       return;
     if (params.get('count') === 'true') return 'count';
   } else if (server !== undefined) return;
+  // A large account can request a flat page while the default is being
+  // resolved. Only the grouped endpoint and its own count prove this view.
+  if (resource === 'flows/count')
+    return api.test('flows/groups') ? 'count' : undefined;
   if (
     /\/counts?$/.test(resource) &&
     api.test(resource.replace(/\/counts?$/, ''))
@@ -542,6 +558,12 @@ async function measure(
   mode: Mode,
   ticks: Tick[]
 ): Promise<Sample | { issues: string[] }> {
+  if (frame === 'new' && journey.name === 'Flows') {
+    // Exercise the saved flat choice separately from the large-account default.
+    await page.addInitScript(() =>
+      localStorage.setItem('preloop.console.flows.group', 'none')
+    );
+  }
   await page.goto('/console' + (journey.source ?? '/settings/profile'));
   await page.locator('console-shell').waitFor();
   await page
@@ -846,6 +868,8 @@ test('probe separates row reads from independent counts for the same list', asyn
 }) => {
   const flows = journeys('new').find((j) => j.name === 'Flows')!;
   const sessions = journeys('new').find((j) => j.name === 'Sessions')!;
+  const groups = journeys('new').find((j) => j.name === 'Grouped Flows')!;
+  const groupedReads: string[] = [];
   const flowReads: string[] = [];
   const sessionReads: string[] = [];
   await page.route(baseURL + '/**', (route) =>
@@ -858,6 +882,8 @@ test('probe separates row reads from independent counts for the same list', asyn
   );
   await page.goto(baseURL);
   page.on('response', (response) => {
+    const grouped = listRead(groups.api!, response);
+    if (grouped) groupedReads.push(grouped);
     const flow = listRead(flows.api!, response);
     const session = listRead(sessions.api!, response);
     if (flow) flowReads.push(flow);
@@ -871,6 +897,10 @@ test('probe separates row reads from independent counts for the same list', asyn
     await fetch('/api/v1/flows/summary?limit=50');
     await fetch('/api/v1/tools/count');
     await fetch('/api/v1/flows/summary?search=example&limit=0');
+    await fetch('/api/v1/flows/groups?by=preset&limit=10');
+    await fetch('/api/v1/flows/groups?by=preset&limit=50');
+    await fetch('/api/v1/flows/groups/preset/example/flows?limit=20');
+    await fetch('/api/v1/flows/count');
     for (const data of [{ limit: 50 }, { count_only: true }]) {
       await fetch('/api/v1/sessions/query', {
         method: 'POST',
@@ -880,6 +910,7 @@ test('probe separates row reads from independent counts for the same list', asyn
     }
   });
   expect(flowReads).toEqual(['1', '50', 'count']);
+  expect(groupedReads).toEqual(['10', '50', 'count']);
   expect(sessionReads).toEqual(['50', 'count']);
 });
 
@@ -1043,74 +1074,85 @@ test('probe accepts only the shared successful Inbox count from before navigatio
   expect(reads).toEqual(['count']);
 });
 
-test('probe sees drawer dismissal and outlet paint before the Flows import resolves', async ({
-  browser,
-}) => {
-  const storageState = await signIn(browser, 'northwind-scale', 'new');
-  const context = await browser.newContext({
-    baseURL,
-    storageState,
-    hasTouch: true,
-    viewport: { width: 390, height: 844 },
+for (const name of ['Flows', 'Grouped Flows']) {
+  test(`probe sees drawer dismissal and outlet paint before the ${name} import resolves`, async ({
+    browser,
+  }) => {
+    const storageState = await signIn(browser, 'northwind-scale', 'new');
+    const context = await browser.newContext({
+      baseURL,
+      storageState,
+      hasTouch: true,
+      viewport: { width: 390, height: 844 },
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      await localOnly(context);
+      const page = await context.newPage();
+      await page.route('**/assets/flows-view-*.js', async (route) => {
+        await gate;
+        await route.fallback();
+      });
+      await page.goto('/console/settings/profile');
+      if (name === 'Flows')
+        await page.evaluate(() =>
+          localStorage.setItem('preloop.console.flows.group', 'none')
+        );
+      const flow = journeys('new').find((j) => j.name === name)!;
+      const link = await control(page, flow, 'new');
+      const { api, ...destination } = flow;
+      await page.evaluate(observe, {
+        target: await link.elementHandle(),
+        destination,
+        keyboard: false,
+      });
+      const reads: string[] = [];
+      page.on('response', (response) => {
+        const size = listRead(api!, response);
+        if (size !== undefined) reads.push(size);
+      });
+      await link.tap();
+      await expect(
+        page.locator('console-shell > console-route-skeleton')
+      ).toBeVisible();
+      await page.waitForFunction(
+        () => performance.getEntriesByName('console-paint').length
+      );
+      expect(
+        await page.evaluate(
+          () => performance.getEntriesByName('console-feedback').length
+        )
+      ).toBe(1);
+      expect(await page.evaluate(() => window.consoleObservation.ready)).toBe(
+        false
+      );
+      release();
+      await page.waitForFunction(() => window.consoleObservation.ready);
+      await expect.poll(() => reads).toContain('count');
+      if (name === 'Grouped Flows') {
+        await expect(page.locator('flows-view .group-note')).toHaveText(
+          'Grouped by preset'
+        );
+      }
+      expect(reads.find((size) => size !== 'count')).toBe('50');
+      await page.evaluate(() => window.finishConsoleObservation());
+      await page.goBack();
+      const sessions = journeys('new').find((j) => j.name === 'Sessions')!;
+      const next = await control(page, sessions, 'new');
+      await expect(next).toHaveAttribute('href', '/console/sessions');
+      await next.tap();
+      await expect(
+        page.locator(sessions.leaf).locator(sessions.useful).first()
+      ).toBeVisible();
+    } finally {
+      release();
+      await context.close();
+    }
   });
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  try {
-    await localOnly(context);
-    const page = await context.newPage();
-    await page.route('**/assets/flows-view-*.js', async (route) => {
-      await gate;
-      await route.fallback();
-    });
-    await page.goto('/console/settings/profile');
-    const flow = journeys('new').find((j) => j.name === 'Flows')!;
-    const link = await control(page, flow, 'new');
-    const { api, ...destination } = flow;
-    await page.evaluate(observe, {
-      target: await link.elementHandle(),
-      destination,
-      keyboard: false,
-    });
-    const reads: string[] = [];
-    page.on('response', (response) => {
-      const size = listRead(api!, response);
-      if (size !== undefined) reads.push(size);
-    });
-    await link.tap();
-    await expect(
-      page.locator('console-shell > console-route-skeleton')
-    ).toBeVisible();
-    await page.waitForFunction(
-      () => performance.getEntriesByName('console-paint').length
-    );
-    expect(
-      await page.evaluate(
-        () => performance.getEntriesByName('console-feedback').length
-      )
-    ).toBe(1);
-    expect(await page.evaluate(() => window.consoleObservation.ready)).toBe(
-      false
-    );
-    release();
-    await page.waitForFunction(() => window.consoleObservation.ready);
-    await expect.poll(() => reads).toContain('count');
-    expect(reads.find((size) => size !== 'count')).toBe('50');
-    await page.evaluate(() => window.finishConsoleObservation());
-    await page.goBack();
-    const sessions = journeys('new').find((j) => j.name === 'Sessions')!;
-    const next = await control(page, sessions, 'new');
-    await expect(next).toHaveAttribute('href', '/console/sessions');
-    await next.tap();
-    await expect(
-      page.locator(sessions.leaf).locator(sessions.useful).first()
-    ).toBeVisible();
-  } finally {
-    release();
-    await context.close();
-  }
-});
+}
 
 for (const width of [390, 1440])
   for (const name of ['Tools', 'Flow detail']) {

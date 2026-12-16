@@ -58,6 +58,9 @@ describe('Flows shared list behind the personal switch', () => {
     originalUrl = location.href;
     await loadShoelaceTokens();
     localStorage.setItem('accessToken', 'test-only');
+    // These cases read the flat table of a large account, as a person who
+    // chose it sees it. The default for one who never chose is tested apart.
+    localStorage.setItem('preloop.console.flows.group', 'none');
     cache = new ConsoleReadCache({
       person: 'operator',
       effectivePerson: 'member',
@@ -608,7 +611,7 @@ describe('Flows shared list behind the personal switch', () => {
     await nextFrame();
     view
       .shadowRoot!.querySelector<HTMLElement>(
-        '.page-actions sl-menu-item[value="presets"]'
+        '.page-links sl-menu-item[value="presets"]'
       )!
       .click();
     await waitUntil(
@@ -624,42 +627,49 @@ describe('Flows shared list behind the personal switch', () => {
   });
 
   for (const width of [390, 1440])
-    it(`keeps one action row with More and one primary at ${width}`, async () => {
+    it(`keeps two header actions and puts Flow settings by the filters at ${width}`, async () => {
       await setViewport({ width, height: width === 390 ? 844 : 900 });
       const view = await mount(cache);
       await waitUntil(() => !!list(view)?.rows.length);
       const actions = view.shadowRoot!.querySelector('.page-actions')!;
-      const visible = [...actions.querySelectorAll(':scope > sl-button')].map(
-        (b) => b.textContent!.trim()
+      const visible = [...actions.querySelectorAll('sl-button')].map((b) =>
+        b.textContent!.trim()
       );
+      // The design's header: Set up review and the primary New flow only.
       expect(visible).to.deep.equal(['Set up review']);
+      expect(actions.querySelector('sl-dropdown')).to.equal(null);
       const skeleton = view.shadowRoot!.querySelector<ConsoleRouteSkeleton>(
         'console-route-skeleton'
       )!;
       const primary = skeleton.shadowRoot!.querySelector('a.primary')!;
       expect(primary.textContent!.trim()).to.equal('New flow');
-      const trigger = actions.querySelector<HTMLElement>(
+      const centres = [...actions.querySelectorAll('sl-button'), primary].map(
+        (el) => {
+          const box = el.getBoundingClientRect();
+          return box.top + box.height / 2;
+        }
+      );
+      for (const centre of centres) expect(centre).to.be.closeTo(centres[0], 2);
+      // Flow settings sits by the filters; Presets and Runs stay one tap away.
+      const links = view.shadowRoot!.querySelector('.flow-tools .page-links')!;
+      const settings = links.querySelector<HTMLElement>(
+        ':scope > sl-button[href]'
+      )!;
+      expect(settings.textContent!.trim()).to.equal('Flow settings');
+      // The old address stays until the address change of phase 4.
+      expect(settings.getAttribute('href')).to.equal('/console/settings/flows');
+      const trigger = links.querySelector<HTMLElement>(
         'sl-dropdown > sl-button[slot="trigger"]'
       )!;
       expect(trigger.textContent!.trim()).to.equal('More');
-      // Phone action standard: one row under the sentence.
-      const centres = [
-        trigger,
-        ...actions.querySelectorAll(':scope > sl-button'),
-        primary,
-      ].map((el) => {
-        const box = el.getBoundingClientRect();
-        return box.top + box.height / 2;
-      });
-      for (const centre of centres) expect(centre).to.be.closeTo(centres[0], 2);
-      const items = [...actions.querySelectorAll('sl-menu-item')].map((i) =>
+      const items = [...links.querySelectorAll('sl-menu-item')].map((i) =>
         i.textContent!.trim()
       );
-      expect(items).to.deep.equal(['Presets', 'Runs', 'Flow settings']);
+      expect(items).to.deep.equal(['Presets', 'Runs']);
       // Presets opens over the page and Escape returns to More.
       trigger.click();
       await nextFrame();
-      actions
+      links
         .querySelector<HTMLElement>('sl-menu-item[value="presets"]')!
         .click();
       await waitUntil(() => !!view.shadowRoot!.querySelector('.preset-dialog'));
@@ -674,6 +684,11 @@ describe('Flows shared list behind the personal switch', () => {
           trigger.matches(':focus-within'),
         'focus returns to More'
       );
+      if (width === 390) {
+        // The first row starts close under the header, not two rows down.
+        const first = list(view)!.getBoundingClientRect().top;
+        expect(first).to.be.below(400);
+      }
     });
 
   it('keeps trigger, outcome and window totals visible in phone cards', async () => {
@@ -823,8 +838,9 @@ describe('Flows shared list behind the personal switch', () => {
       (bar as HTMLElement & { actions: Array<{ id: string }> }).actions.map(
         (a) => a.id
       );
-    // Retire goes through the selection review; Delete needs delete_flows.
-    expect(actions()).to.deep.equal(['pause', 'retire']);
+    // The grouped bar's safe actions, whatever the row's state; the review
+    // says which would change. Delete needs delete_flows and stays last.
+    expect(actions()).to.deep.equal(['pause', 'resume', 'retire']);
     page = async () =>
       response(Array.from({ length: 50 }, (_, i) => flow(250 + i)));
     root.querySelector<HTMLButtonElement>('[data-sort-key=flow]')!.click();

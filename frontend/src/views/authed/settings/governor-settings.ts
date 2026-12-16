@@ -13,6 +13,7 @@ import {
   refreshInboxCount,
 } from '../../../console-inbox-item';
 import { hasPermission } from '../../../permissions';
+import { pageTitle } from '../../../utils/page-title';
 import {
   GovernorRevisionConflictError,
   updateFlowGovernor,
@@ -153,6 +154,7 @@ export class GovernorSettings extends LitElement {
   }
   connectedCallback(): void {
     super.connectedCallback();
+    document.title = pageTitle('Flow settings');
     this.stop = this.session.cache.onDispose(() => this.revoke());
     if (this.denied || !hasPermission(this.session.permissions, 'view_flows')) {
       this.revoke();

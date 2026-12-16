@@ -3,7 +3,10 @@ import { pressConsoleLink } from '../../console-transition';
 import type SlDialog from '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import {
   GROUPING_KEY,
+  LARGE_FLOW_ACCOUNT,
+  addressGrouping,
   readGrouping,
+  savedGrouping,
   PagedFlows,
   rangeStartDate,
   type FlowQuery,
@@ -500,6 +503,13 @@ export function filterFlowRows(
 /** Page tools that live in the More menu rather than in the header row. */
 const PAGE_MORE: readonly string[] = ['Runs', 'Flow settings'];
 
+/** Pause, Resume and Retire, as in the grouped bar; Delete stays last. */
+const FLAT_LIFECYCLE: readonly ResourceAction[] = [
+  { id: 'pause', label: 'Pause', icon: 'pause-circle', variant: 'default' },
+  { id: 'resume', label: 'Resume', icon: 'play-circle', variant: 'success' },
+  { id: 'retire', label: 'Retire', icon: 'archive', variant: 'default' },
+];
+
 @customElement('flows-view')
 export class FlowsView extends LitElement {
   private readonly accessibilityStatus = new ConsoleStatus(this);
@@ -530,6 +540,27 @@ export class FlowsView extends LitElement {
         }
         .page-actions sl-button.pending::part(base) {
           background: var(--console-hover-tint);
+        }
+        /* One row under the filters: what the view is on the left, Flow
+           settings and More on the right. */
+        .page-links {
+          display: flex;
+          align-items: center;
+          justify-content: flex-end;
+          gap: var(--sl-spacing-x-small);
+          flex: 1 1 100%;
+          min-width: 0;
+          margin-top: var(--sl-spacing-x-small);
+        }
+        /* The selection bar takes the toolbar over, as for the filters. */
+        .paged:has(console-flow-groups[selecting]) .page-links,
+        .page-links[hidden] {
+          display: none;
+        }
+        .group-note {
+          margin-inline-end: auto;
+          color: var(--console-meta-color);
+          font-size: var(--console-text-meta);
         }
         .page-actions,
         .extra-filters,
@@ -606,6 +637,12 @@ export class FlowsView extends LitElement {
           /* Only the table has a sort row beside which to put the count. */
           .paged[grouped] .flow-tools {
             flex: 1 1 0;
+          }
+          .page-links {
+            flex-wrap: wrap;
+          }
+          .group-note {
+            flex: 1 1 100%;
           }
           .paged[grouped]::part(count) {
             min-width: 10ch;
@@ -1157,7 +1194,7 @@ export class FlowsView extends LitElement {
   @state() private detailId?: string;
   @state() private presetDialog = false;
   /** Grouping of the new console's list; empty for the ungrouped table. */
-  @state() private groupBy: FlowGroupBy | '' = readGrouping();
+  @state() private groupBy: FlowGroupBy | '' = '';
   @state() private groupCount?: ConsoleCount;
 
   async connectedCallback(): Promise<void> {
@@ -1214,6 +1251,11 @@ export class FlowsView extends LitElement {
         this.isLoading = busy;
         this.requestUpdate();
       }));
+      window.addEventListener('popstate', this.onGroupingPop);
+      this.defaultApplied = false;
+      this.groupBy = addressGrouping()
+        ? readGrouping()
+        : (paged.backGrouping ?? readGrouping());
       const back = paged.backQuery;
       if (back) {
         this.filters = back.filters;
@@ -1230,7 +1272,7 @@ export class FlowsView extends LitElement {
         if (entry.contentRect.width) this.paneWidth = entry.contentRect.width;
       });
       this.observer.observe(this);
-      paged.connect(this.query, () => void this.loadInFlight(), !!this.groupBy);
+      paged.connect(this.query, () => void this.loadInFlight(), this.groupBy);
       if (paged.allowed) {
         void this.loadInFlight();
         if (paged.can('view_trackers')) void this.loadTrackerNames();
@@ -1289,6 +1331,7 @@ export class FlowsView extends LitElement {
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     window.removeEventListener('focus', this.refreshOnReturn);
+    window.removeEventListener('popstate', this.onGroupingPop);
     document.removeEventListener(
       'visibilitychange',
       this.handleVisibilityChange
@@ -1955,8 +1998,9 @@ export class FlowsView extends LitElement {
         this.resetList();
         return;
       }
+      this.applyLargeDefault(this.paged.pager.count?.total);
       const query = this.query;
-      this.paged.update(query, !!this.groupBy);
+      this.paged.update(query, this.groupBy);
       const pager = this.paged.pager;
       this.flows = pager.rows;
       this.pageRows = this.rows;
@@ -2154,14 +2198,20 @@ export class FlowsView extends LitElement {
       )
         return [];
       const sets = picked.map((row) => this.getRowActions(row));
-      const available = new Map<string, ResourceAction>();
-      for (const set of sets) {
-        for (const action of set)
-          if (!action.disabled) available.set(action.id, action);
-      }
-      actions = ['pause', 'resume', 'retire', 'restore']
-        .map((id) => available.get(id))
-        .filter((action): action is ResourceAction => !!action);
+      // The same lifecycle actions as the grouped bar, whatever the rows'
+      // current state: the review dialog says which of them would change.
+      // A selection of only shared flows stays read-only, as in their row
+      // menus; the review leaves shared flows and saved presets unchanged.
+      const editable =
+        this.permitted('pause') &&
+        picked.some((row) => !this.paged!.shared(row.source));
+      // Retired flows are only ever restored, as in a retired group.
+      const retired = picked.every((row) => !!row.source.retired_at);
+      actions = editable && !retired ? [...FLAT_LIFECYCLE] : [];
+      const restore = sets
+        .flat()
+        .find(({ id, disabled }) => id === 'restore' && !disabled);
+      if (editable && restore) actions.push(restore);
       const remove = intersectActions(sets).find(({ id }) => id === 'delete');
       if (remove) actions.push(remove);
     } else {
@@ -2236,19 +2286,66 @@ export class FlowsView extends LitElement {
     };
   }
 
-  private setGrouping(value: FlowGroupBy | ''): void {
+  private setGrouping(
+    value: FlowGroupBy | '',
+    how: 'chosen' | 'address' | 'default' = 'chosen'
+  ): void {
     // A different grouping partitions the same count. A cache hit can leave
     // both numbers unchanged, so there may be no new count event.
+    if (value === this.groupBy) return;
+    const shown = this.groupBy;
     this.groupBy = value;
     if (!value) this.groupCount = undefined;
     this.selection.clear();
+    if (how !== 'chosen') return;
     try {
-      if (value) localStorage.setItem(GROUPING_KEY, value);
-      else localStorage.removeItem(GROUPING_KEY);
+      localStorage.setItem(GROUPING_KEY, value || 'none');
     } catch {
       // Private mode: the choice lasts for this visit.
     }
+    // The address names the view, so it can be shared and Back undoes it.
+    // The entry being left records what it showed before the new one.
+    const url = new URL(location.href);
+    if (!addressGrouping(url.search)) {
+      const before = new URL(url);
+      before.searchParams.set('group', shown || 'none');
+      history.replaceState(history.state, '', before);
+    }
+    url.searchParams.set('group', value || 'none');
+    history.pushState(history.state, '', url);
   }
+
+  /** "Grouped by preset", said beside the count as in the design. */
+  private get groupNote(): string {
+    const label = FLOW_GROUPINGS.find(([by]) => by === this.groupBy)?.[1];
+    return label ? 'Grouped by ' + label.toLowerCase() : '';
+  }
+
+  private readonly onGroupingPop = (): void => {
+    // Only an entry that names a grouping changes it; leaving the list for
+    // another page names none.
+    const named = addressGrouping();
+    if (named) this.setGrouping(named === 'none' ? '' : named, 'address');
+  };
+
+  /**
+   * A large account opens grouped by preset, once its count is known, unless
+   * the address or the person already chose a view. The choice is not saved.
+   */
+  private applyLargeDefault(total: number | undefined): void {
+    if (
+      this.groupBy ||
+      this.defaultApplied ||
+      total === undefined ||
+      addressGrouping() ||
+      savedGrouping()
+    )
+      return;
+    this.defaultApplied = true;
+    if (total >= LARGE_FLOW_ACCOUNT && !this.hasActiveFilters)
+      this.setGrouping('preset', 'default');
+  }
+  private defaultApplied = false;
 
   private renderGroupSelect(): unknown {
     return html`<sl-select
@@ -2548,7 +2645,6 @@ export class FlowsView extends LitElement {
         .count=${grouped ? this.groupCount : pager.count}
       >
         <div class="page-actions" slot="actions">
-          ${this.renderPageMore(shape.tools ?? [])}
           ${shape.tools
             ?.filter((link) => !PAGE_MORE.includes(link.label))
             .map(
@@ -2565,6 +2661,26 @@ export class FlowsView extends LitElement {
         </div>
         <div slot="filters" class="flow-tools">
           ${this.renderToolbar()}
+          <div class="page-links" ?hidden=${this.selection.count > 0}>
+            ${
+              grouped
+                ? html`<span class="group-note">${this.groupNote}</span>`
+                : nothing
+            }
+            ${shape.tools
+              ?.filter((link) => link.label === 'Flow settings')
+              .map(
+                (link) =>
+                  html`<sl-button
+                    size="small"
+                    variant="text"
+                    @pointerdown=${pressConsoleLink}
+                    href=${consoleHref(link.href)}
+                    >${link.label}</sl-button
+                  >`
+              )}
+            ${this.renderPageMore(shape.tools ?? [])}
+          </div>
           ${
             this.paneWidth < 920 && this.filterPanel && !this.selection.count
               ? html`<div class="extra-filters">
@@ -3227,12 +3343,12 @@ export class FlowsView extends LitElement {
   }
 
   /**
-   * Secondary page actions sit in one More menu, so the header keeps one row
-   * on a phone: More, Set up review and the primary New flow. Presets opens
-   * over the page and returns focus to More when it closes.
+   * The header keeps Set up review and New flow, as in the design. Flow
+   * settings sits by the filters and the rest in one More menu there. Presets
+   * opens over the page and returns focus to More when it closes.
    */
   private renderPageMore(tools: readonly { label: string; href: string }[]) {
-    const links = tools.filter((link) => PAGE_MORE.includes(link.label));
+    const links = tools.filter((link) => link.label === 'Runs');
     return html`<sl-dropdown
       class="page-more"
       placement="bottom-start"

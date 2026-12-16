@@ -949,6 +949,7 @@ export class ConsoleFlowGroups extends LitElement {
   }
 
   protected updated(): void {
+    this.toggleAttribute('selecting', !this.selection.empty);
     const count =
       this.matched === undefined || this.total === undefined
         ? undefined

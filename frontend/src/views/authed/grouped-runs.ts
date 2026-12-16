@@ -1430,12 +1430,11 @@ export class ConsoleRunsPage extends LitElement {
                   ${members.ready && this.memberCount !== undefined ? html`of ${this.memberCount.toLocaleString()} ${this.memberCount === 1 ? 'run' : 'runs'}` : nothing}
                   ${this.memberCountFailed ? html`Count unavailable. ${this.age(this.memberCountTime)} <button class="btn" @click=${() => this.readMemberCount()}>Retry</button>` : nothing}
                 </span>
-                ${this.compact ? nothing : renderHeaderColumnPicker(this.table, false)}
                 ${
                   stoppable
                     ? html`<button
                         type="button"
-                        class="btn"
+                        class="btn stop-group"
                         ?disabled=${!this.state.asOf}
                         data-anchor=${'stop:' + group.key}
                         @click=${(event: Event) => this.stopGroup(group, event.currentTarget as HTMLElement)}
@@ -1444,6 +1443,7 @@ export class ConsoleRunsPage extends LitElement {
                       </button>`
                     : nothing
                 }
+                ${this.compact ? nothing : html`<span class="columns-tool">${renderHeaderColumnPicker(this.table, false)}</span>`}
               </div>
               ${
                 members.failed
@@ -2015,6 +2015,13 @@ export class ConsoleRunsPage extends LitElement {
         padding-inline: var(--sl-spacing-medium);
         flex-wrap: wrap;
       }
+      /* The group's action reads apart from the view tool at the edge. */
+      .group-tools .columns-tool {
+        display: inline-flex;
+        padding-inline-start: var(--sl-spacing-small);
+        margin-inline-start: var(--sl-spacing-x-small);
+        border-inline-start: 1px solid var(--console-hairline);
+      }
       .table-wrap {
         overflow-x: auto;
       }
@@ -2050,6 +2057,8 @@ export class ConsoleRunsPage extends LitElement {
       td.numeric {
         text-align: end;
         font-variant-numeric: tabular-nums;
+        overflow-wrap: normal;
+        white-space: nowrap;
       }
       td .chip {
         margin: 0;
@@ -2108,9 +2117,21 @@ export class ConsoleRunsPage extends LitElement {
         bottom: auto;
         top: 100%;
       }
+      /* One line in an open group: the harness and the alias share the cell
+         and the full name stays in the title. */
       .member .execution-model {
         max-width: 100%;
-        flex-wrap: wrap;
+        flex-wrap: nowrap;
+        white-space: nowrap;
+        overflow: hidden;
+      }
+      .member .execution-model > span {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .member .execution-model-harness {
+        flex: none;
       }
       .run-details {
         cursor: auto;

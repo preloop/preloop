@@ -102,7 +102,7 @@ export function runColumns(
       id: 'model',
       header: 'Model',
       pickerLabel: 'Agent / model',
-      width: 88,
+      width: 120,
       value: (r) => r.model_alias,
       cell: (r) =>
         renderExecutionModel(r, {
