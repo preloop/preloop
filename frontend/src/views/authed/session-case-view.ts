@@ -1,0 +1,855 @@
+/**
+ * Case · Session, the new console's single session page.
+ *
+ * One Lit case with three mode adapters: Live (the conversation, with
+ * Requests as a finer granularity, and the composer docked under it),
+ * Replay (recorded events only, never a model call) and Optimize. The
+ * reader underneath is the existing observer in single-session mode: it
+ * reads the authorized detail and a bounded turn window, never the list.
+ *
+ * The same page opens as an independent window (`?window=1`): the shell
+ * drops its bars and this case draws a compact header. Every copy of one
+ * session keeps its own follow position, draft, unread count and mode, and
+ * rereads turns and controller from the server on a hint from another copy.
+ */
+import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
+import { customElement, state } from 'lit/decorators.js';
+import '@shoelace-style/shoelace/dist/components/button/button.js';
+import '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
+import '@shoelace-style/shoelace/dist/components/icon/icon.js';
+import '@shoelace-style/shoelace/dist/components/menu/menu.js';
+import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
+import consoleStyles from '../../styles/console-styles.css?inline';
+import '../../components/work-case';
+import '../../components/preloop-session-observer';
+import '../../components/talk-composer';
+import '../../components/session-live-transcript';
+import type { CaseLink } from '../../work-case-api';
+import type { ChipTone, CaseTab } from '../../components/work-case';
+import {
+  consoleSessionReady,
+  currentConsoleSession,
+} from '../../console-session';
+import {
+  resolveSession,
+  SessionReadError,
+  type SessionRow,
+} from '../../session-reader-api';
+import { getAccountAgent, getFeatures } from '../../api';
+import { hasPermission } from '../../permissions';
+import { Router } from '../../router';
+import type { ManagedAgentSummary } from '../../types';
+import {
+  legacySessionReader,
+  replaceRoute,
+} from '../../utils/runtime-session-route';
+import {
+  openSessionWindow,
+  parseSessionCaseQuery,
+  SESSION_NARROW_QUERY,
+  sessionCaseHref,
+  sessionCopyLink,
+  SessionSync,
+  type SessionCaseQuery,
+  type SessionHint,
+  type SessionMode,
+} from '../../utils/session-window';
+import { sessionDocumentTitle, sessionTitle } from '../../utils/session-title';
+import { pageTitle } from '../../utils/page-title';
+import { formatRelativeTime } from '../../utils/date';
+import { duration } from '../../components/session-table';
+import { offlineReasonText } from '../../utils/talk-control';
+import { stateLabels } from './session-criteria';
+
+/** Shown under the composer before the first local send and after release. */
+export const TAKEOVER_NOTICE = 'Sending takes control until you release it.';
+export const NO_ACCESS = 'This session is unavailable to you.';
+export const UPDATES_STOPPED =
+  'Updates stopped. Showing the last received turn.';
+export const EMPTY_SESSION = 'This session has no recorded turns yet.';
+
+type Composer = HTMLElement & {
+  release(): Promise<boolean>;
+  interrupt(): Promise<boolean>;
+  focusInput(): void;
+  lastControlError: string | null;
+};
+
+type Observer = HTMLElement & { toggleReplayPlayback(): boolean };
+
+/** Live, Replay, Optimize, in that order; Optimize only when enabled. */
+export function sessionTabs(optimize: boolean): CaseTab[] {
+  const tabs: CaseTab[] = [
+    { id: 'live', label: 'Live' },
+    { id: 'replay', label: 'Replay' },
+  ];
+  if (optimize) tabs.push({ id: 'optimize', label: 'Optimize' });
+  return tabs;
+}
+
+const STATE_TONE: Record<SessionRow['state'], ChipTone> = {
+  live: 'ok',
+  idle: '',
+  ended: '',
+};
+
+/** Who holds the session, as the header says it. */
+export function controllerLabel(row: SessionRow): string {
+  switch (row.control.controller) {
+    case 'you':
+      return 'You have control';
+    case 'other':
+      return 'Another person has control';
+    case 'local':
+      return 'Local session';
+    default:
+      return 'Control unknown';
+  }
+}
+
+/**
+ * Why Live has no Send, or '' when this person may send. Read-only Live has
+ * no primary and says why next to where the composer would be.
+ */
+export function readOnlyReason(
+  row: SessionRow,
+  permissions: string[] | null,
+  agent: ManagedAgentSummary | null
+): string {
+  if (!hasPermission(permissions, 'control_managed_agent'))
+    return 'You can read this session. Sending needs permission to control this agent.';
+  if (!row.agent_id || !row.runtime_session_id)
+    return 'No managed agent runs this session, so it is read-only.';
+  if (row.state === 'ended')
+    return 'This session has ended. Start a new session to continue.';
+  if (row.control.delivery === 'blocked') {
+    const code = row.control.offline_reason;
+    const why = offlineReasonText(code);
+    if (code === 'not_installed')
+      return (
+        (why ?? '') + ' Install the plugin on this agent to send from here.'
+      );
+    if (code === 'agent_inactive')
+      return (why ?? '') + ' Reactivate the agent to send messages.';
+    return why
+      ? 'Sending is unavailable. ' + why
+      : 'Sending is unavailable for this session.';
+  }
+  if (!agent) return 'Checking whether this agent can receive a prompt.';
+  return '';
+}
+
+/** The header facts, most useful first. Missing values are named. */
+export function sessionFacts(row: SessionRow): string[] {
+  const facts: string[] = [];
+  if (row.agent_name) facts.push(row.agent_name);
+  facts.push(row.model || 'Model not reported');
+  facts.push('Started ' + formatRelativeTime(row.started_at));
+  facts.push(duration(row.duration_seconds));
+  facts.push(
+    row.turn_count === 1 ? '1 turn' : row.turn_count.toLocaleString() + ' turns'
+  );
+  facts.push(
+    row.estimated_cost === null
+      ? 'Cost not metered'
+      : 'Est. $' + row.estimated_cost.toFixed(row.estimated_cost < 1 ? 4 : 2)
+  );
+  facts.push(controllerLabel(row));
+  return facts;
+}
+
+export function sessionLinks(row: SessionRow): CaseLink[] {
+  const links: CaseLink[] = [];
+  if (row.agent_id)
+    links.push({
+      kind: 'agent',
+      id: row.agent_id,
+      label: row.agent_name || 'Agent',
+      href: '/console/agents/' + encodeURIComponent(row.agent_id),
+    });
+  if (row.flow_id)
+    links.push({
+      kind: 'flow',
+      id: row.flow_id,
+      label: 'Flow',
+      href: '/console/flows/' + encodeURIComponent(row.flow_id),
+    });
+  if (row.execution_id)
+    links.push({
+      kind: 'run',
+      id: row.execution_id,
+      label: 'Run',
+      href: '/console/runs/' + encodeURIComponent(row.execution_id),
+    });
+  if (row.runtime_session_id)
+    links.push({
+      kind: 'session',
+      id: row.runtime_session_id,
+      label: 'Worker results',
+      href:
+        '/console/sessions/worker-results?parent=' +
+        encodeURIComponent(row.runtime_session_id),
+    });
+  return links;
+}
+
+/** A hosted thread keeps its reader until the case adopts hosted modes. */
+export function hostedTalkPath(id: string, search: string): string | null {
+  const thread = /^thread-([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})$/i.exec(
+    id
+  );
+  if (!thread) return null;
+  const params = new URLSearchParams(search);
+  const keep = new URLSearchParams();
+  for (const key of ['window', 'turn', 'source'])
+    if (params.get(key)) keep.set(key, params.get(key)!);
+  return (
+    '/console/flow-conversations/' +
+    thread[1] +
+    '/talk' +
+    (keep.size ? '?' + keep : '')
+  );
+}
+
+@customElement('session-case-view')
+export class SessionCaseView extends LitElement {
+  @state() private sessionId = '';
+  @state() private query: SessionCaseQuery = parseSessionCaseQuery('');
+  @state() private row: SessionRow | null = null;
+  @state() private loading = true;
+  @state() private error = '';
+  @state() private noAccess = false;
+  @state() private agent: ManagedAgentSummary | null = null;
+  @state() private optimize = false;
+  @state() private playing = false;
+  /** Live opened the full request log; the observer mounts only then. */
+  @state() private requestsOpen = false;
+  /** This window claimed control by sending; cleared on release. */
+  @state() private claimed = false;
+  @state() private sentHere = false;
+  @state() private releasing = false;
+  @state() private controlError = '';
+  @state() private narrow = false;
+  @state() private ready = false;
+
+  private get composer(): Composer | null {
+    return this.renderRoot.querySelector('talk-composer') as Composer | null;
+  }
+
+  private get observer(): Observer | null {
+    return this.renderRoot.querySelector(
+      'preloop-session-observer'
+    ) as Observer | null;
+  }
+
+  private get reasonEl(): HTMLElement | null {
+    return this.renderRoot.querySelector('#read-only-reason');
+  }
+
+  private sync: SessionSync | null = null;
+  private reads: AbortController | null = null;
+  private generation = 0;
+  private composeFocused = false;
+  private media?: MediaQueryList;
+  private readonly onMedia = (event: { matches: boolean }): void => {
+    this.narrow = event.matches;
+  };
+
+  static styles = [
+    unsafeCSS(consoleStyles),
+    css`
+      :host {
+        display: block;
+      }
+      .reader {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        min-width: 0;
+      }
+      .dock {
+        position: sticky;
+        bottom: env(keyboard-inset-height, 0px);
+        background: var(--console-surface);
+        border-top: var(--console-card-border);
+        padding-top: 8px;
+        z-index: 1;
+      }
+      button.link {
+        font: inherit;
+        color: var(--sl-color-primary-600);
+        background: none;
+        border: none;
+        cursor: pointer;
+        min-height: 32px;
+      }
+      .notice {
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+        margin: 6px 0 0;
+      }
+      .reason {
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+        padding: 12px 0;
+      }
+      .reason:focus {
+        outline: 2px solid var(--sl-color-primary-600);
+        outline-offset: 2px;
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+        justify-content: flex-end;
+      }
+      .control-error {
+        color: var(--sl-color-danger-600);
+        font-size: var(--console-text-meta);
+      }
+      a.window-link {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        min-height: 32px;
+        font-size: var(--console-text-meta);
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        a.window-link,
+        .actions sl-button::part(base) {
+          min-height: 44px;
+        }
+      }
+      [hidden] {
+        display: none !important;
+      }
+    `,
+  ];
+
+  onAfterEnter(location: {
+    params: { sessionId?: string };
+    search?: string;
+  }): void {
+    const id = String(location.params.sessionId ?? '');
+    const search = location.search ?? window.location.search;
+    this.query = parseSessionCaseQuery(search);
+    if (id !== this.sessionId) {
+      this.sessionId = id;
+      this.reset();
+      if (this.ready) void this.start();
+    }
+  }
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    if (!this.sessionId) {
+      const match = /^\/console\/sessions\/([^/?#]+)/.exec(location.pathname);
+      if (match) this.sessionId = decodeURIComponent(match[1]!);
+      this.query = parseSessionCaseQuery(location.search);
+    }
+    this.media = matchMedia(SESSION_NARROW_QUERY);
+    this.narrow = this.media.matches;
+    this.media.addEventListener('change', this.onMedia);
+    void consoleSessionReady().then(() => {
+      if (!this.isConnected) return;
+      this.ready = true;
+      void this.start();
+    });
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.media?.removeEventListener('change', this.onMedia);
+    this.stopReads();
+  }
+
+  private reset(): void {
+    this.stopReads();
+    this.row = null;
+    this.agent = null;
+    this.loading = true;
+    this.error = '';
+    this.noAccess = false;
+    this.claimed = false;
+    this.sentHere = false;
+    this.controlError = '';
+    this.composeFocused = false;
+  }
+
+  private stopReads(): void {
+    this.generation++;
+    this.reads?.abort();
+    this.reads = null;
+    this.sync?.close();
+    this.sync = null;
+  }
+
+  /** Switch off, hosted thread or a real session case. */
+  private async start(): Promise<void> {
+    if (!this.sessionId) return;
+    const session = currentConsoleSession();
+    if (!session?.enabled) {
+      await replaceRoute(
+        legacySessionReader(this.sessionId, location.search, location.hash)
+      );
+      return;
+    }
+    const hosted = hostedTalkPath(this.sessionId, location.search);
+    if (hosted) {
+      await replaceRoute(hosted);
+      return;
+    }
+    this.sync?.close();
+    this.sync = new SessionSync(
+      session.cache.scope.account,
+      this.sessionId,
+      (hint) => this.onHint(hint),
+      () => this.refresh()
+    );
+    void getFeatures()
+      .then((features) => {
+        this.optimize = features.features?.session_optimization === true;
+        if (!this.optimize && this.query.mode === 'optimize')
+          this.selectMode('live');
+      })
+      .catch(() => {
+        this.optimize = false;
+      });
+    this.load();
+  }
+
+  /** Cached summary first, then the server's answer. Never the list. */
+  private load(): void {
+    const session = currentConsoleSession();
+    if (!session || !this.sessionId) return;
+    this.reads?.abort();
+    const reads = new AbortController();
+    this.reads = reads;
+    const generation = this.generation;
+    const id = this.sessionId;
+    let read;
+    try {
+      read = session.cache.read<SessionRow>(
+        { resource: 'session.summary', filters: { id } },
+        (signal) => resolveSession(id, signal),
+        reads.signal
+      );
+    } catch {
+      return;
+    }
+    if (read.hit) this.apply(read.hit.value);
+    read.refresh.then(
+      (row) => {
+        if (generation !== this.generation) return;
+        this.apply(row);
+      },
+      (error: unknown) => {
+        if (generation !== this.generation || reads.signal.aborted) return;
+        this.loading = false;
+        const status =
+          error instanceof SessionReadError
+            ? error.status
+            : (error as { status?: number } | null)?.status;
+        if (status === 403 || status === 404) this.loseAccess();
+        else this.error = UPDATES_STOPPED;
+      }
+    );
+  }
+
+  private apply(row: SessionRow): void {
+    if (!row.runtime_session_id && row.conversation_id) {
+      void replaceRoute(
+        hostedTalkPath('thread-' + row.conversation_id, location.search) ??
+          '/console/sessions'
+      );
+      return;
+    }
+    this.row = row;
+    this.loading = false;
+    this.error = '';
+    if (row.control.controller === 'you') this.claimed = false;
+    document.title = pageTitle(sessionDocumentTitle(row, row.agent_name, ''));
+    void this.loadAgent(row);
+  }
+
+  private agentFor = '';
+
+  private async loadAgent(row: SessionRow): Promise<void> {
+    const permissions = currentConsoleSession()?.permissions ?? null;
+    if (
+      !row.agent_id ||
+      !hasPermission(permissions, 'control_managed_agent') ||
+      this.agentFor === row.agent_id
+    ) {
+      void this.focusOnAdmission();
+      return;
+    }
+    this.agentFor = row.agent_id;
+    const generation = this.generation;
+    try {
+      const { agent } = await getAccountAgent(row.agent_id, {
+        include: [],
+        lightweight: true,
+      });
+      if (generation === this.generation) this.agent = agent;
+    } catch {
+      if (generation === this.generation) this.agent = null;
+    }
+    void this.focusOnAdmission();
+  }
+
+  /** Old Talk links focus the composer once admitted, or the reason. */
+  private async focusOnAdmission(): Promise<void> {
+    if (!this.query.compose || this.composeFocused || !this.row) return;
+    if (this.query.mode !== 'live') return;
+    this.composeFocused = true;
+    await this.updateComplete;
+    if (this.composer && !this.reason) this.composer.focusInput();
+    else this.reasonEl?.focus();
+    const url = new URL(location.href);
+    url.searchParams.delete('compose');
+    history.replaceState(history.state, '', url);
+  }
+
+  /** On lost access clear the title, the draft and the evidence here. */
+  private loseAccess(): void {
+    this.stopReads();
+    this.row = null;
+    this.agent = null;
+    this.noAccess = true;
+    this.loading = false;
+    document.title = pageTitle(NO_ACCESS);
+  }
+
+  private refresh(): void {
+    if (this.noAccess || !this.sessionId) return;
+    currentConsoleSession()?.cache.invalidate('session.summary');
+    this.load();
+  }
+
+  private onHint(hint: SessionHint): void {
+    if (hint.kind === 'access') {
+      this.refresh();
+      return;
+    }
+    // Another copy sent or released: reread turns and controller. Scroll,
+    // draft and follow position stay where this window left them.
+    this.refresh();
+  }
+
+  private post(kind: SessionHint['kind']): void {
+    const revision =
+      (this.row?.control.version ?? '') + ':' + Date.now().toString(36);
+    this.sync?.post(kind, revision);
+  }
+
+  private onControlChanged = (event: Event): void => {
+    const kind = (event as CustomEvent<{ kind: SessionHint['kind'] }>).detail
+      .kind;
+    if (kind === 'release') this.claimed = false;
+    else {
+      this.claimed = true;
+      this.sentHere = true;
+    }
+    this.refresh();
+    this.post(kind);
+  };
+
+  private async release(): Promise<void> {
+    if (!this.composer || this.releasing) return;
+    this.releasing = true;
+    this.controlError = '';
+    const ok = await this.composer.release();
+    this.releasing = false;
+    // The talk-control-changed event already refreshed and broadcast.
+    if (!ok)
+      this.controlError =
+        this.composer.lastControlError || 'Release failed. Try again.';
+  }
+
+  private async stop(): Promise<void> {
+    if (!this.composer) return;
+    this.controlError = '';
+    const ok = await this.composer.interrupt();
+    if (!ok)
+      this.controlError =
+        this.composer.lastControlError || 'Stop failed. Try again.';
+  }
+
+  private selectMode(mode: SessionMode): void {
+    if (mode === this.query.mode) return;
+    this.query = { ...this.query, mode, requests: false };
+    const url = new URL(location.href);
+    url.searchParams.set('mode', mode);
+    url.searchParams.delete('replay');
+    history.replaceState(history.state, '', url);
+    if (mode !== 'replay') this.playing = false;
+  }
+
+  private copyLink(): void {
+    if (!this.row) return;
+    void navigator.clipboard?.writeText(
+      sessionCopyLink(this.sessionId, this.query.mode, this.query.turn)
+    );
+  }
+
+  private get reason(): string {
+    if (!this.row) return '';
+    return readOnlyReason(
+      this.row,
+      currentConsoleSession()?.permissions ?? null,
+      this.agent
+    );
+  }
+
+  /** Header-only Release for the holder, in every mode. */
+  private get holder(): boolean {
+    if (!this.row || !this.agent || this.reason) return false;
+    // A claim that succeeded before a failed send still shows Release.
+    return this.row.control.controller === 'you' || this.claimed;
+  }
+
+  private renderActions(): unknown {
+    const row = this.row;
+    const account = currentConsoleSession()?.cache.scope.account ?? '';
+    const turnRunning = ['working', 'waiting_for_approval'].includes(
+      row?.control.turn_state ?? ''
+    );
+    const writable = !!row && !this.reason;
+    return html`<div class="actions" slot="actions">
+      ${
+        this.query.mode === 'replay'
+          ? html`<sl-button
+              variant="primary"
+              size="small"
+              data-testid="case-play"
+              @click=${() => {
+                this.playing = this.observer?.toggleReplayPlayback() ?? false;
+              }}
+              ><sl-icon
+                slot="prefix"
+                name=${this.playing ? 'pause-fill' : 'play-fill'}
+              ></sl-icon
+              >${this.playing ? 'Pause' : 'Play'}</sl-button
+            >`
+          : nothing
+      }
+      ${
+        writable && turnRunning && this.query.mode === 'live'
+          ? html`<sl-button
+              size="small"
+              data-testid="case-stop"
+              @click=${() => void this.stop()}
+              >Stop</sl-button
+            >`
+          : nothing
+      }
+      ${
+        this.holder
+          ? html`<sl-button
+              size="small"
+              data-testid="case-release"
+              ?loading=${this.releasing}
+              @click=${() => void this.release()}
+              >${this.controlError ? 'Retry release' : 'Release'}</sl-button
+            >`
+          : nothing
+      }
+      ${
+        this.controlError
+          ? html`<span class="control-error" role="alert"
+              >${this.controlError}</span
+            >`
+          : nothing
+      }
+      ${
+        this.query.window
+          ? html`<a
+              class="window-link"
+              data-testid="case-full-console"
+              href=${sessionCaseHref(this.sessionId, {
+                mode: this.query.mode,
+                turn: this.query.turn,
+              })}
+              target="_blank"
+              rel="opener"
+              >Open in console</a
+            >`
+          : !this.narrow
+            ? html`<a
+                class="window-link"
+                data-testid="case-open-window"
+                aria-label=${'Open ' + (row ? sessionTitle(row) : 'session') + ' in window'}
+                href=${sessionCaseHref(this.sessionId, {
+                  mode: this.query.mode,
+                  popup: true,
+                })}
+                @click=${(event: MouseEvent) =>
+                  openSessionWindow(event, account, this.sessionId, {
+                    mode: this.query.mode,
+                  })}
+                ><sl-icon name="window-plus"></sl-icon>Open in window</a
+              >`
+            : nothing
+      }
+      <sl-dropdown placement="bottom-end" hoist>
+        <sl-button slot="trigger" size="small" caret data-testid="case-more"
+          >More</sl-button
+        >
+        <sl-menu>
+          <sl-menu-item data-testid="case-copy" @click=${() => this.copyLink()}
+            >Copy link</sl-menu-item
+          >
+          <sl-menu-item
+            data-testid="case-sessions"
+            @click=${() => Router.go('/console/sessions')}
+            >Sessions</sl-menu-item
+          >
+          ${
+            row?.agent_id && this.agent
+              ? html`<sl-menu-item
+                  data-testid="case-new-session"
+                  @click=${() =>
+                    Router.go(
+                      '/console/agents/' +
+                        encodeURIComponent(row.agent_id!) +
+                        '/talk'
+                    )}
+                  >New session</sl-menu-item
+                >`
+              : nothing
+          }
+        </sl-menu>
+      </sl-dropdown>
+    </div>`;
+  }
+
+  private renderReader(): unknown {
+    const row = this.row;
+    const reason = this.reason;
+    const live = this.query.mode === 'live';
+    const showNotice =
+      !this.claimed && row?.control.controller !== 'you' && !this.sentHere;
+    return html`<div class="reader" slot="reader">
+      ${
+        row?.runtime_session_id && live && !this.requestsOpen
+          ? html`<session-live-transcript
+              .sessionId=${row.runtime_session_id}
+              .turnId=${this.query.turn}
+              .agentName=${row.agent_name ?? ''}
+            >
+              <button
+                slot="tools"
+                type="button"
+                class="link"
+                data-testid="open-requests"
+                @click=${() => {
+                  this.requestsOpen = true;
+                }}
+              >
+                Requests
+              </button>
+            </session-live-transcript>`
+          : nothing
+      }
+      ${
+        row?.runtime_session_id && (!live || this.requestsOpen)
+          ? html`<preloop-session-observer
+              layout="full"
+              hideSidebar
+              hideListSearch
+              listDetail
+              showDetail
+              .autoSelect=${false}
+              .sessions=${[]}
+              .selectedSessionId=${row.runtime_session_id}
+              .focusTurnId=${this.query.turn}
+              .caseMode=${this.query.mode}
+              defaultReplayMode="conversation"
+              .features=${{
+                summaries: true,
+                optimization: this.optimize,
+                auditLinks: true,
+                liveFollow: true,
+                endSession: true,
+                similarSessions: true,
+                liveDesktop: true,
+              }}
+              @replay-playback=${(event: CustomEvent<{ playing: boolean }>) => {
+                this.playing = event.detail.playing;
+              }}
+            ></preloop-session-observer>`
+          : nothing
+      }
+      ${
+        row && !reason && this.agent
+          ? html`<div class="dock" ?hidden=${!live} data-testid="case-dock">
+              <talk-composer
+                docked
+                .agent=${this.agent}
+                .sessionId=${row.runtime_session_id}
+                .sessionSubject=${sessionTitle(row)}
+                .sessionEnded=${row.state === 'ended'}
+                .sessionIdle=${row.state === 'idle'}
+                .turnRunning=${['working', 'waiting_for_approval'].includes(
+                  row.control.turn_state ?? ''
+                )}
+                sourceContext=${new URLSearchParams(location.search).get('source') || 'session-case'}
+                @talk-control-changed=${this.onControlChanged}
+              ></talk-composer>
+              ${
+                showNotice
+                  ? html`<p class="notice" data-testid="takeover-notice">
+                      ${TAKEOVER_NOTICE}
+                    </p>`
+                  : nothing
+              }
+            </div>`
+          : row && live
+            ? html`<p
+                id="read-only-reason"
+                class="reason"
+                tabindex="-1"
+                data-testid="read-only-reason"
+              >
+                ${reason}
+              </p>`
+            : nothing
+      }
+    </div>`;
+  }
+
+  render(): unknown {
+    const row = this.row;
+    return html`<work-case
+      kind="session"
+      crumb="Sessions"
+      crumbHref="/console/sessions"
+      ?compact=${this.query.window}
+      .heading=${row ? sessionTitle(row) : ''}
+      .chip=${row ? stateLabels[row.state] : ''}
+      .chipTone=${row ? STATE_TONE[row.state] : ''}
+      .facts=${row ? sessionFacts(row) : []}
+      .links=${row ? sessionLinks(row) : []}
+      .tabs=${sessionTabs(this.optimize)}
+      .tab=${this.query.mode}
+      .loading=${this.loading}
+      .error=${this.error}
+      .empty=${row && row.turn_count === 0 ? EMPTY_SESSION : ''}
+      .noAccess=${this.noAccess ? NO_ACCESS : ''}
+      .retry=${() => this.refresh()}
+      @case-tab=${(event: CustomEvent<{ tab: SessionMode }>) =>
+        this.selectMode(event.detail.tab)}
+    >
+      ${this.noAccess ? nothing : this.renderActions()}
+      ${this.noAccess ? nothing : this.renderReader()}
+    </work-case>`;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'session-case-view': SessionCaseView;
+  }
+}

@@ -71,6 +71,7 @@ import {
   queuedLabel,
 } from '../utils/talk-control';
 import type { PendingTalkMessage } from './session-chat-view';
+import { newRequestId } from '../utils/talk-control';
 import './talk-command-menu';
 import './talk-start-picker';
 import { TALK_COMMANDS, matchCommands } from './talk-command-menu';
@@ -358,6 +359,14 @@ export class TalkComposer extends LitElement {
   /** A turn is running in the open session: Stop is enabled. */
   @property({ type: Boolean })
   turnRunning = false;
+
+  /**
+   * Docked under a session case's transcript. The case header owns Stop and
+   * Release, so the composer drops them from its control row and reports
+   * each acknowledged claim, send and release as `talk-control-changed`.
+   */
+  @property({ type: Boolean, reflect: true })
+  docked = false;
 
   /** Prompts waiting for the running turn or for the agent to reconnect. */
   @state()
@@ -1184,22 +1193,37 @@ export class TalkComposer extends LitElement {
     });
   }
 
-  private async releaseSession(): Promise<void> {
-    if (!this.agent) return;
+  private controlChanged(kind: 'claim' | 'send' | 'release'): void {
+    this.dispatchEvent(
+      new CustomEvent('talk-control-changed', {
+        detail: { kind, sessionId: this.sessionId },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
+  /** Hand the session back. True only once the server acknowledged it. */
+  public async release(): Promise<boolean> {
+    if (!this.agent) return false;
     this.controlError = null;
     try {
       await sendAgentControlRelease(this.agent.id, {
         target_session_id: this.sessionId,
       });
       this.statusMessage = 'Released. The local session can resume.';
+      this.controlChanged('release');
+      return true;
     } catch (error) {
       this.controlError =
         error instanceof Error ? error.message : 'Release failed';
+      return false;
     }
   }
 
-  private async interruptSession(): Promise<void> {
-    if (!this.agent) return;
+  /** Interrupt the current turn without releasing control. */
+  public async interrupt(): Promise<boolean> {
+    if (!this.agent) return false;
     this.controlError = null;
     try {
       await sendAgentControlCommand(this.agent.id, {
@@ -1213,10 +1237,25 @@ export class TalkComposer extends LitElement {
         },
       });
       this.statusMessage = 'Interrupt sent.';
+      return true;
     } catch (error) {
       this.controlError =
         error instanceof Error ? error.message : 'Interrupt failed';
+      return false;
     }
+  }
+
+  /** The last control error, for a host that shows it beside its button. */
+  public get lastControlError(): string | null {
+    return this.controlError;
+  }
+
+  private async releaseSession(): Promise<void> {
+    await this.release();
+  }
+
+  private async interruptSession(): Promise<void> {
+    await this.interrupt();
   }
 
   /** The control row shows (and Interrupt/Release may appear in it). */
@@ -1567,6 +1606,9 @@ export class TalkComposer extends LitElement {
     // switch) must not move the turn with it.
     const pending: PendingTalkMessage = {
       id,
+      // Bound with the target before any await: a retry reuses it, so the
+      // server answers with the first receipt instead of a second prompt.
+      requestId: newRequestId(),
       text,
       at: new Date().toISOString(),
       state: 'sending',
@@ -1619,6 +1661,8 @@ export class TalkComposer extends LitElement {
       // claim it first. Already-remote sessions skip the extra round trip.
       if (this.controlMode === 'local' && !startNewSession) {
         await this.takeOverSession(targetSessionId, startNewSession);
+        // Claimed even if the prompt below fails: Release must stay visible.
+        this.controlChanged('claim');
       }
       const response =
         inputMode === 'voice_transcript'
@@ -1647,6 +1691,9 @@ export class TalkComposer extends LitElement {
                 session_mode: targetSessionId ? 'existing' : 'current',
                 start_new_session: false,
                 metadata,
+                ...(turn.requestId
+                  ? { client_request_id: turn.requestId }
+                  : {}),
                 ...(attachmentIds.length
                   ? { attachment_ids: attachmentIds }
                   : {}),
@@ -1662,6 +1709,9 @@ export class TalkComposer extends LitElement {
                     : 'current',
                 start_new_session: startNewSession,
                 metadata,
+                ...(turn.requestId
+                  ? { client_request_id: turn.requestId }
+                  : {}),
                 ...(attachmentIds.length
                   ? { attachment_ids: attachmentIds }
                   : {}),
@@ -1714,6 +1764,7 @@ export class TalkComposer extends LitElement {
         )
       );
       if (commandId) this.followCommand(id, commandId);
+      this.controlChanged('send');
       this.dispatchEvent(
         new CustomEvent(TALK_MESSAGE_SENT_EVENT, {
           detail: { response, pendingId: id },
@@ -1906,7 +1957,7 @@ export class TalkComposer extends LitElement {
           : nothing
       }
       ${
-        hasSession || !this.startsNewSession
+        !this.docked && (hasSession || !this.startsNewSession)
           ? html`<sl-button
               size="small"
               variant=${stopEnabled ? 'danger' : 'default'}
@@ -1920,7 +1971,7 @@ export class TalkComposer extends LitElement {
           : nothing
       }
       ${
-        this.canRelease
+        this.canRelease && !this.docked
           ? html`<sl-button
               size="small"
               @click=${() => void this.releaseSession()}

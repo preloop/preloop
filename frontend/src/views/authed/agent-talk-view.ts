@@ -1,3 +1,8 @@
+import { pageTitle } from '../../utils/page-title';
+import { consoleSessionReady } from '../../console-session';
+import { replaceRoute } from '../../utils/runtime-session-route';
+import { talkAliasTarget } from '../../utils/session-window';
+import { sessionDocumentTitle } from '../../utils/session-title';
 import { consoleHref } from '../../console-route-aliases';
 import '../../components/session-resume-info';
 import {
@@ -670,6 +675,16 @@ export class AgentTalkView extends LitElement {
       void this.loadConversation();
       return;
     }
+    // A cold old Talk link that names a session: once the person's frame
+    // choice resolves to the new console, hand the entry to the case.
+    if (this.pinnedSessionId && this.closest('console-shell'))
+      void consoleSessionReady().then((session) => {
+        const target =
+          session?.enabled && this.isConnected
+            ? talkAliasTarget(location.pathname, location.search, location.hash)
+            : null;
+        if (target) void replaceRoute(target);
+      });
     void this.load();
     this.connectRealtime();
     if (this.windowMode) {
@@ -853,10 +868,21 @@ export class AgentTalkView extends LitElement {
    * them, so it names the agent and the session, not the product.
    */
   private syncDocumentTitle(): void {
-    document.title = talkWindowTitle(
-      this.agent?.display_name || 'Agent',
-      this.sessionSubject
-    );
+    // A pinned session gets the shared session title, with its herdr tab
+    // label and short id, so two windows of one agent read apart.
+    const agentName = this.agent?.display_name || 'Agent';
+    document.title = this.currentSession
+      ? pageTitle(
+          sessionDocumentTitle(
+            {
+              ...this.currentSession,
+              title: this.sessionSubject || null,
+            },
+            agentName,
+            ''
+          )
+        )
+      : talkWindowTitle(agentName, this.sessionSubject);
   }
 
   /**

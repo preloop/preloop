@@ -1,4 +1,6 @@
 import { consoleHref } from '../../console-route-aliases';
+import { currentConsoleSession } from '../../console-session';
+import { openSessionWindow, sessionHref } from '../../utils/session-window';
 import { css, html, LitElement, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -132,6 +134,12 @@ export class WorkerResultsView extends LitElement {
   @property() spawnId: string | null = null;
   @property() supervision?: string | null;
   @state() private filter = '';
+  /** Task or alias search, new console only. */
+  @state() private search = '';
+  /** Narrow to one parent session (`?parent=`). */
+  @state() private parent = '';
+  /** Per-result counts with the page's scope, new console only. */
+  @state() private counts: Record<string, number> | null = null;
   @state() private offset = 0;
   @state() private rows: WorkerNode[] = [];
   @state() private more = false;
@@ -204,7 +212,75 @@ export class WorkerResultsView extends LitElement {
       margin-top: 12px;
       font-size: 0.875rem;
     }
+    .search {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-top: 12px;
+    }
+    .search input {
+      flex: 1 1 240px;
+      min-height: 32px;
+      font: inherit;
+      padding: 4px 8px;
+      border: 1px solid var(--sl-color-neutral-300);
+      border-radius: 6px;
+      background: transparent;
+      color: inherit;
+    }
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 0.875rem;
+    }
+    .chip button {
+      font: inherit;
+      background: none;
+      border: none;
+      color: inherit;
+      cursor: pointer;
+      min-width: 32px;
+      min-height: 32px;
+    }
+    @media (max-width: 767px), (pointer: coarse) {
+      .search input,
+      .chip button {
+        min-height: 44px;
+      }
+    }
   `;
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    const params = new URLSearchParams(location.search);
+    const parent = params.get('parent') ?? '';
+    if (/^[\da-f-]{36}$/i.test(parent)) this.parent = parent;
+  }
+
+  private get enhanced(): boolean {
+    return !this.sessionId && !!currentConsoleSession()?.enabled;
+  }
+
+  private async loadCounts(sequence: number): Promise<void> {
+    if (!this.enhanced) return;
+    const query = new URLSearchParams();
+    if (this.search.trim()) query.set('q', this.search.trim());
+    if (this.parent) query.set('parent', this.parent);
+    try {
+      const response = await fetchWithAuth(
+        `${REST_API_PREFIX}/runtime-sessions/workers/results/counts?${query}`
+      );
+      if (!response.ok) throw new Error();
+      const data = (await response.json()) as {
+        counts: Record<string, number>;
+      };
+      if (sequence === this.sequence) this.counts = data.counts;
+    } catch {
+      if (sequence === this.sequence) this.counts = null;
+    }
+  }
 
   protected willUpdate(changed: PropertyValues<this>): void {
     if (
@@ -227,18 +303,32 @@ export class WorkerResultsView extends LitElement {
       offset: String(offset),
     });
     if (this.filter) query.set('result', this.filter);
-    const path = this.sessionId
-      ? `${encodeURIComponent(this.sessionId)}/tree`
-      : `workers/results?${query}`;
+    if (this.enhanced) {
+      if (this.search.trim()) query.set('q', this.search.trim());
+      if (this.parent) query.set('parent', this.parent);
+      if (!offset) void this.loadCounts(sequence);
+    }
+    // One worker by spawn id, without reading the parent's whole tree.
+    const path =
+      this.sessionId && this.spawnId
+        ? `workers/spawns/${encodeURIComponent(this.spawnId)}`
+        : this.sessionId
+          ? `${encodeURIComponent(this.sessionId)}/tree`
+          : `workers/results?${query}`;
     try {
       const response = await fetchWithAuth(
         `${REST_API_PREFIX}/runtime-sessions/${path}`
       );
+      if (this.sessionId && this.spawnId && response.status === 404) {
+        if (sequence === this.sequence) this.rows = [];
+        return;
+      }
       if (!response.ok) throw new Error();
       const data = await response.json();
       if (sequence !== this.sequence) return;
       if (this.sessionId) {
-        const node = (data as WorkerNode[]).find((row) =>
+        const nodes = Array.isArray(data) ? data : [data];
+        const node = (nodes as WorkerNode[]).find((row) =>
           this.spawnId !== null
             ? row.spawn_id === this.spawnId &&
               row.parent_session_id === this.sessionId &&
@@ -255,6 +345,20 @@ export class WorkerResultsView extends LitElement {
     } finally {
       if (sequence === this.sequence) this.loading = false;
     }
+  }
+
+  /** Open in window beside a linked session, in the new console only. */
+  private windowLink(id: string, name: string) {
+    const frame = currentConsoleSession();
+    if (!frame?.enabled) return nothing;
+    return html` <a
+      data-session-window
+      href=${sessionHref(id, null, true)}
+      aria-label=${'Open ' + name + ' in window'}
+      @click=${(event: MouseEvent) =>
+        openSessionWindow(event, frame.cache.scope.account, id)}
+      >Open in window</a
+    >`;
   }
 
   private card(row: WorkerNode) {
@@ -276,12 +380,56 @@ export class WorkerResultsView extends LitElement {
       ${row.stop_reason ? html`<p>Stop reason: ${row.stop_reason}</p>` : nothing}
       ${!outcome && status !== 'stopped' ? html`<p>No outcome was declared.</p>` : nothing}
       <footer>
-        ${this.sessionId ? html`<a href=${consoleHref('/console/worker-results')}>Worker results</a>` : target ? html`<a href=${consoleHref(`/console/runtime-sessions/${encodeURIComponent(target)}${suffix}`)}>${unclaimed ? 'Open parent session' : 'Open session'}</a>` : 'Session unavailable'}
+        ${this.sessionId ? html`<a href=${consoleHref('/console/worker-results')}>Worker results</a>` : target ? html`<a href=${consoleHref(`/console/runtime-sessions/${encodeURIComponent(target)}${suffix}`)}>${unclaimed ? 'Open parent session' : 'Open session'}</a>${this.windowLink(target, row.task || row.alias || 'session')}` : 'Session unavailable'}
         ${outcome?.pull_requests.map(pullRequest)}
         ${row.exit_code != null ? html`<small>Exit code ${row.exit_code}</small>` : nothing}
         ${row.exit_signal != null ? html`<small>Signal ${row.exit_signal}</small>` : nothing}
       </footer>
     </article>`;
+  }
+
+  private countFor(key: string): string {
+    if (!this.counts) return '';
+    const total = this.counts[key || 'all'] ?? 0;
+    return ' · ' + total.toLocaleString();
+  }
+
+  private searchTimer?: number;
+
+  private renderSearch() {
+    return html`<div class="search" role="search">
+      <input
+        type="search"
+        aria-label="Search task or alias"
+        placeholder="Search task or alias"
+        .value=${this.search}
+        @input=${(event: Event) => {
+          this.search = (event.target as HTMLInputElement).value;
+          clearTimeout(this.searchTimer);
+          this.searchTimer = window.setTimeout(() => void this.load(), 250);
+        }}
+      />
+      ${
+        this.parent
+          ? html`<span class="chip" data-testid="parent-chip"
+              >Parent ${this.parent.slice(0, 8)}
+              <button
+                type="button"
+                aria-label="Remove parent filter"
+                @click=${() => {
+                  this.parent = '';
+                  const url = new URL(location.href);
+                  url.searchParams.delete('parent');
+                  history.replaceState(history.state, '', url);
+                  void this.load();
+                }}
+              >
+                ×
+              </button></span
+            >`
+          : nothing
+      }
+    </div>`;
   }
 
   private renderResults() {
@@ -313,7 +461,11 @@ export class WorkerResultsView extends LitElement {
           ? nothing
           : html` <view-header
                 headerText="Worker results"
-                description="Recent supervised workers, newest first."
+                description=${
+                  this.enhanced
+                    ? 'See what workers reported, newest first.'
+                    : 'Recent supervised workers, newest first.'
+                }
               >
                 <sl-button
                   slot="main-column"
@@ -322,6 +474,7 @@ export class WorkerResultsView extends LitElement {
                   >Sessions</sl-button
                 >
               </view-header>
+              ${this.enhanced ? this.renderSearch() : nothing}
               <nav aria-label="Filter results">
                 ${Object.entries({ '': 'All', ...labels }).map(
                   ([key, label]) =>
@@ -333,7 +486,7 @@ export class WorkerResultsView extends LitElement {
                         this.filter = key;
                         void this.load();
                       }}
-                      >${label}</sl-button
+                      >${label}${this.countFor(key)}</sl-button
                     >`
                 )}
               </nav>`

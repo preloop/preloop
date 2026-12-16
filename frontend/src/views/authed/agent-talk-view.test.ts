@@ -471,10 +471,12 @@ describe('agent-talk-view', () => {
     el.remove();
   });
 
-  it('titles the window with the agent and the session subject', async () => {
+  it('titles the window with the session, the agent and a short id', async () => {
     const before = document.title;
     const el = await mount('?window=1&session=sess-1');
-    expect(document.title).to.equal('Hermes · Refactor the billing job');
+    expect(document.title).to.match(
+      /^Refactor the billing job · Hermes · S-SESS(?: · .+)?$/
+    );
     el.remove();
     await el.updateComplete;
     expect(document.title).to.equal(before);

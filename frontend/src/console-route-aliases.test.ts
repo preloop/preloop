@@ -1,7 +1,7 @@
 import { expect } from '@open-wc/testing';
 import {
-  setNewConsoleForTest,
   resetConsolePreferencesForTest,
+  setNewConsoleForTest,
 } from './utils/console-preferences';
 import { Router, flattenRoutes, type Route } from './router';
 import {
@@ -190,6 +190,8 @@ describe('console route aliases', () => {
   });
 
   it('opens a session path in the full list with its position', async () => {
+    // Before the switch is known the case decides once it is; off redirects.
+    setNewConsoleForTest(false);
     await router.render('/console/sessions/s-1?runId=r-1&turn=3#live');
     expect(router.location!.pathname).to.equal('/console/runtime-sessions');
     const params = new URLSearchParams(router.location!.search);
@@ -200,6 +202,21 @@ describe('console route aliases', () => {
     // Continuable conversations keep their own list in phase 1.
     await router.render('/console/sessions');
     expect(leaf().localName).to.equal('agent-sessions-view');
+    resetConsolePreferencesForTest();
+  });
+
+  it('opens a session path as its case in the new frame', async () => {
+    setNewConsoleForTest(true);
+    try {
+      await router.render('/console/sessions/s-1?mode=replay&turn=3#live');
+      expect(leaf().localName).to.equal('session-case-view');
+      expect(router.location!.pathname).to.equal('/console/sessions/s-1');
+      await router.render('/console/runtime-sessions/s-2?turn=4');
+      expect(router.location!.pathname).to.equal('/console/sessions/s-2');
+      expect(router.location!.searchParams.get('turn')).to.equal('4');
+    } finally {
+      resetConsolePreferencesForTest();
+    }
   });
 
   it('keeps a decision-token approval link and the singular path', async () => {
