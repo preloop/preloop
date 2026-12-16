@@ -3283,6 +3283,247 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/agents/discovery-extensions/directory:
+    get:
+      tags:
+      - Agent discovery
+      summary: Extension Directory Page
+      description: Page authorized summaries or count them independently of the cursor.
+      operationId: extension_directory_page_api_v1_agents_discovery_extensions_directory_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: view
+        in: query
+        required: false
+        schema:
+          enum:
+          - definitions
+          - decisions
+          - review
+          - installations
+          - history
+          - loads
+          - coverage
+          type: string
+          default: definitions
+          title: View
+      - name: query
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 300
+          default: ''
+          title: Query
+      - name: sort
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^-?(name|kind|devices|loaded|seen|decision)$
+          default: name
+          title: Sort
+      - name: agent_kind
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Agent Kind
+      - name: extension_kind
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - plugin
+            - skill
+            - hook
+            - command
+            - mcp_server
+            - subagent
+            type: string
+          - type: 'null'
+          title: Extension Kind
+      - name: extension_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Extension Id
+      - name: scope
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - user
+            - project
+            - managed
+            type: string
+          - type: 'null'
+          title: Scope
+      - name: source_kind
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - official_marketplace
+            - third_party_marketplace
+            - git
+            - local
+            - builtin
+            - unknown
+            type: string
+          - type: 'null'
+          title: Source Kind
+      - name: state
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - approved
+            - unapproved
+            - unknown
+            - content_changed
+            - content_unverified
+            type: string
+          - enum:
+            - waiting
+            - legacy
+            - reported
+            type: string
+          - type: 'null'
+          title: State
+      - name: capability
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Capability
+      - name: person_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Person Id
+      - name: fingerprint
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Fingerprint
+      - name: content_hash
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^sha256:[0-9a-f]{64}$
+          - type: 'null'
+          title: Content Hash
+      - name: agent_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Agent Id
+      - name: attribution
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - direct
+            - device
+            - type
+            type: string
+          - type: 'null'
+          title: Attribution
+      - name: group
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - const: kind
+            type: string
+          - type: 'null'
+          title: Group
+      - name: freeze
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Freeze
+      - name: count
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 8192
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Extension Directory Page Api V1 Agents Discovery Extensions
+                  Directory Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/agents/discovery-extensions/count:
     get:
       tags:
@@ -3935,7 +4176,10 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/BulkExtensionApproval'
+              anyOf:
+              - $ref: '#/components/schemas/BulkExtensionApproval'
+              - $ref: '#/components/schemas/ReviewedBulk'
+              title: Payload
         required: true
       responses:
         '200':
@@ -3943,8 +4187,7 @@ paths:
           content:
             application/json:
               schema:
-                additionalProperties:
-                  type: integer
+                additionalProperties: true
                 type: object
                 title: Response Bulk Set Approvals Api V1 Agents Extension Approvals
                   Bulk Post
@@ -70418,6 +70661,17 @@ components:
         extension_id:
           type: string
           title: Extension Id
+        revision:
+          type: integer
+          title: Revision
+          default: 1
+        previous_hashes:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Previous Hashes
         decided_by_user_id:
           anyOf:
           - type: string
@@ -70501,6 +70755,39 @@ components:
           type: boolean
           title: Keep Existing Pins
           default: false
+        expected_revision:
+          anyOf:
+          - type: integer
+            minimum: 0.0
+          - type: 'null'
+          title: Expected Revision
+        evidence_revision:
+          anyOf:
+          - type: string
+            pattern: ^[a-f0-9]{64}$
+          - type: 'null'
+          title: Evidence Revision
+        hashes:
+          anyOf:
+          - items:
+              type: string
+              pattern: ^sha256:[0-9a-f]{64}$
+            type: array
+            maxItems: 50
+          - type: 'null'
+          title: Hashes
+        idempotency_key:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Idempotency Key
+        remove_pin:
+          anyOf:
+          - type: string
+            pattern: ^sha256:[0-9a-f]{64}$
+          - type: 'null'
+          title: Remove Pin
       additionalProperties: false
       type: object
       required:
@@ -91777,6 +92064,53 @@ components:
       - effective_requests
       title: ReviewTimings
       description: Recorded durations in seconds; absent observations remain null.
+    ReviewedBulk:
+      properties:
+        decisions:
+          items:
+            $ref: '#/components/schemas/ReviewedItem'
+          type: array
+          maxItems: 500
+          minItems: 1
+          title: Decisions
+      additionalProperties: false
+      type: object
+      required:
+      - decisions
+      title: ReviewedBulk
+      description: Never infer selected identities or hashes from filters at write
+        time.
+    ReviewedItem:
+      properties:
+        agent_kind:
+          type: string
+          pattern: ^[a-z0-9][a-z0-9_\-]{0,63}$
+          title: Agent Kind
+        extension_kind:
+          type: string
+          enum:
+          - plugin
+          - skill
+          - hook
+          - command
+          - mcp_server
+          - subagent
+          title: Extension Kind
+        extension_id:
+          type: string
+          pattern: ^[^\x00-\x1f\x7f/\\]{1,128}$
+          title: Extension Id
+        decision:
+          $ref: '#/components/schemas/ExtensionApprovalUpdate'
+      additionalProperties: false
+      type: object
+      required:
+      - agent_kind
+      - extension_kind
+      - extension_id
+      - decision
+      title: ReviewedItem
+      description: One explicit, immutable member of a reviewed selection.
     ReviewedLink:
       properties:
         source:

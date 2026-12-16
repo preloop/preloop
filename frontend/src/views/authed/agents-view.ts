@@ -8,6 +8,7 @@ import {
 } from '../../console-session';
 import { hasPermission } from '../../permissions';
 import './agent-inventory';
+import '../../components/extension-directory';
 import type { AgentInventory } from './agent-inventory';
 import {
   isNewConsole,
@@ -5477,7 +5478,31 @@ export class AgentsView extends LitElement {
   }
 
   render() {
+    if (
+      this.resolving &&
+      this.inlineExtensions &&
+      !consoleSessionResolving() &&
+      !currentConsoleSession()
+    ) {
+      return html`<p role="alert">
+        You cannot review discoveries here. An account admin can review your
+        access.
+        <a href="/console">Home</a>
+      </p>`;
+    }
     if (this.resolving) return html`<sl-skeleton effect="none"></sl-skeleton>`;
+    if (this.inlineExtensions && this.inventorySession) {
+      return html`<extension-directory
+        .session=${this.inventorySession}
+        .address=${this.directoryAddress}
+        .features=${this.featureFlags}
+        @agents-action=${(event: CustomEvent<string>) => {
+          if (event.detail === 'onboard')
+            Router.go('/console/agents?dialog=onboard');
+          else this.directoryAction(event.detail);
+        }}
+      ></extension-directory>`;
+    }
     if (this.inlineExtensions) {
       return html`<view-header
           headerText="Extensions"

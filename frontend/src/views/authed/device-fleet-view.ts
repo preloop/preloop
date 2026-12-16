@@ -66,6 +66,9 @@ import {
 } from '../../device-fleet-api';
 import '../../components/view-header';
 import '../../components/extension-inventory';
+import '../../components/extension-context';
+import { currentConsoleSession } from '../../console-session';
+import { isNewConsole } from '../../utils/console-preferences';
 import '../../components/fleet-map';
 import { getFleetMap, type FleetMapGraph } from '../../fleet-map-api';
 import {
@@ -1979,20 +1982,35 @@ ${JSON.stringify(finding.evidence, null, 2)}</pre>
         <div slot="header" class="card-title">Extensions</div>
         ${
           /^fp:[0-9a-f]{64}$/.test(device.device_key)
-            ? html`<extension-inventory
-                .fingerprint=${device.device_key.slice(3)}
-                .hostname=${device.hostname || ''}
-                .initialFilter=${this.linkedExtensionFilter()}
-                .finding=${findings.find(
-                  (f) =>
-                    f.rule === 'unapproved_extension' &&
-                    f.evidence.extension_id &&
-                    f.evidence.kind &&
-                    f.evidence.agent_kind &&
-                    f.id ===
-                      new URLSearchParams(this.routeSearch).get('finding')
-                )}
-              ></extension-inventory>`
+            ? isNewConsole() && currentConsoleSession()?.enabled
+              ? html`<extension-context
+                  .session=${currentConsoleSession()}
+                  .fingerprint=${device.device_key.slice(3)}
+                  .initialFilter=${this.linkedExtensionFilter()}
+                  .finding=${findings.find(
+                    (f) =>
+                      f.rule === 'unapproved_extension' &&
+                      f.evidence.extension_id &&
+                      f.evidence.kind &&
+                      f.evidence.agent_kind &&
+                      f.id ===
+                        new URLSearchParams(this.routeSearch).get('finding')
+                  )}
+                ></extension-context>`
+              : html`<extension-inventory
+                  .fingerprint=${device.device_key.slice(3)}
+                  .hostname=${device.hostname || ''}
+                  .initialFilter=${this.linkedExtensionFilter()}
+                  .finding=${findings.find(
+                    (f) =>
+                      f.rule === 'unapproved_extension' &&
+                      f.evidence.extension_id &&
+                      f.evidence.kind &&
+                      f.evidence.agent_kind &&
+                      f.id ===
+                        new URLSearchParams(this.routeSearch).get('finding')
+                  )}
+                ></extension-inventory>`
             : html`<p class="card-empty">
                 No discovery fingerprint is available for this device.
               </p>`

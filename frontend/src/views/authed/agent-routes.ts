@@ -45,3 +45,22 @@ export const ciRoute = {
     { label: 'Key expiry', sort: 'expiry' },
   ],
 } satisfies ConsoleRouteShape;
+
+export const extensionsRoute = {
+  heading: 'Extensions',
+  state: 'Review what agents have installed and what they report loading.',
+  action: {
+    label: 'Review discoveries',
+    href: '/console/agents/extensions?state=waiting',
+  },
+  filters: ['Search extensions', 'All states', 'Filters', 'Group by kind'],
+  columns: [
+    { label: 'Extension', sort: 'name' },
+    { label: 'Decision', sort: 'decision' },
+    { label: 'Kind and version', sort: 'kind' },
+    { label: 'Devices', numeric: true, sort: 'devices' },
+    { label: 'Loaded', sort: 'loaded' },
+    { label: 'Last report', sort: 'seen' },
+  ],
+  noun: 'definitions',
+} satisfies ConsoleRouteShape;

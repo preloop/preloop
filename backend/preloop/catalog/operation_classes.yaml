@@ -286,6 +286,8 @@
   count_extensions_api_v1_agents_discovery_extensions_count_get
 - R GET /api/v1/agents/discovery-extensions/device-counts
   count_extensions_by_device_api_v1_agents_discovery_extensions_device_counts_get
+- R GET /api/v1/agents/discovery-extensions/directory
+  extension_directory_page_api_v1_agents_discovery_extensions_directory_get
 - R GET /api/v1/agents/discovery-extensions/state-counts
   count_extensions_by_state_api_v1_agents_discovery_extensions_state_counts_get
 - P POST /api/v1/agents/discovery-reports
