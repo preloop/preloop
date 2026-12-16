@@ -96,6 +96,14 @@ class CRUDAccountHalt(CRUDBase[models.AccountHalt]):
                 reason=reason,
                 commit=False,
             )
+            if active and scopes:
+                from .agent_settings import cancel
+
+                cancel(
+                    db,
+                    account_id,
+                    "Emergency stop. Start a new conversation after recovery.",
+                )
             for row in rows:
                 scope = row.scope
                 crud_audit_log.log_action(

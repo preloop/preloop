@@ -105,14 +105,20 @@ def predicate(scope: Any) -> Any:
 def read_conditions(db: Session, account_id: Any) -> list[Any]:
     """Restrictions are additive to every existing account/ownership check."""
     policy, subject = _policy(db, account_id)
+    from preloop.models.crud.agent_settings import private_aliases
+
+    owner = [
+        ~models.RuntimeSessionArtifact.runtime_session_id.in_(query)
+        for query in private_aliases(db, account_id)
+    ]
     if policy is None:
-        return []
+        return owner
     scopes = policy.resolve(db, account_id=account_id, subject=subject)
     if scopes is None:
-        return []
+        return owner
     if not isinstance(scopes, list) or not scopes:
         return [false()]
-    return [predicate(scope) for scope in scopes]
+    return owner + [predicate(scope) for scope in scopes]
 
 
 def audited_read(func: Callable) -> Callable:

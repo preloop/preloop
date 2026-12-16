@@ -388,6 +388,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
         refresh: bool = False,
         for_update: bool = False,
         for_execution: bool = False,
+        include_builtin: bool = False,
     ) -> Optional[models.Flow]:
         """
         Retrieve a flow by its ID.
@@ -407,6 +408,8 @@ class CRUDFlow(CRUDBase[models.Flow]):
         id_str = str(id) if isinstance(id, UUID) else id
 
         query = db.query(self.model).filter(cast(self.model.id, String) == id_str)
+        if account_id and not (include_builtin or for_execution):
+            query = query.filter(self.model.builtin_agent.is_(False))
         if refresh or for_execution:
             query = query.populate_existing().options(joinedload(self.model.ai_model))
         if for_update:
@@ -546,6 +549,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
 
         if not include_retired:
             query = query.filter(self.model.retired_at.is_(None))
+        query = query.filter(self.model.builtin_agent.is_(False))
         for key, value in filters.items():
             if hasattr(self.model, key):
                 query = query.filter(getattr(self.model, key) == value)
@@ -571,7 +575,9 @@ class CRUDFlow(CRUDBase[models.Flow]):
         Returns:
             The number of matching flows before authorizer filtering.
         """
-        query = db.query(func.count(self.model.id))
+        query = db.query(func.count(self.model.id)).filter(
+            self.model.builtin_agent.is_(False)
+        )
         shared_ids: list[Any] = []
         if include_shared:
             from preloop.plugins.account_hooks import (
@@ -629,6 +635,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
             .filter(
                 self.model.account_id == account_id,
                 self.model.is_preset.is_(False),
+                self.model.builtin_agent.is_(False),
             )
             .order_by(func.lower(self.model.name), self.model.id)
             .all()
@@ -891,7 +898,9 @@ class CRUDFlow(CRUDBase[models.Flow]):
         Returns:
             Flow if found, None otherwise
         """
-        query = db.query(self.model).filter(self.model.name == name)
+        query = db.query(self.model).filter(
+            self.model.name == name, self.model.builtin_agent.is_(False)
+        )
         if account_id is None:
             query = query.filter(self.model.account_id.is_(None))
         else:

@@ -914,7 +914,14 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     evidence_job = script.get_revision("evidence_job")
     assert evidence_job.down_revision == action_receipts.revision
     parent = evidence_job.revision
-    for name in ("work_09", "work_36", "work_37", "work_39"):
+    for name in (
+        "work_09",
+        "work_36",
+        "work_37",
+        "work_39",
+        "agent_settings",
+        "agent_reservation",
+    ):
         assert script.get_revision(name).down_revision == parent
         parent = name
     assert script.get_heads() == [parent]

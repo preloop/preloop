@@ -9,6 +9,8 @@ from .account_halt import AccountHalt, HALT_SCOPES
 from .flow_governor_policy import FlowGovernorPolicy
 from .agent_control_command import AgentControlCommand
 from .agent_hold import AgentHold
+from .agent_settings import AgentSettings
+from .agent_reservation import AgentReservation
 from .api_key import ApiKey
 from .gateway_subject import GatewaySubject
 from .telemetry_ingest import TelemetryIngestDedup, TelemetryMetricSeries
@@ -342,6 +344,8 @@ __all__ = [
     "HALT_SCOPES",
     "AgentControlCommand",
     "AgentHold",
+    "AgentSettings",
+    "AgentReservation",
     "Tracker",
     "TrackerType",
     "Organization",

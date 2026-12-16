@@ -34,6 +34,9 @@ class Flow(Base):
         Index("ix_flow_account_retired", "account_id", "retired_at"),
     )
 
+    builtin_agent = Column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     chat_alias = Column(String(40), nullable=True)
 
     name = Column(String, nullable=False)

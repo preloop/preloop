@@ -399,6 +399,7 @@ def _run_filter_clauses(run_filter: RunGroupFilter) -> List[ColumnElement[bool]]
     """WHERE clauses for a grouped runs read; the caller joins ``Flow``."""
     clauses: List[ColumnElement[bool]] = [
         Flow.account_id == run_filter.account_id,
+        Flow.builtin_agent.is_(False),
         FlowExecution.start_time <= run_filter.as_of,
     ]
     if run_filter.owner_user_id is not None:
@@ -686,7 +687,29 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             query = query.populate_existing()
         if account_id:
             query = query.join(Flow).filter(Flow.account_id == account_id)
+            query = self._private_execution(db, query)
         return query.first()
+
+    @staticmethod
+    def _private_execution(db: Session, query: Any) -> Any:
+        """Filter legacy execution reads using the authenticated subject only."""
+        subject = db.info.get("artifact_reader")
+        if not isinstance(subject, dict):
+            return query
+        thread = models.FlowConversation
+        message = models.FlowConversationMessage
+        owned = (
+            select(message.execution_id)
+            .join(thread, thread.id == message.conversation_id)
+            .where(
+                thread.account_id == subject["account_id"],
+                thread.owner_user_id == subject.get("user_id"),
+                message.execution_id.is_not(None),
+            )
+        )
+        return query.filter(
+            or_(Flow.builtin_agent.is_(False), FlowExecution.id.in_(owned))
+        )
 
     @staticmethod
     def _park_resume_projection() -> Any:
@@ -720,7 +743,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         )
         if refresh:
             query = query.populate_existing()
-        return query.first()
+        return self._private_execution(db, query).first()
 
     def get_flow_id(self, db: Session, id: Any) -> Optional[uuid.UUID]:
         """Read the parent id for callers that authorize the flow separately."""
@@ -3765,7 +3788,9 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         if account_id or search or owner_user_id:
             query = query.join(Flow)
         if account_id:
-            query = query.filter(Flow.account_id == account_id)
+            query = query.filter(
+                Flow.account_id == account_id, Flow.builtin_agent.is_(False)
+            )
         if owner_user_id:
             # A run belongs to the member who created its flow.
             query = query.filter(Flow.created_by_user_id == owner_user_id)
@@ -6624,7 +6649,11 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 subject["text"].astext,
             )
             .join(Flow, Flow.id == FlowExecution.flow_id)
-            .filter(Flow.account_id == account_id, FlowExecution.id.in_(ids))
+            .filter(
+                Flow.account_id == account_id,
+                Flow.builtin_agent.is_(False),
+                FlowExecution.id.in_(ids),
+            )
         )
         if owner_user_id is not None:
             query = query.filter(Flow.created_by_user_id == owner_user_id)

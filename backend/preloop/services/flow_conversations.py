@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from preloop.config import settings
 from preloop.models import models
-from preloop.models.crud import crud_flow_execution, flow_artifact
+from preloop.models.crud import crud_flow, crud_flow_execution, flow_artifact
 from preloop.models.crud import flow_conversation as crud
 from preloop.schemas.flow_conversation import InteractiveSettings
 
@@ -232,7 +232,8 @@ def budget_notice(
 
 def runtime_environment(db: Session, context: dict[str, Any]) -> dict[str, str]:
     """Mint a narrow capability only for the controller-bound active execution."""
-    conversation_id = (context.get("trigger_event_data") or {}).get("_conversation_id")
+    details = context.get("trigger_event_data") or {}
+    conversation_id = details.get("_conversation_id")
     if not conversation_id:
         return {}
     if context.get("model_gateway_enabled") is not True:
@@ -246,9 +247,23 @@ def runtime_environment(db: Session, context: dict[str, Any]) -> dict[str, str]:
         or str(row.flow_id) != str(context["flow_id"])
     ):
         raise ValueError("Conversation runtime binding is no longer valid.")
+    extra = {}
+    flow = crud_flow.get(db, id=row.flow_id)
+    if flow and flow.builtin_agent is True:
+        run = crud_flow_execution.get(
+            db, id=row.execution_id, account_id=row.account_id
+        )
+        if (
+            not run
+            or not run.runtime_attempt_id
+            or str(row.owner_user_id) != details.get("_conversation_owner_user_id")
+        ):
+            raise ValueError("Missing owner or runtime attempt.")
+        extra["builtin_attempt"] = str(run.runtime_attempt_id)
     ttl = int(context.get("flow_timeout_seconds") or 86400) + 300
     token = jwt.encode(
         {
+            **extra,
             "aud": "flow-conversation",
             "exp": datetime.now(UTC) + timedelta(seconds=ttl),
             "account_id": str(row.account_id),

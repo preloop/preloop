@@ -67,6 +67,7 @@ class TestGetFeatures:
                 "abac_rules": False,
                 "anthropic_inference_hooks": False,
                 "live_activity": False,
+                "preloop_agent": False,
                 "ticket_readiness": False,
                 "desktop_views": False,
                 "sso_login": False,
@@ -112,6 +113,7 @@ class TestGetFeatures:
                 "abac_rules": False,
                 "anthropic_inference_hooks": False,
                 "live_activity": False,
+                "preloop_agent": False,
                 "ticket_readiness": False,
                 "desktop_views": False,
                 "sso_login": False,
@@ -145,7 +147,7 @@ class TestGetFeatures:
         assert "plugins" in result
         assert "features" in result
         assert len(result["plugins"]) == 3
-        assert len(result["features"]) == 22
+        assert len(result["features"]) == 23
         assert result["features"]["mfa_totp"] is True
         assert result["features"]["policy_simulation"] is True
         assert result["features"]["session_optimization"] is True

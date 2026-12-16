@@ -59,7 +59,19 @@ def reader_scope(db: Session, user: models.User) -> ReaderScope:
         and row.status != "restored"
         and control_enrollment_verified(row)
     ]
+    from preloop.services import builtin_conversation as agent
+
+    builtin = None
+    available = False
+    if agent.instance_enabled() and agent.personal(user):
+        state = agent.eligibility(db, user)
+        builtin = state["history_flow_id"]
+        available = state["available"]
+        if builtin and flows is not None and builtin not in flows:
+            flows.append(builtin)
     return ReaderScope(
+        builtin_flow_id=builtin,
+        builtin_available=available,
         account=account,
         user=user.id,
         own_only=own_work_user_id(db, user) is not None,

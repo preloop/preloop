@@ -4661,6 +4661,13 @@ class FlowExecutionOrchestrator:
             account_api_token, self.temporary_api_key_id = (
                 self._create_temporary_api_token()
             )
+            if (
+                not account_api_token
+                and getattr(self.flow, "builtin_agent", False) is True
+            ):
+                raise ValueError(
+                    "The Preloop agent requires an active owner credential."
+                )
             if not account_api_token:
                 logger.warning(
                     "Could not create temporary API key record for account %s",

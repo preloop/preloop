@@ -1643,6 +1643,7 @@ class OpenAIGatewayService:
         # usage recording. Re-arming here (rather than minting at first use)
         # keeps it request-scoped under the same discipline as the retry count.
         self._gateway_request_id = uuid.uuid4().hex
+        self._agent_reservation: uuid.UUID | None = None
         self._first_model_response_at = None
         # Per-hop latency for runner-bound models (usage meta_data).
         self._request_perf_start = time.perf_counter()
@@ -12520,7 +12521,10 @@ class OpenAIGatewayService:
             if status_code < 400
             else self._audit_outcome(status_code, error_detail)
         )
-        strict_review = review_privacy.strict_context(self.auth_context) is not None
+        strict_review = (
+            review_privacy.strict_context(self.auth_context) is not None
+            or runtime_context.get("builtin_agent") is True
+        )
         if strict_review:
             # Provider diagnostics can echo request text. Keep the error class
             # and status for attribution without copying diagnostics to audit.
@@ -12703,6 +12707,23 @@ class OpenAIGatewayService:
             str(usage_identity[0]) if usage_identity is not None else str(usage_row.id)
         )
         observed_at = usage_row.timestamp
+        reservation = getattr(self, "_agent_reservation", None)
+        if (
+            reservation is not None
+            and not usage_estimated
+            and status_code == 200
+            and prompt_tokens
+            and estimated_cost is not None
+            and any(
+                isinstance(data, dict) and data.get(key) is not None
+                for data in (usage, usage_details)
+                for key in ("output_tokens", "completion_tokens")
+            )
+        ):
+            from decimal import Decimal
+            from preloop.models.crud import agent_reservation
+
+            agent_reservation.settle(self.db, reservation, Decimal(str(estimated_cost)))
 
         if rate_limit_snapshot is not None and (
             self._last_upstream_credential_type == "oauth"
@@ -13627,6 +13648,14 @@ class OpenAIGatewayService:
                 logger.debug(
                     "Scheduling price lookup after denial failed", exc_info=True
                 )
+        if not result or not result.hard_limit_exceeded:
+            from preloop.services.model_gateway_budget_enforcer import (
+                reserve_agent_request,
+            )
+
+            self._agent_reservation = reserve_agent_request(
+                self.db, self.auth_context, ai_model, payload
+            )
         return result
 
     def _check_context_failure(

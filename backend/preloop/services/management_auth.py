@@ -58,11 +58,14 @@ class Admission:
     preloop_agent: bool = False
     account_enabled: bool = False
     new_console: bool = False
+    human_release: UUID | None = None
+    available_tools: frozenset[str] | None = None
 
     def enabled(self, caller: UserContext, name: str) -> bool:
         """Require affirmative rollout, identity, scope and tool-set evidence."""
         return bool(
             self.preloop_agent is True
+            and (self.available_tools is None or name in self.available_tools)
             and self.account_enabled is True
             and self.new_console is True
             and self.agent_id
@@ -110,7 +113,10 @@ def verify_owner(db: Session, caller: UserContext, grant: Admission) -> None:
         or str(thread.flow_id) != caller.flow_id
         or str(thread.execution_id) != caller.flow_execution_id
         or thread.end_requested
-        or thread.state not in {"starting", "working"}
+        or (
+            thread.state not in {"starting", "working"}
+            and not (thread.state == "waiting" and grant.human_release)
+        )
     ):
         raise ToolError("The conversation owner or run has changed.")
     run = crud_flow_execution.get(
