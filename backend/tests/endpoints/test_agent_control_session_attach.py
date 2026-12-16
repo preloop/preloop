@@ -83,7 +83,9 @@ def test_offline_agent_queues_prompts(client, db_session, test_user):
     agent, _ = _setup_controllable_agent(
         client, db_session, test_user, session_source_id="attach-offline"
     )
-    agent.control_last_heartbeat_at = datetime.now(UTC) - timedelta(hours=1)
+    agent.control_last_heartbeat_at = datetime.now(UTC).replace(
+        tzinfo=None
+    ) - timedelta(hours=1)
     db_session.commit()
 
     body = _mode(client, agent.runtime_session_id)

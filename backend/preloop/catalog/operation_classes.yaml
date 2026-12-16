@@ -1768,3 +1768,5 @@
   count_worker_results_api_v1_runtime_sessions_workers_results_counts_get
 - R GET /api/v1/runtime-sessions/workers/spawns/{spawn_id}
   read_worker_spawn_api_v1_runtime_sessions_workers_spawns__spawn_id__get
+- R GET /api/v1/agents/{agent_id}/control/receipts/{client_request_id}
+  get_control_receipt_api_v1_agents__agent_id__control_receipts__client_request_id__get

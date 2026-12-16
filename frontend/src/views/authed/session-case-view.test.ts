@@ -81,7 +81,7 @@ const agent = {
   agent_kind: 'claude_code',
   control_enabled: true,
   control_online: true,
-  control_capabilities: ['release', 'interrupt'],
+  control_capabilities: ['release', 'interrupt', 'send_text_prompt'],
   supports_interrupt: true,
 };
 
@@ -91,6 +91,7 @@ describe('session-case-view', () => {
   let resolves: number;
   let released: number;
   let releaseStatus: number;
+  let receiptAction: 'send_message' | 'release';
 
   const mount = async (
     search = '?mode=live',
@@ -140,6 +141,7 @@ describe('session-case-view', () => {
     localStorage.setItem('accessToken', 'test-only');
     resolves = 0;
     released = 0;
+    receiptAction = 'send_message';
     releaseStatus = 200;
     summary = () => json(row());
     sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {});
@@ -153,9 +155,29 @@ describe('session-case-view', () => {
         return json({ features: { session_optimization: features } });
       if (url.pathname === `/api/v1/agents/${AGENT}`)
         return json({ agent, sessions: [] });
+      if (url.pathname.endsWith('/control/prompts'))
+        throw new TypeError('Synthetic disconnect');
+      if (url.pathname.includes('/control/receipts/'))
+        return json({
+          command_id: 'sample',
+          target_session_id: ID,
+          state: 'confirmed',
+          action: receiptAction,
+        });
       if (url.pathname.endsWith('/control/release')) {
         released++;
-        return json({ ok: releaseStatus === 200 }, releaseStatus);
+        return json(
+          {
+            command_id: 'release',
+            receipt: {
+              command_id: 'release',
+              target_session_id: ID,
+              action: 'release',
+              state: 'confirmed',
+            },
+          },
+          releaseStatus
+        );
       }
       if (url.pathname.endsWith('/control'))
         return json({
@@ -296,6 +318,79 @@ describe('session-case-view', () => {
     );
     expect(shadow(el, '.control-error')).not.to.equal(null);
     channel.close();
+  });
+
+  it('reconciles on reconnect without posting twice or sharing the draft', async () => {
+    summary = () =>
+      json(
+        row({
+          control: {
+            ...row().control,
+            mode: 'remote',
+            controller: 'you',
+            can_release: true,
+          },
+        })
+      );
+    const el = await mount();
+    const composer = () => shadow(el, 'talk-composer');
+    const input = () => composer()?.shadowRoot!.querySelector('sl-textarea');
+    await waitUntil(() => input() && !input()!.disabled);
+    const post = sinon.spy(BroadcastChannel.prototype, 'postMessage');
+    input()!.value = 'Synthetic input';
+    input()!.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
+    input()!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
+    );
+    const label = () => shadow(composer()!, '.receipt')?.textContent;
+    await waitUntil(() => label()?.includes('Check delivery'));
+    window.dispatchEvent(new Event('online'));
+    window.dispatchEvent(new Event('focus'));
+    await waitUntil(() => label()?.includes('Delivery confirmed'));
+    const calls = (window.fetch as sinon.SinonStub).getCalls();
+    const prompts = calls.filter((c) => String(c.args[0]).endsWith('/prompts'));
+    expect(prompts).to.have.length(1);
+    const body = JSON.parse(prompts[0].args[1].body);
+    const reads = calls.filter((c) => String(c.args[0]).includes('/receipts/'));
+    expect(reads).to.have.length(1);
+    expect(String(reads[0].args[0])).to.include(body.client_request_id);
+    const hints = post
+      .getCalls()
+      .map((c) => c.args[0])
+      .filter((h) => h.kind === 'send');
+    expect(hints).to.have.length(1);
+    expect(hints[0]).to.have.keys('id', 'revision', 'kind');
+    expect(JSON.stringify(hints)).not.to.include('Synthetic');
+    expect(JSON.stringify(hints)).not.to.include(body.client_request_id);
+  });
+
+  it('checks a lost release reply without authorizing another hand-back', async () => {
+    summary = () =>
+      json(
+        row({
+          control: {
+            ...row().control,
+            mode: 'remote',
+            controller: 'you',
+            can_release: true,
+          },
+        })
+      );
+    const el = await mount();
+    const button = () => shadow(el, '[data-testid="case-release"]');
+    await waitUntil(() => button());
+    releaseStatus = 503;
+    receiptAction = 'release';
+    button()!.click();
+    await waitUntil(() => button()?.textContent?.includes('Retry release'));
+    button()!.click();
+    await waitUntil(() =>
+      (window.fetch as sinon.SinonStub)
+        .getCalls()
+        .some((c) => String(c.args[0]).includes('/receipts/'))
+    );
+    await waitUntil(() => !shadow(el, '.control-error'));
+    expect(released).to.equal(1);
   });
 
   it('rereads controller on a hint for this session only', async () => {

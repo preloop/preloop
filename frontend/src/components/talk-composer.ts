@@ -37,6 +37,8 @@ import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 
 import {
   cancelAgentControlQueued,
+  ControlRequestError,
+  getControlReceipt,
   getAgentControlQueue,
   getRuntimeSessionControl,
   getAgentControlCommandStatus,
@@ -56,7 +58,10 @@ import type {
   RuntimeSessionControl,
   TalkStartOptions,
 } from '../api';
-import type { ManagedAgentSummary } from '../types';
+import type { AgentControlReceipt, ManagedAgentSummary } from '../types';
+import { currentConsoleSession } from '../console-session';
+import { hasPermission } from '../permissions';
+
 import {
   getAgentControlInstallHint,
   getAgentControlSessionMode,
@@ -76,6 +81,22 @@ import './talk-command-menu';
 import './talk-start-picker';
 import { TALK_COMMANDS, matchCommands } from './talk-command-menu';
 import type { TalkCommand, TalkCommandName } from './talk-command-menu';
+
+interface LiveAttempt {
+  agentId: string;
+  sessionId: string;
+  requestId: string;
+  consentId: string;
+  claimId?: string;
+  claimCommand?: string;
+  takeover?: string;
+  commandId?: string;
+  text: string;
+  attachments: AgentControlAttachment[];
+  voice?: Record<string, unknown>;
+  state:
+    AgentControlReceipt['state'] | 'unknown' | 'retry' | 'claiming' | 'sending';
+}
 
 interface SpeechRecognitionLike {
   lang: string;
@@ -368,6 +389,24 @@ export class TalkComposer extends LitElement {
   @property({ type: Boolean, reflect: true })
   docked = false;
 
+  @property({ type: Boolean }) herdr = false;
+  @property({ attribute: false }) sessionMode: string | null = null;
+  @property({ type: Number }) queuedCount = 0;
+
+  private get liveEnabled(): boolean {
+    return (
+      this.liveAllowed() &&
+      !this.sessionLoadFailed &&
+      !!this.sessionControl &&
+      this.sessionControl.runtime_session_id === this.sessionId &&
+      (!this.sessionControl.managed_agent_id ||
+        this.sessionControl.managed_agent_id === this.agent?.id) &&
+      (this.herdr
+        ? this.sessionControl.herdr === true
+        : getAgentControlState(this.agent).enabled)
+    );
+  }
+
   /** Prompts waiting for the running turn or for the agent to reconnect. */
   @state()
   private queue: QueuedPrompt[] = [];
@@ -646,6 +685,52 @@ export class TalkComposer extends LitElement {
       display: none;
     }
 
+    :host([docked]) {
+      border-top: 0;
+      padding: 0 0 env(safe-area-inset-bottom, 0px);
+    }
+    :host([docked]) .queue {
+      max-height: 20vh;
+      overflow-y: auto;
+    }
+    :host([docked]) .queue-item span {
+      max-width: none;
+      min-width: 0;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      overflow: hidden;
+    }
+    :host([docked]) .queue-item span:not(.queue-badge) {
+      flex: 1;
+    }
+    :host([docked]) sl-textarea::part(textarea) {
+      min-height: var(--sl-input-height-medium);
+      font-size: var(--sl-font-size-small);
+    }
+    .receipt {
+      display: flex;
+      align-items: center;
+      justify-content: flex-start;
+      gap: var(--sl-spacing-small);
+      font-size: var(--console-text-meta, 13px);
+      margin-block: var(--sl-spacing-x-small);
+      color: var(--sl-color-neutral-800);
+    }
+    @media (max-width: 767px), (pointer: coarse) {
+      :host([docked]) sl-textarea::part(textarea) {
+        min-height: 44px;
+      }
+      :host([docked]) sl-button::part(base),
+      :host([docked]) sl-icon-button::part(base) {
+        min-height: 44px;
+        min-width: 44px;
+        align-items: center;
+        justify-content: center;
+      }
+    }
+    .control-row:empty {
+      display: none;
+    }
     .error {
       color: var(--sl-color-danger-700);
       font-size: var(--console-text-meta, 13px);
@@ -655,6 +740,7 @@ export class TalkComposer extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    if (this.docked) this.clearLive();
     this.stopListening();
     for (const timer of this.commandTimers.values()) window.clearTimeout(timer);
     this.commandTimers.clear();
@@ -690,9 +776,10 @@ export class TalkComposer extends LitElement {
       const known = control?.mode === 'command' || control?.mode === 'note';
       this.sessionControl = known ? control : null;
       this.sessionControlLegacy = !known;
-      this.sessionControlFailed = false;
-    } catch {
+      this.sessionControlFailed = this.docked && !known;
+    } catch (error) {
       if (generation !== this.controlGeneration) return;
+      if (this.docked && this.denied(error)) return this.denyLive();
       this.sessionControl = null;
       this.sessionControlFailed = true;
     }
@@ -796,10 +883,23 @@ export class TalkComposer extends LitElement {
       return;
     }
     const sessionId = this.sessionId;
-    const items = await getAgentControlQueue(agentId, sessionId).catch(
-      () => [] as QueuedPrompt[]
-    );
+    const items = await getAgentControlQueue(
+      agentId,
+      sessionId,
+      this.docked
+    ).catch((error: unknown) => {
+      if (
+        this.docked &&
+        this.agent?.id === agentId &&
+        this.sessionId === sessionId &&
+        this.denied(error)
+      )
+        this.denyLive();
+      return null;
+    });
+    if (!items) return;
     if (this.agent?.id !== agentId || this.sessionId !== sessionId) return;
+    if (this.docked && !this.liveAllowed()) return this.denyLive();
     this.queue = items;
   }
 
@@ -817,14 +917,26 @@ export class TalkComposer extends LitElement {
     if (!this.agent) return;
     this.controlError = null;
     try {
-      await cancelAgentControlQueued(this.agent.id, commandId);
+      if (this.docked && !this.liveAllowed()) return this.denyLive();
+      await cancelAgentControlQueued(this.agent.id, commandId, this.docked);
+      if (this.attempt?.commandId === commandId)
+        this.attempt = { ...this.attempt, state: 'cancelled' };
       this.queue = this.queue.filter((item) => item.command_id !== commandId);
       this.setPending(
         this.pending.filter((item) => item.commandId !== commandId)
       );
     } catch (error) {
-      this.controlError =
-        error instanceof Error ? error.message : 'Could not cancel';
+      if (
+        this.docked &&
+        error instanceof ControlRequestError &&
+        [401, 403].includes(error.status)
+      )
+        return this.denyLive();
+      this.controlError = this.docked
+        ? 'Cancellation is unconfirmed. Check the queue.'
+        : error instanceof Error
+          ? error.message
+          : 'Could not cancel';
     }
   }
 
@@ -914,6 +1026,15 @@ export class TalkComposer extends LitElement {
   }
 
   willUpdate(changed: PropertyValues<this>): void {
+    if (
+      this.docked &&
+      ((changed.has('sessionId') && changed.get('sessionId')) ||
+        (changed.has('agent') &&
+          changed.get('agent') &&
+          changed.get('agent')?.id !== this.agent?.id))
+    ) {
+      this.clearLive();
+    }
     if (changed.has('agent') && changed.get('agent')?.id !== this.agent?.id) {
       this.startOptions = null;
       this.directoryLoadId++;
@@ -948,7 +1069,8 @@ export class TalkComposer extends LitElement {
     if (
       changed.has('agent') ||
       changed.has('sessionId') ||
-      changed.has('turnRunning')
+      changed.has('turnRunning') ||
+      changed.has('queuedCount')
     ) {
       if (changed.has('agent') && changed.get('agent')?.id !== this.agent?.id) {
         this.chosenModel = '';
@@ -958,12 +1080,22 @@ export class TalkComposer extends LitElement {
       // otherwise the queued reply or a prompt_queued event refreshes it.
       if (
         this.sessionId &&
-        (this.turnRunning || this.agent?.control_online === false)
+        (this.turnRunning ||
+          this.agent?.control_online === false ||
+          (this.docked && this.queuedCount > 0))
       )
         void this.refreshQueue();
       else if (!this.turnRunning) this.queue = [];
     }
-    if (!changed.has('sessionId')) return;
+    if (!changed.has('sessionId')) {
+      if (
+        this.docked &&
+        (changed.has('herdr') ||
+          (changed.has('agent') && changed.get('agent')?.id !== this.agent?.id))
+      )
+        void this.loadSessionControl();
+      return;
+    }
     void this.loadSessionControl();
     // Re-emit for the new session: its pending turns, never the old one's.
     if (changed.get('sessionId') !== undefined) this.emitPending();
@@ -1156,6 +1288,13 @@ export class TalkComposer extends LitElement {
   }
 
   private get controlMode(): 'local' | 'remote' | 'queued' | 'offline' {
+    if (
+      this.docked &&
+      (this.sessionMode === 'local' ||
+        this.sessionMode === 'remote' ||
+        this.sessionMode === 'queued')
+    )
+      return this.sessionMode;
     return getAgentControlSessionMode(this.agent);
   }
 
@@ -1203,20 +1342,76 @@ export class TalkComposer extends LitElement {
     );
   }
 
+  public forgetClaim(): void {
+    this.liveClaim = undefined;
+    this.releaseId = undefined;
+    this.releaseCommand = undefined;
+    if (this.attempt?.takeover && this.attempt.state === 'retry')
+      this.restoreDraft(this.attempt);
+  }
+
   /** Hand the session back. True only once the server acknowledged it. */
   public async release(): Promise<boolean> {
     if (!this.agent) return false;
     this.controlError = null;
     try {
-      await sendAgentControlRelease(this.agent.id, {
-        target_session_id: this.sessionId,
-      });
+      if (this.docked && this.sessionId) {
+        if (!this.liveAllowed() || this.sending) return false;
+        const id = this.releaseId ?? newRequestId();
+        const target = this.sessionId;
+        const agent = this.agent.id;
+        let receipt;
+        if (!this.releaseId) {
+          this.releaseId = id;
+          const response = await sendAgentControlRelease(agent, {
+            target_session_id: target,
+            client_request_id: id,
+          });
+          if (this.releaseId !== id || !this.liveAllowed()) return false;
+          this.releaseCommand = response.command_id;
+          receipt = response.receipt;
+        }
+        if (!this.liveAllowed() || this.releaseId !== id) return false;
+        for (const delay of [0, 120, 300]) {
+          if (receipt && receipt.state !== 'pending') break;
+          if (delay)
+            await new Promise((resolve) => window.setTimeout(resolve, delay));
+          if (!this.liveAllowed() || this.releaseId !== id) return false;
+          receipt = await getControlReceipt(agent, target, id);
+          if (receipt === null) break;
+        }
+        if (!this.liveAllowed() || this.releaseId !== id) return false;
+        if (
+          receipt?.state !== 'confirmed' ||
+          !receipt.command_id ||
+          (this.releaseCommand && receipt.command_id !== this.releaseCommand) ||
+          receipt.action !== 'release' ||
+          receipt.target_session_id !== target
+        ) {
+          if (
+            (receipt === null && !this.releaseCommand) ||
+            (receipt &&
+              ['failed', 'expired', 'cancelled'].includes(receipt.state))
+          )
+            this.releaseId = undefined;
+          this.controlError = 'Release is unconfirmed. Check again.';
+          return false;
+        }
+        this.forgetClaim();
+      } else
+        await sendAgentControlRelease(this.agent.id, {
+          target_session_id: this.sessionId,
+        });
       this.statusMessage = 'Released. The local session can resume.';
       this.controlChanged('release');
       return true;
     } catch (error) {
-      this.controlError =
-        error instanceof Error ? error.message : 'Release failed';
+      if (this.docked && this.denied(error)) this.denyLive();
+      this.controlError = this.docked
+        ? 'Release is unconfirmed. Check again.'
+        : error instanceof Error
+          ? error.message
+          : 'Release failed';
       return false;
     }
   }
@@ -1290,7 +1485,7 @@ export class TalkComposer extends LitElement {
   private get availableCommands(): TalkCommand[] {
     return TALK_COMMANDS.filter((command) => {
       if (command.name === 'interrupt') return this.canInterrupt;
-      if (command.name === 'release') return this.canRelease;
+      if (command.name === 'release') return !this.docked && this.canRelease;
       if (command.name === 'new')
         return this.agent?.supports_new_session !== false;
       return true;
@@ -1312,6 +1507,10 @@ export class TalkComposer extends LitElement {
       return 'Agent is working. A message is queued as the next prompt.';
     if (this.sessionId && !this.sessionDrivable)
       return 'Your message is queued as the next prompt for this session.';
+    if (this.docked && this.agent?.control_online === false)
+      return 'Offline. Your message will send when this agent reconnects.';
+    if (this.docked && this.controlMode === 'remote')
+      return 'Ready for a follow-up.';
     if (this.controlMode === 'remote') return 'You have this session';
     if (this.controlMode === 'local')
       return 'Local session. Sending takes it over.';
@@ -1407,7 +1606,9 @@ export class TalkComposer extends LitElement {
   private recallHistory(direction: -1 | 1): boolean {
     // A window starting a new session has no history of its own yet.
     if (!this.sessionId) return false;
-    const history = readHistory(this.sessionId);
+    const history = this.docked
+      ? this.liveHistory
+      : readHistory(this.sessionId);
     if (!history.length) return false;
     if (this.historyCursor === null) {
       // Only an empty box recalls, so Up still moves the caret in a draft.
@@ -1499,7 +1700,7 @@ export class TalkComposer extends LitElement {
   /** Retry a failed turn, keeping its place in the thread. */
   public async retry(id: string): Promise<void> {
     const found = this.pending.find((item) => item.id === id);
-    if (!found) return;
+    if (!found || found.state !== 'failed') return;
     // Route by what the server says now, not by the shape the turn had when
     // it failed: the session's mode may have been learned since.
     // A retried line is a prompt even if it once went as a note.
@@ -1542,6 +1743,406 @@ export class TalkComposer extends LitElement {
     );
   }
 
+  /** Keep drafts and request ids local to the person and the mounted target. */
+  private readonly liveScope = currentConsoleSession()?.cache;
+  private liveHistory: string[] = [];
+  private liveTimer?: number;
+  private liveClaim?: string;
+  private releaseId?: string;
+  private releaseCommand?: string;
+  @state() private attempt: LiveAttempt | null = null;
+  @state() private checking = false;
+
+  private clearLive(): void {
+    window.clearTimeout(this.liveTimer);
+    this.attempt = null;
+    this.liveHistory = [];
+    this.liveClaim = undefined;
+    this.releaseId = this.releaseCommand = undefined;
+    this.controlGeneration++;
+    this.sending = false;
+    this.checking = false;
+    this.message = '';
+    this.queue = [];
+    this.attachments = [];
+    this.dropPreviews();
+    this.statusMessage = this.controlError = null;
+  }
+
+  private liveAllowed(): boolean {
+    const session = currentConsoleSession();
+    return (
+      this.isConnected &&
+      !this.sessionEnded &&
+      session?.cache === this.liveScope &&
+      hasPermission(session?.permissions, 'control_managed_agent')
+    );
+  }
+
+  private current(attempt: LiveAttempt): boolean {
+    return (
+      this.attempt === attempt &&
+      this.liveAllowed() &&
+      this.agent?.id === attempt.agentId &&
+      this.sessionId === attempt.sessionId
+    );
+  }
+
+  private get blocked(): boolean {
+    return (
+      !!this.attempt &&
+      ['sending', 'unknown', 'retry', 'claiming'].includes(this.attempt.state)
+    );
+  }
+
+  private beginLive(text: string): void {
+    if (
+      !this.agent ||
+      !this.sessionId ||
+      this.sending ||
+      this.blocked ||
+      this.checking
+    )
+      return;
+    if (!this.liveAllowed()) return this.denyLive();
+    const voice = this.lastInputMode === 'voice_transcript';
+    const claim =
+      this.controlMode === 'local' &&
+      !this.liveClaim &&
+      !this.herdr &&
+      !this.sessionControl?.herdr &&
+      this.agent.control_online !== false &&
+      this.sessionControl?.mode === 'command';
+    const attempt: LiveAttempt = {
+      agentId: this.agent.id,
+      sessionId: this.sessionId,
+      requestId: newRequestId(),
+      consentId: newRequestId(),
+      claimId: claim ? newRequestId() : undefined,
+      takeover: this.liveClaim,
+      text,
+      attachments: [...this.attachments],
+      voice: voice
+        ? {
+            locale: navigator.language || 'en-US',
+            transcript_source: 'browser_speech_recognition',
+            duration_ms: this.recognitionStartedAt
+              ? Date.now() - this.recognitionStartedAt
+              : undefined,
+          }
+        : undefined,
+      state: 'sending',
+    };
+    this.attempt = attempt;
+    this.setMessage('');
+    this.lastInputMode = 'text';
+    this.historyCursor = null;
+    this.attachments = [];
+    this.dropPreviews();
+    this.recognitionStartedAt = null;
+    void this.submitLive(attempt);
+  }
+
+  private denied(error: unknown): boolean {
+    return (
+      error instanceof ControlRequestError &&
+      [401, 403, 404].includes(error.status)
+    );
+  }
+
+  /** Edit only after a definitive refusal or an explicit absence of a command. */
+  private restoreDraft(attempt: LiveAttempt): void {
+    if (!this.current(attempt)) return;
+    if (this.message || this.attachments.length) {
+      this.attempt = { ...attempt, state: 'retry' };
+      return;
+    }
+    this.attempt = null;
+    this.setMessage(attempt.text);
+    this.attachments = attempt.attachments;
+    this.lastInputMode = attempt.voice ? 'voice_transcript' : 'text';
+    this.focusInput();
+  }
+
+  private denyLive(): void {
+    this.clearLive();
+    this.sessionLoadFailed = true;
+    this.dispatchEvent(new CustomEvent('talk-access-lost'));
+  }
+
+  private onLiveError(error: unknown, attempt: LiveAttempt): void {
+    if (!this.current(attempt)) return;
+    if (this.denied(error)) return this.denyLive();
+    if (
+      this.sending &&
+      !attempt.commandId &&
+      error instanceof ControlRequestError &&
+      ([400, 422].includes(error.status) ||
+        [
+          'control_changed',
+          'control_unsupported',
+          'session_unavailable',
+          'control_conflict',
+        ].includes(error.code ?? ''))
+    ) {
+      if (error.code === 'control_changed') this.forgetClaim();
+      this.restoreDraft(attempt);
+      this.controlError =
+        error.code === 'control_conflict'
+          ? 'Another person has control. Your message was not sent.'
+          : 'Message not sent. Check the session and your draft.';
+      return;
+    }
+    // A timeout, broken response or admission in progress proves nothing.
+    // Only an explicit check may enable another attempt.
+    this.attempt = { ...attempt, state: 'unknown' };
+    this.controlError = null;
+  }
+
+  private async submitLive(attempt: LiveAttempt): Promise<void> {
+    if (this.sending || this.checking || !this.current(attempt)) return;
+    if (attempt.takeover && attempt.takeover !== this.liveClaim)
+      return this.restoreDraft(attempt);
+    this.sending = true;
+    this.controlError = this.statusMessage = null;
+    const { agentId, sessionId, requestId } = attempt;
+    try {
+      if (attempt.claimId) {
+        const claim = await sendAgentControlTakeover(agentId, {
+          target_session_id: sessionId,
+          client_request_id: attempt.claimId,
+        });
+        if (!this.current(attempt)) return;
+        if (!claim.command_id) throw new Error('Missing takeover id');
+        attempt.claimCommand = claim.command_id;
+        let receipt = claim.receipt;
+        // Allow a short time for an accepted takeover to be acknowledged.
+        // On any lost response, further checks require an explicit send.
+        for (const delay of [0, 120, 300]) {
+          if (receipt && receipt.state !== 'pending') break;
+          if (delay)
+            await new Promise((resolve) => window.setTimeout(resolve, delay));
+          if (!this.current(attempt)) return;
+          receipt = await getControlReceipt(
+            agentId,
+            sessionId,
+            attempt.claimId
+          );
+          if (!this.current(attempt)) return;
+          if (receipt === null) break;
+        }
+        if (
+          !receipt ||
+          receipt.action !== 'request_takeover' ||
+          receipt.target_session_id !== sessionId ||
+          receipt.command_id !== attempt.claimCommand ||
+          receipt.state !== 'confirmed'
+        ) {
+          this.attempt = { ...attempt, state: 'claiming' };
+          return;
+        }
+        this.liveClaim = attempt.takeover = receipt.command_id;
+        attempt.claimId = undefined;
+        this.controlChanged('claim');
+      }
+      if (!this.current(attempt)) return;
+      attempt.claimCommand = undefined;
+      const common = {
+        client_request_id: requestId,
+        consent_request_id: attempt.consentId,
+        target_session_id: sessionId,
+        takeover_command_id: attempt.takeover,
+        attachment_ids: attempt.attachments.map((item) => item.attachment_id),
+        metadata: { source: 'preloop_console', requested_from: 'session-case' },
+      };
+      const response = attempt.voice
+        ? await sendAgentControlVoiceTranscript(agentId, {
+            ...common,
+            transcript: attempt.text,
+            voice: attempt.voice,
+          })
+        : await sendAgentControlPrompt(agentId, {
+            ...common,
+            message: attempt.text,
+          });
+      if (!this.current(attempt)) return;
+      if (
+        !response.receipt ||
+        response.receipt.command_id !== response.command_id
+      ) {
+        // Even a partial response can establish that a command exists.
+        if (response.command_id) attempt.commandId = response.command_id;
+        throw new Error('Missing receipt');
+      }
+      this.acceptLive(attempt, response.receipt);
+    } catch (error) {
+      this.onLiveError(error, attempt);
+    } finally {
+      if (!this.attempt || this.attempt.requestId === requestId)
+        this.sending = false;
+    }
+  }
+
+  private acceptLive(attempt: LiveAttempt, receipt: AgentControlReceipt): void {
+    if (
+      receipt.target_session_id !== attempt.sessionId ||
+      !receipt.command_id ||
+      receipt.action !==
+        (attempt.claimId ? 'request_takeover' : 'send_message') ||
+      (attempt.claimId &&
+        attempt.claimCommand &&
+        receipt.command_id !== attempt.claimCommand) ||
+      (attempt.commandId && receipt.command_id !== attempt.commandId)
+    )
+      throw new Error('Unmatched receipt');
+    if (attempt.claimId) {
+      if (receipt.state === 'confirmed') {
+        this.liveClaim = attempt.takeover = receipt.command_id;
+        attempt.claimId = undefined;
+        this.controlChanged('claim');
+        this.attempt = {
+          ...attempt,
+          state: 'retry',
+          claimCommand: receipt.command_id,
+        };
+      } else if (['failed', 'cancelled', 'expired'].includes(receipt.state)) {
+        this.attempt = {
+          ...attempt,
+          state: 'retry',
+          claimId: newRequestId(),
+          claimCommand: undefined,
+        };
+      } else this.attempt = { ...attempt, state: 'claiming' };
+      return;
+    }
+    const state = receipt.state;
+    if (
+      ![
+        'pending',
+        'queued',
+        'confirmed',
+        'failed',
+        'cancelled',
+        'expired',
+        'uncertain',
+      ].includes(state)
+    )
+      throw new Error('Unrecognized receipt');
+    const next: LiveAttempt = {
+      ...attempt,
+      state,
+      commandId: receipt.command_id,
+    };
+    this.attempt = next;
+    if (state === 'cancelled') this.controlError = null;
+    if (!attempt.commandId) {
+      if (state !== 'uncertain')
+        this.liveHistory = [...this.liveHistory, attempt.text].slice(
+          -TALK_HISTORY_LIMIT
+        );
+      this.controlChanged('send');
+    }
+    if (state === 'queued' || attempt.state === 'queued')
+      void this.refreshQueue();
+    if (state === 'pending' || state === 'queued') {
+      this.liveTimer = window.setTimeout(() => {
+        if (this.current(next) && !document.hidden) void this.checkDelivery();
+      }, 2000);
+    }
+  }
+
+  /** Reconnect and Check delivery are reads only, even when no record exists. */
+  public async checkDelivery(): Promise<void> {
+    const attempt = this.attempt;
+    if (
+      !attempt ||
+      this.checking ||
+      this.sending ||
+      !['pending', 'unknown', 'claiming', 'queued', 'uncertain'].includes(
+        attempt.state
+      )
+    )
+      return;
+    if (!this.current(attempt)) return this.denyLive();
+    this.checking = true;
+    try {
+      const receipt = await getControlReceipt(
+        attempt.agentId,
+        attempt.sessionId,
+        attempt.claimId ?? attempt.requestId
+      );
+      if (!this.current(attempt)) return;
+      if (receipt !== null) this.acceptLive(attempt, receipt);
+      else if (attempt.commandId)
+        this.attempt = { ...attempt, state: 'uncertain' };
+      else if (attempt.claimId && attempt.claimCommand)
+        this.attempt = { ...attempt, state: 'claiming' };
+      else this.attempt = { ...attempt, state: 'retry' };
+    } catch (error) {
+      this.onLiveError(error, attempt);
+    } finally {
+      if (!this.attempt || this.attempt.requestId === attempt.requestId)
+        this.checking = false;
+    }
+  }
+
+  private renderReceipt() {
+    const attempt = this.attempt;
+    if (!attempt) return nothing;
+    const retry = attempt.state === 'retry';
+    const check = ['unknown', 'claiming', 'uncertain', 'pending'].includes(
+      attempt.state
+    );
+    const label: Record<LiveAttempt['state'], string> = {
+      sending: attempt.claimId ? 'Requesting control…' : 'Sending…',
+      claiming: 'Control is unconfirmed. Your message has not been sent.',
+      pending: 'Waiting for delivery confirmation.',
+      queued:
+        this.agent?.control_online === false
+          ? 'Queued until the agent reconnects.'
+          : 'Queued for delivery.',
+      confirmed: 'Delivery confirmed.',
+      failed: 'The command failed. Check the session before sending again.',
+      cancelled: 'Queued message cancelled.',
+      expired: 'The command expired.',
+      unknown: attempt.claimId
+        ? 'Control is unconfirmed. Your message has not been sent.'
+        : 'Delivery is unconfirmed. Check before retrying.',
+      uncertain:
+        'Delivery is uncertain. Check the session before sending again.',
+      retry: attempt.claimId
+        ? 'Control was not confirmed. Your message is still here.'
+        : attempt.takeover && attempt.claimCommand && !attempt.commandId
+          ? 'You have control. Your message is ready to send.'
+          : 'No send receipt found. You can retry this message.',
+    };
+    return html`<div class="receipt" data-testid="live-receipt" role="status">
+      <span>${label[attempt.state]}</span>
+      ${
+        check || retry
+          ? html`<sl-button
+              size="small"
+              ?loading=${this.checking || this.sending}
+              @click=${() => (retry ? this.submitLive(attempt) : this.checkDelivery())}
+            >
+              ${retry ? 'Retry' : attempt.claimId ? 'Check control' : 'Check delivery'}
+            </sl-button>`
+          : nothing
+      }
+      ${
+        retry && !this.message && !this.attachments.length
+          ? html`<sl-button
+              size="small"
+              data-testid="edit-unsent"
+              ?disabled=${this.sending}
+              @click=${() => this.restoreDraft(attempt)}
+              >Edit</sl-button
+            >`
+          : nothing
+      }
+    </div>`;
+  }
+
   private async send(): Promise<void> {
     const text = this.message.trim();
     if (this.sendMessage) {
@@ -1564,7 +2165,12 @@ export class TalkComposer extends LitElement {
       return;
     }
     if (!text || !this.agent || this.startingSession) return;
-    if (!getAgentControlState(this.agent).enabled) return;
+    if (
+      this.docked
+        ? !this.liveEnabled
+        : !getAgentControlState(this.agent).enabled
+    )
+      return;
     if (
       this.sessionControl?.delivery_preview?.state === 'unavailable' ||
       this.sessionControl?.reason_code === 'sidecar_update_required'
@@ -1598,6 +2204,7 @@ export class TalkComposer extends LitElement {
       return;
     }
 
+    if (this.docked && this.sessionId) return this.beginLive(text);
     const id = `pending-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const inputMode = this.lastInputMode;
     const targetSessionId = this.sessionId ?? null;
@@ -1668,6 +2275,8 @@ export class TalkComposer extends LitElement {
         inputMode === 'voice_transcript'
           ? await sendAgentControlVoiceTranscript(this.agent.id, {
               transcript: text,
+              client_request_id: turn.requestId,
+              attachment_ids: attachmentIds,
               working_directory: this.workingDirectory || undefined,
               target_session_id: targetSessionId,
               start_new_session: startNewSession,
@@ -1907,7 +2516,7 @@ export class TalkComposer extends LitElement {
     // Stop stays on screen; it is enabled only while a turn runs.
     const stopEnabled = this.turnRunning && this.canInterrupt;
     return html`<div class="control-row">
-      <span class="mode" data-testid="composer-mode">${this.modeLine}</span>
+      ${this.docked && (this.attempt || (!this.turnRunning && this.agent?.control_online && this.sessionDrivable)) ? nothing : html`<span class="mode" data-testid="composer-mode">${this.modeLine}</span>`}
       ${
         models.length
           ? html`<sl-select
@@ -1996,7 +2605,7 @@ export class TalkComposer extends LitElement {
         (item) =>
           html`<div class="queue-item" data-testid="queued-prompt">
             <span class="queue-badge"
-              >${queuedLabel(item.position, offline)}</span
+              >${this.docked ? 'Queued #' + item.position : queuedLabel(item.position, offline)}</span
             >
             <span>${item.text}</span>
             <sl-icon-button
@@ -2047,19 +2656,25 @@ export class TalkComposer extends LitElement {
   render() {
     const state = getAgentControlState(this.agent);
     const hint = getAgentControlInstallHint(this.agent);
-    const enabled = this.sendMessage ? !this.transportDisabled : state.enabled;
+    const enabled = this.sendMessage
+      ? !this.transportDisabled
+      : this.docked
+        ? this.liveEnabled
+        : state.enabled;
     const microphoneAvailable =
       !this.sendMessage &&
+      !this.herdr &&
       this.agent?.supports_voice !== false &&
       (this.localSpeechRecognitionAvailable || this.mediaRecorderAvailable);
     const listening = this.listening || this.recordingFallback;
 
     const showControlRow = !this.sendMessage && this.controlRowVisible;
     const menu = this.sendMessage ? [] : this.menuCommands;
-    const accept = this.sendMessage ? '' : attachmentAccept(this.agent);
+    const accept =
+      this.sendMessage || this.herdr ? '' : attachmentAccept(this.agent);
     return html`
       ${
-        !this.sendMessage
+        !this.sendMessage && !this.docked
           ? html`<div
               class="delivery-target"
               data-testid="talk-delivery-target"
@@ -2098,7 +2713,8 @@ export class TalkComposer extends LitElement {
           : nothing
       }
       ${showControlRow && this.routingKnown ? this.renderControlRow() : nothing}
-      ${showControlRow ? this.renderQueue() : nothing}
+      ${showControlRow || this.docked ? this.renderQueue() : nothing}
+      ${this.docked ? this.renderReceipt() : nothing}
       ${this.renderAttachments()}
       ${
         menu.length
@@ -2118,7 +2734,7 @@ export class TalkComposer extends LitElement {
         <sl-textarea
           data-testid="composer-input"
           resize="auto"
-          rows="2"
+          rows=${this.docked ? 1 : 2}
           label=${`Message ${this.transportLabel || this.agent?.display_name || 'agent'}`}
           placeholder=${
             this.sendMessage && this.transportPlaceholder
@@ -2191,7 +2807,7 @@ export class TalkComposer extends LitElement {
           variant="primary"
           data-testid="composer-send"
           ?loading=${this.sending}
-          ?disabled=${!enabled || this.startingSession || !this.message.trim()}
+          ?disabled=${!enabled || this.blocked || this.checking || this.startingSession || !this.message.trim()}
           @click=${() => void this.send()}
         >
           Send
@@ -2200,17 +2816,32 @@ export class TalkComposer extends LitElement {
 
       ${
         enabled
-          ? html`<div class="hint">
-              Enter sends. Shift+Enter adds a new line. / for
-              commands.${this.canInterrupt ? ' Esc interrupts.' : nothing}${
-                this.statusMessage ? html` · ${this.statusMessage}` : nothing
+          ? html`<div
+              class="hint"
+              ?hidden=${this.docked && !!this.attempt && !this.statusMessage}
+            >
+              ${
+                this.docked
+                  ? this.attempt
+                    ? nothing
+                    : 'Enter sends. Shift+Enter adds a line.'
+                  : html`Enter sends. Shift+Enter adds a new line. / for
+                    commands.${this.canInterrupt ? ' Esc interrupts.' : nothing}`
+              }${
+                this.statusMessage
+                  ? html`${this.docked && this.attempt ? '' : ' · '}${this.statusMessage}`
+                  : nothing
               }
             </div>`
           : this.sendMessage
             ? this.transportNotice
               ? html`<div class="helptext">${this.transportNotice}</div>`
               : nothing
-            : this.renderDisabledHelp()
+            : this.docked
+              ? html`<div class="helptext" role="status">
+                  ${this.sessionControlFailed ? 'Could not check delivery.' : this.sessionControl ? 'Sending is unavailable for this session.' : 'Checking delivery…'}${this.sessionControlFailed ? html`<sl-button size="small" @click=${() => this.loadSessionControl()}>Retry</sl-button>` : nothing}
+                </div>`
+              : this.renderDisabledHelp()
       }
       ${this.renderEndedGuard()}
       ${
