@@ -121,9 +121,13 @@ describe('Settings in the new console', () => {
 
   it('returns the Security summary first even with a similarly named agent', () => {
     const member = access(false);
-    const pages = pageResults(navigationTree(member), navigationFoot(member));
+    const pages = pageResults(
+      navigationTree(member),
+      navigationFoot(member),
+      member
+    );
     const groups = findGroups(
-      'security',
+      ' Ｓecurity ',
       pages,
       [],
       [
@@ -140,6 +144,15 @@ describe('Settings in the new console', () => {
     expect(groups[0].results[0].href).to.equal(
       '/console/settings/personal/security'
     );
+    expect(groups[0].results.map((result) => result.href)).to.eql([
+      '/console/settings/personal/security',
+      '/console/agents/1',
+    ]);
+    expect(
+      groups
+        .flatMap((group) => group.results)
+        .filter((row) => row.href === '/console/settings/personal/security')
+    ).to.have.length(1);
   });
 
   it('keeps three independent security facts when devices fail and SSO is restricted', async () => {
