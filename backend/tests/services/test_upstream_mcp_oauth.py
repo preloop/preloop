@@ -1051,3 +1051,77 @@ async def test_absent_metadata_uses_only_query_free_locations(
         "/mcp/.well-known/openid-configuration",
         "/.well-known/openid-configuration",
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", ["", "/"])
+async def test_vercel_oauth(
+    provider: tuple[OAuthHTTP, dict, list], suffix: str
+) -> None:
+    """Replay discovery and registration without contacting the provider."""
+    import json
+    from pathlib import Path
+    from urllib.parse import parse_qs, urlsplit
+
+    from preloop.services.mcp_catalog import get_catalog_server
+    from preloop.services.upstream_mcp_oauth import (
+        OAuthRedirectRejectedError,
+        authorization_url,
+        configure_client,
+    )
+
+    fixture = Path(__file__).parent / "fixtures" / "vercel_mcp_oauth.json"
+    data = json.loads(fixture.read_text())
+    http, routes, requests = provider
+    origin = "https://mcp.vercel.com"
+    issuer = "https://vercel.com"
+    challenge = data["challenge"]
+    routes[origin + suffix] = (
+        challenge["status"],
+        {},
+        {"www-authenticate": challenge["www-authenticate"]},
+    )
+    routes[origin + "/.well-known/oauth-protected-resource"] = (
+        200,
+        data["resource"],
+        {},
+    )
+    routes[issuer + "/.well-known/oauth-authorization-server"] = (
+        200,
+        data["issuer"],
+        {},
+    )
+    routes[CLIENT_URL] = (200, CLIENT_DOC, {})
+    refusal = data["registration"]
+    routes[data["issuer"]["registration_endpoint"]] = (
+        refusal["status"],
+        refusal["body"],
+        {},
+    )
+
+    metadata = await discover(origin + suffix, {}, http)
+    config = await configure_client({}, metadata, CALLBACK, http)
+    redirect = urlsplit(authorization_url(config, "state", "verifier"))
+    params = parse_qs(redirect.query)
+    assert redirect._replace(query="").geturl() == issuer + "/oauth/authorize"
+    assert params["client_id"] == [CLIENT_URL]
+    assert params["resource"] == [origin + "/"]
+    assert params["code_challenge_method"] == ["S256"]
+    assert "response_mode" not in params and "scope" not in params
+    assert all(r.method == "GET" for r in requests)
+    del routes[CLIENT_URL]
+    with pytest.raises(OAuthRedirectRejectedError):
+        await configure_client({}, metadata, CALLBACK, http)
+    entry = get_catalog_server("vercel")
+    assert entry and entry.url == origin + "/" and entry.auth_type == "oauth"
+
+
+@pytest.mark.asyncio
+async def test_resource_slash_is_significant_for_non_root_paths(
+    provider: tuple[OAuthHTTP, dict, list],
+) -> None:
+    """Keep distinct path audiences separate, even with a challenge."""
+    http, routes, _ = provider
+    routes["https://resource.example.com/metadata"][1]["resource"] = RESOURCE + "/"
+    with pytest.raises(OAuthError, match="does not match"):
+        await discover(RESOURCE, {}, http)

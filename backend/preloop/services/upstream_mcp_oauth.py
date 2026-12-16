@@ -457,8 +457,16 @@ async def _discover(
             raise OAuthDiscoveryError(
                 "resource", "Resource metadata is missing resource."
             )
-        if match and advertised == resource.partition("?")[0]:
-            resource = advertised
+        if match:
+            endpoint = resource.partition("?")[0]
+            # HTTP sends "/" for an empty path. Preserve the challenged
+            # spelling for the audience, without normalizing paths or issuers.
+            audiences = {endpoint}
+            if urlsplit(endpoint).path in {"", "/"}:
+                origin = endpoint.removesuffix("/")
+                audiences.update({origin, origin + "/"})
+            if advertised in audiences:
+                resource = advertised
         if advertised != resource:
             raise OAuthDiscoveryError(
                 "resource_mismatch",
