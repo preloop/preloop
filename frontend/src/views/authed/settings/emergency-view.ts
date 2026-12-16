@@ -5,6 +5,7 @@ import {
 } from '../../../console-session';
 import { hasPermission } from '../../../permissions';
 import { settingsStyles, settingsBadge } from './settings-sections';
+import { DraftPreview, draftStyles } from './draft-preview';
 import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
@@ -67,10 +68,64 @@ export class EmergencyView extends LitElement {
   };
 
   private _unsubscribeHalt?: () => void;
+  private release?: () => void;
+  private readonly examples = new DraftPreview(
+    this,
+    () => {
+      const session = currentConsoleSession();
+      const status = this._haltStatus;
+      if (
+        !session?.enabled ||
+        !isNewConsole() ||
+        !this.selected.length ||
+        this._statusState !== 'known' ||
+        !status ||
+        status.account_id !== session.cache.scope.account ||
+        !hasPermission(session.permissions, 'manage_kill_switch')
+      )
+        return null;
+      return {
+        path: '/account/kill-switch/preview',
+        body: {
+          expected_account_id: session.cache.scope.account,
+          expected_user_id: session.cache.scope.effectivePerson,
+          expected_activation: Object.fromEntries(
+            status.scopes.map((row) => [row.scope, row.activated_at])
+          ),
+          scopes: this.selected,
+        },
+      };
+    },
+    () => {
+      this.selected = [];
+      this._haltError =
+        'The stop or your access changed. Check the current status.';
+      void this._refreshHaltStatus();
+    }
+  );
 
   connectedCallback() {
     super.connectedCallback();
-    void consoleSessionReady().then(() => this.requestUpdate());
+    void consoleSessionReady().then((session) => {
+      if (!this.isConnected) return;
+      if (session?.enabled) {
+        this.release = session.cache.onDispose(() => {
+          this._unsubscribeHalt?.();
+          this._haltStatus = null;
+          this._statusState = 'unknown';
+          this.selected = [];
+          this._haltReason = this.receipt = '';
+          this._haltError = null;
+        });
+        if (
+          this._haltStatus?.active &&
+          this._haltStatus.account_id !== session.cache.scope.account
+        ) {
+          this._applyHaltStatus(null, false);
+        }
+      }
+      this.requestUpdate();
+    });
     if (!this._haltStatus) this._statusState = 'loading';
     // The same shared read the console banner uses: one request for both.
     this._unsubscribeHalt = subscribeKillSwitch((status, failed) =>
@@ -81,6 +136,7 @@ export class EmergencyView extends LitElement {
   disconnectedCallback() {
     super.disconnectedCallback();
     this._unsubscribeHalt?.();
+    this.release?.();
     this._unsubscribeHalt = undefined;
   }
 
@@ -94,9 +150,22 @@ export class EmergencyView extends LitElement {
    * nothing read yet the state is unknown, never "not halted".
    */
   private _applyHaltStatus(status: KillSwitchStatus | null, failed: boolean) {
+    const session = currentConsoleSession();
+    if (
+      session?.enabled &&
+      status &&
+      (status.active || status.account_id) &&
+      status.account_id !== session.cache.scope.account
+    ) {
+      status = null;
+    }
     if (failed || !status) {
       if (failed) console.warn('Failed to read the kill switch status');
       if (isNewConsole() || !this._haltStatus) this._statusState = 'unknown';
+      if (isNewConsole()) {
+        this.selected = [];
+        if (!status) this._haltStatus = null;
+      }
       return;
     }
     this.selected = this.selected.filter((scope) => {
@@ -206,7 +275,11 @@ export class EmergencyView extends LitElement {
     const reason = this._haltReason.trim();
     const reviewed = this._haltStatus;
     const account = this.account;
-    if (resume && (!scopes.length || this._statusState !== 'known')) return;
+    if (
+      resume &&
+      (!scopes.length || this._statusState !== 'known' || !this.examples.ready)
+    )
+      return;
     const label = resume ? 'Resume selected' : 'Stop everything';
     const confirmed = await confirmDialog({
       title: label,
@@ -234,11 +307,17 @@ export class EmergencyView extends LitElement {
       account !== this.account ||
       (resume &&
         (this._statusState !== 'known' ||
-          scopes.some(
-            (scope) =>
-              this._haltStatus?.scopes.find((row) => row.scope === scope)
-                ?.activated_at !==
-              reviewed?.scopes.find((row) => row.scope === scope)?.activated_at
+          !this.examples.ready ||
+          scopes.join() !== this.selected.join() ||
+          this._haltStatus?.scopes.length !== reviewed?.scopes.length ||
+          reviewed?.scopes.some(
+            (row) =>
+              !this._haltStatus?.scopes.some(
+                (currentRow) =>
+                  currentRow.scope === row.scope &&
+                  currentRow.operation_id === row.operation_id &&
+                  currentRow.activated_at === row.activated_at
+              )
           )))
     ) {
       this._haltError = 'The account or stop changed. Review it again.';
@@ -430,13 +509,24 @@ export class EmergencyView extends LitElement {
             ${
               halted.length && !stale
                 ? html`<div class="settings-body">
-                    <strong>What this allows</strong>
-                    ${halted.map((row) => html`<p class="settings-meta">${this.areas[row.scope]} · Blocked → ${this.selected.includes(row.scope) ? 'Checked against current rules' : 'Still blocked'}</p>`)}
+                    ${
+                      this.selected.length
+                        ? html`
+                            ${this.examples.render()}
+                            <p class="settings-meta">
+                              Examples use your sign-in. Only new work can
+                              start. Interrupted work stays stopped.
+                            </p>
+                          `
+                        : html`<p class="settings-meta">
+                            Choose an area to compare new requests.
+                          </p>`
+                    }
                     <sl-button
                       size="small"
                       class="settings-button"
                       variant=${full ? 'primary' : 'default'}
-                      ?disabled=${!this.selected.length || this._haltBusy}
+                      ?disabled=${!this.selected.length || this._haltBusy || !this.examples.ready}
                       @click=${(event: Event) => this.changeAreas(true, event)}
                       >Resume selected</sl-button
                     >
@@ -669,6 +759,7 @@ export class EmergencyView extends LitElement {
   static styles = [
     unsafeCSS(consoleStyles),
     settingsStyles,
+    draftStyles,
     css`
       :host {
         display: block;

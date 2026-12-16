@@ -1,4 +1,5 @@
-import '../../../components/effective-access-preview';
+import '../../../components/what-this-allows';
+import { keyed } from 'lit/directives/keyed.js';
 import { hasPermission } from '../../../permissions';
 import { isNewConsole } from '../../../utils/console-preferences';
 import {
@@ -274,38 +275,31 @@ export class ApiKeyView extends LitElement {
     }
   }
 
-  @state() private sample = false;
-
   private renderSample() {
     const session = currentConsoleSession();
-    const agent = this.apiKey?.managed_agent_id;
+    const key = this.apiKey;
     if (
-      !session ||
+      !session?.enabled ||
       !hasPermission(session.permissions, 'manage_account') ||
       this.isRetired() ||
-      !this.apiKey?.scopes?.includes('mcp:write')
+      !key?.scopes?.includes('mcp:write') ||
+      key.id !== this.keyId
     )
       return nothing;
-    return html`<details
-      class="settings-body"
-      @toggle=${(event: Event) => (this.sample = (event.target as HTMLDetailsElement).open)}
-    >
-      <summary>Try a tool call</summary>
-      <p>
-        Preview the caller’s tool rules without making a call. Key limits and
-        budgets may restrict access further.
-      </p>
-      ${
-        this.sample
-          ? html`<effective-access-preview
-              .fixedCaller=${true}
-              .subject=${{ kind: agent ? 'agent' : 'member', id: agent || session.cache.scope.effectivePerson }}
-              .assign=${!!this.apiKey.tool_set_id}
-              .toolSetId=${this.apiKey.tool_set_id ?? ''}
-            ></effective-access-preview>`
-          : nothing
-      }
-    </details>`;
+    if (!this.governance) return html`<sl-skeleton></sl-skeleton>`;
+    return keyed(
+      this.governance,
+      html`<div class="settings-body">
+        <what-this-allows
+          heading="Example calls"
+          .subject=${{ kind: 'key', id: key.id }}
+        ></what-this-allows>
+        <p class="settings-meta">
+          These examples use the key’s saved limits. Budget and provider checks
+          still apply when a call runs.
+        </p>
+      </div>`
+    );
   }
 
   private generation = 0;
