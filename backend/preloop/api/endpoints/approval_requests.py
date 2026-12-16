@@ -1464,6 +1464,16 @@ async def decide_requests_batch(
                 )
         except Exception as error:  # noqa: BLE001 - one bad id, not the batch
             await db.rollback()
+            if isinstance(error, HTTPException) and error.status_code == 403:
+                results.append(
+                    ApprovalBatchItemResult(
+                        id=request_id,
+                        ok=False,
+                        status=None,
+                        error="Not authorized to decide this request",
+                    )
+                )
+                continue
             logger.warning(
                 "Batch decision failed for approval %s: %s",
                 request_id,
