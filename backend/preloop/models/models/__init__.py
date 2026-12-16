@@ -87,6 +87,8 @@ from .webauthn_credential import WebAuthnCredential
 from .webhook import Webhook
 from .webhook_endpoint import WebhookDelivery, WebhookEndpoint
 from .tracker_hook_receipt import TrackerHookReceipt
+from .review_scope import ReviewScope
+from .run_repair import RunRepair
 from .tracker_scope_rule import TrackerScopeRule
 from .issue_compliance_result import IssueComplianceResult
 from .plan import Plan, Subscription, MonthlyUsage
@@ -416,6 +418,8 @@ __all__ = [
     "WebhookDelivery",
     "WebhookEndpoint",
     "TrackerHookReceipt",
+    "ReviewScope",
+    "RunRepair",
     "TrackerScopeRule",
     "IssueComplianceResult",
     "Plan",

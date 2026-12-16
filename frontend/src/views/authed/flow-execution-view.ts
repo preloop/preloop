@@ -133,6 +133,7 @@ import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 import '@shoelace-style/shoelace/dist/components/details/details.js';
 import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
+import '../../components/run-repair';
 import {
   BILLING_NOT_RECORDED,
   billingAttribution,
@@ -5482,58 +5483,29 @@ ${execution.resolved_input_prompt}</pre>
     return target + '?' + params;
   }
 
+  /**
+   * Guided Fix and run again (#3260). Reconnect, rule and prompt paths keep
+   * their owning dialogs; the repair previews, saves and starts one linked
+   * attempt by request id.
+   */
   private renderRepairDialog(execution: FlowExecution, errorLine: string) {
-    const flowHref = consoleHref(
-      `/console/flows/${execution.flow_id}?edit=true`
-    );
-    return html`<sl-dialog
-      label="Fix and run again"
+    return html`<run-repair
+      .executionId=${execution.id}
+      .flowId=${execution.flow_id}
+      .errorLine=${errorLine}
+      .failureCategory=${execution.failure_category ?? ''}
+      .canEditFlows=${this.canEditFlows}
+      .signinHref=${this.trackerRepairHref(execution)}
+      .ruleHref=${consoleHref('/console/rules')}
+      .flowEditHref=${consoleHref(`/console/flows/${execution.flow_id}?edit=true`)}
       ?open=${this.repairOpen}
-      @sl-after-hide=${(event: Event) => {
-        if (event.target === event.currentTarget) this.repairOpen = false;
+      @repair-close=${() => (this.repairOpen = false)}
+      @repair-inspect=${() => {
+        this.repairOpen = false;
+        this.selectCaseTab('timeline');
       }}
-    >
-      <p><b>${errorLine || 'Cause unknown. Inspect the call.'}</b></p>
-      <p class="meta">
-        Fix the cause first: reconnect the tracker sign-in, edit the rule, or
-        edit the prompt. Running again uses the original event and can post
-        another comment.
-      </p>
-      <div class="case-repair-links">
-        <a href=${this.trackerRepairHref(execution)}>Reconnect a tracker</a>
-        <a href=${consoleHref('/console/rules')}>Edit rules</a>
-        ${
-          this.canEditFlows
-            ? html`<a href=${flowHref}>Edit prompt</a>`
-            : html`<span class="meta"
-                >Editing the prompt needs flow edit access.</span
-              >`
-        }
-        <a
-          href="#"
-          @click=${(event: Event) => {
-            event.preventDefault();
-            this.repairOpen = false;
-            this.selectCaseTab('timeline');
-          }}
-          >Inspect the call</a
-        >
-      </div>
-      <sl-button slot="footer" @click=${() => (this.repairOpen = false)}
-        >Cancel</sl-button
-      >
-      <sl-button
-        slot="footer"
-        variant="primary"
-        ?loading=${this.isRetrying}
-        @click=${() => {
-          this.repairOpen = false;
-          invalidateCase('run');
-          void this.retryExecution();
-        }}
-        >Run again</sl-button
-      >
-    </sl-dialog>`;
+      @repair-applied=${() => invalidateCase('run')}
+    ></run-repair>`;
   }
 
   private renderRunCase(

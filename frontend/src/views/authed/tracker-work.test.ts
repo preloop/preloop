@@ -276,6 +276,32 @@ describe('Tracker work in the new console', () => {
     expect(location.search).to.equal('');
   });
 
+  it('returns to guided setup without requiring a project, including on cancellation', async () => {
+    const target = '/console/flows/new?setup=reviews';
+    const go = sinon.stub(Router, 'go');
+    for (const success of [true, false]) {
+      history.replaceState(
+        {},
+        '',
+        root + '?dialog=connect&returnTo=' + encodeURIComponent(target)
+      );
+      const page = await fixture<HTMLElement>(
+        html`<trackers-view></trackers-view>`
+      );
+      const modal = () => page.shadowRoot!.querySelector('add-tracker-modal');
+      await waitUntil(() => !!modal());
+      modal()!.dispatchEvent(
+        new CustomEvent('close-modal', {
+          detail: { success, trackerId: 'chosen' },
+        })
+      );
+      expect(go.lastCall.args[0]).to.equal(
+        target + (success ? '&trackerId=chosen' : '')
+      );
+      page.remove();
+    }
+  });
+
   it('returns to scoped review setup after consent without saving credentials', async () => {
     history.replaceState(
       {},

@@ -96,7 +96,7 @@ def action_for_operation(
         from preloop.services.platform_review import MODE_OFF, platform_review_mode
 
         if platform_review_mode(effect.get("git_clone_config")) != MODE_OFF:
-            return matches.get("review.setup")
+            return catalogue.find("review.setup")
         return matches["flow.create"]
     if "credential.issue" in matches:
         # A key issuance alone never proves a personal sign-in or a connection.

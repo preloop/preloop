@@ -1,0 +1,285 @@
+/**
+ * Client for Fix and run again and hosted review setup (#3260).
+ *
+ * Every write carries a request id chosen once per confirmed plan. A response
+ * lost to a timeout or a dropped connection is reconciled by reading that id
+ * back before another submit is offered, so a retry never starts twice.
+ */
+import { fetchWithAuth } from './api';
+import { REST_API_PREFIX } from './api-path';
+
+export class RepairApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly detail: unknown
+  ) {
+    super(message);
+  }
+}
+
+/** Fields a repair may save before the new attempt. */
+export type RepairChanges = { prompt_template?: string; ai_model_id?: string };
+
+export type RepairPlan = {
+  execution_id: string;
+  flow_id: string;
+  flow_name: string;
+  revision: number;
+  plan_digest: string;
+  cause: { category: string | null; message: string | null };
+  changes: {
+    field: keyof RepairChanges;
+    label: string;
+    before: string | null;
+    after: string;
+  }[];
+  trigger: {
+    source?: string | null;
+    event_type?: string | null;
+    project_id?: string | null;
+    triggered_by?: string | null;
+  };
+  estimated_cost: number | null;
+  cost_basis: string;
+  effects: string[];
+  can_save: boolean;
+  can_retry: boolean;
+  blockers: string[];
+  previous: RepairReceipt[];
+};
+
+export type RepairReceipt = {
+  request_id: string;
+  execution_id: string;
+  flow_id: string;
+  state: 'applying' | 'save_failed' | 'saved' | 'retry_failed' | 'started';
+  revision_before: number;
+  revision_after: number | null;
+  changed_fields: string[];
+  child_execution_id: string | null;
+  save_audit_id: string | null;
+  retry_audit_id: string | null;
+  error: string | null;
+  created_at: string | null;
+};
+
+/** Apply timeout before the client reconciles by request id. */
+export const REPAIR_TIMEOUT_MS = 20_000;
+
+async function send<T>(
+  path: string,
+  init: RequestInit = {},
+  signal?: AbortSignal
+): Promise<T> {
+  const response = await fetchWithAuth(`${REST_API_PREFIX}${path}`, {
+    ...init,
+    signal,
+    headers: { 'Content-Type': 'application/json', ...(init.headers || {}) },
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    const detail = (body as { detail?: unknown }).detail;
+    const message =
+      typeof detail === 'string'
+        ? detail
+        : detail &&
+            typeof detail === 'object' &&
+            'message' in detail &&
+            typeof (detail as { message: unknown }).message === 'string'
+          ? (detail as { message: string }).message
+          : 'Request failed';
+    throw new RepairApiError(response.status, message, detail);
+  }
+  return (await response.json()) as T;
+}
+
+export function previewRepair(
+  executionId: string,
+  changes: RepairChanges,
+  signal?: AbortSignal
+): Promise<RepairPlan> {
+  return send(
+    `/flows/executions/${encodeURIComponent(executionId)}/repair-preview`,
+    { method: 'POST', body: JSON.stringify({ changes }) },
+    signal
+  );
+}
+
+export function readRepair(
+  executionId: string,
+  requestId: string
+): Promise<RepairReceipt> {
+  return send(
+    `/flows/executions/${encodeURIComponent(executionId)}/repairs/${encodeURIComponent(requestId)}`
+  );
+}
+
+/**
+ * Submit a confirmed plan once. On a timeout or network failure, read the
+ * receipt by request id; when the server never saw the request, the same id
+ * is safe to submit again.
+ */
+export async function applyRepair(
+  executionId: string,
+  plan: Pick<RepairPlan, 'plan_digest' | 'revision'>,
+  changes: RepairChanges,
+  requestId: string,
+  timeoutMs = REPAIR_TIMEOUT_MS
+): Promise<RepairReceipt> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await send<RepairReceipt>(
+      `/flows/executions/${encodeURIComponent(executionId)}/repair`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          request_id: requestId,
+          plan_digest: plan.plan_digest,
+          revision: plan.revision,
+          changes,
+        }),
+      },
+      controller.signal
+    );
+  } catch (error) {
+    if (error instanceof RepairApiError) throw error;
+    // Lost response: the server may have applied it. Ask before resubmitting.
+    try {
+      return await readRepair(executionId, requestId);
+    } catch (read) {
+      if (read instanceof RepairApiError && read.status === 404) {
+        throw new RepairApiError(
+          0,
+          'No answer from the server. Nothing was saved. Try again.',
+          null
+        );
+      }
+      throw new RepairApiError(
+        0,
+        'No answer from the server. Check this run before trying again.',
+        null
+      );
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Hosted review setup. */
+export type ReviewTrigger = 'opened' | 'updates';
+
+export type ReviewerRef = {
+  id: string | null;
+  name: string | null;
+  is_enabled?: boolean;
+  events?: string[];
+  hidden: boolean;
+};
+
+export type ReviewCoverage = {
+  events: string[];
+  preset_id: string;
+  repositories: {
+    project_id: string;
+    state: 'uncovered' | 'covered' | 'partial' | 'paused' | 'unavailable';
+    missing_events?: string[];
+    reviewers?: ReviewerRef[];
+    hidden_reviewers?: number;
+  }[];
+  estimate: { per_review: number | null; samples: number; basis: string };
+};
+
+export type ReviewAttempt = {
+  id: string;
+  status: string;
+  publication: string | null;
+  start_time: string | null;
+};
+
+export type ReviewReceipts = {
+  flow_id: string;
+  is_enabled: boolean;
+  first_attempt: ReviewAttempt | null;
+  latest_attempt: ReviewAttempt | null;
+  first_posted: {
+    execution_id: string;
+    repository: string;
+    pull_request: string;
+    provider_review_id: string;
+    created_at: string | null;
+  } | null;
+};
+
+export function readReviewCoverage(
+  trackerId: string,
+  projectIds: string[],
+  trigger: ReviewTrigger,
+  signal?: AbortSignal
+): Promise<ReviewCoverage> {
+  const params = new URLSearchParams({ tracker_id: trackerId, trigger });
+  for (const id of projectIds) params.append('project_id', id);
+  return send(`/flows/review-setup/coverage?${params}`, {}, signal);
+}
+
+export function enableReview(body: {
+  request_id: string;
+  tracker_id: string;
+  project_id: string;
+  ai_model_id: string;
+  trigger: ReviewTrigger;
+  rights_confirmed: boolean;
+}): Promise<{ state: 'created' | 'existing'; flow_id: string }> {
+  return send('/flows/review-setup/enable', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function readReviewReceipts(
+  flowId: string,
+  signal?: AbortSignal
+): Promise<ReviewReceipts> {
+  return send(
+    `/flows/review-setup/receipts?flow_id=${encodeURIComponent(flowId)}`,
+    {},
+    signal
+  );
+}
+
+export type ReviewCost = {
+  days: number;
+  cost: number;
+  attempts: number;
+  posted: number;
+  unpriced_requests: number;
+  complete: boolean;
+  per_review: number | null;
+  first_posted: PostedRef | null;
+  latest_posted: PostedRef | null;
+};
+
+type PostedRef = {
+  execution_id: string;
+  repository: string;
+  pull_request: string;
+  created_at: string | null;
+};
+
+export function readReviewCost(
+  flowId: string,
+  days = 30,
+  signal?: AbortSignal
+): Promise<ReviewCost> {
+  return send(
+    `/flows/${encodeURIComponent(flowId)}/review-cost?days=${days}`,
+    {},
+    signal
+  );
+}
+
+/** A new random id for one confirmed plan or one repository's enable. */
+export function newRequestId(): string {
+  return crypto.randomUUID();
+}

@@ -4,6 +4,7 @@ import { Router } from '../../router';
 import sinon from 'sinon';
 
 import './flow-view';
+import { setNewConsoleForTest } from '../../utils/console-preferences';
 import type { FlowView } from './flow-view';
 import { flowRuntimeLabel, referenceListsSentence } from './flow-view';
 
@@ -2149,6 +2150,29 @@ describe('FlowView retirement', () => {
       );
     } finally {
       element.remove();
+    }
+  });
+});
+
+describe('Review setup route', () => {
+  afterEach(() => setNewConsoleForTest(false));
+
+  it('only takes over new flows without an explicit preset, in the new console', () => {
+    const view = document.createElement('flow-view') as FlowView;
+    for (const [search, flowId, on, setup] of [
+      ['?setup=reviews', undefined, true, true],
+      ['?setup=reviews&preset_id=preset', undefined, true, false],
+      ['?setup=reviews', 'existing', true, false],
+      ['', undefined, true, false],
+      ['?setup=reviews', undefined, false, false],
+    ] as const) {
+      setNewConsoleForTest(on);
+      view.onBeforeEnter({ params: { flowId }, search });
+      const rendered = view.render() as { strings?: readonly string[] };
+      expect(
+        (rendered.strings ?? []).join('').includes('<review-setup>'),
+        `${search} ${flowId} ${on}`
+      ).to.equal(setup);
     }
   });
 });

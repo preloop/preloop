@@ -839,6 +839,45 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         )
         return None if row is None else row[0]
 
+    def first_and_latest_attempts(
+        self, db: Session, *, flow_id: Any, account_id: Any
+    ) -> tuple[Optional[Any], Optional[Any]]:
+        """Return the first and the latest attempt of a flow that was not skipped.
+
+        Only the columns a setup receipt shows are loaded.
+
+        Args:
+            db: Database session.
+            flow_id: Flow id.
+            account_id: Account that must own the flow.
+
+        Returns:
+            ``(first, latest)`` rows with ``id``, ``status``, ``result`` and
+            ``start_time``; both None before the first attempt.
+        """
+        columns = (
+            FlowExecution.id,
+            FlowExecution.status,
+            FlowExecution.result,
+            FlowExecution.start_time,
+        )
+        base = (
+            db.query(*columns)
+            .join(Flow, Flow.id == FlowExecution.flow_id)
+            .filter(
+                FlowExecution.flow_id == flow_id,
+                Flow.account_id == account_id,
+                FlowExecution.status != "SKIPPED",
+            )
+        )
+        first = base.order_by(
+            FlowExecution.start_time.asc(), FlowExecution.id.asc()
+        ).first()
+        latest = base.order_by(
+            FlowExecution.start_time.desc(), FlowExecution.id.desc()
+        ).first()
+        return first, latest
+
     def purge_workspace_snapshots(self, db: Session, *, cutoff: Any) -> int:
         """Release terminal and orphaned snapshots; recent active runs retain state."""
         from preloop.models import models

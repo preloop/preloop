@@ -128,7 +128,7 @@ export const RAIL_STEPS: Record<string, StepWords> = {
     title: 'Choose repository and reviewer',
     need: 'Repositories, a reviewer model and a trigger, with the cost per review.',
     action: 'Set up review',
-    href: '/console/flows/new',
+    href: '/console/flows/new?setup=reviews',
     doneAction: 'Open flow',
   },
   posted: {
@@ -202,7 +202,7 @@ export const TEAM_STEPS: Record<string, StepWords> = {
     title: 'First flow, code review',
     need: 'A tracker and a reviewer. Connect chat only if needed.',
     action: 'Set up review',
-    href: '/console/flows/new',
+    href: '/console/flows/new?setup=reviews',
     doneAction: 'Open review',
   },
   presets: {

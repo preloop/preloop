@@ -18,6 +18,15 @@ export interface FlowListSession {
   transitioned?: boolean;
 }
 
+export const REVIEW_PERMISSIONS = [
+  'create_flows',
+  'view_flows',
+  'view_trackers',
+  'view_organizations',
+  'view_projects',
+  'view_ai_models',
+] as const;
+
 export function flowsRoute({
   permissions,
 }: Pick<FlowListSession, 'permissions'>): ConsoleRouteShape {
@@ -36,6 +45,11 @@ export function flowsRoute({
       : undefined,
     tabs,
     tools: [
+      ...(REVIEW_PERMISSIONS.every((permission) =>
+        hasPermission(permissions, permission)
+      )
+        ? [{ label: 'Set up review', href: '/console/flows/new?setup=reviews' }]
+        : []),
       { label: 'Runs', href: '/console/flows/executions' },
       { label: 'Flow settings', href: '/console/settings/flows' },
     ],

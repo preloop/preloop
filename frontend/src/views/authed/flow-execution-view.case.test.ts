@@ -233,10 +233,13 @@ describe('FlowExecutionView in the new console', () => {
     view
       .shadowRoot!.querySelector<HTMLElement>('work-case > [slot="actions"]')!
       .click();
-    await waitUntil(() => view.shadowRoot!.querySelector('sl-dialog[open]'));
-    const dialog = view.shadowRoot!.querySelector('sl-dialog')!;
+    await waitUntil(() => view.shadowRoot!.querySelector('run-repair[open]'));
+    const repair = view.shadowRoot!.querySelector('run-repair')!;
+    await repair.updateComplete;
+    const dialog = repair.shadowRoot!.querySelector('sl-dialog')!;
     expect(text(dialog)).to.include('The tracker sign-in expired.');
-    expect(text(dialog)).to.include('Running again uses the original event');
+    expect(text(dialog)).to.include('Step 1 of 4');
+    expect(text(dialog)).to.include('The failed run stays as it is');
     expect(retries).to.equal(0);
   });
 
@@ -251,10 +254,8 @@ describe('FlowExecutionView in the new console', () => {
       runCase()
     );
     const { view } = await mount();
-    const reconnect = view.shadowRoot!.querySelector<HTMLAnchorElement>(
-      'sl-dialog a[href*="dialog=connect"]'
-    )!;
-    const query = new URL(reconnect.href).searchParams;
+    const repair = view.shadowRoot!.querySelector('run-repair')!;
+    const query = new URL(repair.signinHref, location.origin).searchParams;
     expect(query.get('edit')).to.equal('selected');
     expect(query.get('project')).to.equal('project-1');
     const back = new URL(query.get('returnTo')!, location.origin);

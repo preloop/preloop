@@ -54,9 +54,9 @@ def test_complete_inventory(openapi: dict[str, Any]) -> None:
     """Check primary and related methods, operation ids and dialog schemas."""
     catalogue = definitions()
     assert catalogue.version == 2
-    assert len({a.id for a in catalogue.actions}) == 60
+    assert len({a.id for a in catalogue.actions}) == 62
     assert Counter(a.status for a in catalogue.actions) == {
-        "existing": 56,
+        "existing": 58,
         "plugin-client": 3,
         "new": 1,
     }
