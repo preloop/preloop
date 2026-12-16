@@ -32,6 +32,8 @@ export interface ConsoleRow {
   facts: readonly unknown[];
   warm?: () => void;
   actions?: unknown;
+  /** A full-width compound row, with the same window and anchor handling. */
+  content?: unknown;
 }
 
 const narrowRows = css`
@@ -258,8 +260,12 @@ export class ConsoleWindowedList<
         this.windowRows();
         this.pinned = focus;
         void this.updateComplete.then(() => {
-          this.renderRoot
-            .querySelector<HTMLElement>(`[data-id="${CSS.escape(focus!)}"] a`)
+          const row = this.renderRoot.querySelector(
+            `[data-id="${CSS.escape(focus!)}"]`
+          );
+          const root = row?.querySelector('.compound > *')?.shadowRoot ?? row;
+          root
+            ?.querySelector<HTMLElement>('a, button:not([disabled]), input')
             ?.focus({ preventScroll: true });
         });
       });
@@ -311,36 +317,42 @@ export class ConsoleWindowedList<
         this.pinned = undefined;
       }}
     >
-      <td class="name">
-        <a
-          href=${row.href}
-          @pointerenter=${row.warm ?? nothing}
-          @focus=${row.warm ?? nothing}
-          >${row.name}</a
-        >
-      </td>
-      ${row.facts.map((value, i) => html`<td class="fact ${this.columns[i + 1]?.numeric ? 'number' : ''}"><span class="label">${this.columns[i + 1]?.label} · </span>${value}</td>`)}
-      <td class="action">
-        <button
-          type="button"
-          aria-expanded=${open}
-          aria-controls=${ifDefined(open ? detailId : undefined)}
-          aria-label=${'Actions and details for ' + row.name}
-          @click=${() => {
-            this.expanded = open ? undefined : row.id;
-          }}
-        >
-          •••
-        </button>
-      </td>
       ${
-        open
-          ? html`<td id=${detailId} class="details">
-              <strong>${row.name}</strong>
-              ${row.facts.map((value, i) => html`<div>${this.columns[i + 1]?.label} · ${value}</div>`)}
-              ${row.actions}
+        row.content !== undefined
+          ? html`<td class="compound" colspan=${this.columns.length + 1}>
+              ${row.content}
             </td>`
-          : nothing
+          : html`<td class="name">
+                <a
+                  href=${row.href}
+                  @pointerenter=${row.warm ?? nothing}
+                  @focus=${row.warm ?? nothing}
+                  >${row.name}</a
+                >
+              </td>
+              ${row.facts.map((value, i) => html`<td class="fact ${this.columns[i + 1]?.numeric ? 'number' : ''}"><span class="label">${this.columns[i + 1]?.label} · </span>${value}</td>`)}
+              <td class="action">
+                <button
+                  type="button"
+                  aria-expanded=${open}
+                  aria-controls=${ifDefined(open ? detailId : undefined)}
+                  aria-label=${'Actions and details for ' + row.name}
+                  @click=${() => {
+                    this.expanded = open ? undefined : row.id;
+                  }}
+                >
+                  •••
+                </button>
+              </td>
+              ${
+                open
+                  ? html`<td id=${detailId} class="details">
+                      <strong>${row.name}</strong>
+                      ${row.facts.map((value, i) => html`<div>${this.columns[i + 1]?.label} · ${value}</div>`)}
+                      ${row.actions}
+                    </td>`
+                  : nothing
+              } `
       }
     </tr>`;
   }
@@ -351,7 +363,7 @@ export class ConsoleWindowedList<
         { length: 16 },
         () =>
           html`<tr class="data" aria-hidden="true" data-skeleton-row>
-            ${this.columns.map((_, i) => html`<td class=${i === 0 ? 'name' : 'fact'}><span class="stroke"></span></td>`)}
+            ${(this.columns.length ? this.columns : [{}, {}]).map((_, i) => html`<td class=${i === 0 ? 'name' : 'fact'}><span class="stroke"></span></td>`)}
             <td class="action"><span class="stroke"></span></td>
           </tr>`
       );
@@ -432,7 +444,7 @@ export class ConsoleWindowedList<
         aria-rowcount=${this.count ? this.count.matched + 1 : -1}
         style=${'--extra:' + 'minmax(0,1fr) '.repeat(Math.max(0, this.columns.length - 3))}
       >
-        <thead>
+        <thead ?hidden=${!this.columns.length}>
           <tr aria-rowindex="1">
             ${this.columns.map(
               (c) =>
@@ -462,6 +474,21 @@ export class ConsoleWindowedList<
         min-width: 0;
         font-size: var(--console-text-body);
         --hit: 32px;
+      }
+      thead[hidden] {
+        display: none;
+      }
+      td.compound {
+        grid-column: 1/-1;
+        padding: 0;
+      }
+      tr.data:has(.compound) {
+        grid-template-rows: auto;
+        min-height: 0;
+      }
+      :host([embedded]) table {
+        border-radius: 0;
+        background: transparent;
       }
       table,
       thead,

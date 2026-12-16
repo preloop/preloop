@@ -1077,6 +1077,9 @@ def _register_control_plane_routes(
         flows,
         issue_costs,
         issue_lifecycle,
+        issue_compliance,
+        issue_dependencies,
+        issue_duplicates,
         issues,
         kill_switch,
         mcp_servers,
@@ -1451,6 +1454,18 @@ def _register_control_plane_routes(
         tags=["Issues"],
         dependencies=[Depends(get_current_active_user)],
     )
+    # Reviewing stored evidence and verifying edits do not require model access.
+    for work_router in (
+        issue_dependencies.work_router,
+        issue_compliance.work_router,
+        issue_duplicates.work_router,
+    ):
+        app.include_router(
+            work_router,
+            prefix="/api/v1",
+            tags=["Issues"],
+            dependencies=[Depends(get_current_active_user)],
+        )
     app.include_router(
         issue_lifecycle.router,
         prefix="/api/v1",
