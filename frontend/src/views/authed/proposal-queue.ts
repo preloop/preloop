@@ -625,9 +625,9 @@ ${d.after == null ? 'Not set' : format(d.after)}</pre>
     const shape = decisionRoute(true, this.session.permissions);
     const none = empty && pager?.count?.total === 0;
     return html`<console-route-skeleton
-      .shape=${{ ...shape, noun: this.filters.group ? 'flows' : 'proposals' }}
+      .shape=${{ ...shape, columns: undefined, noun: this.filters.group ? 'flows' : 'proposals' }}
       .count=${pager?.count}
-      .busy=${false}
+      .busy=${!this.denied && !pager?.count && !pager?.countFailed}
       .empty=${this.denied || none}
     >
       ${

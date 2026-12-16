@@ -239,6 +239,8 @@ describe('flow settings and proposals in the new frame', () => {
         .querySelector('flow-decision-list')
         ?.shadowRoot?.querySelector('[data-skeleton-row]')
     );
+    const header = element(queue, 'console-route-skeleton').shadowRoot!;
+    expect(header.querySelector('[data-skeleton-count] .stroke')).to.exist;
     expect(queue.querySelector('sl-spinner')).to.equal(null);
   });
 
