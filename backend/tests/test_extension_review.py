@@ -103,6 +103,24 @@ def test_separate_reports(
     assert not next(r for r in items if r["extension_id"] == "redacted")["decidable"]
     installations = read(client, view="installations", **KEY)["items"]
     assert all(r["received_at"] and not r["direct"] for r in installations)
+    # Seat telemetry exists, but no authenticated load source does.
+    assert {r["load_evidence"] for r in installations} == {"unavailable"}
+    assert {r["receipt_source"] for r in installations} == {None}
+    device = installations[0]["fingerprint"]
+    manual = client.post(
+        "/api/v1/agents/extension-policy/claude_code/deliveries",
+        json={
+            "workstation_fingerprint": device,
+            "platform": "linux",
+            "state": "not_delivered",
+            "reason": "permission denied",
+        },
+    )
+    assert manual.status_code == 200, manual.text
+    after = read(client, view="installations", **KEY)["items"]
+    assert {r["receipt_source"] for r in after if r["fingerprint"] == device} == {
+        "manual"
+    }
 
 
 def test_last_page_profiles_and_kinds(client: TestClient) -> None:
@@ -374,6 +392,10 @@ def test_direct_requires_authenticated_binding(
     assert read(client, agent_id=str(agent), attribution="direct")["items"][0]["direct"]
     installs = read(client, agent_id=str(agent), view="installations", **KEY)["items"]
     assert [r["fingerprint"] for r in installs if r["direct"]] == ["a" * 64]
+    assert {r["fingerprint"]: r["load_evidence"] for r in installs}[
+        "a" * 64
+    ] == "linked"
+    assert all(r["load_evidence"] == "none" for r in installs if not r["direct"])
     assert client.get(DIRECTORY, params={"agent_id": str(uuid4())}).status_code == 403
 
 

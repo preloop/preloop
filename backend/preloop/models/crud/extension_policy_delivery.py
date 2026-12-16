@@ -62,6 +62,20 @@ def record(
     return row
 
 
+def latest(
+    db: Session, *, account_id: UUID, agent_kind: str, workstation_fingerprint: str
+) -> models.ExtensionPolicyDelivery | None:
+    """Return one device's latest delivery snapshot, when it has one."""
+    model = models.ExtensionPolicyDelivery
+    return db.scalar(
+        select(model).where(
+            model.account_id == account_id,
+            model.agent_kind == agent_kind,
+            model.workstation_fingerprint == workstation_fingerprint,
+        )
+    )
+
+
 def list_for_account(
     db: Session, *, account_id: UUID, agent_kind: str
 ) -> list[models.ExtensionPolicyDelivery]:
