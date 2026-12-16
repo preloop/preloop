@@ -802,6 +802,10 @@
   choices_api_v1_effective_access_choices_get
 - R POST /api/v1/effective-access/preview
   preview_api_v1_effective_access_preview_post
+- R POST /api/v1/effective-access/samples
+  samples_api_v1_effective_access_samples_post
+- R GET /api/v1/effective-access/schema
+  sample_schema_api_v1_effective_access_schema_get
 - R GET /api/v1/embeddings
   get_raw_embeddings_api_v1_embeddings_get
 - P POST /api/v1/employee-events/{flow_id}

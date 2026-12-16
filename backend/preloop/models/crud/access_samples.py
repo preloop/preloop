@@ -7,6 +7,7 @@ account.
 
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import func, or_, select
@@ -80,6 +81,37 @@ def recent_calls(
         for server, tool, when in rows
         if tool is not None
     ]
+
+
+def tool_choices(db: Session, account_id: UUID) -> list[tuple[UUID, str, str]]:
+    """List selectable identities, including inactive servers, without schemas."""
+    server, tool = models.MCPServer, models.MCPTool
+    return list(
+        db.execute(
+            select(server.id, server.name, tool.name)
+            .join(tool, tool.mcp_server_id == server.id)
+            .where(server.account_id == account_id)
+            .order_by(server.name, tool.name, server.id)
+        ).tuples()
+    )
+
+
+def tool_schema(
+    db: Session, account_id: UUID, server_id: UUID, name: str
+) -> dict[str, Any] | None:
+    """Read just one discovered definition within the same account as choices."""
+    server, tool = models.MCPServer, models.MCPTool
+    row = db.execute(
+        select(tool.input_schema)
+        .join(server, server.id == tool.mcp_server_id)
+        .where(
+            server.account_id == account_id,
+            server.id == server_id,
+            tool.name == name,
+        )
+    ).first()
+    # A discovered tool with a JSON null schema still has a visible identity.
+    return (row[0] or {}) if row is not None else None
 
 
 def inventory(db: Session, account_id: UUID) -> list[InventoryTool]:

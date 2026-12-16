@@ -741,3 +741,103 @@ def test_classifier_rule_is_indeterminate(
     )
     assert result["outcome"] == "indeterminate"
     assert any("Classifier" in item for item in result["unknowns"])
+
+
+def test_selected_schema_is_private_scoped_and_current(
+    admin_client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    test_viewer_user: models.User,
+) -> None:
+    """Only the chosen inventory entry contributes safe, current input metadata."""
+    local = _server(db_session, test_user.account_id)
+    foreign = _server(db_session, test_viewer_user.account_id)
+    tool_id = f"{local.id}/refund"
+    path = f"{ROOT}/schema"
+    schema = {
+        "type": "object",
+        "properties": {
+            "amount": {"type": "integer", "description": "In minor units"},
+            "currency": {"type": "string", "default": SECRET},
+            "reference": {"type": ["string", "null"], "examples": [SECRET]},
+            "password": {"type": "string", "format": "password"},
+            "issue_key": {"type": "string"},
+            "session_cookie": {"type": "string"},
+            "pin": {"type": "string", "writeOnly": True},
+        },
+        "required": ["amount", "currency"],
+    }
+    tool = crud_mcp_tool.get_by_server_and_name(
+        db_session, server_id=local.id, name="refund"
+    )
+    assert tool
+    crud_mcp_tool.update(db_session, db_obj=tool, obj_in={"input_schema": schema})
+    before = _counts(db_session)
+    with patch("preloop.services.mcp_client_pool.MCPClient.call_tool") as upstream:
+        choices = admin_client.get(f"{ROOT}/choices")
+        assert "properties" not in choices.text
+        assert SECRET not in choices.text
+        for other in (f"{foreign.id}/refund", f"{local.id}/absent", "builtin/absent"):
+            assert admin_client.get(path, params={"tool_id": other}).status_code == 404
+
+        response = admin_client.get(path, params={"tool_id": tool_id})
+        assert response.status_code == 200
+        assert SECRET not in response.text
+        assert "password" not in response.text
+        fields = {f["name"]: f for f in response.json()["fields"]}
+        assert set(fields) == {"amount", "currency", "reference", "issue_key"}
+        assert not response.json()["additional"]
+        assert fields["amount"]["minor_units"] and fields["amount"]["required"]
+        assert fields["reference"]["types"] == ["string", "null"]
+        assert not fields["reference"]["required"]
+        body = {
+            "subject": {"kind": "member", "id": str(test_user.id)},
+            "tool_id": tool_id,
+            "schema_revision": response.json()["revision"],
+            "arguments": {"amount": 24000, "currency": "GBP", "reference": "0012"},
+        }
+        assert _preview(admin_client, **body)["outcome"] == "allowed"
+        for invalid in (
+            {"amount": 1},
+            {"amount": 1.5, "currency": "GBP"},
+            {"amount": "12", "currency": "GBP"},
+            {"amount": True, "currency": "GBP"},
+            {"amount": 1, "currency": "GBP", "pin": "sample"},
+            {"amount": 1, "currency": "123"},
+        ):
+            rejected = admin_client.post(
+                f"{ROOT}/preview", json={**body, "arguments": invalid}
+            )
+            assert rejected.status_code == 422
+        sensitive = {**schema, "required": ["password"]}
+        crud_mcp_tool.update(
+            db_session, db_obj=tool, obj_in={"input_schema": sensitive}
+        )
+        fields_response = admin_client.get(path, params={"tool_id": tool_id})
+        assert fields_response.json()["requires_secret"]
+        assert "password" not in fields_response.text
+        crud_mcp_tool.update(db_session, db_obj=tool, obj_in={"input_schema": {}})
+        assert admin_client.post(f"{ROOT}/preview", json=body).status_code == 409
+        assert (
+            admin_client.get(path, params={"tool_id": tool_id}).json()["fields"] is None
+        )
+        crud_mcp_tool.update(db_session, db_obj=tool, obj_in={"input_schema": None})
+        missing = admin_client.get(path, params={"tool_id": tool_id})
+        assert missing.status_code == 200 and missing.json()["fields"] is None
+        crud_mcp_tool.update(
+            db_session,
+            db_obj=tool,
+            obj_in={"input_schema": {"type": "object", "additionalProperties": False}},
+        )
+        empty = admin_client.get(path, params={"tool_id": tool_id}).json()
+        assert empty["fields"] == [] and not empty["additional"]
+        builtin = admin_client.get(path, params={"tool_id": "builtin/create_issue"})
+        assert {f["name"] for f in builtin.json()["fields"] if f["required"]} == {
+            "project",
+            "title",
+            "description",
+        }
+        upstream.assert_not_called()
+    assert _counts(db_session) == before
+    with patch("preloop.models.crud.tool_sets.can_manage", return_value=False):
+        assert admin_client.get(path, params={"tool_id": tool_id}).status_code == 403
