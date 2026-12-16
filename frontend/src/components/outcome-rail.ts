@@ -1,0 +1,260 @@
+import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
+import { customElement, property, state } from 'lit/decorators.js';
+import '@shoelace-style/shoelace/dist/components/icon/icon.js';
+import type { OutcomeRail, PlanStep } from '../console-plan-api';
+import consoleStyles from '../styles/console-styles.css?inline';
+import { reducedMotionStyles } from '../styles/reduced-motion';
+import {
+  nextStep,
+  outcomeTitle,
+  STATE_LABEL,
+  stepAction,
+  stepWords,
+} from '../utils/plan-catalogue';
+
+const OPEN_KEY = 'preloop.console.rail.closed';
+const DONE_KEY = 'preloop.console.rail.dismissed';
+
+function stored(key: string): string[] {
+  try {
+    return JSON.parse(localStorage.getItem(key) ?? '[]');
+  } catch {
+    return [];
+  }
+}
+
+function store(key: string, values: string[]): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(values));
+  } catch {
+    // The choice lasts for this page only.
+  }
+}
+
+const STATE_ICON: Record<string, string> = {
+  done: 'check-lg',
+  waiting: 'clock',
+  needs_you: 'exclamation-circle',
+  unknown: 'question-circle',
+  todo: 'circle',
+};
+
+/**
+ * Your plan for one outcome: closed it names the outcome, progress and the
+ * next step; open it lists each ordered need with its derived state,
+ * evidence and link, with Continue beside the first actionable step.
+ * A finished outcome becomes one dismissible line.
+ */
+@customElement('outcome-rail')
+export class OutcomeRailView extends LitElement {
+  @property({ attribute: false }) rail?: OutcomeRail;
+  /** Key per account so dismissals stay with their account. */
+  @property() scope = '';
+  /** A title for the personal plan, which has no outcome. */
+  @property() heading = '';
+  @state() private closed = false;
+  @state() private dismissed = false;
+
+  static styles = [
+    unsafeCSS(consoleStyles),
+    reducedMotionStyles,
+    css`
+      :host {
+        display: block;
+      }
+      section {
+        background: var(--console-surface);
+        border-radius: var(--sl-border-radius-large);
+      }
+      .head {
+        display: flex;
+        align-items: baseline;
+        gap: var(--sl-spacing-medium);
+        padding: var(--sl-spacing-medium) var(--sl-spacing-large);
+      }
+      .head + .body {
+        border-top: 1px solid var(--console-hairline);
+      }
+      h2 {
+        margin: 0;
+        font-size: var(--console-text-body);
+        font-weight: 600;
+      }
+      .summary {
+        flex: 1;
+        min-width: 0;
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+        overflow-wrap: anywhere;
+      }
+      .body {
+        padding: var(--sl-spacing-small) var(--sl-spacing-large)
+          var(--sl-spacing-medium);
+      }
+      .outcome {
+        font-weight: 600;
+        margin-top: var(--sl-spacing-x-small);
+      }
+      .count {
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+      }
+      .step {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: var(--sl-spacing-small);
+        align-items: center;
+        padding: var(--sl-spacing-small) 0;
+      }
+      .step + .step {
+        border-top: 1px solid var(--console-hairline);
+      }
+      .need,
+      .evidence {
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+        overflow-wrap: anywhere;
+      }
+      .evidence.needs_you {
+        color: var(--sl-color-warning-600);
+      }
+      .icon {
+        font-size: 16px;
+        color: var(--console-meta-color);
+      }
+      .icon.done {
+        color: var(--sl-color-success-600);
+      }
+      .icon.needs_you {
+        color: var(--sl-color-warning-600);
+      }
+      button.link,
+      a {
+        color: var(--console-link-color);
+        background: none;
+        border: 0;
+        padding: 0;
+        font: inherit;
+        cursor: pointer;
+        text-decoration: none;
+        white-space: nowrap;
+      }
+      @media (max-width: 599px) {
+        .step {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        button.link,
+        a {
+          min-height: 44px;
+          display: inline-flex;
+          align-items: center;
+        }
+      }
+    `,
+  ];
+
+  private get key(): string {
+    return `${this.scope}:${this.rail?.outcome ?? this.heading}`;
+  }
+
+  protected willUpdate(changed: Map<string, unknown>): void {
+    if (changed.has('rail') || changed.has('scope')) {
+      this.closed = stored(OPEN_KEY).includes(this.key);
+      this.dismissed = stored(DONE_KEY).includes(this.key);
+    }
+  }
+
+  private toggle(): void {
+    this.closed = !this.closed;
+    const rest = stored(OPEN_KEY).filter((key) => key !== this.key);
+    store(OPEN_KEY, this.closed ? [...rest, this.key] : rest);
+  }
+
+  private dismiss(): void {
+    this.dismissed = true;
+    store(DONE_KEY, [...stored(DONE_KEY), this.key]);
+  }
+
+  private renderStep(step: PlanStep, next?: PlanStep): unknown {
+    const words = stepWords(step);
+    const action = stepAction(step);
+    const right =
+      step === next && step.state !== 'waiting'
+        ? html`<a href=${action.href}>Continue</a>`
+        : step.state === 'done' && step.href
+          ? html`<a href=${action.href}>${action.label}</a>`
+          : html`<sl-icon
+              class="icon ${step.state}"
+              name=${STATE_ICON[step.state] ?? 'circle'}
+              label=${STATE_LABEL[step.state]}
+            ></sl-icon>`;
+    const evidence =
+      step.state === 'todo'
+        ? words.need
+        : `${step.state === 'done' ? '' : STATE_LABEL[step.state] + ' · '}${step.evidence}`;
+    return html`<div class="step">
+      <div>
+        <div>${words.title}</div>
+        <div class="evidence ${step.state}">${evidence}</div>
+      </div>
+      ${right}
+    </div>`;
+  }
+
+  render() {
+    const rail = this.rail;
+    if (!rail) return nothing;
+    const title = this.heading || outcomeTitle(rail.outcome);
+    const { verified, total } = rail.progress;
+    const next = nextStep(rail.steps);
+    if (verified === total && total) {
+      if (this.dismissed) return nothing;
+      const last = rail.steps[rail.steps.length - 1];
+      return html`<section aria-label="Your plan">
+        <div class="head">
+          <h2>Your plan</h2>
+          <span class="summary" role="status">${title} is verified.</span>
+          ${last?.href ? html`<a href=${last.href}>Open result</a>` : nothing}
+          <button class="link" @click=${this.dismiss}>Dismiss</button>
+        </div>
+      </section>`;
+    }
+    const summary = `${title} · ${verified} of ${total} ${
+      this.heading ? 'connected' : 'steps complete'
+    }${next ? ` · ${stepWords(next).title} next` : ''}`;
+    return html`<section aria-label="Your plan">
+      <div class="head">
+        <h2>Your plan</h2>
+        <span class="summary">${this.closed ? summary : ''}</span>
+        <button
+          class="link"
+          aria-expanded=${this.closed ? 'false' : 'true'}
+          @click=${this.toggle}
+        >
+          ${this.closed ? 'Expand' : 'Collapse'}
+        </button>
+      </div>
+      ${
+        this.closed
+          ? nothing
+          : html`<div class="body">
+              ${
+                this.heading
+                  ? nothing
+                  : html`<div class="outcome">${title}</div>
+                      <div class="count">
+                        ${verified} of ${total} steps complete
+                      </div>`
+              }
+              ${rail.steps.map((step) => this.renderStep(step, next))}
+            </div>`
+      }
+    </section>`;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'outcome-rail': OutcomeRailView;
+  }
+}

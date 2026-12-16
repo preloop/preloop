@@ -118,6 +118,9 @@ describe('console route aliases', () => {
       const params = new URLSearchParams(
         leafRoute.component === 'runtime-sessions-view' ? 'view=all' : ''
       );
+      // A frame-only leaf (new Home, Start, plan) yields to the old page
+      // while the old frame is selected.
+      if (leafRoute.matchesSearch && !leafRoute.matchesSearch(params)) continue;
       const first = compiled.find(
         (entry) =>
           entry.pattern.test(probe) &&

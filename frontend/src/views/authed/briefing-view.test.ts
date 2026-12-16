@@ -1,0 +1,208 @@
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+import { invalidateApiCaches } from '../../api';
+import type { ConsolePlan } from '../../console-plan-api';
+import { Router } from '../../router';
+import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
+
+// The operator sections are their own slice; a stand-in keeps this test on
+// the order and the plan.
+if (!customElements.get('dashboard-view'))
+  customElements.define(
+    'dashboard-view',
+    class extends HTMLElement {
+      connectedCallback(): void {
+        this.textContent = 'Operator sections';
+      }
+    }
+  );
+
+import { mayRedirectToStart, type BriefingView } from './briefing-view';
+import './briefing-view';
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+const outcomes = (extra: Record<string, unknown> = {}) => ({
+  revision: 'r'.repeat(64),
+  choices: [],
+  can_edit: true,
+  landing: 'briefing',
+  welcome_dismissed: false,
+  legacy_intent: null,
+  plan: false,
+  ...extra,
+});
+
+const railPlan: ConsolePlan = {
+  outcomes: ['approve'],
+  can_edit: true,
+  kind: 'rail',
+  rails: [
+    {
+      outcome: 'approve',
+      steps: [
+        { key: 'server', state: 'todo', evidence: '', href: null, facts: {} },
+        { key: 'rule', state: 'todo', evidence: '', href: null, facts: {} },
+        { key: 'connect', state: 'todo', evidence: '', href: null, facts: {} },
+        {
+          key: 'decision',
+          state: 'waiting',
+          evidence: '',
+          href: null,
+          facts: {},
+        },
+      ],
+      progress: { verified: 0, skipped: 0, total: 4 },
+    },
+  ],
+  team: null,
+  personal: null,
+};
+
+describe('Home in the new frame', () => {
+  let read: Record<string, unknown>;
+  let plan: ConsolePlan;
+  let go: sinon.SinonStub;
+
+  const mount = async (): Promise<BriefingView> => {
+    const view = await fixture<BriefingView>(
+      html`<briefing-view></briefing-view>`
+    );
+    await waitUntil(() => !view.shadowRoot!.querySelector('.slot[aria-busy]'));
+    await view.updateComplete;
+    return view;
+  };
+
+  beforeEach(async () => {
+    await loadShoelaceTokens();
+    localStorage.setItem('accessToken', 'test-only');
+    read = outcomes();
+    plan = railPlan;
+    go = sinon.stub(Router, 'go');
+    sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const url = new URL(String(input), location.origin);
+      if (url.pathname.endsWith('/console/outcomes')) return json(read);
+      if (url.pathname.endsWith('/console/plan')) return json(plan);
+      if (url.pathname.includes('/console/inbox'))
+        return json({ items: [], next_cursor: null, waiting: 0, by_kind: {} });
+      return json({ organization_name: 'Example Co' });
+    });
+  });
+
+  afterEach(() => {
+    sinon.restore();
+    localStorage.clear();
+    invalidateApiCaches();
+  });
+
+  it('orders Needs you, Your plan, then the operator sections', async () => {
+    const view = await mount();
+    const order = [...view.shadowRoot!.querySelector('.stack')!.children].map(
+      (el) => el.localName
+    );
+    expect(order).to.deep.equal([
+      'inbox-needs-you',
+      'outcome-rail',
+      'dashboard-view',
+    ]);
+    expect(view.shadowRoot!.querySelector('h1')!.textContent).to.equal('Home');
+  });
+
+  it('has no primary action and keeps Start something new for editors', async () => {
+    const view = await mount();
+    expect(
+      view.shadowRoot!.querySelector('sl-button[variant="primary"]')
+    ).to.equal(null);
+    expect(
+      view.shadowRoot!.querySelector('a.start')!.getAttribute('href')
+    ).to.equal('/console/start');
+  });
+
+  it('shows the team plan card for a team plan', async () => {
+    plan = {
+      ...railPlan,
+      kind: 'team',
+      rails: [],
+      team: {
+        steps: [
+          {
+            key: 'team',
+            state: 'todo',
+            evidence: '',
+            href: null,
+            facts: {},
+            revision: 1,
+            owner: { id: 'u', name: 'Jane Doe' },
+          },
+        ],
+        progress: { verified: 0, skipped: 0, total: 1 },
+        next: { key: 'team', owner: { id: 'u', name: 'Jane Doe' } },
+        rails: [],
+      },
+    };
+    const view = await mount();
+    const card = view.shadowRoot!.querySelector('plan-card')!;
+    await card.updateComplete;
+    expect(card.shadowRoot!.querySelector('.summary')!.textContent).to.equal(
+      '0 verified · 0 skipped · Bring the team next · Jane Doe'
+    );
+  });
+
+  it('gives an invited member the personal Home', async () => {
+    read = outcomes({ landing: 'member', can_edit: false });
+    plan = {
+      ...railPlan,
+      can_edit: false,
+      kind: 'personal',
+      rails: [],
+      personal: {
+        steps: [
+          {
+            key: 'connect',
+            state: 'todo',
+            evidence: '',
+            href: null,
+            facts: {},
+          },
+        ],
+        progress: { verified: 0, skipped: 0, total: 1 },
+      },
+    };
+    const view = await mount();
+    await waitUntil(() => view.shadowRoot!.querySelector('member-home'));
+    expect(view.shadowRoot!.querySelector('a.start')).to.equal(null);
+    expect(go.called).to.be.false;
+  });
+
+  it('sends a new owner to Start only from a bare Home link', () => {
+    const at = (pathname: string, search = '', hash = '') => ({
+      pathname,
+      search,
+      hash,
+    });
+    expect(mayRedirectToStart('start', at('/console'))).to.be.true;
+    expect(mayRedirectToStart('start', at('/console', '?tab=map'))).to.be.false;
+    expect(mayRedirectToStart('start', at('/console', '', '#usage'))).to.be
+      .false;
+    expect(mayRedirectToStart('briefing', at('/console'))).to.be.false;
+    expect(mayRedirectToStart('member', at('/console'))).to.be.false;
+  });
+
+  it('keeps Home when the outcome read fails', async () => {
+    sinon.restore();
+    go = sinon.stub(Router, 'go');
+    sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const url = new URL(String(input), location.origin);
+      if (url.pathname.endsWith('/console/plan')) return json(railPlan);
+      return json({ detail: 'down' }, 500);
+    });
+    const view = await mount();
+    expect(go.called).to.be.false;
+    expect(view.shadowRoot!.querySelector('h1')!.textContent).to.equal('Home');
+  });
+});
