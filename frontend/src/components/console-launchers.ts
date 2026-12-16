@@ -284,7 +284,8 @@ export function addActionsFor(
 /** Keep only installed, authorized forms, including the alias permission. */
 export function catalogueActions(
   forms: AddAction[],
-  catalogue?: ActionCatalogue
+  catalogue?: ActionCatalogue,
+  members = false
 ): AddAction[] {
   if (!catalogue) return [];
   return forms.flatMap((form) => {
@@ -293,12 +294,49 @@ export function catalogueActions(
     return [
       {
         ...form,
+        href:
+          action.id === 'person.invite'
+            ? members
+              ? '/console/people?dialog=invite'
+              : '/console/people/invitations?classic=1&dialog=invite'
+            : action.id === 'tracker.connect'
+              ? '/console/flows/trackers?dialog=connect'
+              : form.href,
         id: action.id,
         label: action.title,
         phrases: [...new Set([...form.phrases, ...action.phrases])],
       },
     ];
   });
+}
+
+/** Role assignment is a Find action, outside the creation menu. */
+export function roleActions(
+  access: NavAccess,
+  members: boolean,
+  catalogue?: ActionCatalogue
+): FindResult[] {
+  if (
+    !members ||
+    !access.feature('rbac') ||
+    !access.can(['assign_roles']) ||
+    !catalogue
+  )
+    return [];
+  const action = resolveAction(catalogue, 'role.assign');
+  return action
+    ? [
+        {
+          kind: 'action',
+          id: action.id,
+          label: action.title,
+          phrases: action.phrases,
+          detail: 'People · Choose a member',
+          icon: 'people',
+          href: '/console/people?classic=1',
+        },
+      ]
+    : [];
 }
 
 /** Add actions as Find rows. */

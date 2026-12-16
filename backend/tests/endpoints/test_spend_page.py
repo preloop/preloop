@@ -11,7 +11,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
 
 import pytest
-
 from preloop.models import models
 from preloop.models.crud import crud_api_usage
 from preloop.services import work_cost
@@ -481,3 +480,77 @@ def test_gateway_requests_page_newest_first_without_repeats(
         offset += 3
     assert len(seen) == 7 == len(set(seen))
     assert stamps == sorted(stamps, reverse=True)
+
+
+def test_unpriced_inbox_keeps_all_unresolved_models(
+    db_session: Any, test_user: models.User
+) -> None:
+    """A missing price survives the selected period until the last gap closes."""
+    from preloop.models.crud.console_inbox import InboxAccess, read_counts
+
+    from tests.api.test_console_inbox import page
+
+    when = NOW - timedelta(days=95)
+    rows = [
+        _log(db_session, test_user, when=when, cost=None, model=f"missing-{i}")
+        for i in range(21)
+    ]
+    _log(db_session, test_user, when=when, cost=0, model="free")
+    gaps = page(db_session, test_user, kind="limits")
+    assert len(gaps) == 21
+    assert all(row["fingerprint"] is None for row in gaps)
+    assert not page(db_session, test_user, kind="limits", access=InboxAccess())
+    access = InboxAccess(view_cost=True)
+    assert read_counts(db_session, test_user, access)["waiting"] == 21
+    rows[0].estimated_cost = 0
+    db_session.flush()
+    assert read_counts(db_session, test_user, access)["waiting"] == 20
+    assert "price:missing-0" not in {
+        row["id"] for row in page(db_session, test_user, kind="limits")
+    }
+
+
+def test_run_cost_links_only_verified_review_in_account(
+    client: Any, db_session: Any, test_user: models.User
+) -> None:
+    """Keep cost once and drop unsafe, foreign or ambiguous attribution."""
+    from tests.endpoints.test_work_cases import _flow, _run
+
+    flow = _flow(db_session, test_user)
+    run = _run(db_session, flow)
+    usage = _log(db_session, test_user, when=NOW - timedelta(hours=1), cost=5.0)
+    usage.flow_execution_id, usage.flow_id = run.id, flow.id
+    url = "https://github.com/example/project/pull/42"
+    record = models.IssueCostExecution(
+        account_id=test_user.account_id,
+        execution_id=run.id,
+        flow_id=flow.id,
+        status="FAILED",
+        start_time=NOW,
+        link="pull_request",
+        pr_key=url,
+    )
+    db_session.add(record)
+
+    def unit() -> dict[str, Any]:
+        db_session.flush()
+        body = client.get(
+            "/api/v1/cost/spend/work",
+            params={"dimension": "flow", "key": str(flow.id), "range": "7d"},
+        ).json()
+        assert body["total"] == 1 and body["units"][0]["amount"] == 5.0
+        return body["units"][0]
+
+    assert unit()["pull_request"] == "example/project#42"
+    assert unit()["pull_request_url"] == url
+    record.link = "ambiguous"
+    assert unit()["pull_request_url"] is None
+    record.link = "pull_request"
+    record.pr_key = url.replace("https://", "https://person@")
+    assert unit()["pull_request_url"] is None
+    record.pr_key = url
+    other = models.Account(organization_name="Other account")
+    db_session.add(other)
+    db_session.flush()
+    record.account_id = other.id
+    assert unit()["pull_request_url"] is None

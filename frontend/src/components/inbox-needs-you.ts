@@ -1,4 +1,5 @@
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
+import { repeat } from 'lit/directives/repeat.js';
 import { customElement, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import {
@@ -9,6 +10,7 @@ import {
   type InboxRow,
 } from '../console-inbox-item';
 import consoleStyles from '../styles/console-styles.css?inline';
+import { currentConsoleSession } from '../console-session';
 import './inbox-access';
 import './inbox-decision';
 import './inbox-discovery';
@@ -33,8 +35,19 @@ export class InboxNeedsYou extends LitElement {
   @state() private rows: InboxRow[] = [];
   @state() private total = 0;
   @state() private loaded = false;
+  @state() private failed = false;
   private abort?: AbortController;
-  private readonly reload = () => void this.load();
+  private unbind?: () => void;
+  private clear = (): void => {
+    this.abort?.abort();
+    this.rows = [];
+    this.total = 0;
+    this.loaded = false;
+  };
+  private readonly reload = () => {
+    currentConsoleSession()?.cache.invalidate('console.home.inbox');
+    void this.load();
+  };
   private readonly onCount = (event: Event) => {
     const count = (event as CustomEvent<number>).detail;
     if (typeof count === 'number' && this.loaded) this.total = count;
@@ -82,11 +95,22 @@ export class InboxNeedsYou extends LitElement {
         border-top: 1px solid var(--console-hairline);
       }
       .title {
+        overflow-wrap: anywhere;
+        font-weight: 600;
         font-size: var(--console-text-body);
         margin: 0 0 var(--sl-spacing-x-small);
       }
-      .reserved {
-        min-height: 0;
+      .reserved article {
+        display: grid;
+        gap: var(--sl-spacing-medium);
+      }
+      .reserved span {
+        background: var(--sl-color-neutral-100);
+        border-radius: var(--sl-border-radius-medium);
+        height: 1em;
+      }
+      .reserved span:nth-child(even) {
+        width: 75%;
       }
       @media (max-width: 767px) {
         section {
@@ -98,6 +122,7 @@ export class InboxNeedsYou extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    this.unbind = currentConsoleSession()?.cache.onDispose(this.clear);
     window.addEventListener(INBOX_CHANGED_EVENT, this.reload);
     window.addEventListener(INBOX_COUNT_EVENT, this.onCount);
     void this.load();
@@ -105,6 +130,8 @@ export class InboxNeedsYou extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.unbind?.();
+    this.clear();
     window.removeEventListener(INBOX_CHANGED_EVENT, this.reload);
     window.removeEventListener(INBOX_COUNT_EVENT, this.onCount);
     this.abort?.abort();
@@ -116,18 +143,49 @@ export class InboxNeedsYou extends LitElement {
     const controller = new AbortController();
     this.abort = controller;
     try {
-      const [page, counts] = await Promise.all([
-        readInboxPage({ state: 'waiting' }, null, 10, controller.signal),
-        readInboxCounts({}, controller.signal),
-      ]);
-      this.rows = page.items
-        .filter((row) => row.eligible)
-        .slice(0, NEEDS_YOU_LIMIT);
-      this.total = counts.waiting;
-      this.loaded = true;
-    } catch {
-      // Never infer an empty queue from a failed read: keep what was shown.
+      const cache = currentConsoleSession()?.cache;
+      if (cache?.disposed) return;
+      const read = async (signal: AbortSignal) => {
+        const [page, counts] = await Promise.all([
+          readInboxPage({ state: 'waiting' }, null, 10, signal),
+          readInboxCounts({}, signal),
+        ]);
+        return {
+          rows: page.items
+            .filter((row) => row.eligible)
+            .slice(0, NEEDS_YOU_LIMIT),
+          waiting: counts.waiting,
+        };
+      };
+      const show = (value: Awaited<ReturnType<typeof read>>) => {
+        if (controller.signal.aborted || cache?.disposed) return;
+        this.rows = value.rows;
+        this.total = value.waiting;
+        this.failed = false;
+        this.loaded = true;
+      };
+      const result = cache?.read(
+        { resource: 'console.home.inbox' },
+        read,
+        controller.signal
+      );
+      if (result?.hit) show(result.hit.value);
+      show(await (result?.refresh ?? read(controller.signal)));
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      this.failed = true;
+      const status = (error as { status?: number }).status;
+      if (!controller.signal.aborted && (status === 401 || status === 403))
+        this.clear();
     }
+  }
+
+  protected updated(changed: Map<PropertyKey, unknown>): void {
+    if (
+      (changed.has('loaded') || changed.has('failed')) &&
+      (this.loaded || this.failed)
+    )
+      this.dispatchEvent(new Event('inbox-ready'));
   }
 
   private body(row: InboxRow): unknown {
@@ -148,7 +206,23 @@ export class InboxNeedsYou extends LitElement {
   }
 
   render(): unknown {
-    if (!this.loaded || this.total === 0 || !this.rows.length) return nothing;
+    if (this.failed)
+      return html`<p role="status">
+        Could not refresh the Inbox.
+        <button @click=${this.reload}>Retry</button>
+      </p>`;
+    if (!this.loaded)
+      return html`<section class="reserved" aria-busy="true">
+        <h2 data-skeleton-facts>Needs you</h2>
+        ${Array.from(
+          { length: NEEDS_YOU_LIMIT },
+          () =>
+            html`<article data-skeleton-row>
+              ${Array.from({ length: 6 }, () => html`<span aria-hidden="true"></span>`)}
+            </article>`
+        )}
+      </section>`;
+    if (this.total === 0 || !this.rows.length) return nothing;
     return html`<section aria-labelledby="needs-you">
       <header>
         <h2 id="needs-you">Needs you</h2>
@@ -159,7 +233,9 @@ export class InboxNeedsYou extends LitElement {
           · <a href="/console/inbox">View all</a>
         </span>
       </header>
-      ${this.rows.map(
+      ${repeat(
+        this.rows,
+        (row) => row.id,
         (row) =>
           html`<article data-id=${row.id}>
             <p class="title">${row.title}</p>

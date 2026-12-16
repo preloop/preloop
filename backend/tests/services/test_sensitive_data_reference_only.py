@@ -11,9 +11,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastmcp.tools import Tool
-from pydantic import ValidationError
-from pytest_mock import MockerFixture
-
 from preloop.api.endpoints import policies
 from preloop.config import settings
 from preloop.models import models
@@ -43,6 +40,8 @@ from preloop.services.sensitive_data.storage import (
 )
 from preloop.services.sensitive_data.tool_policy import result_text
 from preloop.utils.redaction import redact_dict
+from pydantic import ValidationError
+from pytest_mock import MockerFixture
 
 EMAIL = "alice@example.com"
 RECORD_TEXT = f"patient Jane Doe, {EMAIL}, dx: hypertension"
@@ -707,16 +706,30 @@ async def test_original_until_decided_keeps_raw_args_sealed_until_decision(
         assert payload[SEALED_ARGS_KEY] == "***REDACTED***"
     # Approver API returns the raw args while pending, 404 after.
     from fastapi import HTTPException, Response
-
     from preloop.api.endpoints import approval_requests as api
 
     request.status = "pending"
     mocker.patch.object(api.crud_approval_request, "get", return_value=request)
     user = MagicMock()
+    user.id = uuid.uuid4()
     user.account_id = request.account_id
+    user.is_active = True
+    db = MagicMock()
+    db.query.return_value.filter_by.return_value.populate_existing.return_value.first.return_value = request
+    route = models.ApprovalWorkflow(
+        id=workflow_id,
+        account_id=account_id,
+        name="Review",
+        approver_user_ids=[uuid.uuid4()],
+    )
+    db.scalar.return_value = route
+    with pytest.raises(HTTPException) as unrouted:
+        api.get_approval_original_args(request.id, Response(), current_user=user, db=db)
+    assert unrouted.value.status_code == 404
+    route.approver_user_ids = [user.id]
     response = Response()
     shown = api.get_approval_original_args(
-        request.id, response, current_user=user, db=MagicMock()
+        request.id, response, current_user=user, db=db
     )
     assert response.headers["Cache-Control"] == "no-store"
     assert shown["tool_args"] == original
@@ -724,18 +737,14 @@ async def test_original_until_decided_keeps_raw_args_sealed_until_decision(
     request.requester_session_digest = "example-session"
     user._auth_session_digest = "example-session"
     with pytest.raises(HTTPException) as same_credential:
-        api.get_approval_original_args(
-            request.id, Response(), current_user=user, db=MagicMock()
-        )
+        api.get_approval_original_args(request.id, Response(), current_user=user, db=db)
     assert same_credential.value.status_code == 403
     assert same_credential.value.detail["code"] == "requester_credential"
 
     user._auth_session_digest = "example-approver-session"
     request.expires_at = datetime.now(UTC) - timedelta(seconds=1)
     with pytest.raises(HTTPException) as expired:
-        api.get_approval_original_args(
-            request.id, Response(), current_user=user, db=MagicMock()
-        )
+        api.get_approval_original_args(request.id, Response(), current_user=user, db=db)
     assert expired.value.status_code == 404
 
     # Decision: the sealed copy is removed in the same update.
@@ -752,9 +761,7 @@ async def test_original_until_decided_keeps_raw_args_sealed_until_decision(
     assert is_reference_record(decided.tool_args) is reference_only
     assert EMAIL not in json.dumps(decided.tool_args)
     with pytest.raises(HTTPException) as exc_info:
-        api.get_approval_original_args(
-            request.id, Response(), current_user=user, db=MagicMock()
-        )
+        api.get_approval_original_args(request.id, Response(), current_user=user, db=db)
     assert exc_info.value.status_code == 404
     storage.invalidate_cache()
 

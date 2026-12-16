@@ -121,6 +121,28 @@ export function stateVariant(state: GroupState): string {
   return 'neutral';
 }
 
+/** Render only the status colours supported by the console. */
+export function usageChip(label: string, variant: string) {
+  switch (variant) {
+    case 'success':
+      return html`<sl-badge class="chip" pill variant="success"
+        >${label}</sl-badge
+      >`;
+    case 'danger':
+      return html`<sl-badge class="chip" pill variant="danger"
+        >${label}</sl-badge
+      >`;
+    case 'warning':
+      return html`<sl-badge class="chip" pill variant="warning"
+        >${label}</sl-badge
+      >`;
+    default:
+      return html`<sl-badge class="chip" pill variant="neutral"
+        >${label}</sl-badge
+      >`;
+  }
+}
+
 /** Add a safe return link to a Fix price target. */
 export function fixPriceHref(gap: SpendPriceGap, back: string): string {
   const url = new URL(gap.fix_href, location.origin);
@@ -1427,11 +1449,7 @@ export class SpendConsole extends LitElement {
           >
             ${group.label}
           </button>
-          ${
-            group.note && group.state !== 'Partial'
-              ? html`<small>${group.note}</small>`
-              : nothing
-          }
+          ${group.note ? html`<small>${group.note}</small>` : nothing}
           <span class="narrow-line"
             ><strong>${amount}${group.amount === null ? '' : ' est.'}</strong>
             Share ${share}
@@ -1443,13 +1461,11 @@ export class SpendConsole extends LitElement {
         <td class="num amount col-amount">${amount}</td>
         <td class="num col-share">${share}</td>
         <td class="num col-trend" title=${group.trend_note ?? ''}>${trend}</td>
-        <td class="col-state">
-          <sl-badge
-            class="chip"
-            variant=${stateVariant(group.state)}
-            title=${group.state === 'Partial' ? (group.note ?? '') : ''}
-            >${group.state}</sl-badge
-          >
+        <td
+          class="col-state"
+          title=${group.state === 'Partial' ? (group.note ?? '') : ''}
+        >
+          ${usageChip(group.state, stateVariant(group.state))}
         </td>
       </tr>
       ${
@@ -1491,6 +1507,18 @@ export class SpendConsole extends LitElement {
               <span class="num"
                 >${unit.amount === null ? 'Unknown' : formatUsd(unit.amount)}</span
               >
+              ${
+                unit.pull_request &&
+                unit.pull_request_url &&
+                /^https?:\/\//i.test(unit.pull_request_url)
+                  ? html`<a
+                      href=${unit.pull_request_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      >${unit.pull_request}</a
+                    >`
+                  : nothing
+              }
               ${
                 unit.cost_href
                   ? html`<a href=${consoleHref(unit.cost_href)}>Cost</a>`

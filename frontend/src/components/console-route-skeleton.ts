@@ -27,6 +27,7 @@ export interface ConsoleRouteShape {
   more?: readonly Link[];
   /** Count noun; with it the count always reads "N of M <noun>". */
   noun?: string;
+  chain?: readonly string[];
 }
 
 export function skeletonStroke(): unknown {
@@ -115,6 +116,18 @@ export class ConsoleRouteSkeleton extends LitElement {
                   : nothing
               }
               <slot name="notice"></slot>
+              ${
+                this.busy && this.shape.chain
+                  ? html`<ol class="case-chain">
+                      ${this.shape.chain.map(
+                        (label) =>
+                          html`<li data-skeleton-row>
+                            ${label} ${skeletonStroke()}
+                          </li>`
+                      )}
+                    </ol>`
+                  : nothing
+              }
               ${this.busy && columns ? html`<console-windowed-list loading .columns=${columns} .label=${heading}></console-windowed-list>` : html`<slot></slot>`}
             `
       }
@@ -124,6 +137,17 @@ export class ConsoleRouteSkeleton extends LitElement {
   static styles = [
     unsafeCSS(consoleStyles),
     css`
+      .case-chain {
+        list-style: none;
+        color: var(--console-meta-color);
+        padding: var(--sl-spacing-medium);
+      }
+      .case-chain li {
+        display: grid;
+        gap: var(--sl-spacing-small);
+        padding: var(--sl-spacing-medium);
+        border-inline-start: 1px solid var(--console-hairline);
+      }
       :host {
         display: block;
         min-width: 0;

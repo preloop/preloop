@@ -7,8 +7,6 @@ from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy.orm import Session
-
 from preloop.models import models
 from preloop.models.crud import (
     crud_account,
@@ -19,6 +17,7 @@ from preloop.models.crud import (
     crud_user_role,
     people_directory,
 )
+from sqlalchemy.orm import Session
 
 User = models.User
 
@@ -340,3 +339,18 @@ def test_role_label_lists_extra_grants_separately() -> None:
         "extra": ["tracker_manager"],
         "enforced": True,
     }
+
+
+def test_descending_people_cursor(
+    client: TestClient, test_user: User, db_session: Session
+) -> None:
+    """Reverse order traverses the same members and invitations exactly once."""
+    for name in ("alpha", "omega", "zulu"):
+        _invite(db_session, test_user, f"{name}@example.com")
+    db_session.commit()
+    ascending = _get(client)["items"]
+    first = _get(client, descending=True, limit=2)
+    rest = _get(client, descending=True, limit=2, cursor=first["next_cursor"])
+    assert [r["key"] for r in first["items"] + rest["items"]] == [
+        r["key"] for r in reversed(ascending)
+    ]

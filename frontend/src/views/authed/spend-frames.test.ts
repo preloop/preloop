@@ -9,6 +9,10 @@ import {
   resetConsolePreferencesForTest,
   setNewConsoleForTest,
 } from '../../utils/console-preferences';
+import {
+  beginConsoleSession,
+  settleConsoleSession,
+} from '../../console-session';
 import './cost-view';
 import './api-usage-view';
 import type { CostView } from './cost-view';
@@ -60,7 +64,27 @@ describe('Spend and Gateway traffic frames', () => {
       'details#panel-breakdowns'
     )!;
     expect(more.open).to.be.false;
+    expect(more.querySelector('.toolbar')).to.equal(null);
+    more.open = true;
+    await waitUntil(() => more.querySelector('.toolbar') !== null);
     expect(more.querySelector('summary')!.textContent).to.contain('More');
+  });
+
+  it('waits for the frame on cold entry before starting old breakdowns', async () => {
+    history.replaceState({}, '', '/console/spend');
+    setNewConsoleForTest(false);
+    beginConsoleSession();
+    try {
+      const element = await fixture<CostView>(html`<cost-view></cost-view>`);
+      setNewConsoleForTest(true);
+      settleConsoleSession();
+      await waitUntil(() => element.shadowRoot!.querySelector('spend-console'));
+      expect(
+        element.shadowRoot!.querySelector('#panel-breakdowns .toolbar') === null
+      ).to.equal(true);
+    } finally {
+      settleConsoleSession();
+    }
   });
 
   it('opens the existing breakdowns for an old tab link', async () => {

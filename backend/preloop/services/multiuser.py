@@ -16,12 +16,10 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import event
-from sqlalchemy.orm import Session
-
 from preloop.models import models
 from preloop.models.crud import crud_user
 from preloop.plugins.base import get_plugin_manager
+from sqlalchemy.orm import Session
 
 
 class AccessControl(Protocol):
@@ -137,35 +135,33 @@ def apply_exact_invitation_roles(
 ) -> None:
     """Grant reviewed invitation roles inside the caller's transaction.
 
-    Unlike :func:`apply_invitation_roles`, a missing overlay is an error when
-    the invitation names roles: granting the membership without them would
-    hand out a different scope than the one reviewed. The overlay may flush
-    but must not commit; a commit attempt aborts the acceptance.
+    The role provider receives an isolated session on the acceptance
+    connection. Only the outer transaction can publish its changes.
 
     Args:
-        db: Database session of the acceptance transaction.
-        user: Flushed membership created by the invitation.
-        invitation: Locked invitation carrying the role ids.
+        db: Acceptance transaction.
+        user: Flushed membership.
+        invitation: Locked invitation carrying the reviewed role ids.
 
     Raises:
-        InvitationScopeUnavailableError: Roles are requested without an overlay,
-            or the overlay tried to commit.
+        InvitationScopeUnavailableError: The provider or a grant is missing.
     """
+    from preloop.models.crud import crud_user_role
+    from preloop.models.crud.user_invitation import role_grant_session, split_ids
+
     if not invitation.role_ids:
         return
     overlay = access_control()
     if overlay is None:
         raise InvitationScopeUnavailableError("Role overlay unavailable")
-
-    def refuse_commit(session: Session) -> None:
-        raise InvitationScopeUnavailableError("Role overlay must not commit")
-
-    event.listen(db, "before_commit", refuse_commit)
-    try:
-        overlay.apply_invitation_roles(db, user, invitation)
-        db.flush()
-    finally:
-        event.remove(db, "before_commit", refuse_commit)
+    expected = set(split_ids(invitation.role_ids))
+    with role_grant_session(db) as grants:
+        overlay.apply_invitation_roles(grants, user, invitation)
+    assigned = {
+        role.role_id for role in crud_user_role.get_by_user(db, user_id=user.id)
+    }
+    if assigned != expected:
+        raise InvitationScopeUnavailableError("Invitation role assignment changed")
 
 
 def ensure_can_remove_member(

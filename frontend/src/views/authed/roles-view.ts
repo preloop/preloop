@@ -78,7 +78,7 @@ export function rolesShape(permissions: string[] | null): ConsoleRouteShape {
     heading: 'Roles',
     state: 'Three defaults help explain who can do what.',
     action: hasPermission(permissions, 'assign_roles')
-      ? { label: 'Assign role', href: '/console/people' }
+      ? { label: 'Assign role', href: '/console/people?classic=1' }
       : undefined,
     tabs: [
       { label: 'Members', href: '/console/people' },
@@ -170,6 +170,11 @@ export class RolesView extends LitElement {
     void consoleSessionReady().then((session) => {
       if (!this.isConnected) return;
       this.session = session;
+      if (
+        !session?.enabled ||
+        !hasPermission(session.permissions, 'view_users')
+      )
+        return;
       void this.load();
       void this.updateComplete.then(() => {
         const skeleton = this.renderRoot.querySelector<ConsoleRouteSkeleton>(
@@ -215,7 +220,9 @@ export class RolesView extends LitElement {
 
   render() {
     const permissions = this.session?.permissions ?? null;
-    const shape = rolesShape(permissions);
+    if (this.session && !this.session.enabled)
+      return html`<a href="/console/settings/users">Manage members</a>`;
+    const shape = rolesShape(this.enforced ? permissions : []);
     if (this.session && !hasPermission(permissions, 'view_users'))
       return html`<console-route-skeleton
         .shape=${{ ...shape, action: undefined, filters: undefined, columns: undefined }}

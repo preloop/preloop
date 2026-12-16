@@ -1,3 +1,5 @@
+import { pressConsoleLink } from '../../console-transition';
+import { isNewConsole } from '../../utils/console-preferences';
 import { consoleHref } from '../../console-route-aliases';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { flowRuntimeLabel } from '../../utils/flow-runtime';
@@ -323,6 +325,10 @@ export class FlowExecutionsView extends AuthedElement {
           text-decoration: none;
           text-overflow: ellipsis;
           white-space: nowrap;
+        }
+        .row-link.pending {
+          background: var(--console-hover-tint);
+          opacity: 0.7;
         }
         .row-link:hover,
         .row-link:focus-visible {
@@ -1045,6 +1051,7 @@ export class FlowExecutionsView extends AuthedElement {
         cell: (row) => html`
           <a
             class="row-link"
+            @pointerdown=${isNewConsole() ? pressConsoleLink : nothing}
             data-execution=${row.id}
             @click=${(event: MouseEvent) => this.rememberRow(event, row.id)}
             href=${this.executionUrl(row)}
@@ -1768,6 +1775,7 @@ export class FlowExecutionsView extends AuthedElement {
         <div class="execution-summary-heading">
           <a
             class="row-link"
+            @pointerdown=${isNewConsole() ? pressConsoleLink : nothing}
             data-execution=${exec.id}
             @click=${(event: MouseEvent) => this.rememberRow(event, exec.id)}
             href=${this.executionUrl(exec)}

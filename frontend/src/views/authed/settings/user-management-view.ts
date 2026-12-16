@@ -1,5 +1,6 @@
 import { isNewConsole } from '../../../utils/console-preferences';
 import '../members-view';
+import { keyed } from 'lit/directives/keyed.js';
 import { consoleHref } from '../../../console-route-aliases';
 import '../../../components/preloop-invite-dialog';
 import { renderRoles, roleStyles } from '../../../components/role-picker';
@@ -259,8 +260,35 @@ export class UserManagementView extends LitElement {
   @state()
   private subaccounts: Subaccount[] = [];
 
-  async connectedCallback() {
+  private get combinedDirectory(): boolean {
+    const params = new URLSearchParams(location.search);
+    return (
+      isNewConsole() && params.get('classic') !== '1' && !params.has('user')
+    );
+  }
+
+  private directoryLocation = '';
+
+  connectedCallback(): void {
     super.connectedCallback();
+    this.directoryLocation = '';
+    this.onAfterEnter();
+  }
+
+  /** Back and same-page actions reuse this route host. */
+  onAfterEnter(): void {
+    const next = location.pathname + location.search;
+    if (
+      this.directoryLocation === next ||
+      (this.directoryLocation && !isNewConsole())
+    )
+      return;
+    this.directoryLocation = next;
+    this.requestUpdate();
+    if (!this.combinedDirectory) void this.loadClassic();
+  }
+
+  private async loadClassic(): Promise<void> {
     try {
       const featuresResponse = await getFeatures();
       if (!featuresResponse.features?.['user_management']) {
@@ -284,6 +312,11 @@ export class UserManagementView extends LitElement {
       this.fetchUsers(),
       this.advancedRolesEnabled ? this.fetchRoles() : Promise.resolve(),
     ]);
+    if (this.isConnected && this.advancedRolesEnabled && isNewConsole()) {
+      const id = new URLSearchParams(location.search).get('roleFor');
+      const target = this.users.find((user) => user.id === id);
+      if (target) await this.openRoleModal(target);
+    }
   }
 
   async fetchUsers() {
@@ -704,7 +737,8 @@ export class UserManagementView extends LitElement {
 
   render() {
     // The new console folds members and invitations into one People list.
-    if (isNewConsole()) return html`<members-view></members-view>`;
+    if (this.combinedDirectory)
+      return keyed(this.directoryLocation, html`<members-view></members-view>`);
     if (this.isLoading) {
       return html`
         <div class="loading">

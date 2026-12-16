@@ -4,6 +4,7 @@ import type { Route } from './router';
 import { isNewConsole } from './utils/console-preferences';
 import { isReportLink } from './weekly-report-routes';
 import {
+  currentConsoleSession,
   consoleSessionReady,
   consoleSessionResolving,
 } from './console-session';
@@ -124,7 +125,10 @@ export function inboxFilters(pathname: string, search: string): InboxFilters {
   const range = params.get('range') as InboxRange | null;
   const approvalsPath = /\/console\/(inbox\/)?approvals\/?$/.test(pathname);
   return {
-    state: params.get('state') === 'decided' ? 'decided' : 'waiting',
+    state:
+      (params.get('state') ?? params.get('tab')) === 'decided'
+        ? 'decided'
+        : 'waiting',
     kind:
       kind && KIND_KEYS.has(kind)
         ? (kind as InboxKind)
@@ -223,6 +227,32 @@ export const INBOX_COUNT_EVENT = 'preloop-pending-approvals';
 /** Fired after any decision so every view of the queue re-reads together. */
 export const INBOX_CHANGED_EVENT = 'preloop-inbox-changed';
 
+let boundCache:
+  NonNullable<ReturnType<typeof currentConsoleSession>>['cache'] | undefined;
+let release: (() => void) | undefined;
+let generation = 0;
+
+/** Drop counts, unfinished reads and optimistic deltas with the old membership. */
+function resetInboxCount(): void {
+  generation++;
+  release?.();
+  boundCache = undefined;
+  release = undefined;
+  published = undefined;
+  reading = undefined;
+  pendingDelta = 0;
+}
+
+function bindCount(): number {
+  const cache = currentConsoleSession()?.cache;
+  if (cache !== boundCache) {
+    resetInboxCount();
+    boundCache = cache;
+    release = cache?.onDispose(resetInboxCount);
+  }
+  return generation;
+}
+
 let published: number | undefined;
 let reading: Promise<number | undefined> | undefined;
 let pendingDelta = 0;
@@ -245,14 +275,16 @@ export function inboxWaiting(): number | undefined {
 
 /** Re-read the routed waiting count and publish it to the badge. */
 export function refreshInboxCount(): Promise<number | undefined> {
+  const scope = bindCount();
   reading ??= readInboxCounts()
     .then((counts) => {
+      if (scope !== generation) return undefined;
       publish(counts.waiting);
       return counts.waiting;
     })
     .catch(() => undefined)
     .finally(() => {
-      reading = undefined;
+      if (scope === generation) reading = undefined;
     });
   return reading;
 }
@@ -262,27 +294,29 @@ export function refreshInboxCount(): Promise<number | undefined> {
  * returned function to settle: with `refused` the count is restored.
  */
 export function pendingDecision(): (refused: boolean) => void {
+  const scope = bindCount();
   pendingDelta -= 1;
   if (published !== undefined) publish(published);
   let settled = false;
   return (refused) => {
-    if (settled) return;
+    if (settled || scope !== generation) return;
     settled = true;
     pendingDelta += 1;
     if (refused) {
       if (published !== undefined) publish(published);
     } else {
+      boundCache?.invalidate(
+        'console.inbox',
+        'console.inbox.count',
+        'console.home.inbox'
+      );
       window.dispatchEvent(new CustomEvent(INBOX_CHANGED_EVENT));
       void refreshInboxCount();
     }
   };
 }
 
-export function resetInboxCountForTest(): void {
-  published = undefined;
-  reading = undefined;
-  pendingDelta = 0;
-}
+export const resetInboxCountForTest = resetInboxCount;
 
 // ---------------------------------------------------------------------------
 // Routes: the new frame mounts the unified Inbox on every Inbox address.

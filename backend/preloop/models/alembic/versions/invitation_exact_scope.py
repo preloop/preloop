@@ -57,6 +57,15 @@ def upgrade() -> None:
             comment="sha256 of the reviewed scope; NULL for legacy invitations",
         ),
     )
+    # During a rolling upgrade, an earlier writer does not know how to
+    # transfer a reviewed set. Its acceptance must roll back with the insert.
+    # Older invitations have no digest and keep their original write path.
+    op.create_check_constraint(
+        "ck_invitation_reviewed_acceptance",
+        "user_invitation",
+        "scope_digest IS NULL OR status <> 'accepted' OR tool_set_id IS NULL",
+        postgresql_not_valid=True,
+    )
     op.create_index(
         "ix_user_invitation_tool_set_id", "user_invitation", ["tool_set_id"]
     )
@@ -67,6 +76,9 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     """Drop the exact-scope columns."""
+    op.drop_constraint(
+        "ck_invitation_reviewed_acceptance", "user_invitation", type_="check"
+    )
     op.drop_index("ix_user_invitation_workflow_id", table_name="user_invitation")
     op.drop_index("ix_user_invitation_tool_set_id", table_name="user_invitation")
     op.drop_column("user_invitation", "scope_digest")

@@ -358,6 +358,16 @@ def poll_runner_execution(
     return status
 
 
+def has_binding(db: Session, *, approval_id: UUID) -> bool:
+    """Check whether an approval is private even if its display tool changed."""
+    return (
+        db.query(models.OwnerConsent.id)
+        .filter_by(approval_request_id=approval_id)
+        .first()
+        is not None
+    )
+
+
 def belongs_to_owner(
     db: Session, *, approval_id: UUID, account_id: UUID, owner_user_id: UUID
 ) -> bool:

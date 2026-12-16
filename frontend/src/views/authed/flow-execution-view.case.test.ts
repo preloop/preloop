@@ -240,6 +240,30 @@ describe('FlowExecutionView in the new console', () => {
     expect(retries).to.equal(0);
   });
 
+  it('links repair to the selected tracker and returns to this case without retrying', async () => {
+    stubFetch(
+      execution({
+        trigger_event_details: {
+          tracker_id: 'selected',
+          project_id: 'project-1',
+        },
+      }),
+      runCase()
+    );
+    const { view } = await mount();
+    const reconnect = view.shadowRoot!.querySelector<HTMLAnchorElement>(
+      'sl-dialog a[href*="dialog=connect"]'
+    )!;
+    const query = new URL(reconnect.href).searchParams;
+    expect(query.get('edit')).to.equal('selected');
+    expect(query.get('project')).to.equal('project-1');
+    const back = new URL(query.get('returnTo')!, location.origin);
+    expect(back.pathname).to.equal('/console/runs/exec-1');
+    expect(back.searchParams.get('step')).to.equal('repair');
+    expect(back.searchParams.get('project')).to.equal('project-1');
+    expect(retries).to.equal(0);
+  });
+
   it('marks a partial price and never says posted without a receipt', async () => {
     stubFetch(
       execution({ status: 'SUCCEEDED', error_message: null }),

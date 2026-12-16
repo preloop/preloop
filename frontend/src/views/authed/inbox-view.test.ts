@@ -179,6 +179,41 @@ describe('Inbox, the routed queue', () => {
     expect(read.searchParams.get('limit')).to.equal('50');
   });
 
+  it('restores Decided from a case link and respects an explicit state', () => {
+    expect(inboxFilters('/console/inbox', '?tab=decided').state).to.equal(
+      'decided'
+    );
+    expect(
+      inboxFilters('/console/inbox', '?tab=decided&state=waiting').state
+    ).to.equal('waiting');
+  });
+
+  it('keeps unresolved prices visible with no dismissal action', async () => {
+    pages = () =>
+      json({
+        items: [
+          approval(1, {
+            kind: 'limits',
+            id: 'price:example',
+            evidence: {
+              price_gap: true,
+              model: 'example',
+              ai_model_id: 'model-1',
+              requests: 4,
+            },
+          }),
+        ],
+        next_cursor: null,
+      });
+    const view = await mount();
+    await ready(view);
+    const actions = root(view).querySelector('.advisory-actions')!;
+    expect(actions.querySelector('a')!.getAttribute('href')).to.contain(
+      '/console/models/model-1?pricing=edit&back='
+    );
+    expect(actions.querySelector('button,sl-button')).not.to.exist;
+  });
+
   it('reads the approvals alias as the approvals kind', async () => {
     for (const path of ['/console/approvals', '/console/inbox/approvals']) {
       requests.length = 0;
@@ -272,6 +307,37 @@ describe('Inbox, the routed queue', () => {
     expect(offset()).to.equal(top);
     const second = requests.filter((u) => u.searchParams.get('cursor'));
     expect(second[0].searchParams.get('cursor')).to.equal('c1');
+  });
+
+  it('keeps at most two pages live and restores the previous window', async () => {
+    pages = (url) => {
+      const start = Number(url.searchParams.get('cursor') ?? 0);
+      return json({
+        items: Array.from({ length: 50 }, (_, i) => approval(start + i)),
+        next_cursor: start < 100 ? String(start + 50) : null,
+      });
+    };
+    const view = await mount();
+    await ready(view);
+    const buttons = () =>
+      root(view).querySelectorAll<HTMLElement>('.more sl-button');
+    buttons()[0].click();
+    await waitUntil(
+      () => root(view).querySelectorAll('article').length === 100
+    );
+    buttons()[0].click();
+    await waitUntil(() => root(view).textContent!.includes('Previous 50'));
+    expect(root(view).querySelectorAll('article').length).to.equal(100);
+    expect(root(view).querySelector('article .title')!.textContent).to.contain(
+      'refund 50'
+    );
+    buttons()[0].click();
+    await waitUntil(() =>
+      root(view)
+        .querySelector('article .title')!
+        .textContent!.includes('refund 0')
+    );
+    expect(root(view).querySelectorAll('article').length).to.equal(100);
   });
 
   it('opens a directly linked item', async () => {

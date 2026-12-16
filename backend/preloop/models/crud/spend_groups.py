@@ -20,6 +20,7 @@ from preloop.models.crud.api_usage import (
     exclude_customer_overhead_condition,
     gateway_action_condition,
 )
+from preloop.models.crud.fleet_work import ASSIGNED_LINKS
 
 SpendDimension = Literal["person", "agent", "flow", "model"]
 
@@ -42,7 +43,12 @@ def _key_and_label(dimension: SpendDimension) -> tuple[Any, Any, list[Any]]:
         return (
             cast(usage.user_id, String),
             func.max(func.coalesce(user.full_name, user.username)),
-            [(user, user.id == usage.user_id)],
+            [
+                (
+                    user,
+                    and_(user.id == usage.user_id, user.account_id == usage.account_id),
+                )
+            ],
         )
     if dimension == "agent":
         return (
@@ -55,7 +61,12 @@ def _key_and_label(dimension: SpendDimension) -> tuple[Any, Any, list[Any]]:
         return (
             cast(usage.flow_id, String),
             func.max(flow.name),
-            [(flow, flow.id == usage.flow_id)],
+            [
+                (
+                    flow,
+                    and_(flow.id == usage.flow_id, flow.account_id == usage.account_id),
+                )
+            ],
         )
     alias = func.coalesce(usage.model_alias, "unknown")
     return alias, func.max(alias), []
@@ -194,6 +205,7 @@ def group_work(
     """
     usage = models.ApiUsage
     flow = models.Flow
+    attribution = models.IssueCostExecution
     run = cast(usage.flow_execution_id, String)
     session = cast(usage.runtime_session_id, String)
     unit = case(
@@ -206,6 +218,7 @@ def group_work(
         db.query(
             unit.label("unit"),
             func.max(run).label("run_id"),
+            func.max(attribution.pr_key).label("pr_url"),
             func.max(session).label("session_id"),
             func.max(cast(usage.flow_id, String)).label("flow_id"),
             func.max(flow.name).label("flow_name"),
@@ -215,7 +228,17 @@ def group_work(
             func.count(usage.id).filter(usage.is_retry.is_(True)).label("retries"),
             func.max(usage.timestamp).label("last_at"),
         )
-        .outerjoin(flow, flow.id == usage.flow_id)
+        .outerjoin(
+            attribution,
+            and_(
+                attribution.account_id == usage.account_id,
+                attribution.execution_id == usage.flow_execution_id,
+                attribution.link.in_(ASSIGNED_LINKS),
+            ),
+        )
+        .outerjoin(
+            flow, and_(flow.id == usage.flow_id, flow.account_id == usage.account_id)
+        )
         .filter(
             gateway_action_condition(),
             usage.account_id == account_id,
@@ -240,6 +263,7 @@ def group_work(
             {
                 "unit": row.unit,
                 "run_id": row.run_id,
+                "pr_url": row.pr_url,
                 "session_id": row.session_id,
                 "flow_id": row.flow_id,
                 "flow_name": row.flow_name,
@@ -305,7 +329,12 @@ def daily_spend(
 
 
 def unpriced_models(
-    db: Session, *, account_id: str, start: datetime, end: datetime, limit: int = 20
+    db: Session,
+    *,
+    account_id: str,
+    start: datetime,
+    end: datetime,
+    limit: int | None = 20,
 ) -> list[dict[str, Any]]:
     """Return models with unpriced usage in a window, with their model id.
 
@@ -494,8 +523,12 @@ def _traffic_query(
     query = (
         db.query(*columns)
         .select_from(usage)
-        .outerjoin(flow, flow.id == usage.flow_id)
-        .outerjoin(key, key.id == usage.api_key_id)
+        .outerjoin(
+            flow, and_(flow.id == usage.flow_id, flow.account_id == usage.account_id)
+        )
+        .outerjoin(
+            key, and_(key.id == usage.api_key_id, key.account_id == usage.account_id)
+        )
         .filter(
             gateway_action_condition(),
             usage.account_id == account_id,

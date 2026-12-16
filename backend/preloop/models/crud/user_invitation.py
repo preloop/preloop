@@ -3,6 +3,8 @@
 import hashlib
 import json
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Iterable, List, Optional
 
@@ -10,6 +12,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+
 from ..models.user_invitation import UserInvitation, UserInvitationStatus
 from .base import CRUDBase
 
@@ -26,6 +29,22 @@ def split_ids(value: Optional[str]) -> list[uuid.UUID]:
     return [
         uuid.UUID(part.strip()) for part in (value or "").split(",") if part.strip()
     ]
+
+
+@contextmanager
+def role_grant_session(db: Session) -> Iterator[Session]:
+    """Contain provider commits in savepoints on the acceptance connection.
+
+    The caller owns the outer transaction. A provider may commit once per
+    assignment and a subsequent failure still rolls back the entire invite.
+    """
+    db.flush()
+    with Session(
+        bind=db.connection(), join_transaction_mode="create_savepoint"
+    ) as grants:
+        yield grants
+        if grants.in_transaction():
+            grants.commit()
 
 
 def _clear_pending_references(invitation: UserInvitation) -> None:
@@ -49,7 +68,7 @@ class CRUDUserInvitation(CRUDBase[UserInvitation]):
         return db.query(UserInvitation).filter(UserInvitation.token == token).first()
 
     def get_by_email(
-        self, db: Session, *, email: str, account_id: str
+        self, db: Session, *, email: str, account_id: str | uuid.UUID
     ) -> Optional[UserInvitation]:
         """Get pending invitation by email for an account.
 
@@ -67,6 +86,7 @@ class CRUDUserInvitation(CRUDBase[UserInvitation]):
                 func.lower(UserInvitation.email) == email.strip().lower(),
                 UserInvitation.account_id == account_id,
                 UserInvitation.status == UserInvitationStatus.PENDING,
+                UserInvitation.expires_at > datetime.now(timezone.utc),
             )
             .first()
         )
@@ -75,7 +95,7 @@ class CRUDUserInvitation(CRUDBase[UserInvitation]):
         self,
         db: Session,
         *,
-        account_id: str,
+        account_id: str | uuid.UUID,
         status: Optional[str] = None,
         skip: int = 0,
         limit: int = 100,
@@ -352,6 +372,28 @@ class CRUDUserInvitation(CRUDBase[UserInvitation]):
         if user_id not in approvers:
             workflow.approver_user_ids = [*approvers, user_id]
         db.add(workflow)
+        db.flush()
+
+    def release_expired_set(
+        self, db: Session, *, account_id: uuid.UUID, set_id: uuid.UUID
+    ) -> None:
+        """Release finished invitations before deleting an otherwise unused set."""
+        now = datetime.now(timezone.utc)
+        rows = (
+            db.query(UserInvitation)
+            .filter(
+                UserInvitation.account_id == account_id,
+                UserInvitation.tool_set_id == set_id,
+                (UserInvitation.status != UserInvitationStatus.PENDING)
+                | (UserInvitation.expires_at <= now),
+            )
+            .with_for_update()
+            .populate_existing()
+        )
+        for invitation in rows:
+            if invitation.status == UserInvitationStatus.PENDING:
+                invitation.status = UserInvitationStatus.EXPIRED
+            _clear_pending_references(invitation)
         db.flush()
 
     def expire_old_invitations(self, db: Session) -> int:

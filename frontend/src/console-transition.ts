@@ -173,6 +173,19 @@ export function navigateConsoleOutlet(
   return cancel;
 }
 
+/** Keep a tap visible while the destination module is loading. */
+export function pressConsoleLink(event: PointerEvent): void {
+  if (event.button || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const link = event.currentTarget as HTMLElement;
+  link.classList.add('pending');
+  const release = () => link.classList.remove('pending');
+  link.addEventListener('pointercancel', release, { once: true });
+  window.setTimeout(() => {
+    link.removeEventListener('pointercancel', release);
+    release();
+  }, 250);
+}
+
 /** First entry into an empty outlet has no outgoing layer to capture. */
 export function enterConsolePage(page: HTMLElement): () => void {
   const preference = window.matchMedia(motion);

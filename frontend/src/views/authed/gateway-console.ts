@@ -33,7 +33,12 @@ import {
   getTrafficCoverage,
   listGatewayRequests,
 } from '../../spend-api';
-import { PAGE_SIZE, fixPriceHref, rangeLabel } from './spend-console';
+import {
+  PAGE_SIZE,
+  fixPriceHref,
+  rangeLabel,
+  usageChip,
+} from './spend-console';
 
 const RANGES = [
   { value: '24h', label: '24 hours', hours: 24 },
@@ -343,9 +348,29 @@ export class GatewayConsole extends LitElement {
       .narrow-line {
         display: none;
       }
-      /* Key and rate need room beside the side card; below 1600 px the
-         rate shows as the cost's tooltip and Fix price stays in place. */
+      .rate-details {
+        display: none;
+      }
+      .rate-details summary {
+        display: flex;
+        align-items: center;
+        min-height: 44px;
+        cursor: pointer;
+        color: var(--sl-color-primary-600);
+      }
+      .rate-details summary::before {
+        content: '+ ';
+        margin-inline-end: var(--sl-spacing-x-small);
+      }
+      .rate-details[open] summary::before {
+        content: '− ';
+      }
       @media (max-width: 1599px) {
+        .rate-details {
+          display: block;
+          overflow-wrap: anywhere;
+          white-space: normal;
+        }
         .col-key,
         .col-rate {
           display: none;
@@ -760,6 +785,9 @@ export class GatewayConsole extends LitElement {
 
   private renderRow(row: TrafficRequest) {
     const name = requestName(row);
+    const keyLabel =
+      row.api_key_name ??
+      (row.runtime_principal_type === 'user' ? 'Personal' : '—');
     const chip = resultChip(row);
     const back = location.pathname + location.search;
     const fix =
@@ -803,10 +831,13 @@ export class GatewayConsole extends LitElement {
           >${model} · ${fix ? html`<a href=${fix}>Fix price</a>` : cost} ·
           ${relative(row.timestamp)}</span
         >
+        <details class="rate-details">
+          <summary>Key and rate</summary>
+          <div>Key · ${keyLabel}</div>
+          <div>Rate · ${source}</div>
+        </details>
       </td>
-      <td>
-        <sl-badge class="chip" variant=${chip.variant}>${chip.label}</sl-badge>
-      </td>
+      <td>${usageChip(chip.label, chip.variant)}</td>
       <td class="col-model">
         <button
           class="link"
@@ -823,9 +854,7 @@ export class GatewayConsole extends LitElement {
       <td class="col-time muted" title=${row.timestamp}>
         ${relative(row.timestamp)}
       </td>
-      <td class="col-key muted">
-        ${row.api_key_name ?? (row.runtime_principal_type === 'user' ? 'Personal' : '—')}
-      </td>
+      <td class="col-key muted">${keyLabel}</td>
       <td class="col-rate muted">${source}</td>
       <td class="num col-cost" title=${'Rate: ' + source}>${cost}</td>
     </tr>`;
@@ -974,7 +1003,10 @@ export class GatewayConsole extends LitElement {
         if (e.target === e.currentTarget) this.exportOpen = false;
       }}
     >
-      <p>Download usage metadata for this selection.</p>
+      <p>
+        Download up to 10,000 account requests within your available history.
+        Choose a shorter range for larger exports.
+      </p>
       <p class="meta">
         ${start} to ${end} UTC. Columns: ${EXPORT_COLUMNS.join(', ')}. Message
         content and key material are never included.
@@ -982,8 +1014,8 @@ export class GatewayConsole extends LitElement {
       ${
         this.filtersNarrow()
           ? html`<p class="meta">
-              The file covers every request in the range; search and state
-              filters do not apply to it.
+              The file includes all available requests in this date range.
+              Search, state, model, provider and key filters do not apply.
             </p>`
           : nothing
       }

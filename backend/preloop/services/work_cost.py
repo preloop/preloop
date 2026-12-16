@@ -10,9 +10,7 @@ from __future__ import annotations
 import calendar
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
-from urllib.parse import quote
-
-from sqlalchemy.orm import Session
+from urllib.parse import quote, urlsplit
 
 from preloop.models import models
 from preloop.models.crud import spend_groups as crud
@@ -35,6 +33,28 @@ from preloop.schemas.spend import (
     SpendWorkUnit,
     TrafficCoverageResponse,
 )
+from preloop.services.work_item_cost import pull_request_key
+from sqlalchemy.orm import Session
+
+
+def _pull_request(url: str | None) -> str | None:
+    """Identify a linked review without exposing credentials or query values."""
+    if not url or "\\" in url or any(char.isspace() for char in url):
+        return None
+    try:
+        parts = urlsplit(url)
+        if (
+            parts.scheme not in {"https", "http"}
+            or not parts.hostname
+            or parts.username is not None
+            or parts.query
+            or parts.fragment
+        ):
+            return None
+        return pull_request_key(url)
+    except ValueError:
+        return None
+
 
 #: Budget periods a window can match, longest first.
 _PERIOD_ORDER = ("monthly", "weekly", "yearly", "daily")
@@ -485,8 +505,11 @@ def list_work(
             label = "Request"
             href = None
             cost_href = None
+        review = _pull_request(row.get("pr_url")) if kind == "run" else None
         units.append(
             SpendWorkUnit(
+                pull_request=review,
+                pull_request_url=row["pr_url"] if review else None,
                 kind=kind,  # type: ignore[arg-type]
                 id=ident,
                 label=label,

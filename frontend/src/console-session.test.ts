@@ -96,6 +96,22 @@ describe('console route loading renderer', () => {
     parent.remove();
   });
 
+  it('reserves the file rows and count on both Artifacts routes', async () => {
+    for (const path of ['/console/artifacts', '/console/audit/artifacts']) {
+      const parent = pending(path, true);
+      const view = parent.querySelector('console-route-skeleton')!;
+      await view.updateComplete;
+      expect(view.shadowRoot!.querySelector('h1')!.textContent).to.contain(
+        'Artifacts'
+      );
+      const table = view.shadowRoot!.querySelector('console-windowed-list')!;
+      await table.updateComplete;
+      expect(table.shadowRoot!.querySelector('[data-skeleton-row]')).to.exist;
+      expect(view.shadowRoot!.querySelector('[data-skeleton-count]')).to.exist;
+      parent.remove();
+    }
+  });
+
   it('keeps route-loading for the old frame and other routes', () => {
     for (const [path, enabled] of [
       ['/console/flows', false],

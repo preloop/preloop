@@ -286,8 +286,9 @@ export const recordStyles = css`
     min-width: 0;
   }
   .record-facts {
-    display: flex;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+    max-width: 48rem;
     gap: var(--sl-spacing-small) var(--sl-spacing-x-large);
     border-top: 1px solid var(--console-hairline);
     padding-block: var(--sl-spacing-medium);
@@ -295,16 +296,7 @@ export const recordStyles = css`
   }
   .record-facts > div {
     min-width: 0;
-    max-width: 100%;
-  }
-  .record-facts > div:nth-child(1) {
-    min-width: 7rem;
-  }
-  .record-facts > div:nth-child(2) {
-    min-width: 6rem;
-  }
-  .record-facts > div:nth-child(3) {
-    min-width: 6rem;
+    overflow-wrap: anywhere;
   }
   #selected-event {
     min-height: 60dvh;
@@ -339,6 +331,8 @@ export const recordStyles = css`
     background: var(--console-hairline);
   }
   .record-count {
+    min-inline-size: 16ch;
+    text-align: end;
     margin-left: auto;
     white-space: nowrap;
   }

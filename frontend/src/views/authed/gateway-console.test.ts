@@ -299,6 +299,22 @@ describe('gateway-console', () => {
     expect(heard[0]).to.equal('Traffic includes one model with no price.');
   });
 
+  it('discloses key and rate and explains export scope under filters', async () => {
+    history.replaceState({}, '', '/console/gateway?model=example');
+    const element = await mount();
+    const details =
+      element.shadowRoot!.querySelector<HTMLDetailsElement>('.rate-details')!;
+    details.querySelector('summary')!.click();
+    expect(details.open).to.equal(true);
+    expect(details.textContent).to.contain('Rate ·');
+    expect(details.textContent).to.contain('Key ·');
+    element.openExport();
+    await element.updateComplete;
+    expect(text(element)).to.contain(
+      'Search, state, model, provider and key filters do not apply.'
+    );
+  });
+
   it('previews the export with dates and columns and no content', async () => {
     const element = await mount();
     element.openExport();
@@ -307,6 +323,7 @@ describe('gateway-console', () => {
       'sl-dialog[label="Export usage"]'
     )!;
     const words = dialog.textContent!.replace(/\s+/g, ' ');
+    expect(words).to.contain('10,000 account requests');
     expect(words).to.contain('Columns: Request id, Time, Model');
     expect(words).to.contain(
       'Message content and key material are never included.'

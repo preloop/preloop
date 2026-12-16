@@ -636,6 +636,20 @@ describe('Sessions collection', () => {
     }
   });
 
+  it('maps active to Live without losing the workspace or search filters', () => {
+    const criteria = readCriteria(
+      '?q=release&status=active&workspace_id=w&can_continue=true'
+    );
+    expect(criteria.filters).to.include({
+      state: 'live',
+      can_continue: true,
+      workspace_id: 'w',
+    });
+    expect(
+      readCriteria(new URL(criteriaLink(criteria, true)).search)
+    ).to.deep.equal(criteria);
+  });
+
   it('preserves legacy filters and shares words only on explicit request', () => {
     const c = readCriteria(
       '?q=words&view=continue&source_type=cursor&range=last-7&workspace_id=w&status=ended&has_artifacts=any&sort=requests'

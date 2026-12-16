@@ -6,6 +6,8 @@ import {
   unsafeCSS,
   type PropertyValues,
 } from 'lit';
+import { keyed } from 'lit/directives/keyed.js';
+import { repeat } from 'lit/directives/repeat.js';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -143,6 +145,7 @@ export class InboxView extends LitElement {
   @state() private countFailed = false;
   @state() private expanded = new Set<string>();
   @state() private dismissed: DismissedRow[] = [];
+  @state() private windowStart = 0;
   @state() private notice = '';
   @state() private tick = 0;
 
@@ -230,6 +233,8 @@ export class InboxView extends LitElement {
         box-sizing: border-box;
       }
       .count {
+        min-height: 1.5em;
+        min-inline-size: 13ch;
         font-size: var(--console-text-meta);
         color: var(--console-meta-color);
         white-space: nowrap;
@@ -299,6 +304,7 @@ export class InboxView extends LitElement {
         font-size: var(--console-text-body);
       }
       .more {
+        gap: var(--sl-spacing-small);
         display: flex;
         justify-content: center;
         padding: var(--sl-spacing-medium) 0;
@@ -307,6 +313,19 @@ export class InboxView extends LitElement {
         padding: var(--sl-spacing-2x-large) 0;
         text-align: center;
         color: var(--console-meta-color);
+      }
+      .list[aria-busy] {
+        min-height: 100vh;
+      }
+      .skeleton-row .stroke,
+      .state .stroke {
+        display: block;
+        height: 1em;
+        background: var(--sl-color-neutral-100);
+        border-radius: var(--sl-border-radius-medium);
+      }
+      .state {
+        min-height: 1.5em;
       }
       .skeleton-row {
         display: grid;
@@ -370,6 +389,15 @@ export class InboxView extends LitElement {
       });
       this.ownCache = true;
     }
+    this.cleanup.push(
+      this.cache.onDispose(() => {
+        this.countAbort?.abort();
+        this.counts = undefined;
+        this.dismissed = [];
+        this.expanded = new Set();
+        this.tick++;
+      })
+    );
     this.readLocation();
     const changed = () => this.onChanged();
     window.addEventListener(INBOX_CHANGED_EVENT, changed);
@@ -438,6 +466,7 @@ export class InboxView extends LitElement {
     if (same) return;
     this.pager?.disconnect();
     this.expanded = new Set();
+    this.windowStart = 0;
     this.openedFor = '';
     this.pager = new ConsolePager(
       this.cache!,
@@ -486,7 +515,9 @@ export class InboxView extends LitElement {
     const controller = new AbortController();
     this.countAbort = controller;
     try {
-      this.counts = await readInboxCounts(this.filters, controller.signal);
+      const counts = await readInboxCounts(this.filters, controller.signal);
+      if (controller.signal.aborted || this.cache?.disposed) return;
+      this.counts = counts;
       this.countFailed = false;
     } catch {
       if (!controller.signal.aborted) this.countFailed = true;
@@ -495,7 +526,10 @@ export class InboxView extends LitElement {
 
   private async loadDismissed(): Promise<void> {
     try {
-      this.dismissed = await readDismissed();
+      const cache = this.cache;
+      const dismissed = await readDismissed();
+      if (cache === this.cache && !cache?.disposed && this.isConnected)
+        this.dismissed = dismissed;
     } catch {
       this.dismissed = [];
     }
@@ -531,6 +565,7 @@ export class InboxView extends LitElement {
         ? rows[0]
         : rows.find((row) => row.eligible);
     if (!target) return;
+    this.windowStart = 0;
     this.expanded = new Set([...this.expanded, target.id]);
     await this.updateComplete;
     const article = this.renderRoot.querySelector<HTMLElement>(
@@ -738,7 +773,7 @@ export class InboxView extends LitElement {
             >`
           : nothing
       }
-      <span class="count" role="status" aria-live="polite"
+      <span class="count" data-skeleton-count role="status" aria-live="polite"
         >${
           matched === undefined
             ? pager?.ready
@@ -774,6 +809,23 @@ export class InboxView extends LitElement {
           >
           <a href=${`/console/flows/${flowId}`}>Open flow</a>
           ${this.renderDismiss(row)}
+        </div>`;
+    }
+    if (row.kind === 'limits' && evidence.price_gap) {
+      const model = encodeURIComponent(String(evidence.model));
+      const target = evidence.ai_model_id
+        ? `/console/models/${encodeURIComponent(String(evidence.ai_model_id))}?pricing=edit`
+        : `/console/models?search=${model}`;
+      return html`<p class="facts">
+          ${evidence.requests} unpriced requests. These stay here until the
+          rates are applied.
+        </p>
+        <div class="advisory-actions">
+          <a
+            href=${target + '&back=' + encodeURIComponent('/console/spend?group=model')}
+            >Fix price</a
+          >
+          <a href="/console/spend?group=model">Open Spend</a>
         </div>`;
     }
     if (row.kind === 'limits') {
@@ -866,11 +918,36 @@ export class InboxView extends LitElement {
     >
       ${[0, 1, 2].map(
         () =>
-          html`<div class="skeleton-row">
+          html`<div class="skeleton-row" data-skeleton-row>
             ${skeletonStroke()}${skeletonStroke()}
           </div>`
       )}
     </div>`;
+  }
+
+  /** Keep two pages mounted, preserving expanded controls by row identity. */
+  private async moveWindow(direction: 1 | -1): Promise<void> {
+    const pager = this.pager;
+    if (!pager || pager.loading) return;
+    const end = Math.min(
+      this.windowStart + 2 * CONSOLE_PAGE_SIZE,
+      pager.rows.length
+    );
+    if (direction === 1 && end === pager.rows.length) await pager.loadMore();
+    if (pager !== this.pager || pager.pageFailed) return;
+    const target =
+      direction === 1 ? end : Math.max(0, this.windowStart - CONSOLE_PAGE_SIZE);
+    this.windowStart = Math.max(
+      0,
+      target - (direction === 1 ? CONSOLE_PAGE_SIZE : 0)
+    );
+    await this.updateComplete;
+    const row =
+      this.renderRoot.querySelectorAll<HTMLElement>('.row')[
+        target - this.windowStart
+      ];
+    row?.focus({ preventScroll: true });
+    row?.scrollIntoView({ block: 'nearest' });
   }
 
   private renderList(): unknown {
@@ -915,12 +992,28 @@ export class InboxView extends LitElement {
             <a href="/console">Go Home</a>
           </div>`;
     }
-    return html`<div
+    const start = this.windowStart < pager.rows.length ? this.windowStart : 0;
+    const rows = pager.rows.slice(start, start + 2 * CONSOLE_PAGE_SIZE);
+    const more = pager.hasMore || start + rows.length < pager.rows.length;
+    return html`${
+        start > 0
+          ? html`<div class="more">
+              <sl-button size="small" @click=${() => this.moveWindow(-1)}
+                >Previous 50</sl-button
+              >
+            </div>`
+          : nothing
+      }
+      <div
         class="list"
         @keydown=${this.onKeydown}
         @inbox-decided=${() => this.onDecided()}
       >
-        ${pager.rows.map((row) => this.renderRow(row))}
+        ${repeat(
+          rows,
+          (row) => row.id,
+          (row) => this.renderRow(row)
+        )}
       </div>
       ${
         pager.pageFailed
@@ -933,15 +1026,18 @@ export class InboxView extends LitElement {
           : nothing
       }
       ${
-        pager.hasMore
-          ? html`<div class="more">
-              <sl-button
-                size="small"
-                ?loading=${pager.loading}
-                @click=${() => pager.loadMore()}
-                >Show ${CONSOLE_PAGE_SIZE} more</sl-button
-              >
-            </div>`
+        more
+          ? keyed(
+              start + rows.length,
+              html`<div class="more">
+                <sl-button
+                  size="small"
+                  ?loading=${pager.loading}
+                  @click=${() => this.moveWindow(1)}
+                  >Show ${CONSOLE_PAGE_SIZE} more</sl-button
+                >
+              </div>`
+            )
           : nothing
       }`;
   }
@@ -985,11 +1081,12 @@ export class InboxView extends LitElement {
     return html`<div class="page">
       ${this.renderHeader()} ${this.renderTabs()} ${this.renderFilters()}
       ${this.notice ? html`<div role="alert">${this.notice}</div>` : nothing}
-      ${this.renderList()} ${this.renderDismissed()}
+      ${this.renderDismissed()}
       <p class="classic">
         Statistics, delivery checks and bulk decisions are on the
         <a href=${classic}>full list</a>.
       </p>
+      ${this.renderList()}
     </div>`;
   }
 }

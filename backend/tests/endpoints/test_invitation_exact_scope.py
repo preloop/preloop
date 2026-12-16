@@ -8,9 +8,6 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from sqlalchemy import event
-from sqlalchemy.orm import Session
-
 from preloop.api.endpoints import invitations as endpoint
 from preloop.models import models
 from preloop.models.crud import (
@@ -27,6 +24,8 @@ from preloop.models.crud import (
 from preloop.models.crud.billing import billing
 from preloop.schemas.invitation import InvitationAccept
 from preloop.services import multiuser
+from sqlalchemy import event
+from sqlalchemy.orm import Session
 
 API = "/api/v1/invitations"
 EMAIL = "jane.doe@example.com"
@@ -688,3 +687,76 @@ def test_new_approvers_must_be_active_account_members(
         json={"approver_user_ids": [str(active.id), str(inactive.id)]},
     )
     assert added.status_code == 400
+
+
+@pytest.mark.parametrize("fail_after_grant", [False, True])
+def test_provider_assignment_cannot_publish_partial_membership(
+    client: TestClient,
+    db_session: Session,
+    admin: models.User,
+    mail: MagicMock,
+    fail_after_grant: bool,
+) -> None:
+    """The role CRUD may commit its assignment without publishing an incomplete invite."""
+
+    class RoleProvider(FlushOnlyOverlay):
+        def apply_invitation_roles(
+            self, db: Session, user: models.User, invitation: models.UserInvitation
+        ) -> None:
+            """Use the committing role assignment path used by role providers."""
+            assert invitation.role_ids
+            crud_user_role.assign_role(
+                db, user_id=user.id, role_id=UUID(invitation.role_ids)
+            )
+
+    data = _exact(client, db_session, admin)
+    public = client.get(f"{API}/public/{mail.call_args.kwargs['token']}").json()
+    assert public["tool_set_name"] == data["tool_set_name"]
+    assert public["workflow_name"] == data["workflow_name"]
+    with patch.object(multiuser, "access_control", return_value=RoleProvider()):
+        if fail_after_grant:
+            with patch.object(crud_team, "add_member_flush", side_effect=_boom):
+                with pytest.raises(RuntimeError):
+                    _accept(db_session, mail)
+            assert crud_user.get_by_username(db_session, username="jane") is None
+            assert _invitation(db_session, data["id"]).status == "pending"
+        else:
+            result = _accept(db_session, mail)
+            roles = crud_user_role.get_by_user(
+                db_session, user_id=UUID(result["user_id"])
+            )
+            assert [str(grant.role_id) for grant in roles] == [data["role_ids"]]
+            assert _invitation(db_session, data["id"]).status == "accepted"
+
+
+def test_legacy_writer_cannot_accept_a_reviewed_set(
+    client: TestClient, db_session: Session, admin: models.User, mail: MagicMock
+) -> None:
+    """An old writer setting only status and recipient cannot discard planned access."""
+    from sqlalchemy.exc import IntegrityError
+
+    data = _exact(client, db_session, admin)
+    invitation = _invitation(db_session, data["id"])
+    with pytest.raises(IntegrityError, match="ck_invitation_reviewed_acceptance"):
+        with db_session.begin_nested():
+            invitation.accepted_by = admin.id
+            invitation.status = "accepted"
+            db_session.flush()
+    assert _invitation(db_session, data["id"]).status == "pending"
+
+
+def test_expired_invitation_releases_set_before_background_sweep(
+    client: TestClient, db_session: Session, admin: models.User, mail: MagicMock
+) -> None:
+    """An expired invite cannot claim a seat or block set removal."""
+    from datetime import UTC, datetime, timedelta
+
+    data = _exact(client, db_session, admin)
+    invitation = _invitation(db_session, data["id"])
+    invitation.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    db_session.commit()
+    with pytest.raises(HTTPException) as expired:
+        _accept(db_session, mail)
+    assert expired.value.status_code == 400
+    assert client.delete(f"/api/v1/tool-sets/{data['tool_set_id']}").status_code == 204
+    assert _invitation(db_session, data["id"]).status == "expired"

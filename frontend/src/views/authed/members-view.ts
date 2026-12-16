@@ -36,6 +36,7 @@ export interface PersonRow {
   email: string;
   state: string;
   role: string;
+  rolesEnabled?: boolean;
   toolSet: string;
   team: string;
   when?: string;
@@ -113,6 +114,7 @@ export function projectPerson(item: ApiPerson): PersonRow {
     email: item.email ?? '',
     state: item.state,
     role: roleText(item.role),
+    rolesEnabled: item.role.enforced,
     toolSet:
       item.tool_set_name ?? (item.kind === 'invitation' ? 'Not set' : '—'),
     team: item.teams.map((t) => t.name).join(', ') || '—',
@@ -127,6 +129,9 @@ export interface PeopleQuery {
   q: string;
   state: string;
   role?: string;
+  team_id?: string;
+  tool_set_id?: string;
+  descending?: string;
 }
 
 /** The same filters for the page and the count; counts never follow loaded rows. */
@@ -136,6 +141,9 @@ export function peopleSource(query: PeopleQuery): CursorSource<PersonRow> {
     if (query.q) search.set('q', query.q);
     if (query.state) search.set('state', query.state);
     if (query.role) search.set('role', query.role);
+    if (query.team_id) search.set('team_id', query.team_id);
+    if (query.tool_set_id) search.set('tool_set_id', query.tool_set_id);
+    if (query.descending === 'true') search.set('descending', 'true');
     if (cursor) search.set('cursor', cursor);
     return search.toString();
   };
@@ -185,6 +193,11 @@ export function peopleShape(
       ? { label: 'Invite a person', href: '/console/people?dialog=invite' }
       : undefined,
     more: [
+      { label: 'Manage member accounts', href: '/console/people?classic=1' },
+      {
+        label: 'Manage invitations',
+        href: '/console/people/invitations?classic=1',
+      },
       { label: 'Single sign-on', href: '/console/settings/account?tab=sso' },
       { label: 'Invitation history', href: '/console/people?state=history' },
     ],
@@ -277,6 +290,9 @@ export class MembersView extends LitElement {
       q: params.get('q') ?? '',
       state: params.get('state') ?? (this.pending ? 'pending' : ''),
       role: params.get('role') ?? '',
+      team_id: params.get('team_id') ?? '',
+      tool_set_id: params.get('tool_set_id') ?? '',
+      descending: params.get('descending') === 'true' ? 'true' : '',
     };
     this.inviting = params.get('dialog') === 'invite';
     void consoleSessionReady().then((session) => {
@@ -295,7 +311,7 @@ export class MembersView extends LitElement {
 
   private get allowed(): boolean {
     return Boolean(
-      this.session &&
+      this.session?.enabled &&
       !this.session.cache.disposed &&
       hasPermission(this.session.permissions, 'view_users')
     );
@@ -313,8 +329,10 @@ export class MembersView extends LitElement {
           q: this.query.q,
           state: this.query.state,
           role: this.query.role ?? '',
+          team_id: this.query.team_id ?? '',
+          tool_set_id: this.query.tool_set_id ?? '',
         },
-        sort: 'name,key',
+        sort: this.query.descending ? '-name,-key' : 'name,key',
       },
       peopleSource(this.query),
       () => this.tick++
@@ -444,9 +462,16 @@ export class MembersView extends LitElement {
     );
     if (row.kind === 'member')
       return html`<a href=${`/console/people/${row.personId}`}>Open person</a>
-        <a href=${`/console/people/${row.personId}?preview=1`}
-          >Change access</a
-        >`;
+        <a href=${`/console/people/${row.personId}?preview=1`}>Change access</a>
+        ${
+          row.rolesEnabled &&
+          hasPermission(this.session?.permissions ?? null, 'assign_roles')
+            ? html`<a
+                href=${'/console/people?classic=1&roleFor=' + encodeURIComponent(row.personId)}
+                >Assign role</a
+              >`
+            : nothing
+        }`;
     if (row.state === 'pending' && invite)
       return html`<button
           type="button"
@@ -521,8 +546,22 @@ export class MembersView extends LitElement {
             </option>`
         )}
       </select>
+      <select
+        aria-label="Sort people"
+        .value=${this.query.descending ?? ''}
+        @change=${(e: Event) => this.setQuery({ descending: (e.target as HTMLSelectElement).value })}
+      >
+        <option value="">Name A–Z</option>
+        <option value="true">Name Z–A</option>
+      </select>
       ${
-        this.pending || this.query.q || this.query.state || this.query.role
+        this.pending ||
+        this.query.team_id ||
+        this.query.tool_set_id ||
+        this.query.descending ||
+        this.query.q ||
+        this.query.state ||
+        this.query.role
           ? html`<a href="/console/people">Clear filters</a>`
           : nothing
       }
@@ -530,6 +569,7 @@ export class MembersView extends LitElement {
   }
 
   render() {
+    if (this.session && !this.session.enabled) return nothing;
     void this.tick;
     const permissions = this.session?.permissions ?? null;
     const shape = peopleShape(permissions, this.pending);
@@ -546,7 +586,11 @@ export class MembersView extends LitElement {
     const pager = this.pager;
     const ready = pager?.ready ?? false;
     const filtered = Boolean(
-      this.query.q || this.query.role || (this.query.state && !this.pending)
+      this.query.q ||
+      this.query.team_id ||
+      this.query.tool_set_id ||
+      this.query.role ||
+      (this.query.state && !this.pending)
     );
     const empty = ready && !pager!.rows.length;
     const failed = pager?.pageFailed || pager?.countFailed;

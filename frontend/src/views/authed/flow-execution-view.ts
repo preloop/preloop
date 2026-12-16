@@ -1599,6 +1599,7 @@ export class FlowExecutionView extends LitElement {
   @state() private canViewSessions = false;
   /** Whether the viewer may edit flows, which "Publish again" requires. */
   @state() private canEditFlows = false;
+  @state() private canEditTrackers = false;
 
   connectedCallback() {
     super.connectedCallback();
@@ -1608,6 +1609,8 @@ export class FlowExecutionView extends LitElement {
           !!profile &&
           hasPermission(profile.permissions, 'view_runtime_sessions');
         this.canEditFlows = hasPermission(profile?.permissions, 'edit_flows');
+        this.canEditTrackers =
+          !!profile && hasPermission(profile.permissions, 'edit_trackers');
       })
       .catch(() => {
         this.canEditFlows = false;
@@ -4997,7 +5000,8 @@ ${execution.resolved_input_prompt}</pre>
       (!this.executionId ||
         this.isLoading ||
         this.loadingError ||
-        !this.execution)
+        !this.execution ||
+        (!this.runCaseError && this.runCase?.id !== this.execution.id))
     ) {
       const missing = !this.isLoading && !!this.executionId && !this.execution;
       const hidden =
@@ -5303,6 +5307,7 @@ ${execution.resolved_input_prompt}</pre>
     try {
       read = readRunCase(id, controller.signal);
     } catch {
+      this.runCaseError = true;
       return;
     }
     if (read.hit && read.hit.value.id === id) this.runCase = read.hit.value;
@@ -5311,6 +5316,12 @@ ${execution.resolved_input_prompt}</pre>
         if (controller.signal.aborted || this.execution?.id !== id) return;
         this.runCase = value;
         this.runCaseError = false;
+        const url = new URL(location.href);
+        if (url.searchParams.get('step') === 'repair' && value.can_retry) {
+          this.repairOpen = true;
+          url.searchParams.delete('step');
+          history.replaceState(history.state, '', url);
+        }
       },
       () => {
         if (!controller.signal.aborted) this.runCaseError = true;
@@ -5449,6 +5460,28 @@ ${execution.resolved_input_prompt}</pre>
     ];
   }
 
+  /** Hand only the selected object IDs and a local return address to consent. */
+  private trackerRepairHref(execution: FlowExecution): string {
+    const target = consoleHref('/console/trackers');
+    const tracker = execution.trigger_event_details?.tracker_id;
+    const project = execution.trigger_event_details?.project_id;
+    if (!this.canEditTrackers || typeof tracker !== 'string' || !tracker)
+      return target;
+    const back = new URL(
+      '/console/runs/' + encodeURIComponent(execution.id),
+      location.origin
+    );
+    back.searchParams.set('step', 'repair');
+    back.searchParams.set('tab', this.activeTab);
+    const params = new URLSearchParams({ dialog: 'connect', edit: tracker });
+    if (typeof project === 'string' && project) {
+      params.set('project', project);
+      back.searchParams.set('project', project);
+    }
+    params.set('returnTo', back.pathname + back.search);
+    return target + '?' + params;
+  }
+
   private renderRepairDialog(execution: FlowExecution, errorLine: string) {
     const flowHref = consoleHref(
       `/console/flows/${execution.flow_id}?edit=true`
@@ -5467,7 +5500,7 @@ ${execution.resolved_input_prompt}</pre>
         another comment.
       </p>
       <div class="case-repair-links">
-        <a href=${consoleHref('/console/trackers')}>Reconnect a tracker</a>
+        <a href=${this.trackerRepairHref(execution)}>Reconnect a tracker</a>
         <a href=${consoleHref('/console/rules')}>Edit rules</a>
         ${
           this.canEditFlows
@@ -5534,14 +5567,14 @@ ${execution.resolved_input_prompt}</pre>
     ];
     const subjectUrl = executionSubjectUrl(execution);
     const failed = ['FAILED', 'TIMEOUT'].includes(execution.status);
-    const canRetry = data ? data.can_retry : canRetryExecution(execution);
+    const canRetry = data?.can_retry === true;
     const copyLink = () =>
       this.copyToClipboard(
         location.origin + consoleHref(`/console/runs/${execution.id}`),
         'Link copied'
       );
     const primary =
-      running && (data ? data.can_stop : true)
+      running && data?.can_stop
         ? html`<sl-button
             slot="actions"
             size="small"

@@ -78,6 +78,7 @@ import {
   actionResults,
   addActionsFor,
   catalogueActions,
+  roleActions,
   clearFindCache,
   pageResults,
   searchAgents,
@@ -2326,9 +2327,13 @@ export class ConsoleShell extends LitElement {
     const mask = this._scope ? getNavigation() : null;
     const tree = permittedEntries(navigationTree(access), mask);
     const foot = permittedEntries(navigationFoot(access), mask);
+    const members = tree.some((entry) =>
+      entry.links.some((link) => link.href === '/console/people')
+    );
     const actions = catalogueActions(
       addActionsFor(access, tree, foot),
-      this._catalogue
+      this._catalogue,
+      members
     );
     return html`<button
         class="frame-menu"
@@ -2343,7 +2348,7 @@ export class ConsoleShell extends LitElement {
       <console-find-dialog
         slot="find"
         .pages=${pageResults(tree, foot)}
-        .actions=${actionResults(actions)}
+        .actions=${[...actionResults(actions), ...roleActions(access, members, this._catalogue)]}
         .search=${this._findObjects(access)}
         @refresh-actions=${this._refreshActions}
         scope=${this._scope}

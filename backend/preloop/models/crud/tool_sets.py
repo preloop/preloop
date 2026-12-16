@@ -531,6 +531,9 @@ def save(
 
 def remove(db: Session, account_id: UUID, set_id: UUID) -> None:
     """Refuse removal while a key or sign-in connection references the set."""
+    from preloop.models.crud import crud_user_invitation
+
+    crud_user_invitation.release_expired_set(db, account_id=account_id, set_id=set_id)
     row = locked_set(db, account_id, set_id)
     callers = bound_callers(db, account_id).get(set_id)
     if callers:

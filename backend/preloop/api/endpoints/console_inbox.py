@@ -9,8 +9,10 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
+from preloop.api.auth.approval_credentials import key_has_decision_scope
 from preloop.api.auth.permissions import get_user_permissions
 from preloop.api.endpoints.console_navigation import operator_id
+from preloop.api.managed_credentials import is_managed_execution_credential
 from preloop.models import models
 from preloop.models.crud import console_inbox
 from preloop.models.db.session import get_db_session
@@ -79,9 +81,16 @@ def inbox_access(db: Session, user: models.User) -> console_inbox.InboxAccess:
             context, action
         ).allowed
 
+    key = vars(user).get("_auth_api_key")
+    human = not is_managed_execution_credential(user)
+    decision_scope = human and (key is None or key_has_decision_scope(key))
     return console_inbox.InboxAccess(
+        private_approvals=human,
         view_approvals=can("view_approvals"),
-        decide_approvals=can("decide_approvals"),
+        decide_approvals=decision_scope and can("decide_approvals"),
+        view_owner_consent=human and authorize(context, "view_owner_consent").allowed,
+        decide_owner_consent=decision_scope
+        and authorize(context, "decide_owner_consent").allowed,
         manage_agents=can("manage_agents"),
         view_flows=can("view_flows"),
         view_cost=can("view_cost"),

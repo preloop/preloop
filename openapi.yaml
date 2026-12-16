@@ -38341,9 +38341,10 @@ paths:
         \ and cancelled invitations. Defaults to\n        active, inactive, pending\
         \ and expired.\n    team_id: Members of, or invitations planned for, this\
         \ team.\n    tool_set_id: Members assigned, or invitations planned with, this\
-        \ set.\n    role: ``admin``, ``member`` or ``approver``.\n    cursor: ``next_cursor``\
-        \ of the previous page.\n    limit: Page size, at most 200.\n\nReturns:\n\
-        \    PeopleResponse: Rows, the next cursor and independent counts.\n\nRaises:\n\
+        \ set.\n    role: ``admin``, ``member`` or ``approver``.\n    descending:\
+        \ List names in reverse alphabetical order.\n    cursor: ``next_cursor`` of\
+        \ the previous page.\n    limit: Page size, at most 200.\n\nReturns:\n   \
+        \ PeopleResponse: Rows, the next cursor and independent counts.\n\nRaises:\n\
         \    HTTPException: 422 for an unknown state, role or a bad cursor."
       operationId: list_people_api_v1_people_get
       security:
@@ -38393,6 +38394,13 @@ paths:
           - type: string
           - type: 'null'
           title: Role
+      - name: descending
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Descending
       - name: cursor
         in: query
         required: false
@@ -44683,6 +44691,10 @@ components:
         can_decide:
           type: boolean
           title: Can Decide
+          default: false
+        can_approve:
+          type: boolean
+          title: Can Approve
           default: false
         cannot_decide_reason:
           anyOf:
@@ -67209,6 +67221,16 @@ components:
           type: boolean
           title: Sso Available
           default: false
+        tool_set_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Set Name
+        workflow_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Workflow Name
         error_message:
           anyOf:
           - type: string
@@ -67247,12 +67269,12 @@ components:
           - type: 'null'
           title: Email Error
         id:
-          type: string
-          format: uuid
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
           title: Id
       type: object
-      required:
-      - id
       title: InvitationResendResult
       description: The resent invitation, unchanged, and the outcome of its email.
     InvitationResponse:
@@ -85673,6 +85695,16 @@ components:
           - type: string
           - type: 'null'
           title: Cost Href
+        pull_request:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Pull Request
+        pull_request_url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Pull Request Url
         flow_id:
           anyOf:
           - type: string

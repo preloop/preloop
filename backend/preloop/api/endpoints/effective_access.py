@@ -1,5 +1,6 @@
 """Preview a caller's effective access to one tool without calling it."""
 
+import json
 from dataclasses import asdict
 from typing import Any, Literal
 from uuid import UUID
@@ -72,7 +73,10 @@ class PreviewRequest(BaseModel):
             raise ValueError("A proposed change needs tool_set_id")
         if (self.subject.kind == "invitee") != (self.invitee is not None):
             raise ValueError("An invitee subject needs its planned access")
-        if len(repr(self.arguments)) > MAX_ARGUMENT_BYTES:
+        encoded = json.dumps(
+            self.arguments, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+        ).encode("utf-8")
+        if len(encoded) > MAX_ARGUMENT_BYTES:
             raise ValueError("Arguments are too large to preview")
         return self
 

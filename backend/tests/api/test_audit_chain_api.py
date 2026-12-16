@@ -8,10 +8,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-
+from fastapi.testclient import TestClient
 from preloop.models import models
 from preloop.models.models.audit_log import AuditLog
 from preloop.services import audit_chain, record_signing
+from sqlalchemy.orm import Session
 
 BASE = "/api/v1/audit/chain"
 KEYS = "/api/v1/signing/keys"
@@ -321,3 +322,33 @@ def test_another_accounts_chain_is_not_visible(client, db_session, account):
 
     assert body["head_seq"] == 0
     assert client.get(f"{BASE}/segment").json()["entries"] == []
+
+
+def test_next_checkpoint_uses_rotated_key(
+    client: "TestClient",
+    db_session: "Session",
+    account: models.Account,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fresh checkpoints verify against the new key while old signatures survive."""
+    monkeypatch.setattr(
+        "preloop.services.audit_chain.settings.audit_chain_checkpoint_interval", 2
+    )
+    _rows(db_session, account.id, 2)
+    _seal(db_session, account.id)
+    previous = client.get(f"{BASE}/checkpoints").json()[0]
+    rotated = client.post(f"{KEYS}/rotate").json()["active"]["key_id"]
+    assert previous["signing_key_id"] != rotated
+    _rows(db_session, account.id, 2, action="review")
+    _seal(db_session, account.id)
+    checkpoints = client.get(f"{BASE}/checkpoints").json()
+    assert checkpoints[0] == previous
+    assert checkpoints[1]["seq"] == previous["seq"] + 2
+    assert all(item["signing_key_id"] == rotated for item in checkpoints[1:])
+    for checkpoint in checkpoints:
+        key = record_signing.get_key_by_id(
+            db_session, account_id=account.id, key_id=checkpoint["signing_key_id"]
+        )
+        assert record_signing.verify_signature_document(
+            checkpoint["signature_document"], public_key=key.public_key
+        )

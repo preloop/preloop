@@ -131,6 +131,20 @@ describe('inbox-needs-you on Home', () => {
     });
   }
 
+  it('keeps decisions and unsent reasons with the same request after refresh', async () => {
+    waiting = 2;
+    items = [approval(1), approval(2)];
+    const el = await mount();
+    const decisions = el.shadowRoot!.querySelectorAll('inbox-decision');
+    items = [approval(2), approval(3)];
+    await el.load();
+    await el.updateComplete;
+    const updated = el.shadowRoot!.querySelectorAll('inbox-decision');
+    expect(updated[0] === decisions[1]).to.equal(true);
+    expect(decisions[0].isConnected).to.equal(false);
+    expect(updated[1] === decisions[0]).to.equal(false);
+  });
+
   it('shows the first three of more, with View all opening the Inbox', async () => {
     waiting = 7;
     items = Array.from({ length: 7 }, (_, i) => approval(i));
