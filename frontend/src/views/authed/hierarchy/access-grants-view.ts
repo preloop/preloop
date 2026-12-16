@@ -1,7 +1,11 @@
 import '../access-directory';
 import '../../../components/console-windowed-list';
 import { isNewConsole } from '../../../utils/console-preferences';
-import { consoleSessionReady } from '../../../console-session';
+import type { ConsoleShell } from '../console-shell';
+import {
+  consoleSessionReady,
+  currentConsoleSession,
+} from '../../../console-session';
 import { hasPermission } from '../../../permissions';
 import { getFeatures } from '../../../api';
 import { hasCapability } from '../../../capabilities';
@@ -119,6 +123,24 @@ export class AccessGrantsView extends LitElement {
   @state() private hierarchy = false;
   private generation = 0;
   private unbind?: () => void;
+  private shell: ConsoleShell | null = null;
+  private activeScope?: object;
+  private activeFrame?: boolean;
+
+  private clearAccess = (): void => {
+    this.generation++;
+    this.unbind?.();
+    this.unbind = undefined;
+    this.activeScope = this.activeFrame = undefined;
+    this.hierarchy = this.off = false;
+    this.loading = true;
+    this.error = this.accountId = this.subjectKey = '';
+    this.grants = [];
+    this.subjects = [];
+    this.subaccounts = [];
+    this.selected = new Set();
+    this.level = 'read';
+  };
 
   onAfterEnter(): void {
     this.renderRoot
@@ -130,62 +152,59 @@ export class AccessGrantsView extends LitElement {
   }
 
   disconnectedCallback(): void {
-    this.generation++;
-    this.unbind?.();
+    this.shell?.removeEventListener('console-page-changed', this.syncAccess);
+    this.shell = null;
+    this.clearAccess();
     super.disconnectedCallback();
   }
 
-  async connectedCallback(): Promise<void> {
+  connectedCallback(): void {
     super.connectedCallback();
+    this.shell = this.closest<ConsoleShell>('console-shell');
+    this.shell?.addEventListener('console-page-changed', this.syncAccess);
+    void consoleSessionReady().then(this.syncAccess);
+  }
 
-    const current = await consoleSessionReady();
+  private syncAccess = (): void => {
     if (!this.isConnected) return;
-    if (!isNewConsole()) {
-      if (
-        location.pathname === '/console/people/access' &&
-        !hasCapability(
-          (await getFeatures().catch(() => ({ features: {} }))).features,
-          'account_hierarchy'
-        )
-      ) {
-        this.off = true;
-        return;
-      }
+    const current = currentConsoleSession();
+    const modern = isNewConsole();
+    const scope = current?.cache ?? this;
+    if (
+      (this.shell && !this.shell.canReadAccessGrants) ||
+      (modern &&
+        (!current?.enabled ||
+          !hasPermission(current.permissions, 'manage_users')))
+    ) {
+      if (this.activeScope) this.clearAccess();
+      this.requestUpdate();
+      return;
+    }
+    if (scope === this.activeScope && modern === this.activeFrame) return;
+    this.clearAccess();
+    this.activeScope = scope;
+    this.activeFrame = modern;
+    this.target = modern ? 'selected' : 'all';
+    this.unbind = current?.cache.onDispose(this.clearAccess);
+    if (!modern && location.pathname !== '/console/people/access') {
       void this.load();
       return;
     }
-    this.target = 'selected';
-    this.requestUpdate();
-    const generation = ++this.generation;
-    if (
-      !current?.enabled ||
-      !hasPermission(current.permissions, 'view_access_grants')
-    )
-      return;
-    this.unbind = current.cache.onDispose(() => {
-      this.generation++;
-      this.hierarchy = false;
-      this.grants = [];
-      this.subjects = [];
-      this.subaccounts = [];
-      this.selected.clear();
-      this.subjectKey = '';
-    });
+    const generation = this.generation;
     void getFeatures()
       .then((response) => {
-        if (
-          generation !== this.generation ||
-          current.cache.disposed ||
-          !hasCapability(response.features, 'account_hierarchy')
-        )
+        if (generation !== this.generation) return;
+        if (!hasCapability(response.features, 'account_hierarchy')) {
+          this.off = true;
           return;
+        }
         this.hierarchy = true;
         void this.load();
       })
       .catch(() => {
-        this.hierarchy = false;
+        if (generation === this.generation) this.off = true;
       });
-  }
+  };
 
   private async load(): Promise<void> {
     this.error = '';
@@ -212,7 +231,7 @@ export class AccessGrantsView extends LitElement {
         this.error =
           error instanceof Error ? error.message : 'Could not load grants';
     } finally {
-      this.loading = false;
+      if (generation === this.generation) this.loading = false;
     }
   }
 

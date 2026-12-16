@@ -329,7 +329,7 @@ describe('sidebar growth', () => {
       ],
       [
         'people',
-        ['view_access_grants'],
+        ['manage_users'],
         ['account_hierarchy'],
         '/console/people/access',
       ],

@@ -4,6 +4,7 @@ import {
   test,
   type Browser,
   type Page,
+  type Response,
   type Locator,
   type TestInfo,
 } from '@playwright/test';
@@ -71,7 +72,9 @@ const journeys = (frame: Frame): Journey[] => {
     {
       name: 'Inbox',
       source: modern ? undefined : '/',
-      link: modern ? 'a[href="/console/inbox"]' : '.attention-strip-all',
+      link: modern
+        ? 'a[href="/console/inbox"]'
+        : '.attention-strip .attention-strip-all',
       leaf: modern ? 'inbox-view' : 'attention-view',
       useful: modern ? 'article[data-id] .title' : '.row-title',
       list: modern ? 'article[data-id]' : '.row-title',
@@ -152,6 +155,8 @@ const journeys = (frame: Frame): Journey[] => {
     },
     {
       name: 'Session detail',
+      // Keep exercising the stable inbound alias in both frames. The list
+      // journey above follows the frame's own link.
       source: '/runtime-sessions',
       link: modern ? 'session-table .subject' : '.session-select',
       leaf: modern ? 'session-case-view' : 'runtime-sessions-view',
@@ -324,7 +329,11 @@ async function localOnly(context: Awaited<ReturnType<Browser['newContext']>>) {
   });
 }
 
-async function control(page: Page, journey: Journey): Promise<Locator> {
+async function control(
+  page: Page,
+  journey: Journey,
+  frame: Frame
+): Promise<Locator> {
   let links = page.locator(journey.link);
   if (
     journey.link.startsWith('console-runs-page ') &&
@@ -337,35 +346,39 @@ async function control(page: Page, journey: Journey): Promise<Locator> {
     if ((await group.getAttribute('aria-expanded')) === 'false')
       await group.click();
   }
-  if (!journey.source) {
-    // The phone has a bottom bar and a separate drawer. On larger screens
-    // wait for the real sidebar before deciding whether a group needs opening.
-    const menu = page.getByRole('button', {
-      name: /^(Menu|Show navigation|Open navigation)$/i,
-    });
-    const nested = journey.link.includes('/inbox/approvals');
-    const expand = page.getByRole('button', {
-      name: 'More Inbox pages',
-      exact: true,
-    });
-    const navigation = nested ? expand : links;
-    const visible = navigation.filter({ visible: true });
-    await visible
-      .first()
-      .waitFor({ timeout: 1000 })
-      .catch(() => {});
-    if (!(await visible.count())) {
-      await menu.filter({ visible: true }).first().click();
-      const drawer = page.locator('[data-console-panel]');
-      if (await drawer.count()) links = drawer.locator(journey.link);
+  if (!journey.source && frame === 'new') {
+    // The old sidebar can exist briefly while the personal choice loads.
+    // Wait for the scoped tree, including when CSS hides it on phones.
+    const tree = page.locator('console-navigation');
+    const sidebar = tree.locator('.static');
+    await sidebar.locator('[data-entry="home"]').waitFor({ state: 'attached' });
+    const quick = page.locator('console-bottom-bar').locator(journey.link);
+    if (await quick.isVisible()) return quick;
+    const approvals = journey.name === 'Approvals';
+    const group = 'button[aria-label="More Inbox pages"]';
+    let nav = sidebar;
+    const phone = !(await sidebar.isVisible());
+    if (phone || (approvals && !(await sidebar.locator(group).isVisible()))) {
+      // The rail has no group buttons. Its Menu opens the labelled tree.
+      const trigger = phone ? page.locator('console-bottom-bar') : sidebar;
+      await trigger.getByRole('button', { name: 'Menu', exact: true }).click();
+      nav = tree.locator('[data-console-panel]');
+      await nav.waitFor();
     }
-    if (nested && !(await links.filter({ visible: true }).count())) {
-      const button = expand.filter({ visible: true }).first();
-      await button.waitFor();
-      if ((await button.getAttribute('aria-expanded')) === 'false')
-        await button.click();
+    if (approvals) {
+      const expand = nav.locator(group);
+      if ((await expand.getAttribute('aria-expanded')) !== 'true')
+        await expand.click();
     }
+    links = nav.locator('nav').locator(journey.link);
+  } else if (!journey.source) {
+    const nav = page.locator('#console-nav');
+    await nav.waitFor({ state: 'attached' });
+    if ((await nav.getAttribute('inert')) !== null)
+      await page.getByRole('button', { name: 'Show navigation' }).click();
+    links = nav.locator('.nav-list').locator(journey.link);
   }
+  await links.first().waitFor({ state: 'attached' });
   const summary = links
     .first()
     .locator('xpath=ancestor::details[not(@open)]/summary');
@@ -375,8 +388,12 @@ async function control(page: Page, journey: Journey): Promise<Locator> {
   return link;
 }
 
-async function prime(page: Page, journey: Journey) {
-  const link = await control(page, journey);
+async function prime(
+  page: Page,
+  journey: Journey,
+  frame: Frame
+): Promise<void> {
+  const link = await control(page, journey, frame);
   await link.tap();
   await page.locator(journey.leaf).locator(journey.useful).first().waitFor();
   if (journey.name === 'Tool detail' && journey.link.includes('aria-label'))
@@ -421,14 +438,69 @@ async function exercise(page: Page, journey: Journey) {
   await page.waitForTimeout(300);
 }
 
+/** Only successful reads of the measured list contribute paging metadata. */
+function listRead(api: RegExp, response: Response): string | undefined {
+  if (!response.ok()) return;
+  const url = new URL(response.url());
+  if (!url.pathname.startsWith('/api/v1/')) return;
+  const resource = url.pathname.slice('/api/v1/'.length).replace(/\/$/, '');
+  const request = response.request();
+  if (
+    request.method() === 'POST' &&
+    resource === 'sessions/query' &&
+    api.test(resource)
+  ) {
+    // Keep only count intent and page size, never the query or filters.
+    const { limit, count_only } = request.postDataJSON();
+    return count_only === true ? 'count' : String(limit);
+  }
+  if (
+    request.method() === 'POST' &&
+    /^(audit-logs\/events|artifacts\/records)\/(page|count)$/.test(resource) &&
+    api.test(resource.replace(/\/(page|count)$/, ''))
+  )
+    return resource.endsWith('/count')
+      ? 'count'
+      : readSize(resource, url, response.headers()['x-total-count']);
+  if (request.method() !== 'GET') return;
+  if (
+    resource === 'mcp-servers/inventory' &&
+    api.test(resource) &&
+    url.searchParams.get('count') === 'true'
+  )
+    return 'count';
+  if (
+    /\/counts?$/.test(resource) &&
+    api.test(resource.replace(/\/counts?$/, ''))
+  )
+    return 'count';
+  if (!api.test(resource)) return;
+  const size = readSize(resource, url, response.headers()['x-total-count']);
+  // A zero-row response with a missing total is neither a page nor a count.
+  if (/^flows(\/summary)?$/.test(resource) && size === '0') return;
+  return size;
+}
+
+// A native document navigation destroys the observer along with the shell.
+// Report that failed visit and keep measuring the rest of the group.
+function finishObservation() {
+  if (!window.consoleObservation) return null;
+  window.finishConsoleObservation();
+  return window.consoleObservation;
+}
+
 async function measure(
   page: Page,
+  frame: Frame,
   journey: Journey,
   mode: Mode,
   ticks: Tick[]
-): Promise<Sample> {
+): Promise<Sample | { issues: string[] }> {
   await page.goto('/console' + (journey.source ?? '/settings/profile'));
   await page.locator('console-shell').waitFor();
+  await page
+    .locator(frame === 'new' ? 'console-navigation' : '#console-nav')
+    .waitFor({ state: 'attached' });
   if (journey.name === 'Tool detail')
     await page
       .locator('.server-link,table[aria-label="Servers"] .name a')
@@ -439,55 +511,12 @@ async function measure(
   page.on('response', (response) => {
     const at = response.request().timing().startTime;
     if (at < started) return;
-    const url = new URL(response.url());
-    const resource = url.pathname
-      .replace(/^\/api\/v1\//, '')
-      .replace(/\/$/, '');
-    if (
-      resource === 'sessions/query' &&
-      journey.api?.test(resource) &&
-      response.ok() &&
-      response.request().method() === 'POST'
-    ) {
-      // Record only page size and count intent. Never retain search words.
-      const { limit, count_only } = response.request().postDataJSON();
-      reads.push({ at, size: count_only ? 'count' : String(limit) });
-      return;
-    }
-    if (
-      resource === 'mcp-servers/inventory' &&
-      journey.api?.test(resource) &&
-      response.ok() &&
-      url.searchParams.get('count') === 'true'
-    ) {
-      reads.push({ at, size: 'count' });
-      return;
-    }
-    const scopedRead =
-      /^(audit-logs\/events|artifacts\/records)\/(page|count)$/.test(
-        resource
-      ) && response.request().method() === 'POST';
-    if (
-      !journey.api ||
-      !response.ok() ||
-      (!scopedRead && response.request().method() !== 'GET')
-    )
-      return;
-    if (
-      journey.api.test(scopedRead ? resource.replace(/\/page$/, '') : resource)
-    )
-      reads.push({
-        at,
-        size: readSize(resource, url, response.headers()['x-total-count']),
-      });
-    if (
-      journey.api.test(resource.replace(/\/counts?$/, '')) &&
-      /\/counts?$/.test(resource)
-    )
-      reads.push({ at, size: 'count' });
+    if (!journey.api) return;
+    const size = listRead(journey.api, response);
+    if (size !== undefined) reads.push({ at, size });
   });
-  if (mode !== 'cold') await prime(page, journey);
-  const link = await control(page, journey);
+  if (mode !== 'cold') await prime(page, journey, frame);
+  const link = await control(page, journey, frame);
   if (mode === 'pointer') await link.hover();
   if (mode === 'focus') await link.focus();
   if (mode !== 'cold') await page.waitForTimeout(250);
@@ -525,9 +554,13 @@ async function measure(
     else if (mode === 'pointer') await link.click();
     else await page.keyboard.press('Enter');
     await page
-      .waitForFunction(() => window.consoleObservation.ready, null, {
-        timeout: 5000,
-      })
+      .waitForFunction(
+        () => !window.consoleObservation || window.consoleObservation.ready,
+        null,
+        {
+          timeout: 5000,
+        }
+      )
       .catch(() => {});
     await page.waitForTimeout(300);
     const issues: string[] = [];
@@ -539,18 +572,20 @@ async function measure(
     }
     if (
       journey.list &&
-      (await page.evaluate(() => window.consoleObservation.ready))
+      (await page.evaluate(() => window.consoleObservation?.ready))
     )
       await exercise(page, journey);
-    const state = await page.evaluate(() => {
-      window.finishConsoleObservation();
-      return window.consoleObservation;
-    });
+    const state = await page.evaluate(finishObservation);
     const done = new Promise<void>((resolve) =>
       client.once('Tracing.tracingComplete', () => resolve())
     );
     await client.send('Tracing.end');
     await done;
+    if (!state) {
+      return {
+        issues: [...issues, 'remounted shell', 'missing first visible fact'],
+      };
+    }
     const time = (name: string) =>
       presentation(ticks, 'console-' + name, state.delay);
     const sections: Record<string, number> = {};
@@ -574,6 +609,68 @@ async function measure(
     await client.detach();
   }
 }
+
+test('Runs restores the exact focused row and offset after page 50 on the rail', async ({
+  browser,
+}) => {
+  const storageState = await signIn(browser, 'northwind-scale', 'new');
+  const context = await browser.newContext({
+    baseURL,
+    storageState,
+    hasTouch: true,
+    reducedMotion: 'reduce',
+    viewport: { width: 820, height: 900 },
+  });
+  try {
+    await localOnly(context);
+    const page = await context.newPage();
+    const path = '/console/runs?group=flow&range=30d&q=flow#work';
+    await page.goto(path);
+    const runs = page.locator('console-runs-page');
+    await runs.locator('.group button.toggle').first().press('Enter');
+    const more = runs.locator('[data-more="members"]');
+    await more.waitFor();
+    await expect(runs.locator('.group-tools .grow')).toContainText('50 of ');
+    // Keep focus away from the paging control until page 50. Scrolling
+    // it into view earlier also activates automatic paging.
+    for (let i = 1; i < 50; i++) {
+      await more.evaluate((button: HTMLButtonElement) => button.click());
+      await expect(runs.locator('.group-tools .grow')).toContainText(
+        ((i + 1) * 50).toLocaleString('en-US') + ' of '
+      );
+    }
+    await more.focus();
+    const rows = runs.locator('.member a.case');
+    await expect
+      .poll(() =>
+        rows
+          .last()
+          .evaluate((el) =>
+            Number(el.closest('[aria-posinset]')?.getAttribute('aria-posinset'))
+          )
+      )
+      .toBeGreaterThan(2495);
+    const mounted = await rows.count();
+    expect(mounted).toBeLessThan(100);
+    const target = rows.nth(Math.floor(mounted / 2));
+    await target.focus();
+    const focused = runs.locator('.member a.case:focus');
+    const href = await focused.getAttribute('href');
+    const body = page.locator('console-shell .main-content').first();
+    const offset = await body.evaluate((el) => el.scrollTop);
+    expect(offset).toBeGreaterThan(0);
+    await page.keyboard.press('Enter');
+    await page.locator('flow-execution-view work-case').first().waitFor();
+    await page.goBack();
+    await expect(page).toHaveURL(new URL(path, baseURL).href);
+    await expect(focused).toHaveAttribute('href', href!);
+    await expect
+      .poll(() => body.evaluate((el) => el.scrollTop))
+      .toEqual(offset);
+  } finally {
+    await context.close();
+  }
+});
 
 test('Sessions keeps page 50 ordered and restores the focused row on Back', async ({
   browser,
@@ -644,6 +741,151 @@ test('Sessions keeps page 50 ordered and restores the focused row on Back', asyn
   }
 });
 
+test('classic Inbox uses the populated strip after Home replaces its temporary link', async ({
+  page,
+}) => {
+  const inbox = journeys('old').find((journey) => journey.name === 'Inbox')!;
+  await page.setContent(
+    '<a class="attention-strip-all" href="/console/attention">Attention</a>'
+  );
+  await expect(page.locator(inbox.link)).toHaveCount(0);
+  await page.setContent(
+    '<div class="attention-strip"><a class="attention-strip-all" href="/console/attention">View all</a></div>'
+  );
+  await expect(await control(page, inbox, 'old')).toHaveText('View all');
+});
+
+test('a document replacement fails the shell and useful content checks', async ({
+  page,
+}) => {
+  await page.route(baseURL + '/**', (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: '<console-shell><a href="/detail">Open</a></console-shell>',
+    })
+  );
+  await page.goto(baseURL);
+  await page.evaluate(observe, {
+    target: await page.locator('a').elementHandle(),
+    destination: { leaf: 'detail-view', useful: '.row' },
+    keyboard: false,
+  });
+  await page.locator('a').click();
+  await page.waitForURL('**/detail');
+  expect(await page.evaluate(finishObservation)).toBeNull();
+});
+
+test('probe separates row reads from independent counts for the same list', async ({
+  page,
+}) => {
+  const flows = journeys('new').find((j) => j.name === 'Flows')!;
+  const sessions = journeys('new').find((j) => j.name === 'Sessions')!;
+  const flowReads: string[] = [];
+  const sessionReads: string[] = [];
+  await page.route(baseURL + '/**', (route) =>
+    route.fulfill({
+      json: {},
+      headers: route.request().url().includes('/summary')
+        ? { 'X-Total-Count': '500' }
+        : {},
+    })
+  );
+  await page.goto(baseURL);
+  page.on('response', (response) => {
+    const flow = listRead(flows.api!, response);
+    const session = listRead(sessions.api!, response);
+    if (flow) flowReads.push(flow);
+    if (session) sessionReads.push(session);
+  });
+  await page.evaluate(async () => {
+    // Invalid total, wrong first page and an unrelated count must stay visible
+    // as failures even if later requests use the right size.
+    await fetch('/api/v1/flows?limit=0');
+    await fetch('/api/v1/flows/summary?limit=1');
+    await fetch('/api/v1/flows/summary?limit=50');
+    await fetch('/api/v1/tools/count');
+    await fetch('/api/v1/flows/summary?search=example&limit=0');
+    for (const data of [{ limit: 50 }, { count_only: true }]) {
+      await fetch('/api/v1/sessions/query', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+      });
+    }
+  });
+  expect(flowReads).toEqual(['1', '50', 'count']);
+  expect(sessionReads).toEqual(['50', 'count']);
+});
+
+test('probe sees drawer dismissal and outlet paint before the Flows import resolves', async ({
+  browser,
+}) => {
+  const storageState = await signIn(browser, 'northwind-scale', 'new');
+  const context = await browser.newContext({
+    baseURL,
+    storageState,
+    hasTouch: true,
+    viewport: { width: 390, height: 844 },
+  });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    await localOnly(context);
+    const page = await context.newPage();
+    await page.route('**/assets/flows-view-*.js', async (route) => {
+      await gate;
+      await route.fallback();
+    });
+    await page.goto('/console/settings/profile');
+    const flow = journeys('new').find((j) => j.name === 'Flows')!;
+    const link = await control(page, flow, 'new');
+    const { api, ...destination } = flow;
+    await page.evaluate(observe, {
+      target: await link.elementHandle(),
+      destination,
+      keyboard: false,
+    });
+    const reads: string[] = [];
+    page.on('response', (response) => {
+      const size = listRead(api!, response);
+      if (size !== undefined) reads.push(size);
+    });
+    await link.tap();
+    await expect(
+      page.locator('console-shell > console-route-skeleton')
+    ).toBeVisible();
+    await page.waitForFunction(
+      () => performance.getEntriesByName('console-paint').length
+    );
+    expect(
+      await page.evaluate(
+        () => performance.getEntriesByName('console-feedback').length
+      )
+    ).toBe(1);
+    expect(await page.evaluate(() => window.consoleObservation.ready)).toBe(
+      false
+    );
+    release();
+    await page.waitForFunction(() => window.consoleObservation.ready);
+    await expect.poll(() => reads).toContain('count');
+    expect(reads.find((size) => size !== 'count')).toBe('50');
+    await page.evaluate(() => window.finishConsoleObservation());
+    await page.goBack();
+    const sessions = journeys('new').find((j) => j.name === 'Sessions')!;
+    const next = await control(page, sessions, 'new');
+    await expect(next).toHaveAttribute('href', '/console/sessions');
+    await next.tap();
+    await expect(
+      page.locator(sessions.leaf).locator(sessions.useful).first()
+    ).toBeVisible();
+  } finally {
+    release();
+    await context.close();
+  }
+});
+
 for (const frame of ['old', 'new'] as const)
   test.describe(frame, () => {
     test('empty scope', async ({ browser }) => {
@@ -685,6 +927,7 @@ for (const frame of ['old', 'new'] as const)
                 signedIn = Date.now();
               }
               const samples: Sample[] = [];
+              const lost: { index: number; issues: string[] }[] = [];
               const traces: Tick[][] = [];
               const metadata = {
                 frame,
@@ -710,9 +953,15 @@ for (const frame of ['old', 'new'] as const)
                 traces.push(ticks);
                 try {
                   await localOnly(context);
-                  samples.push(
-                    await measure(await context.newPage(), journey, mode, ticks)
+                  const sample = await measure(
+                    await context.newPage(),
+                    frame,
+                    journey,
+                    mode,
+                    ticks
                   );
+                  if ('sections' in sample) samples.push(sample);
+                  else lost.push({ index: i, issues: sample.issues });
                 } catch (error) {
                   console.log(
                     'Missing sample',
@@ -727,7 +976,10 @@ for (const frame of ['old', 'new'] as const)
                 }
               }
               const result = assess(samples, repetitions, mode);
-              const report = { ...metadata, ...result, samples };
+              for (const { issues } of lost)
+                for (const issue of issues)
+                  if (!result.issues.includes(issue)) result.issues.push(issue);
+              const report = { ...metadata, ...result, samples, lost };
               await writeFile(
                 info.outputPath(prefix + '-timings.json'),
                 JSON.stringify(report)

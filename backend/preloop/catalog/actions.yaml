@@ -4,7 +4,10 @@ $defs:
   scope: {enum: [gateway, tools, flows]}
   period: {enum: [hourly, daily, weekly, monthly, yearly, all_time]}
   weekday:
-    enum: [Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday]
+    type: integer
+    minimum: 0
+    maximum: 6
+    description: Day of the week, starting with Monday at zero.
   time: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
   zone: {type: string, description: IANA timezone}
   daysByClass:
@@ -1590,30 +1593,34 @@ actions:
   title: Schedule report
   phrases: [schedule report, schedule a report]
   permission: edit_flows
-  requires: [edit_flows]
+  requires: [view_flows, view_projects, edit_flows]
   sources: [delivery, plan]
   inputs:
     type: object
     properties:
-      project: {type: string, format: uuid}
+      project: {type: string, minLength: 1, maxLength: 512}
       weekday: {$ref: '#/$defs/weekday'}
-      time: {$ref: '#/$defs/time'}
+      at: {$ref: '#/$defs/time'}
       zone: {$ref: '#/$defs/zone'}
-      channel: {type: string, enum: [inbox, email, chat]}
+      email: {type: boolean, default: false}
       recipients:
         type: array
+        minItems: 1
+        maxItems: 50
+        uniqueItems: true
         items: {type: string, format: uuid}
-    required: [project, weekday, time, zone, channel, recipients]
+    required: [project, weekday, at, zone, email, recipients]
     additionalProperties: false
   preview:
-    sentence: Send {project} reports to {recipients} by {channel} every {weekday} at
-      {time} {zone}.
+    sentence: Review weekly delivery of {project} reports to {recipients} at {at}
+      {zone}.
     what_this_allows: true
   held_for_agent: false
   addable: false
   apply: POST /api/v1/delivery-reports/schedules
-  status: new
-  body_fields: [project, weekday, time, zone, channel, recipients]
+  status: existing
+  operation_id: schedule_report_api_v1_delivery_reports_schedules_post
+  body_fields: [project, weekday, at, zone, email, recipients, review]
 
 - id: key.issue
   title: Create API key

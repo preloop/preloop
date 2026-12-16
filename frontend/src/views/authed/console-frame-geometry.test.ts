@@ -3,7 +3,6 @@ import sinon from 'sinon';
 import { setViewport } from '@web/test-runner-commands';
 
 import { invalidateApiCaches } from '../../api';
-import { PENDING_APPROVALS_EVENT } from '../../components/console-header';
 import { router, LOCATION_CHANGED } from '../../router';
 import {
   navOwner,
@@ -538,19 +537,25 @@ describe('console frame in the shell', () => {
     });
   }
 
-  it('mounts the account divider with its authorized actions', async () => {
+  it('reserves the account actions without links while navigation is pending', async () => {
     choice = true;
+    await setViewport({ width: 1440, height: 900 });
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => (finish = resolve));
+    const path = '/api/v1/console/navigation';
+    fetchStub.withArgs(sinon.match(/console\/navigation$/)).returns(pending);
     const el = await mount();
     const navigation = nav(el);
-    navigation.loading = true;
     await navigation.updateComplete;
-    expect(navigation.shadowRoot!.querySelector('aside.static .foot')).to.equal(
-      null
-    );
-    navigation.loading = false;
-    await navigation.updateComplete;
-    expect(navigation.shadowRoot!.querySelector('aside.static .foot a')).to
-      .exist;
+    const footer = navigation.shadowRoot!.querySelector('aside.static .foot')!;
+    const before = footer.getBoundingClientRect();
+    expect(footer.querySelector('a,button,[data-entry]')).to.be.null;
+    finish(consoleApi(path)!);
+    await waitUntil(() => footer.querySelector('a'));
+    const after = footer.getBoundingClientRect();
+    expect(after.height).to.be.greaterThan(32);
+    expect(before.height).to.equal(after.height);
+    expect(before.y).to.equal(after.y);
   });
 
   it('marks the current owner and prints only headed sections', async () => {
@@ -781,18 +786,285 @@ describe('console frame in the shell', () => {
     expect(badge()).not.to.exist;
   });
 
+  it('never draws the old frame or an account label from a superseded identity', async () => {
+    choice = true;
+    let finish!: (response: Response) => void;
+    const delayed = new Promise<Response>((resolve) => (finish = resolve));
+    fetchStub
+      .withArgs(sinon.match(/account\/details$/))
+      .onFirstCall()
+      .returns(delayed)
+      .onSecondCall()
+      .resolves(
+        json({ id: 'account-1', organization_name: 'Current account' })
+      );
+    const el = await fixture<ConsoleShell>(
+      html`<console-shell></console-shell>`
+    );
+    await waitUntil(() => isNewConsole());
+    expect(
+      el.shadowRoot!.querySelector(
+        'console-header,#console-nav,console-navigation'
+      )
+    ).to.be.null;
+    window.dispatchEvent(new CustomEvent('auth-change'));
+    await waitUntil(() =>
+      el
+        .shadowRoot!.querySelector('.frame-account')
+        ?.textContent?.includes('Current account')
+    );
+    finish(json({ id: 'account-1', organization_name: 'Previous account' }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await el.updateComplete;
+    expect(el.shadowRoot!.textContent).not.to.contain('Previous account');
+    expect(
+      el.shadowRoot!.querySelector('.frame-account')?.textContent?.trim()
+    ).to.equal('Current account');
+  });
+
+  it('mounts the multi-account trigger with its resolved label before Find moves', async () => {
+    choice = true;
+    fetchStub
+      .withArgs(sinon.match(/\/features$/))
+      .callsFake(async () => json({ features: { multi_account: true } }));
+    let resolve!: (response: Response) => void;
+    const pending = new Promise<Response>((done) => (resolve = done));
+    const memberships = fetchStub
+      .withArgs(sinon.match(/\/me\/memberships$/))
+      .returns(pending);
+    const el = await fixture<ConsoleShell>(
+      html`<console-shell></console-shell>`
+    );
+    await waitUntil(() => memberships.called);
+    try {
+      expect(Boolean(el.shadowRoot!.querySelector('console-find-dialog'))).to.be
+        .false;
+    } finally {
+      resolve(
+        json([{ account_id: 'account-1', account_name: 'Selected account' }])
+      );
+    }
+    await waitUntil(() => el.shadowRoot!.querySelector('console-find-dialog'));
+    const label = el
+      .shadowRoot!.querySelector('account-switcher')
+      ?.shadowRoot?.querySelector('.trigger-name');
+    expect(label?.textContent?.trim()).to.equal('Selected account');
+    expect(memberships.callCount).to.equal(1);
+  });
+
   it('shows the routed waiting count on Inbox', async () => {
     choice = true;
+    fetchStub
+      .withArgs(
+        sinon.match((url: unknown) =>
+          String(url).endsWith('/console/inbox/count')
+        )
+      )
+      .callsFake(async () =>
+        json({ scope: 'synthetic-scope', waiting: 1250, count: 1249 })
+      );
     const el = await mount();
-    window.dispatchEvent(
-      new CustomEvent(PENDING_APPROVALS_EVENT, { detail: 3 })
-    );
+    await waitUntil(() => nav(el).waiting === 1250);
+    expect(
+      el.shadowRoot!.querySelector('console-bottom-bar')!.waiting
+    ).to.equal(1250);
+    expect(
+      el
+        .shadowRoot!.querySelector('console-header')!
+        .shadowRoot!.querySelector('.notification-button')
+    ).to.be.null;
+    expect(
+      fetchStub
+        .getCalls()
+        .some((call) =>
+          String(call.args[0]).includes('approval-requests?status=pending')
+        )
+    ).to.be.false;
     await el.updateComplete;
     await nav(el).updateComplete;
     const count = nav(el).shadowRoot!.querySelector(
       'aside.static [data-entry="inbox"] .count'
     );
-    expect(count?.textContent?.trim()).to.equal('3');
+    expect(count?.textContent?.trim()).to.equal('1250');
+    expect(currentConsoleSession()?.waiting).to.equal(1249);
+  });
+
+  it('shows an agent advisory even when no decision is waiting', async () => {
+    choice = true;
+    fetchStub
+      .withArgs(
+        sinon.match((url: unknown) =>
+          String(url).endsWith('/console/inbox/count')
+        )
+      )
+      .callsFake(async () =>
+        json({ scope: 'synthetic-scope', waiting: 1, count: 0 })
+      );
+    const el = await mount();
+    await waitUntil(() => currentConsoleSession()?.waiting === 0);
+    await waitUntil(() => nav(el).waiting === 1);
+    expect(
+      el.shadowRoot!.querySelector('console-bottom-bar')!.waiting
+    ).to.equal(1);
+  });
+
+  it('fits a four-digit waiting count inside the 820 px rail', async () => {
+    await setViewport({ width: 820, height: 800 });
+    choice = true;
+    fetchStub
+      .withArgs(sinon.match(/\/console\/inbox\/count$/))
+      .callsFake(async () =>
+        json({ scope: 'synthetic-scope', waiting: 1251, count: 1251 })
+      );
+    const el = await mount();
+    await waitUntil(() => nav(el).waiting === 1251);
+    await el.updateComplete;
+    await nav(el).updateComplete;
+    const root = nav(el).shadowRoot!;
+    const row = root.querySelector<HTMLElement>(
+      'aside.static [data-entry="inbox"]'
+    )!;
+    const count = row.querySelector<HTMLElement>('.count')!;
+    const rail = root.querySelector<HTMLElement>('aside.static')!;
+    const box = count.getBoundingClientRect();
+    expect(count.scrollWidth).to.be.at.most(count.clientWidth + 1);
+    expect(box.right).to.be.at.most(rail.getBoundingClientRect().right);
+    expect(box.left).to.be.at.least(row.getBoundingClientRect().left);
+    expect(count.textContent!.replace(/\s/g, '')).to.match(/^1,?251$/);
+  });
+
+  it('tints the whole active group row and puts the count at its end', async () => {
+    await setViewport({ width: 1440, height: 900 });
+    window.history.replaceState({}, '', '/console/inbox');
+    choice = true;
+    fetchStub
+      .withArgs(sinon.match(/\/console\/inbox\/count$/))
+      .callsFake(async () =>
+        json({ scope: 'synthetic-scope', waiting: 3, count: 3 })
+      );
+    const el = await mount();
+    await waitUntil(() => nav(el).waiting === 3);
+    await el.updateComplete;
+    const navigation = nav(el);
+    await navigation.updateComplete;
+    const root = navigation.shadowRoot!;
+    const aside = root
+      .querySelector<HTMLElement>('aside.static')!
+      .getBoundingClientRect();
+    const row = root.querySelector<HTMLElement>(
+      'aside.static .group-row [data-entry="inbox"]'
+    )!;
+    expect(row.getAttribute('aria-current')).to.equal('page');
+    const box = row.getBoundingClientRect();
+    // The tint spans the row from the sidebar's left edge to its hairline.
+    expect(Math.round(box.left)).to.equal(Math.round(aside.left));
+    expect(box.right).to.be.closeTo(aside.right, 1);
+    expect(box.width).to.be.at.least(230);
+    const count = row.querySelector('.count')!.getBoundingClientRect();
+    const chevron = root
+      .querySelector<HTMLElement>(
+        'aside.static [data-entry="inbox"] + .expand'
+      )!
+      .getBoundingClientRect();
+    // The count ends right before the chevron, which sits at the row's end.
+    expect(chevron.right).to.be.closeTo(box.right, 1);
+    expect(count.right).to.be.at.most(chevron.left + 1);
+    expect(count.right).to.be.at.least(chevron.left - 6);
+  });
+
+  it('shows every group chevron at rest, without hover or focus', async () => {
+    await setViewport({ width: 1440, height: 900 });
+    choice = true;
+    const el = await mount();
+    await nav(el).updateComplete;
+    const chevrons = [
+      ...nav(el).shadowRoot!.querySelectorAll<HTMLElement>(
+        'aside.static .expand'
+      ),
+    ];
+    expect(chevrons.length).to.be.greaterThan(0);
+    for (const chevron of chevrons) {
+      expect(Number(getComputedStyle(chevron).opacity)).to.be.greaterThan(0.4);
+      expect(getComputedStyle(chevron).visibility).to.equal('visible');
+    }
+    // The Inbox group holds the Approvals list; one click shows it.
+    const inbox = nav(el).shadowRoot!.querySelector<HTMLButtonElement>(
+      'aside.static [data-entry="inbox"] + .expand'
+    )!;
+    inbox.click();
+    await nav(el).updateComplete;
+    const links = [
+      ...nav(el).shadowRoot!.querySelectorAll('aside.static .more-panel a'),
+    ].map((a) => a.getAttribute('href'));
+    expect(links).to.include('/console/inbox/approvals');
+  });
+
+  it('keeps Tab inside the phone drawer and sizes its logo as a target', async () => {
+    await setViewport({ width: 390, height: 844 });
+    choice = true;
+    const el = await mount();
+    const navigation = nav(el);
+    await navigation.updateComplete;
+    navigation.dispatchEvent(
+      new CustomEvent('console-nav-open', { bubbles: true, composed: true })
+    );
+    await el.updateComplete;
+    await navigation.updateComplete;
+    const drawer =
+      navigation.shadowRoot!.querySelector<HTMLElement>('aside.vnav')!;
+    expect(drawer).to.exist;
+    const skip = el.shadowRoot!.querySelector<HTMLElement>('a.skip-link')!;
+    expect(skip.inert).to.equal(true);
+    const logo = drawer.querySelector<HTMLElement>('a.logo')!;
+    expect(logo.getBoundingClientRect().height).to.be.at.least(44);
+    const targets = [
+      ...drawer.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled])'
+      ),
+    ].filter((t) => t.getClientRects().length > 0);
+    const first = targets[0]!;
+    const last = targets.at(-1)!;
+    last.focus();
+    const forward = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      composed: true,
+      cancelable: true,
+    });
+    last.dispatchEvent(forward);
+    expect(forward.defaultPrevented).to.equal(true);
+    expect(navigation.shadowRoot!.activeElement).to.equal(first);
+    const back = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      shiftKey: true,
+      bubbles: true,
+      composed: true,
+      cancelable: true,
+    });
+    first.dispatchEvent(back);
+    expect(back.defaultPrevented).to.equal(true);
+    expect(navigation.shadowRoot!.activeElement).to.equal(last);
+    // Closed again, the skip link is back in the tab order.
+    navigation.dispatchEvent(
+      new CustomEvent('console-nav-close', { bubbles: true, composed: true })
+    );
+    await el.updateComplete;
+    expect(skip.inert).to.equal(false);
+  });
+
+  it('keeps the old top bar and person button size below 768 px', async () => {
+    await setViewport({ width: 390, height: 844 });
+    await setConsoleFramesAvailable(true);
+    choice = false;
+    const el = await mount();
+    const header = el.shadowRoot!.querySelector('console-header')!;
+    await header.updateComplete;
+    expect(header.hasAttribute('new-frame')).to.equal(false);
+    const trigger =
+      header.shadowRoot!.querySelector<HTMLElement>('.user-menu-trigger');
+    if (trigger) {
+      expect(getComputedStyle(trigger).minHeight).not.to.equal('44px');
+    }
   });
 
   it('keeps the skip link, the main target and the banners', async () => {
@@ -833,6 +1105,8 @@ describe('console frame in the shell', () => {
         }
         if (url.endsWith('/api/v1/auth/users/me')) {
           return json({
+            id: 'member-1',
+            account_id: 'account-1',
             username: 'test',
             email: 'test@example.com',
             email_verified: true,
@@ -1116,6 +1390,171 @@ describe('console frame in the shell', () => {
     expect(currentConsoleSession()).to.equal(null);
   });
 
+  for (const path of [
+    '/console/people/access',
+    '/console/settings/access-grants',
+  ]) {
+    it(`refuses ${path} without reading grants in either frame`, async () => {
+      await import('./hierarchy/access-grants-view');
+      choice = true;
+      history.replaceState({}, '', path);
+      fetchStub.withArgs(sinon.match(/auth\/users\/me$/)).callsFake(async () =>
+        json({
+          id: 'member-1',
+          account_id: 'account-1',
+          permissions: ['view_users'],
+        })
+      );
+      const shell = await fixture<ConsoleShell>(
+        html`<console-shell
+          ><access-grants-view></access-grants-view
+        ></console-shell>`
+      );
+      await waitUntil(() => currentConsoleSession()?.enabled);
+      await shell.updateComplete;
+      const denied = () => shell.shadowRoot!.querySelector('permission-denied');
+      const reads = () =>
+        fetchStub
+          .getCalls()
+          .filter((c) =>
+            /\/(access-grants|subaccounts|users|teams)$/.test(String(c.args[0]))
+          );
+      expect(reads()).to.have.length(0);
+      expect(denied()?.requiredPermission).to.equal('manage_users');
+      expect(shell.shadowRoot!.querySelector('slot:not([name])')).not.to.exist;
+      await setNewConsole(false);
+      await shell.updateComplete;
+      expect(reads()).to.have.length(0);
+      expect(denied()?.requiredPermission).to.equal('manage_users');
+      await setNewConsole(true);
+      await shell.updateComplete;
+      expect(denied()?.requiredPermission).to.equal('manage_users');
+      expect(shell.firstElementChild!.shadowRoot!.querySelector('form')).not.to
+        .exist;
+    });
+  }
+
+  it('keeps self-service Access without opening hierarchy grants', async () => {
+    await import('./hierarchy/access-grants-view');
+    choice = true;
+    history.replaceState({}, '', '/console/people/access');
+    fetchStub
+      .withArgs(sinon.match(/\/features$/))
+      .callsFake(async () =>
+        json({ features: { user_management: true, account_hierarchy: true } })
+      );
+    fetchStub.withArgs(sinon.match(/auth\/users\/me$/)).callsFake(async () =>
+      json({
+        id: 'member-1',
+        account_id: 'account-1',
+        permissions: ['view_users'],
+      })
+    );
+    const shell = await fixture<ConsoleShell>(
+      html`<console-shell
+        ><access-grants-view></access-grants-view
+      ></console-shell>`
+    );
+    await waitUntil(() => currentConsoleSession()?.enabled);
+    await shell.updateComplete;
+    await waitUntil(() =>
+      shell.firstElementChild?.shadowRoot?.querySelector('access-directory')
+    );
+    expect(shell.shadowRoot!.querySelector('permission-denied')).not.to.exist;
+    expect(
+      fetchStub.calledWithMatch(sinon.match(/\/(access-grants|subaccounts)$/))
+    ).to.be.false;
+  });
+
+  it('retires the grants response when manage_users is revoked during the read', async () => {
+    await import('./hierarchy/access-grants-view');
+    choice = true;
+    history.replaceState({}, '', '/console/people/access');
+    fetchStub
+      .withArgs(sinon.match(/\/features$/))
+      .callsFake(async () => json({ features: { account_hierarchy: true } }));
+    let complete!: (value: Response) => void;
+    fetchStub.withArgs(sinon.match(/\/access-grants$/)).callsFake(
+      () =>
+        new Promise<Response>((resolve) => {
+          complete = resolve;
+        })
+    );
+    const shell = await fixture<ConsoleShell>(
+      html`<console-shell
+        ><access-grants-view></access-grants-view
+      ></console-shell>`
+    );
+    await waitUntil(() => !!complete);
+    fetchStub
+      .withArgs(sinon.match(/auth\/users\/me$/))
+      .callsFake(async () =>
+        json({ id: 'member-1', account_id: 'account-1', permissions: [] })
+      );
+    window.dispatchEvent(
+      new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
+    );
+    await waitUntil(
+      () => !!shell.shadowRoot!.querySelector('permission-denied')
+    );
+    complete(
+      json({
+        items: [
+          {
+            id: 'g1',
+            subject_name: 'Private subject',
+            level: 'read',
+            target: 'all',
+          },
+        ],
+      })
+    );
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    const page = shell.firstElementChild!.shadowRoot!;
+    expect(page.textContent).not.to.contain('Private subject');
+    expect(page.querySelector('form')).not.to.exist;
+    expect(fetchStub.calledWithMatch(sinon.match(/\/(users|teams)$/))).to.be
+      .false;
+  });
+
+  it('drops the old cache and forbidden destinations on a permission recheck', async () => {
+    choice = true;
+    const el = await mount();
+    const first = currentConsoleSession()!;
+    fetchStub.withArgs(sinon.match(/auth\/users\/me$/)).callsFake(async () =>
+      json({
+        id: 'member-1',
+        account_id: 'account-1',
+        permissions: ['view_agents'],
+      })
+    );
+    window.dispatchEvent(
+      new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
+    );
+    await waitUntil(() => first.cache.disposed);
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('permission-denied')).to.exist;
+    expect(el.shadowRoot!.querySelector('console-header')!.inboxScope).to.equal(
+      ''
+    );
+    expect(currentConsoleSession()?.waiting).to.be.undefined;
+    expect(currentConsoleSession()?.permissions).to.deep.equal(['view_agents']);
+  });
+
+  it('clears the active identity on sign-out without pinning a Sessions URL', async () => {
+    choice = true;
+    history.replaceState({}, '', '/console/sessions');
+    const el = await mount();
+    const first = currentConsoleSession()!;
+    localStorage.removeItem('accessToken');
+    window.dispatchEvent(new CustomEvent('auth-change'));
+    await el.updateComplete;
+    expect(first.cache.disposed).to.be.true;
+    expect(el.shadowRoot!.querySelector('console-header')).to.be.null;
+    expect(el.firstElementChild).to.be.null;
+    expect(location.search).to.equal('');
+  });
+
   it('keeps the new frame and its cache through a token refresh', async () => {
     choice = true;
     const el = await mount();
@@ -1179,13 +1618,19 @@ describe('console frame in the shell', () => {
         sinon.match((url: unknown) => String(url).endsWith('/account/details'))
       )
       .returns(details.promise);
-    const el = await mount();
-    const root = el.shadowRoot!;
-    const find = () => root.querySelector('console-find-dialog');
-    await waitUntil(() => !!find()?.getBoundingClientRect().width);
-    const before = find()!.getBoundingClientRect().left;
+    const mounting = mount();
+    await waitUntil(() =>
+      fetchStub.calledWithMatch(sinon.match(/account\/details$/))
+    );
+    const booting = document.querySelector('console-shell');
+    expect(booting?.shadowRoot?.querySelector('console-find-dialog')).not.to
+      .exist;
     const name = 'Example organization with a long account name';
     details.resolve(json({ id: 'account-1', organization_name: name }));
+    const el = await mounting;
+    const root = el.shadowRoot!;
+    const find = () => root.querySelector('console-find-dialog');
+    const before = find()!.getBoundingClientRect().left;
     await waitUntil(() =>
       root.querySelector('.frame-account')?.textContent?.includes(name)
     );

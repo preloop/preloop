@@ -94,6 +94,9 @@ export interface InboxRow {
 }
 
 export interface InboxCounts {
+  scope?: string;
+  count?: number;
+  next_expiry?: string | null;
   partial?: boolean;
   waiting: number;
   decided: number;
@@ -208,6 +211,13 @@ export function readInboxCounts(
     async (request) => {
       const counts = await readJson<InboxCounts>(url, request);
       request.throwIfAborted();
+      if (
+        (counts.scope !== undefined &&
+          counts.scope !== cache.scope.scope.replace(/:as$/, '')) ||
+        !Number.isSafeInteger(counts.waiting) ||
+        counts.waiting < 0
+      )
+        throw new Error('Inbox count is unavailable for this account.');
       if (
         !q &&
         scope === generation &&

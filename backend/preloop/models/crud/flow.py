@@ -465,6 +465,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
         lookup: Literal["ci", "chat", "trigger"] | None = None,
         catalogue: FlowListQuery | None = None,
         include_retired: bool = True,
+        name_query: str = "",
         **filters: Any,
     ) -> List[models.Flow]:
         """List flows with ``ai_model`` joined so ``ai_model_name`` is not N+1.
@@ -574,6 +575,8 @@ class CRUDFlow(CRUDBase[models.Flow]):
         if not include_retired:
             query = query.filter(self.model.retired_at.is_(None))
         query = query.filter(self.model.builtin_agent.is_(False))
+        if name_query:
+            query = query.filter(self.model.name.icontains(name_query, autoescape=True))
         for key, value in filters.items():
             if hasattr(self.model, key):
                 query = query.filter(getattr(self.model, key) == value)
@@ -588,8 +591,9 @@ class CRUDFlow(CRUDBase[models.Flow]):
         self,
         db: Session,
         *,
-        account_id: str,
+        account_id: str | UUID,
         include_shared: bool = False,
+        name_query: str = "",
         catalogue: FlowListQuery | None = None,
         include_retired: bool = True,
     ) -> int:
@@ -601,6 +605,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
             include_shared: Also count flows shared with the account.
             catalogue: Apply the same predicates as the interactive page.
             include_retired: Also count retired flows.
+            name_query: Literal substring of the display name.
 
         Returns:
             The number of matching flows before authorizer filtering.
@@ -627,6 +632,8 @@ class CRUDFlow(CRUDBase[models.Flow]):
             query = query.filter(self.model.account_id == account_id)
         if not include_retired:
             query = query.filter(self.model.retired_at.is_(None))
+        if name_query:
+            query = query.filter(self.model.name.icontains(name_query, autoescape=True))
         if catalogue:
             query = catalogue.apply(query, count=True)
         return int(query.scalar() or 0)

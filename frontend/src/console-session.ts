@@ -10,6 +10,8 @@ export interface ConsoleSession {
   enabled: boolean;
   permissions: string[] | null;
   cache: ConsoleReadCache;
+  /** Decision subtotal for the approval preview. Missing until the scoped read succeeds. */
+  waiting?: number;
 }
 
 let current: ConsoleSession | null = null;

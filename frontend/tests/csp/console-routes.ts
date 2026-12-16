@@ -173,6 +173,12 @@ export function consoleRoutes(): SweepRoute[] {
       'console-route-aliases.ts',
       /const CONSOLE_ROUTE_ALIASES:[^=]+= \[/
     ),
+    // Redirect-only aliases (including Sessions detail) live outside the
+    // component table and must be visited as incoming URLs too.
+    ...routeTable(
+      'console-route-aliases.ts',
+      /function redirectAliases\(\): Route\[\] \{\s*return \[/
+    ),
     ...routeTable('lazy-routes.ts', /const LEGACY_CAPABILITY_ROUTES:[^=]+= \[/),
   ];
 

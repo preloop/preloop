@@ -1,10 +1,19 @@
 /** One in-memory snapshot for the current authenticated console membership. */
-import { ApiError, isTokenRefresh } from '../api';
+import {
+  ApiError,
+  getFeatures,
+  getUserProfile,
+  getAccountDetails,
+  isTokenRefresh,
+  type UserProfile,
+  type FeaturesResponse,
+} from '../api';
 import {
   fetchConsoleNavigation,
   fetchConsolePreferences,
   patchConsolePreferences,
 } from '../console-preferences-api';
+import type { Membership } from '../hierarchy-api';
 import { LOCATION_CHANGED, router } from '../router';
 
 export const revealableEntries = [
@@ -74,6 +83,7 @@ let navigation: ConsoleNavigation | null = null;
 let identity = new AbortController();
 let reading: Promise<void> | undefined;
 let projecting: Promise<ConsoleNavigation | null> | undefined;
+let initialMask: Promise<ConsoleNavigation | null> | undefined;
 let writes = Promise.resolve();
 let version = 0;
 let stale = false;
@@ -121,22 +131,111 @@ function notify(): void {
 }
 
 function reset(): void {
+  prepared = undefined;
   identity.abort();
   identity = new AbortController();
   preferences = defaults;
   optimistic.clear();
   navigation = null;
-  reading = projecting = returnTo = undefined;
+  reading = projecting = initialMask = returnTo = undefined;
   writes = Promise.resolve();
   stale = pending = false;
   version++;
   notify();
 }
 
+interface ConsoleFrame {
+  profile: UserProfile | null;
+  features: FeaturesResponse | null;
+  accountName: string;
+  memberships?: Membership[] | null;
+}
+
+/** Start the three identity reads and the account label in the same turn.
+ * The router and the shell share this one boot, including an older server's
+ * missing preference. No credential or display choice goes into storage.
+ */
+async function readFrame(): Promise<ConsoleFrame> {
+  // Start the passive authorization read alongside the choice. Only a
+  // matching new-frame scope may consume it, once, via loadNavigation.
+  const { signal } = identity;
+  const signedIn = localStorage.getItem('accessToken');
+  const mask = signedIn ? fetchConsoleNavigation(signal) : undefined;
+  // A slow preference must not leave the speculative read unhandled.
+  void mask?.catch(() => undefined);
+  const account = signedIn
+    ? getAccountDetails({ passive: true }).catch(() => null)
+    : null;
+  const [profile, features] = await Promise.all([
+    getUserProfile().catch(() => null),
+    getFeatures().catch(() => null),
+    setConsoleFramesAvailable(true),
+  ]);
+  // A membership label can differ from the organization name. Warm the
+  // optional control and pass its single authorized read into the first render.
+  let memberships: Membership[] | null | undefined;
+  if (
+    !signal.aborted &&
+    profile &&
+    isNewConsole() &&
+    features?.features?.multi_account === true
+  ) {
+    const [rows, control] = await Promise.all([
+      import('../hierarchy-api')
+        .then((api) => api.getMemberships())
+        .catch(() => []),
+      import('../views/authed/hierarchy/account-switcher').catch(() => null),
+    ]);
+    memberships =
+      control && rows.some((row) => row.account_id === profile.account_id)
+        ? rows
+        : null;
+  }
+  const details = memberships ? null : await account;
+  if (!signal.aborted && isNewConsole()) initialMask = mask;
+  const memberName = memberships?.find(
+    (row) => row.account_id === profile?.account_id
+  )?.account_name;
+  const name =
+    profile?.account_id &&
+    details?.id === profile.account_id &&
+    typeof details.organization_name === 'string'
+      ? details?.organization_name?.trim()
+      : undefined;
+  return {
+    profile,
+    features,
+    memberships,
+    accountName: memberName || name || 'Account',
+  };
+}
+
+let boot: Promise<ConsoleFrame> | undefined;
+let prepared: ConsoleFrame | undefined;
+
+/** Let the shell publish the router's resolved scope before children connect. */
+export function preparedConsoleFrame(): ConsoleFrame | undefined {
+  return stale ? undefined : prepared;
+}
+
+/** Resolve once per identity. Discard a superseded read even if fetch ignored abort. */
+export async function prepareConsoleFrame(): Promise<ConsoleFrame | null> {
+  const attempt = (boot ??= readFrame());
+  const data = await attempt;
+  if (attempt !== boot) return null;
+  if (stale && !pending && !legacyTarget()) await loadConsolePreferences();
+  if (attempt !== boot) return null;
+  prepared = data;
+  return data;
+}
+
 /** The shared shell opts in only once it can render BOTH frames. */
 export function setConsoleFramesAvailable(ready: boolean): Promise<void> {
   framesReady = ready;
-  if (!ready) reset();
+  if (!ready) {
+    boot = undefined;
+    reset();
+  }
   return ready ? loadConsolePreferences() : Promise.resolve();
 }
 
@@ -190,7 +289,9 @@ export function loadNavigation(): Promise<ConsoleNavigation | null> {
   if (projecting) return projecting;
   if (!isNewConsole()) return Promise.resolve(null);
   const { signal } = identity;
-  projecting = fetchConsoleNavigation(signal)
+  const read = initialMask ?? fetchConsoleNavigation(signal);
+  initialMask = undefined;
+  projecting = read
     .then((data) => {
       if (signal.aborted || !isNewConsole()) return null;
       if (!data || data.scope !== preferences.scope) {
@@ -411,6 +512,7 @@ export async function setNewConsole(on: boolean): Promise<boolean> {
 window.addEventListener('auth-change', (event) => {
   // A token refresh is the same person: keep the frame and the snapshot.
   if (isTokenRefresh(event)) return;
+  boot = undefined;
   reset();
   if (framesReady) void loadConsolePreferences();
 });
@@ -441,6 +543,7 @@ export function setNewConsoleForTest(on: boolean): void {
 /** Tests only: back to the signed-out default (old frame, nothing loaded). */
 export function resetConsolePreferencesForTest(): void {
   testChoice = null;
+  boot = undefined;
   framesReady = false;
   reset();
 }

@@ -68,6 +68,8 @@ export function consolePage(
           ? 'Extensions'
           : 'Agents';
       if (!extension) page.title = page.current;
+      // One name for the CI page: its title, its section link and Find.
+      if (legacy === 'settings/ci-identities') page.title = 'CI identities';
       if (connections && ci && allowed('tools')) {
         page.sections = [link('Agent connections', 'agents/connections'), ci];
         page.section = legacy === 'tools' ? 'Agent connections' : ci.label;
@@ -220,11 +222,6 @@ export function consolePage(
       if (page.current === 'Budgets') page.title = 'Budgets';
       break;
     case 'reports':
-      if (
-        legacy.startsWith('delivery-reports/') ||
-        legacy.startsWith('governance/findings/')
-      )
-        break;
       page.tabs = links;
       page.current = legacy.startsWith('delivery-reports')
         ? 'Delivery'
@@ -269,6 +266,17 @@ export function consolePage(
             page.title = page.section = 'Single sign-on';
         }
         if (legacy === 'settings/subaccounts') page.title = 'Sub-accounts';
+      }
+      // A page whose own link is hidden (Plan without billing) still sits
+      // under one tab: the one its address is filed under.
+      if (!page.current) {
+        const filed =
+          legacy === 'settings/plan'
+            ? '/console/settings/account/plan'
+            : pathname;
+        page.current = page.tabs.find((tab) =>
+          filed.startsWith('/console/settings/' + tab.label.toLowerCase() + '/')
+        )?.label;
       }
       break;
     }

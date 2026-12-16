@@ -227,10 +227,25 @@ Every console background comes from one surface ladder declared per theme at doc
 
 Each person can switch to the new console frame from the person menu
 (`console-frame-switch`). The choice is stored per person, never per browser,
-and the old frame stays the default. The shell resolves the signed-in
-membership and the frame choice before mounting a frame-specific page.
+and the old frame stays the default. The router and shell share one in-memory
+read of the choice, profile, features and account label. Until it resolves,
+the console shows a neutral loading header. This matters on a direct link to
+`/console/sessions`, which opens runtime sessions in the new frame and
+conversations in the previous one. Explicit `view=continue`, `view=all` and
+session links keep their meaning in either frame.
 Switching back from Start or Rollout plan returns to the classic dashboard.
 
+- **Review Inbox** in the person menu (Alt+I) opens pending requests, notices
+  and active runs over the current page. Help is in the same menu.
+  `GET /api/v1/console/inbox/count` returns a scoped waiting total, the
+  decision preview subtotal and the next deadline. The server counts each
+  routed source once. The preview uses `inbox=true` to exclude expired
+  requests and prior votes. A member can still decline a desktop request
+  in Inbox when only another administrator can approve it.
+- **Find** (Cmd/Ctrl+K) searches permitted pages, tabs, previous names and Add
+  actions locally. It looks up permitted agent, flow, server, model and member
+  names and session titles. Selecting a session focuses its title.
+  Selecting an action opens its destination for review.
 - `GET /api/v1/console/me` reads the frame choice, the revealed sidebar
   entries and Show everything. `PATCH /api/v1/console/me` saves sparse
   changes. Writes made while impersonating are refused, and those changes

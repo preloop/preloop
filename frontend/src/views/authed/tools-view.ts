@@ -565,6 +565,7 @@ export class ToolsView extends LitElement {
   private unsubscribeFrame?: () => void;
   private unsubscribeScope?: () => void;
   private initialized = false;
+  private _tabFromMemory = false;
   private disposed = false;
 
   /** Wait for the shell's choice before consulting the classic remembered tab. */
@@ -572,9 +573,15 @@ export class ToolsView extends LitElement {
     super.connectedCallback();
     this.initialized = false;
     this.disposed = false;
-    this.unsubscribeFrame = subscribeConsolePreferences(() =>
-      queueMicrotask(this.routeTools)
-    );
+    this.unsubscribeFrame = subscribeConsolePreferences(() => {
+      if (isNewConsole() && this._tabFromMemory) {
+        const url = new URL(location.href);
+        url.searchParams.delete('tab');
+        history.replaceState(history.state, '', url);
+        this.activeTab = this._resolveInitialTab();
+      }
+      queueMicrotask(this.routeTools);
+    });
     window.addEventListener('popstate', this.routeTools);
     if (consoleSessionResolving()) {
       this.resolving = true;
@@ -789,6 +796,7 @@ export class ToolsView extends LitElement {
   }
 
   private _resolveInitialTab(): ToolsTab {
+    this._tabFromMemory = false;
     const params = new URLSearchParams(window.location.search);
     const fromUrl =
       !isNewConsole() && location.pathname === '/console/tools'
@@ -801,6 +809,7 @@ export class ToolsView extends LitElement {
     try {
       const remembered = window.localStorage.getItem(TAB_STORAGE_KEY);
       if (isToolsTab(remembered)) {
+        this._tabFromMemory = true;
         return remembered;
       }
     } catch {
@@ -836,6 +845,7 @@ export class ToolsView extends LitElement {
     if (!isToolsTab(name)) {
       return;
     }
+    if (name !== this.activeTab) this._tabFromMemory = false;
     this.activeTab = name;
     if (!isNewConsole()) this._rememberTab(name);
   }
@@ -3515,6 +3525,20 @@ export class ToolsView extends LitElement {
     ></mcp-connection-setup>`;
   }
 
+  /**
+   * Counts beside the new frame's page tabs, as the old tabs showed them.
+   *
+   * @returns Counts keyed by tab label, empty in the old frame.
+   */
+  private _tabCounts(): Record<string, number | string> {
+    if (!isNewConsole() || this.detailId) return {};
+    const value = (count: number) => (this.loading ? '…' : count);
+    return {
+      Servers: value(this._mcpTools().length),
+      'Native tools': value(this._nativeTools().length),
+    };
+  }
+
   private _renderTabs() {
     const count = (value: number) =>
       html`<span class="tool-count">${this.loading ? '…' : value}</span>`;
@@ -3566,6 +3590,58 @@ export class ToolsView extends LitElement {
         </sl-tab-panel>
       </sl-tab-group>
     `;
+  }
+
+  /**
+   * Header actions of Agents > Connections in the new frame: one primary,
+   * Connect an agent, and today's server actions kept under More.
+   *
+   * @returns The header actions.
+   */
+  private _renderConnectionsActions() {
+    const select = (event: CustomEvent<{ item: { value: string } }>) => {
+      switch (event.detail.item.value) {
+        case 'setup':
+          void this._openMcpSetup();
+          break;
+        case 'add':
+          this._openMcpServerForm();
+          break;
+        case 'import':
+          this._triggerImport();
+          break;
+        case 'export':
+          void this._exportPolicies();
+          break;
+      }
+    };
+    return html`<div slot="main-column" data-connections-actions>
+      <sl-button
+        size="small"
+        variant="primary"
+        @click=${() => (this.showSetupDialog = true)}
+        >Connect an agent</sl-button
+      >
+      <sl-dropdown hoist placement="bottom-end">
+        <sl-button
+          slot="trigger"
+          size="small"
+          caret
+          ?loading=${this.isExporting}
+          >More</sl-button
+        >
+        <sl-menu @sl-select=${select}>
+          <sl-menu-item value="setup">Set up MCP</sl-menu-item>
+          ${
+            this._canCreateMcpServer()
+              ? html`<sl-menu-item value="add">Add MCP server</sl-menu-item>`
+              : nothing
+          }
+          <sl-menu-item value="import">Import configuration</sl-menu-item>
+          <sl-menu-item value="export">Export configuration</sl-menu-item>
+        </sl-menu>
+      </sl-dropdown>
+    </div>`;
   }
 
   render() {
@@ -3664,12 +3740,38 @@ export class ToolsView extends LitElement {
     const detail = this.detailId
       ? this.mcpServers.find((s) => s.id === this.detailId)
       : undefined;
+    // Agents > Connections mounts this view on its clients tab.
+    const connections =
+      isNewConsole() && !this.detailId && this.activeTab === 'clients';
     return html`
       <view-header
         headerText=${this.detailId ? detail?.name || 'MCP server' : 'Tools'}
-        description=${this.detailId ? '' : 'Tools your agents can call and the rules that govern them.'}
+        description=${this.detailId || isNewConsole() ? '' : 'Tools your agents can call and the rules that govern them.'}
         width="extra-wide"
+        .tabCounts=${this._tabCounts()}
       >
+        ${
+          connections
+            ? html`<p slot="description" class="moved-pointers">
+                See how apps reach the gateway and whose provider sign-in they
+                use.
+              </p>`
+            : nothing
+        }
+        ${
+          // The two tabs that moved out of Tools keep a pointer here.
+          isNewConsole() && !this.detailId && !connections
+            ? html`<p slot="description" class="moved-pointers">
+                Tools your agents can call and the rules that govern them.
+                Clients connect under
+                <a href="/console/agents/connections">Connections</a>; approvals
+                run through
+                <a href="/console/rules/approval-workflows"
+                  >Approval workflows</a
+                >.
+              </p>`
+            : nothing
+        }
         ${
           this.detailId
             ? html`<a slot="top" class="back-to-tools" href=${serverLocation()}>
@@ -3678,7 +3780,11 @@ export class ToolsView extends LitElement {
               </a>`
             : nothing
         }
-        <div slot="main-column" ?hidden=${Boolean(this.detailId)}>
+        ${connections ? this._renderConnectionsActions() : nothing}
+        <div
+          slot="main-column"
+          ?hidden=${Boolean(this.detailId) || connections}
+        >
           <sl-button
             data-mcp-setup
             size="small"
@@ -3862,14 +3968,19 @@ export class ToolsView extends LitElement {
                 </div>`
               : nothing
           }
-          <div
-            role="status"
-            aria-live="polite"
-            aria-atomic="true"
-            style="height: 1.5rem; min-height: 1.5rem; flex: 0 0 1.5rem; display: flex; align-items: center; gap: 0.5rem;"
-          >
-            ${this.refreshing ? html`<sl-spinner></sl-spinner> Refreshing tools…` : nothing}
-          </div>
+          ${
+            // Connections lists clients, not tools: no tool refresh line.
+            connections
+              ? nothing
+              : html`<div
+                  role="status"
+                  aria-live="polite"
+                  aria-atomic="true"
+                  style="height: 1.5rem; min-height: 1.5rem; flex: 0 0 1.5rem; display: flex; align-items: center; gap: 0.5rem;"
+                >
+                  ${this.refreshing ? html`<sl-spinner></sl-spinner> Refreshing tools…` : nothing}
+                </div>`
+          }
           ${
             this.loading && this.detailId
               ? html`<div class="loading-indicator">

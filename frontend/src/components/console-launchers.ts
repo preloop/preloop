@@ -3,6 +3,7 @@ import { customElement, property, query, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import { fetchWithAuth } from '../api';
 import { REST_API_PREFIX } from '../api-path';
+import { warmDestination } from './navigation-more';
 import { Router } from '../router';
 import { agentKindLabel } from '../utils/agent-kinds';
 import { legacyConsolePath } from '../console-route-aliases';
@@ -77,6 +78,7 @@ export interface FindResult {
   detail: string;
   icon: string;
   href: string;
+  group?: string;
   runtimeSessionId?: string;
   /** Leading phrases that select an action (`invite`). */
   phrases?: readonly string[];
@@ -128,11 +130,16 @@ export function findGroups(
   if (!normalizeFindText(query)) {
     return [{ label: 'Pages', results: [...pages] }];
   }
+  const groups = new Map<string, FindResult[]>();
+  for (const match of ranked(query, objects)) {
+    const label = match.group ?? 'Agents';
+    const rows = groups.get(label) ?? [];
+    rows.push(match);
+    groups.set(label, rows);
+  }
   return [
-    {
-      label: 'Pages and objects',
-      results: ranked(query, [...pages, ...objects]),
-    },
+    { label: 'Pages', results: ranked(query, pages) },
+    ...Array.from(groups, ([label, results]) => ({ label, results })),
     { label: 'Actions', results: ranked(query, actions) },
   ].filter((group) => group.results.length > 0);
 }
@@ -145,7 +152,7 @@ const previousNames: Readonly<Record<string, readonly string[]>> = {
   '/console/inbox': ['attention'],
   '/console/people': ['users', 'user management'],
   '/console/rules': ['policies'],
-  '/console/rules/policy-file': ['yaml'],
+  '/console/rules/policy-file': ['yaml', 'preview policy file'],
   '/console/spend': ['cost', 'costs'],
   '/console/spend/gateway': ['api usage'],
   '/console/runs': ['executions', 'flow executions'],
@@ -153,7 +160,7 @@ const previousNames: Readonly<Record<string, readonly string[]>> = {
   '/console/sessions?view=continue': ['resume conversations', 'conversations'],
   '/console/agents/connections': ['connected clients', 'agent connections'],
   '/console/people/access': ['access grants'],
-  '/console/agents/connections/ci': ['ci identities'],
+  '/console/agents/connections/ci': ['ci identities', 'ci connections'],
   '/console/tools': ['mcp tools', 'mcp servers'],
   '/console/models': ['ai models'],
   '/console/settings/account?tab=sso': ['sso', 'single sign on'],
@@ -296,7 +303,7 @@ const ADD_SPECS: readonly AddSpec[] = [
     place: 'Models',
     icon: 'cpu',
     href: '/console/models',
-    phrases: ['add a model', 'add model', 'new model'],
+    phrases: ['add a model', 'add model', 'new model', 'connect a model'],
     entry: 'models',
     allowed: (a) => a.can(['create_ai_models']),
   },
@@ -324,7 +331,9 @@ const ADD_SPECS: readonly AddSpec[] = [
       'create flow',
       'add a flow',
       'build',
+      'build a flow',
       'presets',
+      'preset',
     ],
     entry: 'flows',
     link: '/console/flows',
@@ -538,6 +547,7 @@ export async function searchNames(
       return {
         kind: 'object',
         id: row.kind + ':' + row.id,
+        group: row.kind === 'person' ? 'People' : type + 's',
         label: row.label,
         aliases: row.kind === 'person' ? [row.detail] : [],
         detail: [type, 'This account', fact].filter(Boolean).join(' · '),
@@ -597,6 +607,7 @@ export async function searchSessions(
       return [
         {
           kind: 'object' as const,
+          group: 'Sessions',
           id: 'session:' + row.id,
           runtimeSessionId: row.runtime_session_id || undefined,
           label: row.display_title,
@@ -839,6 +850,7 @@ export class ConsoleFindDialog extends LitElement {
   @query('input.words') private _input?: HTMLInputElement;
   @query('button.trigger') private _trigger?: HTMLButtonElement;
 
+  @property({ attribute: false }) warm?: (href: string) => void;
   private _returnFocus: HTMLElement | null = null;
   private _timer: ReturnType<typeof setTimeout> | undefined;
   private _controller: AbortController | null = null;
@@ -1053,6 +1065,8 @@ export class ConsoleFindDialog extends LitElement {
   override disconnectedCallback(): void {
     document.removeEventListener('keydown', this._onShortcut);
     this._cancelSearch();
+    this._objects = [];
+    this._query = '';
     super.disconnectedCallback();
   }
 
@@ -1166,6 +1180,11 @@ export class ConsoleFindDialog extends LitElement {
     return groups.flatMap((group) => group.results);
   }
 
+  private _warm(result: FindResult): void {
+    warmDestination(result.href);
+    this.warm?.(result.href);
+  }
+
   private _choose(result: FindResult | undefined): void {
     if (!result) return;
     const draft = invitationDraft(result.id, this._query);
@@ -1184,9 +1203,10 @@ export class ConsoleFindDialog extends LitElement {
       if (!flat.length) return;
       const step = event.key === 'ArrowDown' ? 1 : -1;
       this._active = (this._active + step + flat.length) % flat.length;
+      this._warm(flat[this._active]);
       void this.updateComplete.then(() =>
         this.renderRoot
-          .querySelector('.item.active')
+          .querySelector('[aria-selected=true]')
           ?.scrollIntoView({ block: 'nearest' })
       );
     } else if (event.key === 'Enter') {
@@ -1264,6 +1284,7 @@ export class ConsoleFindDialog extends LitElement {
                       type="text"
                       role="combobox"
                       autocomplete="off"
+                      maxlength="200"
                       spellcheck="false"
                       aria-label=${prompt}
                       placeholder=${prompt}
@@ -1299,6 +1320,7 @@ export class ConsoleFindDialog extends LitElement {
                               aria-selected=${isActive ? 'true' : 'false'}
                               data-kind=${result.kind}
                               data-href=${result.href}
+                              @pointerenter=${() => this._warm(result)}
                               @mousemove=${() => (this._active = i)}
                               @click=${() => this._choose(result)}
                             >
@@ -1333,7 +1355,14 @@ export class ConsoleFindDialog extends LitElement {
                         >
                           <sl-icon name="search" aria-hidden="true"></sl-icon>
                           <span class="grow"
-                            >${count ? 'Looking for more matches…' : 'Looking for matches…'}</span
+                            >${
+                              count
+                                ? html`Looking for more matches<span
+                                      class="meta"
+                                      >You can open a match now.</span
+                                    >`
+                                : 'Searching…'
+                            }</span
                           >
                         </div>`
                       : nothing
@@ -1585,6 +1614,8 @@ export class ConsoleAddMenu extends LitElement {
                     data-id=${action.id}
                     data-label=${action.label}
                     data-href=${action.href}
+                    @pointerenter=${() => warmDestination(action.href)}
+                    @focus=${() => warmDestination(action.href)}
                     @click=${() => this._choose(action)}
                   >
                     <sl-icon name=${action.icon} aria-hidden="true"></sl-icon>

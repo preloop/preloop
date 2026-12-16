@@ -3,6 +3,7 @@ import sinon from 'sinon';
 import { router, Router, LOCATION_CHANGED } from '../router';
 import { CapabilityRouteGate } from '../lazy-routes';
 import { invalidateApiCaches } from '../api';
+import { resetConsolePreferencesForTest } from '../utils/console-preferences';
 
 import type { LitApp } from './lit-app';
 import { consoleRouteLoaders } from './console-route-loaders';
@@ -50,6 +51,8 @@ describe('LitApp routing', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
+      if (url.includes('/agent-sessions') || url.includes('/runtime-sessions'))
+        return Response.json({ items: [], total: 0 });
       // Endpoints that expect list payloads
       if (
         url.includes('/api/v1/approval-requests') ||
@@ -559,4 +562,187 @@ describe('LitApp routing', () => {
     expect(view).to.exist;
     expect(view.src).to.equal('/content/dora.md');
   });
+
+  it('keeps the previous Sessions default and respects explicit runtime links', async () => {
+    invalidateApiCaches();
+    window.history.replaceState({}, '', '/console/sessions');
+    const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
+    const main = el.shadowRoot!.querySelector('main')!;
+    await waitUntil(() => main.querySelector('agent-sessions-view'));
+    const shell = main.querySelector('console-shell')!;
+    await waitUntil(() => shell.shadowRoot?.querySelector('#console-nav'));
+    expect(location.search).to.equal('');
+    await router.render('/console/sessions?view=all');
+    expect(main.querySelector('runtime-sessions-view')).to.exist;
+    await router.render('/console/sessions?sessionId=example');
+    expect(main.querySelector('runtime-sessions-view')).to.exist;
+    expect(main.querySelector('console-shell')).to.equal(shell);
+  });
+
+  function holdChoice() {
+    resetConsolePreferencesForTest();
+    invalidateApiCaches();
+    let release!: () => void;
+    const pending = new Promise<void>((done) => (release = done));
+    const calls: string[] = [];
+    fetchStub.callsFake(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (!init?.method || init.method === 'GET') calls.push(url);
+        if (
+          url.includes('/agent-sessions') ||
+          url.includes('/runtime-sessions')
+        )
+          return Response.json({ items: [], total: 0 });
+        if (url.endsWith('/console/me')) {
+          await pending;
+          return Response.json({
+            scope: 'one',
+            revision: '1',
+            new_console: true,
+            revealed: [],
+          });
+        }
+        if (url.endsWith('/auth/users/me'))
+          return Response.json({
+            id: 'member',
+            account_id: 'account',
+            permissions: null,
+          });
+        if (url.endsWith('/account/details'))
+          return Response.json({ id: 'account', organization_name: 'Example' });
+        if (url.endsWith('/features')) return Response.json({ features: {} });
+        if (url.endsWith('/console/navigation'))
+          return Response.json({
+            scope: 'one',
+            children: { sessions: ['sessions'] },
+            exists: {},
+            sections: [],
+          });
+        return Response.json([]);
+      }
+    );
+    return { calls, release };
+  }
+
+  for (const [path, leaf] of [
+    ['', 'briefing-view'],
+    ['/start', 'start-view'],
+    ['/plan', 'rollout-plan'],
+    ['/inbox', 'inbox-view'],
+  ]) {
+    it('resolves the frame before mounting ' + leaf, async () => {
+      const { calls, release } = holdChoice();
+      const target = '/console' + path + '?range=30d#selected';
+      const pinKey = 'preloop.console.pins:member:account:one';
+      if (!path)
+        localStorage.setItem(
+          pinKey,
+          JSON.stringify([
+            { list: 'inbox', name: 'Failures', filters: { kind: 'failures' } },
+          ])
+        );
+      history.replaceState({}, '', target);
+      const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
+      const main = el.shadowRoot!.querySelector('main')!;
+      await waitUntil(() => calls.some((url) => url.endsWith('/console/me')));
+      try {
+        expect(main.querySelector('console-shell')).not.to.exist;
+      } finally {
+        release();
+      }
+      await waitUntil(() => main.querySelector('console-shell > ' + leaf));
+      if (!path) {
+        try {
+          await waitUntil(() =>
+            main
+              .querySelector(leaf)
+              ?.shadowRoot?.querySelector('pinned-views')
+              ?.shadowRoot?.querySelector('li a')
+          );
+        } finally {
+          localStorage.removeItem(pinKey);
+        }
+      }
+      expect(location.pathname + location.search + location.hash).to.equal(
+        target
+      );
+      expect(calls.filter((url) => url.endsWith('/console/me'))).to.have.length(
+        1
+      );
+    });
+  }
+
+  it('resolves a cold Sessions link once, after the frame and identity', async () => {
+    const { calls, release } = holdChoice();
+    const target = '/console/sessions?range=week#selected';
+    window.history.replaceState({}, '', target);
+    const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
+    const main = el.shadowRoot!.querySelector('main')!;
+    await waitUntil(() => calls.some((url) => url.endsWith('/console/me')));
+    try {
+      expect(main.querySelector('agent-sessions-view,runtime-sessions-view')).to
+        .be.null;
+      expect(
+        main
+          .querySelector('console-shell')
+          ?.shadowRoot?.querySelector('#console-nav')
+      ).not.to.exist;
+    } finally {
+      release();
+    }
+    await waitUntil(() => main.querySelector('runtime-sessions-view'));
+    const shell = main.querySelector('console-shell')!;
+    await waitUntil(() =>
+      shell.shadowRoot?.querySelector('console-navigation')
+    );
+    expect(location.pathname + location.search + location.hash).to.equal(
+      target
+    );
+    expect(calls.filter((url) => url.endsWith('/console/me'))).to.have.length(
+      1
+    );
+    expect(
+      shell.shadowRoot!.querySelector('.frame-account')?.textContent?.trim()
+    ).to.equal('Example');
+    for (const path of ['sessions', 'runtime-sessions']) {
+      await router.render(
+        '/console/' + path + '/example?range=last-7#selected',
+        { history: 'push' }
+      );
+      expect(location.pathname + location.search + location.hash).to.equal(
+        path === 'sessions'
+          ? '/console/sessions/example?range=last-7#selected'
+          : '/console/sessions/example?range=last-7&mode=live#selected'
+      );
+      expect(main.querySelector('session-case-view')).to.exist;
+    }
+    await router.render('/console/sessions?view=continue');
+    expect(main.querySelector('agent-sessions-view')).to.exist;
+    expect(main.querySelector('console-shell')).to.equal(shell);
+  });
+
+  for (const tab of ['clients', 'workflows']) {
+    it(
+      'does not open a remembered ' + tab + ' tab on a cold Tools link',
+      async () => {
+        const { calls, release } = holdChoice();
+        localStorage.setItem('preloop.tools.tab', tab);
+        window.history.replaceState({}, '', '/console/tools');
+        const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
+        const main = el.shadowRoot!.querySelector('main')!;
+        await waitUntil(() => calls.some((url) => url.endsWith('/console/me')));
+        try {
+          expect(main.querySelector('tools-view')).to.be.null;
+          expect(calls.some((url) => url.endsWith('/console/navigation'))).to.be
+            .true;
+        } finally {
+          release();
+        }
+        await waitUntil(() => main.querySelector('tools-view'));
+        expect(main.querySelector('tools-view')!['activeTab']).to.equal('mcp');
+        expect(location.search).not.to.contain(tab);
+      }
+    );
+  }
 });

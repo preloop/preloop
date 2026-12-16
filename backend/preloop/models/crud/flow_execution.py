@@ -474,13 +474,13 @@ def _run_tool_count() -> Any:
 
     log = models.FlowExecutionLog
     activity = models.RuntimeSessionActivity
-    parsed = FlowExecution.mcp_usage_logs
+    parsed: ColumnElement[list[dict[str, Any]]] = FlowExecution.mcp_usage_logs
     parsed_count = case(
         (func.jsonb_typeof(parsed) == "array", func.jsonb_array_length(parsed)),
         else_=0,
     )
-    call_id = log.metadata_["call_id"].astext
-    duplicate = parsed.contains(
+    call_id: ColumnElement[str] = log.metadata_["call_id"].astext
+    duplicate: ColumnElement[bool] = parsed.contains(
         func.jsonb_build_array(func.jsonb_build_object("call_id", call_id))
     )
     streamed = (

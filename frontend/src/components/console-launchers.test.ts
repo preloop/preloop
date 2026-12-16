@@ -154,9 +154,9 @@ describe('plain-text matching', () => {
         href: '/console/agents/1',
       },
     ]);
-    expect(groups.map((g) => g.label)).to.eql(['Pages and objects', 'Actions']);
-    expect(groups[0].results.map((r) => r.label)).to.include('Flow bot');
-    expect(groups[1].results.map((r) => r.label)).to.eql(['New flow']);
+    expect(groups.map((g) => g.label)).to.eql(['Pages', 'Agents', 'Actions']);
+    expect(groups[1].results.map((r) => r.label)).to.include('Flow bot');
+    expect(groups[2].results.map((r) => r.label)).to.eql(['New flow']);
   });
 
   it('keeps duplicate names apart by id and drops exact duplicates', () => {
@@ -257,7 +257,7 @@ describe('Add descriptors', () => {
       findGroups('test a call', pageResults(tree, foot, member, true), [])[0]
         .results[0].detail
     ).to.contain('Test a call');
-    const hierarchy = access(['view_access_grants']);
+    const hierarchy = access(['manage_users']);
     hierarchy.capability = (name) => name === 'account_hierarchy';
     expect(
       findGroups('access', launchers(hierarchy).pages, [])[0].results[0].href
@@ -337,6 +337,69 @@ describe('Add descriptors', () => {
       expect(invitationDraft('person.invite', text)).to.be.undefined;
     expect(invitationDraft('model.add', 'invite a@example.com')).to.be
       .undefined;
+  });
+
+  it('finds old names and moved tabs without revealing forbidden pages', () => {
+    const { pages } = launchers(access([...ALL_PERMISSIONS, 'manage_account']));
+    const restricted = launchers(access([])).pages;
+    for (const [text, path] of Object.entries({
+      users: 'people',
+      policies: 'rules',
+      cost: 'spend',
+      executions: 'runs',
+      budget: 'spend/budgets',
+      'tool set': 'tools/tool-sets',
+      'approval workflow': 'rules/approval-workflows',
+      extension: 'agents/extensions',
+      'sign-on': 'settings/account?tab=sso',
+      sso: 'settings/account?tab=sso',
+      yaml: 'rules/policy-file',
+      preview: 'rules/policy-file',
+      'connected clients': 'agents/connections',
+    })) {
+      const matches = findGroups(text, pages, [])[0]?.results;
+      expect(
+        matches?.map((row) => row.href),
+        text
+      ).to.include('/console/' + path);
+      expect(findGroups(text, restricted, []), text).to.deep.equal([]);
+    }
+    expect(findGroups('overview', restricted, [])[0].results[0].href).to.equal(
+      '/console'
+    );
+    expect(new Set(pages.map((row) => row.href)).size).to.equal(pages.length);
+  });
+
+  it('matches task words only where the destination or form is available', () => {
+    const allowed = access([
+      ...ALL_PERMISSIONS,
+      'manage_users',
+      'manage_kill_switch',
+    ]);
+    allowed.capability = (key) => key === 'account_hierarchy';
+    allowed.ciSetup = true;
+    const member = access(['view_users']);
+    member.capability = allowed.capability;
+    expect(
+      findGroups('access', launchers(member).pages, [])[0].results[0].href
+    ).to.equal('/console/people/access');
+    const { pages, actions } = launchers(allowed);
+    for (const [query, path] of Object.entries({
+      access: 'people/access',
+      'ci connections': 'agents/connections/ci',
+      connections: 'agents/connections',
+      'create flow': 'flows/new',
+      presets: 'flows/new',
+      build: 'flows/new',
+      'connect a model': 'models',
+    })) {
+      const match = findGroups(query, pages, actionResults(actions)).flatMap(
+        (g) => g.results
+      );
+      expect(match[0]?.href, query).to.equal('/console/' + path);
+      expect(findGroups(query, launchers(access([])).pages, []), query).to.be
+        .empty;
+    }
   });
 
   it('only finds pages of the permitted tree', () => {
@@ -446,16 +509,24 @@ describe('console-find-dialog', () => {
     const el = await render();
     await el.open();
     await type(el, 'flow');
+    const warm = sinon.spy();
+    const opened = sinon.spy();
+    el.addEventListener('find-open', opened);
+    el.warm = warm;
     const first = options(el)[0];
+    first.dispatchEvent(new PointerEvent('pointerenter'));
+    expect(warm.calledWith(first.dataset.href)).to.be.true;
     expect(first.getAttribute('aria-selected')).to.equal('true');
     expect(input(el).getAttribute('aria-activedescendant')).to.equal(first.id);
     key(el, 'ArrowDown');
     await el.updateComplete;
     const second = options(el)[1];
+    expect(warm.calledWith(second.dataset.href)).to.be.true;
     expect(second.getAttribute('aria-selected')).to.equal('true');
     key(el, 'Enter');
     await el.updateComplete;
     expect(go.calledOnceWith(second.dataset.href)).to.equal(true);
+    expect(opened.firstCall.args[0].detail).to.equal(second.dataset.href);
     expect(el.isOpen).to.equal(false);
   });
 
@@ -500,7 +571,7 @@ describe('console-find-dialog', () => {
       'button.primary'
     ) as HTMLButtonElement;
     expect(primary.disabled).to.equal(true);
-    expect(root(el).textContent).to.contain('No matches. Try a page name.');
+    expect(root(el).textContent).to.contain('No matches');
   });
 
   it('closes with Escape, keeps the page and returns focus', async () => {
@@ -589,13 +660,25 @@ describe('console-find-dialog', () => {
     await type(el, 'unknown');
     expect(
       root(el).querySelector('[data-testid="find-server-row"]')!.textContent
-    ).to.contain('Looking for matches');
+    ).to.contain('Searching');
     expect(root(el).textContent).not.to.contain('Pages above');
     await type(el, 'create flow');
     await waitUntil(() => options(el).length === 2);
     key(el, 'Enter');
     expect(launch.calledOnceWith('flow.create')).to.be.true;
     expect(go.called).to.be.false;
+  });
+
+  it('promises an open match only when a local result exists', async () => {
+    const el = await render(async () => []);
+    await el.open();
+    await type(el, 'zzqx');
+    const text = () =>
+      root(el).querySelector('[data-testid=find-server-row]')?.textContent;
+    expect(text()).to.contain('Searching');
+    expect(text()).not.to.contain('open');
+    await type(el, 'agents');
+    expect(text()).to.contain('open');
   });
 
   it('keeps the words and offers Retry when server matches fail', async () => {
@@ -714,18 +797,22 @@ describe('console-find-dialog', () => {
 describe('account name search', () => {
   it('posts scoped words privately and constructs only authorized object destinations', async () => {
     const kinds = ['agent', 'person', 'server', 'flow', 'model'] as const;
-    const stub = sinon.stub(window, 'fetch').resolves(
-      new Response(
-        JSON.stringify(
-          kinds.map((kind) => ({
-            kind,
-            id: 'id 1',
-            label: 'Review',
-            detail: kind === 'agent' ? 'claude_code' : 'Example',
-          }))
-        )
-      )
-    );
+    const stub = sinon
+      .stub(window, 'fetch')
+      .withArgs('/api/v1/console/search')
+      .callsFake(
+        async () =>
+          new Response(
+            JSON.stringify(
+              kinds.map((kind) => ({
+                kind,
+                id: 'id 1',
+                label: 'Review',
+                detail: kind === 'agent' ? 'claude_code' : 'Example',
+              }))
+            )
+          )
+      );
     localStorage.setItem('accessToken', 'local-fixture');
     try {
       const rows = await searchNames(
@@ -750,7 +837,7 @@ describe('account name search', () => {
       for (const row of rows) expect(row.detail).to.contain('This account · ');
       expect(rows[0].detail).not.to.contain('_');
     } finally {
-      stub.restore();
+      sinon.restore();
       localStorage.removeItem('accessToken');
     }
   });

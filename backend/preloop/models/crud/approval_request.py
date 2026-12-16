@@ -576,6 +576,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         halt_cutoff: Optional[datetime] = None,
         not_voted_by: Optional[Union[UUID, str]] = None,
         uncollected_human_items: bool = False,
+        inbox_recipient: Any = None,
     ) -> "Query[ApprovalRequest]":
         """The account's requests with the list filters applied, unordered.
 
@@ -597,7 +598,18 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
                 self.model.runtime_session_id == str(runtime_session_id)
             )
 
-        if status and now is not None and status in ("pending", "expired"):
+        # Inbox has its own strict deadline predicate, including requests
+        # without a deadline. The sweep's nullable comparison would drop those.
+        if inbox_recipient is not None:
+            now = now or datetime.now(timezone.utc).replace(tzinfo=None)
+            query = query.filter(
+                self.model.status == "pending",
+                or_(self.model.expires_at.is_(None), self.model.expires_at > now),
+                inbox_recipient,
+            )
+            if status and status != "pending":
+                query = query.filter(self.model.status == status)
+        elif status and now is not None and status in ("pending", "expired"):
             stale = self._stale_pending(now, halt_cutoff)
             if status == "pending":
                 query = query.filter(self.model.status == "pending", ~stale)
@@ -668,6 +680,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         halt_cutoff: Optional[datetime] = None,
         not_voted_by: Optional[Union[UUID, str]] = None,
         uncollected_human_items: bool = False,
+        inbox_recipient: Any = None,
     ) -> list[ApprovalRequest]:
         """Get approval requests for an account with optional filters.
 
@@ -695,6 +708,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             halt_cutoff=halt_cutoff,
             not_voted_by=not_voted_by,
             uncollected_human_items=uncollected_human_items,
+            inbox_recipient=inbox_recipient,
         )
         return (
             query.order_by(self.model.requested_at.desc(), self.model.id.desc())
@@ -717,6 +731,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         halt_cutoff: Optional[datetime] = None,
         not_voted_by: Optional[Union[UUID, str]] = None,
         uncollected_human_items: bool = False,
+        inbox_recipient: Any = None,
     ) -> int:
         """How many rows ``get_multi_by_account`` pages over, same filters."""
         query = self._account_query(
@@ -731,6 +746,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             halt_cutoff=halt_cutoff,
             not_voted_by=not_voted_by,
             uncollected_human_items=uncollected_human_items,
+            inbox_recipient=inbox_recipient,
         )
         return int(
             query.with_entities(func.count(self.model.id)).order_by(None).scalar() or 0

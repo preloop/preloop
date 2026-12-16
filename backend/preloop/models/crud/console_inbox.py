@@ -353,6 +353,12 @@ def _is_question() -> Any:
     return or_(model.item_kind.is_not(None), model.tool_name == "ask_user")
 
 
+def waiting_recipient(db: Session, user: models.User, access: InboxAccess) -> Any:
+    """Apply the same member, private delivery and requester rules to the preview."""
+    visible, routed, _ = _approval_access(db, user, access)
+    return and_(visible, routed, _desktop_approvable(user))
+
+
 def _approvals_query(
     db: Session,
     user: models.User,
@@ -375,7 +381,7 @@ def _approvals_query(
         account_id=str(user.account_id),
         status=status,
         search=search,
-        now=_naive(now) if status else None,
+        now=None,
         halt_cutoff=cutoff if status else None,
     )
     visible, routed, requester = _approval_access(db, user, access)
@@ -383,6 +389,7 @@ def _approvals_query(
     mine = and_(requester, ~routed)
     if state == WAITING:
         query = query.filter(
+            or_(model.expires_at.is_(None), model.expires_at > _naive(now)),
             or_(routed, requester),
             or_(model.responses.is_(None), ~_voted(user)),
         )
@@ -1343,6 +1350,8 @@ def read_counts(
     )
     decided = 0
     mine = 0
+    next_expiry = None
+    preview_count = 0
     if waiting_query is not None:
         model = models.ApprovalRequest
         approvals, mine_flag = waiting_query
@@ -1350,15 +1359,22 @@ def read_counts(
             approvals.with_entities(
                 _is_question().label("question"),
                 mine_flag.label("own"),
+                func.min(model.expires_at),
+                func.count(model.id).filter(_desktop_approvable(user)),
                 func.count(model.id),
             )
             .group_by("question", "own")
             .all()
         )
-        for is_question, own, count in rows:
+        for is_question, own, expiry, preview, count in rows:
             if own:
                 mine += int(count)
             else:
+                # Refusal-only desktop controls stay in Inbox, outside quick approval.
+                preview_count += int(preview)
+                deadline = _aware(expiry)
+                if deadline and (next_expiry is None or deadline < next_expiry):
+                    next_expiry = deadline
                 by_kind["questions" if is_question else "approvals"] += int(count)
         decided_query = _approvals_query(
             db,
@@ -1396,6 +1412,8 @@ def read_counts(
     waiting = sum(by_kind.values())
     return {
         "waiting": waiting,
+        "count": preview_count,
+        "next_expiry": next_expiry,
         "partial": coverage.partial,
         "decided": decided,
         "mine": mine,

@@ -68,7 +68,9 @@ export function outcomeLabel(outcome: PreviewOutcome): AllowsOutcome {
   return LABEL[outcome];
 }
 
-export function outcomeVariant(outcome: PreviewOutcome): string {
+export function outcomeVariant(
+  outcome: PreviewOutcome
+): (typeof VARIANT)[AllowsOutcome] {
   return VARIANT[LABEL[outcome]];
 }
 

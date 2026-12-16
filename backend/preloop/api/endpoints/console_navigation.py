@@ -94,7 +94,7 @@ def permitted_children(db: Session, user: models.User) -> dict[str, list[str]]:
         "people",
         "grants",
         (users and (can("manage_account") or can("view_users")))
-        or (features.get("account_hierarchy") is True and can("view_access_grants")),
+        or (features.get("account_hierarchy") is True and can("manage_users")),
     )
     add(
         "devices",

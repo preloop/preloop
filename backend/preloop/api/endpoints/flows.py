@@ -923,6 +923,7 @@ def _page_viewable_flows(
     catalogue: FlowListQuery | None = None,
     lookup: Literal["ci", "chat"] | None = None,
     include_retired: bool = False,
+    name_query: str = "",
 ) -> list[Any]:
     """Return one page of the flows the caller may view, and set the total.
 
@@ -940,6 +941,7 @@ def _page_viewable_flows(
         lookup: Load only selector inputs.
         catalogue: Optional interactive summary filters and order.
         include_retired: Also list retired flows (left out by default).
+        name_query: Literal substring of the display name.
 
     Returns:
         The requested page of visible flows, in creation order by default.
@@ -949,6 +951,8 @@ def _page_viewable_flows(
     # Retired flows stay out under the catalogue filters too: the
     # retirement predicate is applied beside ``catalogue.apply``.
     scope: dict[str, Any] = {"catalogue": catalogue} if catalogue else {}
+    if name_query:
+        scope["name_query"] = name_query
     if get_authorizer() is None:
         # Nothing is hidden per row, so page and count in SQL.
         response.headers["X-Total-Count"] = str(
@@ -1145,6 +1149,7 @@ def read_flow_summaries(
         bool,
         Query(description="Also list retired flows, which are left out by default."),
     ] = False,
+    q: Annotated[str, Query(max_length=200, description="Match flow names")] = "",
     current_user: User = Depends(get_current_active_user),
     search: str = "",
     types: Annotated[
@@ -1193,6 +1198,7 @@ def read_flow_summaries(
         lightweight=True,
         catalogue=catalogue,
         include_retired=include_retired,
+        name_query=q.strip(),
     )
     if include_stats:
         # The list prints the window's spend and tokens, never the lifetime

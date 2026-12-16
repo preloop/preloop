@@ -27,18 +27,39 @@ export class ViewHeader extends LitElement {
   @property({ type: String })
   width = '';
 
+  /** Optional counts beside page tabs, keyed by tab label. */
+  @property({ attribute: false })
+  tabCounts: Readonly<Record<string, number | string>> = {};
+
   connectedCallback(): void {
     super.connectedCallback();
     trackInputModality();
     // Only the routed view participates. An embedded view may also use a
     // header, but it does not own the page title or the section links.
-    const root = this.getRootNode();
-    const shell = root instanceof ShadowRoot ? root.host.parentElement : null;
-    if (shell?.localName === 'console-shell') {
+    const shell = this.routedShell();
+    if (shell) {
       this.shell = shell as ConsoleShell;
       this.shell.addEventListener('console-page-changed', this.readPage);
       this.readPage();
     }
+  }
+
+  /**
+   * The shell when this header belongs to the routed view, else null. A view
+   * that renders into its own light DOM (no shadow root) is found as the
+   * light ancestor placed directly in the shell.
+   *
+   * @returns The console shell hosting the routed view, or null.
+   */
+  private routedShell(): HTMLElement | null {
+    const isShell = (el: Element | null | undefined): el is HTMLElement =>
+      el?.localName === 'console-shell';
+    for (let el = this.parentElement; el; el = el.parentElement) {
+      if (isShell(el.parentElement)) return el.parentElement;
+    }
+    const root = this.getRootNode();
+    const host = root instanceof ShadowRoot ? root.host.parentElement : null;
+    return isShell(host) ? host : null;
   }
 
   private shell?: ConsoleShell;
@@ -154,6 +175,13 @@ export class ViewHeader extends LitElement {
         border-color: currentColor;
         font-weight: 600;
       }
+      .tab-count {
+        margin-left: 6px;
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+        font-weight: 400;
+        font-variant-numeric: tabular-nums;
+      }
       nav.sections {
         border-bottom: none;
       }
@@ -238,7 +266,14 @@ export class ViewHeader extends LitElement {
       class=${sections ? 'sections' : 'tabs'}
       aria-label=${sections ? 'Page sections' : 'Page tabs'}
     >
-      ${links.map((item) => html`<a href=${item.href} @pointerdown=${pressConsoleLink} aria-current=${item.label === active ? 'page' : nothing}>${item.label}</a>`)}
+      ${links.map((item) => {
+        const count = sections ? undefined : this.tabCounts[item.label];
+        return html`<a
+          href=${item.href}
+          aria-current=${item.label === active ? 'page' : nothing}
+          >${item.label}${count === undefined ? nothing : html`<span class="tab-count">${count}</span>`}</a
+        >`;
+      })}
       ${
         more?.length
           ? html`<details @keydown=${this.closeMore}>

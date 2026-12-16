@@ -363,7 +363,10 @@ export class ConsoleRunsPage extends LitElement {
         this.scroller = scroller;
         scroller.addEventListener('scroll', this.measure, { passive: true });
       }
-      if (!this.restoring && !this.departing) this.offset = scroller.scrollTop;
+      // A detached or restoring list can report intrinsic placeholder
+      // heights before the scroller returns to the saved window.
+      if (this.restoring || this.departing) return;
+      this.offset = scroller.scrollTop;
       const groups = this.groupWindow.measure(
         root.querySelector('[aria-label="Run groups"]'),
         this.groups?.rows.map((r) => r.key) ?? [],
@@ -534,7 +537,15 @@ export class ConsoleRunsPage extends LitElement {
           requestAnimationFrame(() => resolve())
         );
         if (!this.isConnected) return;
-        scrollerOf(this).scrollTop = place.scroll;
+        const scroller = scrollerOf(this);
+        scroller.scrollTop = place.scroll;
+        // Let content-visibility lay out the newly visible rows before
+        // measuring the focused link. Scroll anchoring may adjust the offset.
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => resolve())
+        );
+        if (!this.isConnected) return;
+        scroller.scrollTop = place.scroll;
         this.restoring = false;
         this.measure();
       }

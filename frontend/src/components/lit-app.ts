@@ -3,9 +3,13 @@ import { REST_API_PREFIX } from '../api-path';
 import { installSupportAssistant } from '../support-loader';
 import { runtimeSessionPathRedirect } from '../utils/runtime-session-route';
 import { talkAliasTarget } from '../utils/session-window';
-import { isNewConsole } from '../utils/console-preferences';
+import { beginOverviewShell } from '../utils/overview-bootstrap';
+import {
+  isNewConsole,
+  prepareConsoleFrame,
+} from '../utils/console-preferences';
 import { consoleHref, withConsoleAliases } from '../console-route-aliases';
-import { inboxRoutes } from '../console-inbox-item';
+import { INBOX_PATHS, inboxRoutes } from '../console-inbox-item';
 import { consumeLoginReturn } from '../utils/login-return';
 import { releaseBlogFallback } from '../release-blog';
 import { LitElement, html, css } from 'lit';
@@ -33,6 +37,7 @@ import './article-install';
 import '../views/public/login-view';
 import '../views/public/static-view';
 import './app-header';
+import './logo-component';
 import './app-footer';
 import './update-banner';
 import './licence-banner';
@@ -427,6 +432,22 @@ export class LitApp extends LitElement {
       flex-direction: column;
       height: 100vh;
     }
+    .console-start {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      padding: 0 16px;
+      height: 56px;
+      background: var(--console-surface);
+      border-bottom: 1px solid var(--console-hairline);
+    }
+    .console-start::after {
+      content: '';
+      width: min(36vw, 320px);
+      height: 14px;
+      border-radius: var(--sl-border-radius-medium);
+      background: var(--sl-color-neutral-100);
+    }
     main {
       flex: 1;
       overflow-y: auto;
@@ -633,7 +654,7 @@ export class LitApp extends LitElement {
       {
         path: '/console',
         component: 'console-shell',
-        action: (_context, commands) => {
+        action: async (context, commands) => {
           // Handle OAuth callback tokens from URL fragment only.
           // Fragment-based delivery prevents tokens from appearing in browser
           // history, server access logs, and Referrer headers.
@@ -717,6 +738,38 @@ export class LitApp extends LitElement {
             if (token) {
               this._autoStartGitHubAppInstall(token);
             }
+          }
+
+          // The frame can change the matching leaf. Resolve it before any
+          // provisional child guard runs or a child instance is attached.
+          if (!localStorage.getItem('accessToken')) return;
+          if (!router.getOutlet()?.querySelector('console-shell')) {
+            beginOverviewShell();
+            void consoleRouteLoaders['console-shell']().catch(() => undefined);
+            // Warm only unambiguous destinations during the identity read.
+            const path = context.pathname.replace(/^\/console\/?|\/$/g, '');
+            if (
+              path &&
+              !['sessions', 'start', 'plan', ...INBOX_PATHS].includes(path)
+            )
+              void context.route.load?.().catch(() => undefined);
+          }
+          const frame = await prepareConsoleFrame();
+          if (!frame) {
+            // Credentials changed while the first page was still pending.
+            return commands.redirect(
+              localStorage.getItem('accessToken') ? '/console' : '/login'
+            );
+          }
+          if (frame.profile?.enroll_only)
+            return commands.redirect('/enroll-sign-in');
+          const resolved = router.match(context.pathname, context.search);
+          if (resolved && !resolved.chain.includes(context.route)) {
+            return commands.redirect(
+              context.pathname +
+                context.search +
+                (accessToken ? '' : context.hash)
+            );
           }
         },
         // Today's pages, then each again at its path in the new navigation
@@ -872,7 +925,20 @@ export class LitApp extends LitElement {
     // whose licence needs attention (licence-banner.ts).
     return html`<update-banner></update-banner>
       <licence-banner></licence-banner>
-      <main></main> `;
+      <main>
+        ${
+          /^\/console(?:\/|$)/.test(window.location.pathname)
+            ? html`<div
+                class="console-start"
+                aria-busy="true"
+                role="status"
+                aria-label="Loading console"
+              >
+                <logo-component aria-hidden="true"></logo-component>
+              </div>`
+            : null
+        }
+      </main> `;
   }
 
   connectWebSocket() {

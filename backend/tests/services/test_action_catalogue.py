@@ -56,9 +56,8 @@ def test_complete_inventory(openapi: dict[str, Any]) -> None:
     assert catalogue.version == 2
     assert len({a.id for a in catalogue.actions}) == 62
     assert Counter(a.status for a in catalogue.actions) == {
-        "existing": 58,
+        "existing": 59,
         "plugin-client": 3,
-        "new": 1,
     }
     for action in catalogue.actions:
         assert action.phrases and action.sources and action.preview.sentence
@@ -75,6 +74,19 @@ def test_complete_inventory(openapi: dict[str, Any]) -> None:
                 continue
             assert operation["operationId"] == binding.operation_id
             assert resolve_binding(binding, openapi) is not None, action.id
+
+
+def test_schedule_requires_review_and_project_access(openapi: dict[str, Any]) -> None:
+    """Only publish the reviewed scheduling contract with all required rights."""
+    action = entry("report.schedule")
+    actor = access(*action.requires)
+    assert catalogue_for(openapi, actor).find(action.id)
+    assert not catalogue_for(openapi, access("edit_flows", "view_flows")).find(
+        action.id
+    )
+    fields = [name for name in action.body_fields if name != "review"]
+    incomplete = {"paths": installed(action, fields, action.operation_id or "")}
+    assert not catalogue_for(incomplete, actor).find(action.id)
 
 
 def test_endpoint_is_filtered_and_private(
@@ -97,13 +109,13 @@ def test_endpoint_is_filtered_and_private(
             "role.assign",
             "price.edit",
             "subaccount.create",
-            "report.schedule",
             "flow.retire",
             "flow.restore",
         }
     )
     assert "period" in data["$defs"]
-    assert "weekday" not in data["$defs"]
+    assert "report.schedule" in ids
+    assert data["$defs"]["weekday"]["maximum"] == 6
     installed_schema = actions.action_schema(app)
     for action in definitions().actions:
         for binding in (action, *action.related):
@@ -230,11 +242,6 @@ def installed(binding: ActionBinding, fields: list[str], key: str) -> dict[str, 
             ],
         ),
         ("subaccount.create", "account_hierarchy", ["name"]),
-        (
-            "report.schedule",
-            None,
-            ["project", "weekday", "time", "zone", "channel", "recipients"],
-        ),
     ],
 )
 def test_optional_routes_require_schema_and_rights(
