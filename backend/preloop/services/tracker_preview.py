@@ -125,6 +125,37 @@ def _grant(db: Session, tracker: models.Tracker) -> tuple[str | None, str]:
     )
 
 
+def hook_revision(
+    db: Session, tracker: models.Tracker, account_id: UUID, user_id: UUID
+) -> str:
+    """Bind hook consent to this member, installation and live grant.
+
+    Args:
+        db: Database session.
+        tracker: Tracker in the caller's account.
+        account_id: Current account.
+        user_id: Member who will confirm registration.
+
+    Returns:
+        An opaque revision for the signed continuation.
+
+    Raises:
+        HTTPException: The tracker is disconnected or needs authorization.
+    """
+    state, grant = _grant(db, tracker)
+    if not tracker.is_active or state not in (None, "connected"):
+        raise HTTPException(409, "Check the tracker connection.")
+    return _revision(
+        account_id,
+        user_id,
+        tracker.tracker_type,
+        tracker.name,
+        tracker.url,
+        tracker.updated_at,
+        grant,
+    )
+
+
 def tracker_preview(
     db: Session, user: models.User, draft: TrackerDraft
 ) -> TrackerPreview:
