@@ -187,6 +187,7 @@ nav:
       - Upstream connection modes: guide/tools/upstream-connection-modes.md
       - Connect your upstream account: guide/tools/member-connections.md
       - Tool sets: guide/tools/tool-sets.md
+      - Manage policy over MCP: guide/tools/management.md
       - Connect a custom agent: guide/tools/framework-agent.md
       - Inspect execute tool calls: guide/tools/code-call-inspection.md
       - Inspect SQL queries: guide/tools/sql-inspection.md
