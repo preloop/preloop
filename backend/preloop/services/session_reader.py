@@ -10,7 +10,7 @@ import jwt
 from fastapi import HTTPException
 from preloop.config import settings
 from preloop.models import models
-from preloop.models.crud import crud_flow, session_collection
+from preloop.models.crud import crud_flow, crud_runtime_session, session_collection
 from preloop.models.crud.session_collection import ReaderScope
 from preloop.plugins.account_hooks import (
     VISIBLE_FLOW,
@@ -30,6 +30,7 @@ from preloop.services.agent_control_dispatch import (
     SUPPORTED_CONTROL_AGENT_KINDS,
     control_enrollment_verified,
     offline_reason_code,
+    resolve_session_control_mode,
 )
 from preloop.services.agent_control_presence import control_heartbeat_is_fresh
 from preloop.services.member_scope import own_work_user_id
@@ -237,6 +238,7 @@ def resolve(
         subject = prefix + str(UUID(session_id.removeprefix(prefix)))
     except ValueError as exc:
         raise HTTPException(404, "Session not found") from exc
+    scope = scope or reader_scope(db, user)
     page = read_page(
         db,
         user,
@@ -246,4 +248,40 @@ def resolve(
     )
     if not page.items:
         raise HTTPException(404, "Session not found")
-    return page.items[0]
+    row = page.items[0]
+    # The collection checks plugin availability in bulk. Only the single
+    # authorized case can ask the routing service about a terminal channel.
+    if (
+        scope.control
+        and row.runtime_session_id
+        and row.agent_id
+        and row.control.controller != "other"
+        and row.state != "ended"
+        and row.control.delivery == "blocked"
+        and not row.conversation_id
+    ):
+        target = crud_runtime_session.get_account_session(
+            db,
+            account_id=str(scope.account),
+            runtime_session_id=str(row.runtime_session_id),
+        )
+        if (
+            target is not None
+            and not target.parent_session_id
+            and (target.terminal_location or {}).get("multiplexer") == "herdr"
+        ):
+            decision = resolve_session_control_mode(
+                db, account_id=str(scope.account), session=target
+            )
+            if (
+                decision.herdr_target is not None
+                and decision.agent is not None
+                and decision.agent.id == row.agent_id
+            ):
+                row.control.herdr = True
+                row.control.delivery = "send"
+                row.control.offline_reason = None
+                row.control.version = hashlib.sha256(
+                    row.control.model_dump_json().encode()
+                ).hexdigest()[:20]
+    return row

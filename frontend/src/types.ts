@@ -995,6 +995,7 @@ export interface ManagedAgentSummary {
 }
 
 export interface AgentControlCommandRequest {
+  takeover_command_id?: string;
   working_directory?: string | null;
   message: string;
   metadata?: Record<string, unknown>;
@@ -1010,15 +1011,33 @@ export interface AgentControlCommandRequest {
 }
 
 export interface AgentControlVoiceTranscriptRequest {
+  takeover_command_id?: string;
   working_directory?: string | null;
   transcript: string;
+  client_request_id?: string;
+  attachment_ids?: string[];
   metadata?: Record<string, unknown>;
   voice?: Record<string, unknown>;
   target_session_id?: string | null;
   start_new_session?: boolean;
 }
 
+export interface AgentControlReceipt {
+  command_id: string;
+  target_session_id: string | null;
+  action: 'send_message' | 'request_takeover' | 'release';
+  state:
+    | 'pending'
+    | 'queued'
+    | 'confirmed'
+    | 'failed'
+    | 'cancelled'
+    | 'expired'
+    | 'uncertain';
+}
+
 export interface AgentControlCommandResponse {
+  receipt?: AgentControlReceipt | null;
   /** The server answered a retry with the first receipt. */
   deduplicated?: boolean;
   id?: string;
