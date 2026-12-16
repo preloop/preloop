@@ -16,6 +16,7 @@ import {
 } from '../../console-session';
 import { enterConsolePage } from '../../console-transition';
 import { hasPermission } from '../../permissions';
+import { pageTitle } from '../../utils/page-title';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import type { Role } from '../../types';
 import { orderedRoles, roleTitle } from '../../utils/role-label';
@@ -191,7 +192,7 @@ export class RolesView extends LitElement {
         !hasPermission(session.permissions, 'view_users')
       )
         return;
-      document.title = 'Roles · Preloop';
+      document.title = pageTitle('Roles');
       this.assigning =
         new URLSearchParams(location.search).get('dialog') === 'assign';
       void this.load();

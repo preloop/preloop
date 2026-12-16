@@ -62,6 +62,7 @@ import '../../components/mcp-connection-setup';
 import type { McpConnectionSetup } from '../../components/mcp-connection-setup';
 import type { UserProfile } from '../../api';
 import { hasPermission } from '../../permissions';
+import { pageTitle } from '../../utils/page-title';
 import '../../components/tools-page-header';
 import '../../components/connected-mcp-clients';
 import '../../components/tool-sets-panel';
@@ -3664,6 +3665,7 @@ export class ToolsView extends LitElement {
    * primary (Change default) and the page actions under More.
    */
   private _renderNativeHeader() {
+    document.title = pageTitle('Native tools');
     const user = this.currentUser;
     const canImport = Boolean(
       user && hasPermission(user.permissions, 'manage_tools')

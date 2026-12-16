@@ -1457,6 +1457,26 @@ describe('AgentsView', () => {
     expect((el as any).showOnboardingDialog).to.equal(true);
   });
 
+  it('returns focus to the page after Escape from Add an agent', async () => {
+    const el = await fixture<AgentsView>(html`<agents-view></agents-view>`);
+    await waitForAgents(el);
+    await el.openConsoleForm({
+      id: 'agent.add',
+      signal: new AbortController().signal,
+    });
+    await el.updateComplete;
+    const dialog = el.shadowRoot!.querySelector<any>(
+      'sl-dialog[label="Onboard an existing agent"]'
+    )!;
+    await waitUntil(() => dialog.open);
+    await dialog.hide();
+    await waitUntil(() => !(el as any).showOnboardingDialog);
+    await el.updateComplete;
+    const active = el.shadowRoot!.activeElement as HTMLElement | null;
+    expect(active?.textContent?.trim()).to.equal('Onboard existing agent');
+    expect(document.activeElement === document.body).to.equal(false);
+  });
+
   it('says how many agents exist beyond the first page and loads more', async () => {
     const all = Array.from({ length: 60 }, (_, index) =>
       makeAgent(`agent-${index}`, `Agent ${index}`, 'claude_code')

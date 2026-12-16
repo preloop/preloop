@@ -1,5 +1,6 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { pageTitle } from '../utils/page-title';
 import { invalidateApiCaches } from '../api';
 import { ConsoleReadCache } from '../console-read-cache';
 import { setConsoleSession } from '../console-session';
@@ -85,7 +86,7 @@ describe('person-access role and membership work', () => {
     const links = more(page);
     for (const a of links) expect(a.href).to.not.contain('classic');
     expect(links.map((a) => a.textContent)).to.not.include('Member details');
-    expect(document.title).to.equal('Jane Doe · Preloop');
+    expect(document.title).to.equal(pageTitle('Jane Doe'));
     links.find((a) => a.textContent === 'Change role')!.click();
     await waitUntil(() => page.shadowRoot!.querySelector('role-assign-dialog'));
     expect(location.pathname).to.equal('/console/people/m');

@@ -322,6 +322,23 @@ describe('Scoped model directory and budgets', () => {
     expect(writes[1].data).not.to.have.property('api_key');
     expect(paths.some((p) => p.includes('completions'))).to.be.false;
   });
+  it('returns focus to Add a model, not the body, after Add from the header closes', async () => {
+    const host = await fixture<AIModelsView>(
+      html`<ai-models-view></ai-models-view>`
+    );
+    await host.openConsoleForm({
+      id: 'model.add',
+      signal: new AbortController().signal,
+    });
+    const directory = host.shadowRoot!.querySelector('model-directory')!;
+    const wizard =
+      directory.shadowRoot!.querySelector<LitElement>('add-model')!;
+    wizard.dispatchEvent(new CustomEvent('close-modal'));
+    await waitUntil(() => !directory.shadowRoot!.querySelector('add-model'));
+    const active = directory.shadowRoot!.activeElement as HTMLElement | null;
+    expect(active?.textContent?.trim()).to.equal('Add a model');
+    expect(document.activeElement === document.body).to.equal(false);
+  });
   it('opens pricing=edit, converts rates, preserves zero and previews the exact historical window before failure', async () => {
     at('/console/models/model?pricing=edit');
     const view = await fixture(

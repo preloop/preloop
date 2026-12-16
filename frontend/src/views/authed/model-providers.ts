@@ -295,7 +295,15 @@ export class ModelDirectory extends LitElement {
       new URLSearchParams(location.search).get('dialog') === 'add'
     )
       replaceListFilters({ dialog: null });
-    this.origin?.focus({ preventScroll: true });
+    // Opened from Add or Find there is no trigger on this page: return to
+    // the page's own Add a model, never to the document body.
+    const target = this.origin?.isConnected
+      ? this.origin
+      : this.renderRoot.querySelector<HTMLElement>(
+          'view-header sl-button[variant="primary"]'
+        );
+    this.origin = undefined;
+    target?.focus({ preventScroll: true });
   }
   private async prepare(action: Action, rows: ModelRow[]): Promise<void> {
     if (

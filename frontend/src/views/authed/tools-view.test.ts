@@ -11,6 +11,7 @@ import {
 } from '../../utils/pending-rule-suggestions';
 import type { LitElement } from 'lit';
 import sinon from 'sinon';
+import { pageTitle } from '../../utils/page-title';
 
 import './tools-view';
 import type { ToolsView } from './tools-view';
@@ -443,6 +444,7 @@ describe('ToolsView (approvals + conditions)', () => {
       await (head as any).updateComplete;
       const shadow = head.shadowRoot!;
       expect(shadow.querySelector('h1')!.textContent).to.equal('Native tools');
+      expect(document.title).to.equal(pageTitle('Native tools'));
       expect(shadow.querySelector('.state')!.textContent).to.equal(
         'See which native calls ask for approval.'
       );

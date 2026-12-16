@@ -11,6 +11,7 @@ import { enterConsolePage } from '../../console-transition';
 import { warmOnIntent } from '../../console-intent';
 import { consoleRouteLoaders } from '../../components/console-route-loaders';
 import { hasPermission } from '../../permissions';
+import { pageTitle } from '../../utils/page-title';
 import { formatRelativeTime } from '../../utils/date';
 import {
   accessRead,
@@ -94,6 +95,7 @@ export class AccessDirectory extends LitElement {
     this.source = params.get('source') || '';
     this.sort = params.get('sort') || 'name';
     if (!this.session?.enabled) return;
+    document.title = pageTitle(this.teams ? 'Teams' : 'Access');
     this.cleanup.push(
       this.session.cache.onDispose(() => {
         this.grant = null;

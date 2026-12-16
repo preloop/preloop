@@ -1,6 +1,7 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
+import { pageTitle } from '../../utils/page-title';
 import type { LitElement } from 'lit';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
@@ -184,6 +185,7 @@ describe('members-view', () => {
     const skeleton = el.shadowRoot!.querySelector('console-route-skeleton')!;
     const header = skeleton.shadowRoot!.querySelector('header')!;
     expect(header.textContent).to.contain('People');
+    expect(document.title).to.equal(pageTitle('People'));
     expect(header.textContent).to.contain(
       'Manage members and invitations together.'
     );
