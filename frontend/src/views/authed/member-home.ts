@@ -1,12 +1,24 @@
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
-import { customElement, property } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 import '../../components/inbox-needs-you';
 import '../../components/outcome-rail';
 import '../../components/plan-card';
-import type {
-  ConsolePlan,
-  OutcomeRail,
-  PlanStep,
+import '../../components/plan-step-dialogs';
+import '../../components/upstream-connections';
+import { currentConsoleSession } from '../../console-session';
+import {
+  outcomeLabel,
+  outcomeVariant,
+  actionPhrase,
+} from '../../components/what-this-allows';
+import {
+  announcePlanChange,
+  PLAN_CHANGED_EVENT,
+  type PersonalPlan,
+  type PersonalSample,
+  type ConsolePlan,
+  type OutcomeRail,
+  type PlanStep,
 } from '../../console-plan-api';
 import consoleStyles from '../../styles/console-styles.css?inline';
 
@@ -32,7 +44,10 @@ function list(names: string[]): string {
 export class MemberHome extends LitElement {
   @property({ attribute: false }) plan?: ConsolePlan;
   @property() scope = '';
+  @property({ attribute: false }) activeOutcome: string | null = null;
   @property({ type: Boolean }) loading = false;
+  @property({ type: Boolean }) failed = false;
+  @state() private provider?: string;
 
   static styles = [
     unsafeCSS(consoleStyles),
@@ -51,6 +66,25 @@ export class MemberHome extends LitElement {
         margin: 0 0 var(--sl-spacing-small);
         font-size: var(--console-text-body);
         font-weight: 600;
+      }
+      .identity,
+      .line,
+      .allows {
+        overflow-wrap: anywhere;
+        min-width: 0;
+      }
+      .identity {
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+      }
+      button {
+        font: inherit;
+        border: none;
+        background: none;
+        color: var(--console-link-color);
+        padding: 0;
+        cursor: pointer;
+        min-height: 44px;
       }
       .line {
         display: flex;
@@ -83,16 +117,62 @@ export class MemberHome extends LitElement {
     `,
   ];
 
-  private renderAllows(steps: PlanStep[]): unknown {
+  private renderSample(sample: PersonalSample): unknown {
+    const identity =
+      sample.identity === 'member'
+        ? 'Your own sign-in'
+        : sample.identity === 'shared'
+          ? 'Shared connection'
+          : sample.identity === 'pending_signin'
+            ? 'Sign in to check'
+            : '';
+    const label = outcomeLabel(sample.outcome);
+    const variant = outcomeVariant(sample.outcome);
+    const badge =
+      variant === 'success'
+        ? html`<sl-badge pill variant="success">${label}</sl-badge>`
+        : variant === 'warning'
+          ? html`<sl-badge pill variant="warning">${label}</sl-badge>`
+          : html`<sl-badge pill variant="neutral">${label}</sl-badge>`;
+    return html`<div class="line">
+      ${badge}
+      <span
+        ><strong>${actionPhrase(sample.tool_name, sample.server_name)}</strong>
+        ${[identity, sample.rule, sample.workflow && sample.outcome === 'approval_required' ? 'Asks ' + sample.workflow : null].filter(Boolean).join(' · ')}</span
+      >
+    </div>`;
+  }
+
+  private retry(): void {
+    window.dispatchEvent(new CustomEvent(PLAN_CHANGED_EVENT));
+  }
+
+  private renderAllows(personal: PersonalPlan): unknown {
+    const { steps, samples } = personal;
     const missing = missingSignIns(steps);
     const signed = steps
       .filter((s) => s.key.startsWith('sign_in:') && s.state === 'done')
       .map((s) => String(s.facts.provider ?? ''));
-    if (!missing.length && !signed.length) return nothing;
+    if (!missing.length && !signed.length && samples === undefined)
+      return nothing;
     return html`<section class="allows" aria-label="What this allows">
       <h2>What this allows</h2>
       ${
-        missing.length
+        samples === null
+          ? html`<div role="alert">
+              Could not check your access.
+              <button @click=${this.retry}>Retry</button>
+            </div>`
+          : samples?.length
+            ? samples.map((sample) => this.renderSample(sample))
+            : !missing.length && !signed.length
+              ? html`<div class="line">
+                  No sample calls are available. Ask an admin about tool access.
+                </div>`
+              : nothing
+      }
+      ${
+        missing.length && !samples?.length
           ? html`<div class="line">
               <span class="chip">Cannot tell yet</span>
               <span
@@ -103,7 +183,7 @@ export class MemberHome extends LitElement {
           : nothing
       }
       ${
-        signed.length
+        signed.length && !samples?.length
           ? html`<div class="line">
               <span class="chip">Your sign-in</span>
               <span
@@ -119,7 +199,22 @@ export class MemberHome extends LitElement {
 
   render() {
     const personal = this.plan?.personal;
+    const role = personal?.role;
+    const provider = personal?.steps.find(
+      (s) => s.key === this.provider && s.state !== 'done'
+    );
+    const offset = personal?.provider_offset ?? 0;
+    const total = (personal?.progress.total ?? 1) - 1;
+    const page = (start: number): void => {
+      this.provider = undefined;
+      this.dispatchEvent(new CustomEvent('provider-page', { detail: start }));
+    };
     const assigned = this.plan?.team?.steps.length ? this.plan.team : null;
+    const chosen = this.plan?.can_edit
+      ? this.plan.rails.filter(
+          (r) => !assigned || this.activeOutcome === r.outcome
+        )
+      : [];
     const rail = personal
       ? ({
           outcome: 'approve',
@@ -132,19 +227,73 @@ export class MemberHome extends LitElement {
           ? html`<div class="slot" aria-busy="true"></div>`
           : nothing
       }
+      ${this.failed ? html`<div role="alert">Could not check your plan. <button @click=${this.retry}>Retry</button></div>` : nothing}
+      ${
+        role
+          ? html`<div class="identity">
+              ${role.enforced ? [role.label.charAt(0).toUpperCase() + role.label.slice(1), role.owner ? 'Owner' : '', ...role.extra].filter(Boolean).join(' · ') : 'Role controls are off. All members have admin access.'}
+              ${personal?.sets?.length ? html` · ${list(personal.sets)}` : nothing}
+            </div>`
+          : nothing
+      }
       ${
         rail
           ? html`<outcome-rail
+              @plan-sign-in=${(event: CustomEvent<PlanStep>) => {
+                this.provider = event.detail.key;
+                void this.updateComplete.then(() => {
+                  const panel =
+                    this.renderRoot.querySelector<HTMLElement>('.provider');
+                  panel?.scrollIntoView({ block: 'nearest' });
+                  panel?.focus({ preventScroll: true });
+                });
+              }}
               .rail=${rail}
               heading="Your connections"
               scope=${this.scope}
             ></outcome-rail>`
           : nothing
       }
-      ${personal ? this.renderAllows(personal.steps) : nothing}
       ${
-        assigned
-          ? html`<plan-card .plan=${assigned} scope=${this.scope}></plan-card>`
+        provider
+          ? html`<section class="allows provider" tabindex="-1">
+              <h2>Sign in as yourself</h2>
+              Calls use your sign-in under the shared rules.
+              <upstream-connections
+                .personal=${{ server_id: String(provider.facts.server_id), name: String(provider.facts.provider), auth_type: String(provider.facts.auth_type), state: 'disconnected' }}
+                @personal-connection-changed=${() => {
+                  this.provider = undefined;
+                  announcePlanChange(currentConsoleSession()?.cache);
+                }}
+              ></upstream-connections>
+              <button @click=${() => (this.provider = undefined)}>
+                Cancel
+              </button>
+            </section>`
+          : nothing
+      }
+      ${
+        total > 50 || offset
+          ? html`<div class="line">
+              ${offset ? html`<button @click=${() => page(Math.max(0, offset - 50))}>Previous</button>` : nothing}
+              ${offset + 1}–${Math.min(offset + 50, total)} of ${total} sign-ins
+              ${offset + 50 < total ? html`<button @click=${() => page(offset + 50)}>Next</button>` : nothing}
+            </div>`
+          : nothing
+      }
+      ${personal?.first_call ? html`<div class="line">First call · ${personal.first_call.status} <a href=${personal.first_call.href}>Open case</a></div>` : nothing}
+      ${personal ? this.renderAllows(personal) : nothing}
+      ${chosen.map((r) => html`<outcome-rail .rail=${r} scope=${this.scope} resume></outcome-rail>`)}
+      ${assigned && chosen.length ? html`<a href="/console/plan">Back to rollout plan</a>` : nothing}
+      ${
+        assigned && !chosen.length
+          ? html`<plan-step-dialogs .steps=${assigned.steps}
+              ><plan-card
+                .plan=${assigned}
+                ?editor=${this.plan?.can_edit}
+                scope=${this.scope}
+              ></plan-card
+            ></plan-step-dialogs>`
           : nothing
       }`;
   }

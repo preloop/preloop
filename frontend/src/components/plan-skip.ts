@@ -62,7 +62,7 @@ export class PlanSkip extends LitElement {
         color: var(--sl-color-danger-600);
         margin-top: var(--sl-spacing-small);
       }
-      @media (max-width: 599px) {
+      @media (max-width: 767px) {
         sl-dialog::part(panel) {
           width: 100vw;
           max-width: 100vw;
@@ -75,8 +75,9 @@ export class PlanSkip extends LitElement {
           bottom: 0;
           background: var(--sl-panel-background-color);
         }
-        sl-button {
-          width: 100%;
+        sl-button::part(base) {
+          min-height: 44px;
+          align-items: center;
         }
       }
     `,
@@ -110,11 +111,13 @@ export class PlanSkip extends LitElement {
         revision: step.revision ?? 1,
         reason: text,
       });
+      if (!this.open || this.step !== step) return;
       this.reason = '';
       this.dispatchEvent(
         new CustomEvent('plan-saved', { detail: plan, bubbles: true })
       );
     } catch (error) {
+      if (!this.open || this.step !== step) return;
       // Keep the text so a retry sends the same reason.
       this.error =
         (error as { status?: number }).status === 409
@@ -134,9 +137,14 @@ export class PlanSkip extends LitElement {
     return html`<sl-dialog
       label="Skip step"
       ?open=${this.open}
+      @sl-initial-focus=${(event: Event) => {
+        event.preventDefault();
+        this.renderRoot.querySelector('textarea')?.focus();
+      }}
       @sl-request-close=${(event: CustomEvent) => {
         if ((event.target as Element).localName !== 'sl-dialog') return;
-        this.close();
+        if (this.saving) event.preventDefault();
+        else this.close();
       }}
     >
       ${
@@ -169,7 +177,9 @@ export class PlanSkip extends LitElement {
               </p>`
           : nothing
       }
-      <sl-button slot="footer" @click=${this.close}>Cancel</sl-button>
+      <sl-button slot="footer" ?disabled=${this.saving} @click=${this.close}
+        >Cancel</sl-button
+      >
       <sl-button
         slot="footer"
         variant="primary"

@@ -763,3 +763,40 @@ def test_expired_invitation_releases_set_before_background_sweep(
     assert expired.value.status_code == 400
     assert client.delete(f"/api/v1/tool-sets/{data['tool_set_id']}").status_code == 204
     assert _invitation(db_session, data["id"]).status == "expired"
+
+
+def test_handoff_binds_returned_invitation_once_across_interruption(
+    client: TestClient, db_session: Session, admin: models.User, mail: MagicMock
+) -> None:
+    """The confirmed invitation alone moves the step, with no second email."""
+    base = "/api/v1/console"
+    assert client.put(f"{base}/outcomes", json={"choices": ["team"]}).is_success
+    step_url = f"{base}/plan/steps/agents"
+
+    def agents() -> dict[str, Any]:
+        steps = client.get(f"{base}/plan").json()["team"]["steps"]
+        return next(s for s in steps if s["key"] == "agents")
+
+    revision = agents()["revision"]
+    rejected = client.post(API, json={"email": admin.email, "no_tools": True})
+    assert rejected.status_code == 400
+    assert agents()["invitation"] is None
+    mail.assert_not_called()
+    issued = _exact(client, db_session, admin)
+    assert agents()["invitation"] is None
+    binding = {
+        "action": "hand_off",
+        "revision": revision,
+        "invitation_id": issued["id"],
+    }
+    for _ in range(2):
+        assert client.patch(step_url, json=binding).status_code == 200
+    mail.assert_called_once()
+    assert agents()["invitation"]["id"] == issued["id"]
+    assert agents()["owner"]["id"] == str(admin.id)
+    result = _accept(db_session, mail, username="new-member")
+    assert agents()["invitation"] is None
+    assert agents()["owner"]["id"] == str(result["user_id"])
+    assert agents()["revision"] == revision + 2
+    assert client.patch(step_url, json=binding).status_code == 409
+    mail.assert_called_once()
