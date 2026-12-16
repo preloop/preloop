@@ -334,6 +334,8 @@
   put_policy_api_v1_agents_extension_policy__agent_kind__put
 - R GET /api/v1/agents/extension-policy/{agent_kind}/deliveries
   delivery_summary_api_v1_agents_extension_policy__agent_kind__deliveries_get
+- R GET /api/v1/agents/extension-policy/{agent_kind}/receipts
+  receipt_page_api_v1_agents_extension_policy__agent_kind__receipts_get
 - P POST /api/v1/agents/extension-policy/{agent_kind}/deliveries
   report_delivery_api_v1_agents_extension_policy__agent_kind__deliveries_post
 - R GET /api/v1/agents/extension-policy/{agent_kind}/device-overlay

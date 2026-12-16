@@ -2651,6 +2651,78 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/agents/extension-policy/{agent_kind}/receipts:
+    get:
+      tags:
+      - Extension enforcement
+      summary: Receipt Page
+      description: 'Page the kept delivery receipts of this account, newest observed
+        first.
+
+
+        A receipt says what a device wrote, and ``source`` says whether the
+
+        device''s own runner credential or an administrator reported it. It never
+
+        says that an extension was loaded or used.'
+      operationId: receipt_page_api_v1_agents_extension_policy__agent_kind__receipts_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: agent_kind
+        in: path
+        required: true
+        schema:
+          const: claude_code
+          type: string
+          title: Agent Kind
+      - name: fingerprint
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Fingerprint
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 200
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReceiptPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/agents/extension-policy/status:
     post:
       tags:
@@ -68869,6 +68941,12 @@ components:
             maxLength: 500
           - type: 'null'
           title: Target Path
+        observed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Observed At
       additionalProperties: false
       type: object
       required:
@@ -69784,6 +69862,12 @@ components:
             maxLength: 500
           - type: 'null'
           title: Target Path
+        observed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Observed At
         reported_at:
           type: string
           format: date-time
@@ -69937,6 +70021,65 @@ components:
       - name
       title: DevicePerson
       description: A member linked to a device, shown as on the Users page.
+    DeviceReceipt:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        workstation_fingerprint:
+          type: string
+          title: Workstation Fingerprint
+        source:
+          type: string
+          enum:
+          - runner
+          - manual
+          title: Source
+        platform:
+          type: string
+          title: Platform
+        result:
+          type: string
+          enum:
+          - delivered
+          - not_delivered
+          - removed
+          title: Result
+        policy_revision_hash:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Policy Revision Hash
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+        observed_at:
+          type: string
+          format: date-time
+          title: Observed At
+        received_at:
+          type: string
+          format: date-time
+          title: Received At
+        current:
+          type: boolean
+          title: Current
+          default: false
+      additionalProperties: false
+      type: object
+      required:
+      - id
+      - workstation_fingerprint
+      - source
+      - platform
+      - result
+      - observed_at
+      - received_at
+      title: DeviceReceipt
+      description: One kept delivery result; it records written settings, never use.
     DirectoryCount:
       properties:
         matched:
@@ -93209,6 +93352,28 @@ components:
       title: RebuiltInputsRequest
       description: Authenticated rebuilt SBOM for the published commit. Not an automatic
         rebuild.
+    ReceiptPage:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/DeviceReceipt'
+          type: array
+          title: Items
+        total:
+          type: integer
+          title: Total
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+      additionalProperties: false
+      type: object
+      required:
+      - items
+      - total
+      title: ReceiptPage
+      description: One page of receipts with a total independent of the page.
     RecentToolCall:
       properties:
         arguments:

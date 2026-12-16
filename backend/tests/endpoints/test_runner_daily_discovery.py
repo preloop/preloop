@@ -432,13 +432,37 @@ def test_runner_delivery_report_is_bound_to_its_device(
 
     client, runner = runner_api[0], runner_api[1]
     client.app.include_router(extension_policy.runner_router, prefix="/api/v1")
-    recorded: list[str] = []
+    recorded: list[tuple[str, object, object]] = []
+    stored: dict[str, object] = {}
 
-    def record(db: object, **kwargs: object) -> SimpleNamespace:
-        recorded.append(str(kwargs["workstation_fingerprint"]))
-        return SimpleNamespace(**kwargs, reported_at="2026-11-29T00:00:00Z")
+    def append(db: object, **kwargs: object) -> tuple[None, bool]:
+        recorded.append(
+            (
+                str(kwargs["workstation_fingerprint"]),
+                kwargs["source"],
+                kwargs["runner_id"],
+            )
+        )
+        stored.update(
+            workstation_fingerprint=kwargs["workstation_fingerprint"],
+            platform=kwargs["platform"],
+            state=kwargs["result"],
+            reason=kwargs["reason"],
+        )
+        return None, True
 
-    monkeypatch.setattr(extension_policy.deliveries, "record", record)
+    monkeypatch.setattr(extension_policy.receipts, "append", append)
+    monkeypatch.setattr(
+        extension_policy.deliveries,
+        "latest",
+        lambda db, **kwargs: SimpleNamespace(
+            **stored,
+            policy_revision_hash=None,
+            target_path=None,
+            observed_at=None,
+            reported_at="2026-11-29T00:00:00Z",
+        ),
+    )
     url = f"/api/v1/runners/{runner.id}/extension-enforcement/deliveries"
     headers = {"Authorization": "Bearer synthetic-runner-token"}
     report = {"platform": "linux", "state": "not_delivered", "reason": "x"}
@@ -452,7 +476,7 @@ def test_runner_delivery_report_is_bound_to_its_device(
         headers=headers,
     )
     assert own.status_code == 200, own.text
-    assert recorded == [runner.workstation_fingerprint]
+    assert recorded == [(runner.workstation_fingerprint, "runner", runner.id)]
     anonymous = client.post(
         url, json={**report, "workstation_fingerprint": runner.workstation_fingerprint}
     )
