@@ -278,6 +278,7 @@ export class ViewHeader extends LitElement {
         const count = sections ? undefined : this.tabCounts[item.label];
         return html`<a
           href=${item.href}
+          @pointerdown=${pressConsoleLink}
           aria-current=${item.label === active ? 'page' : nothing}
           >${item.label}${count === undefined ? nothing : html`<span class="tab-count">${count}</span>`}</a
         >`;
