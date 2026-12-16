@@ -1181,9 +1181,13 @@ export class ConsoleNavigation extends LitElement {
               ${this._loadFailed || this._saveFailed ? this._retry() : nothing}`
         }
       </nav>
-      <nav class="foot" aria-label="Account actions">
-        ${this._actions.visible.map((entry) => this._item(entry, nothing))}
-      </nav>
+      ${
+        this._ready && this._actions.visible.length
+          ? html`<nav class="foot" aria-label="Account actions">
+              ${this._actions.visible.map((entry) => this._item(entry, nothing))}
+            </nav>`
+          : nothing
+      }
     </aside>`;
   }
 

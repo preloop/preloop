@@ -534,6 +534,21 @@ describe('console frame in the shell', () => {
     });
   }
 
+  it('mounts the account divider with its authorized actions', async () => {
+    choice = true;
+    const el = await mount();
+    const navigation = nav(el);
+    navigation.loading = true;
+    await navigation.updateComplete;
+    expect(navigation.shadowRoot!.querySelector('aside.static .foot')).to.equal(
+      null
+    );
+    navigation.loading = false;
+    await navigation.updateComplete;
+    expect(navigation.shadowRoot!.querySelector('aside.static .foot a')).to
+      .exist;
+  });
+
   it('marks the current owner and prints only headed sections', async () => {
     choice = true;
     const el = await mount();
