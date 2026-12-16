@@ -1002,7 +1002,12 @@ def test_oauth_client_metadata_uses_configured_origin(
     document = client.get(
         route, headers={"X-Forwarded-Host": "other.example.com"}
     ).json()
+    assert document["client_uri"] == "https://console.example.com"
+    assert document["logo_uri"] == "https://console.example.com/images/mcp-client.png"
     assert document["client_id"] == "https://console.example.com" + route
+    assert document["client_name"] == "Preloop"
+    assert document["grant_types"] == ["authorization_code", "refresh_token"]
+    assert document["response_types"] == ["code"]
     assert document["redirect_uris"] == [
         "https://console.example.com/api/v1/mcp-servers/oauth/callback"
     ]

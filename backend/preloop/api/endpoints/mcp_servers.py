@@ -1358,9 +1358,12 @@ def mcp_oauth_client_metadata() -> dict[str, str | list[str]]:
     callback = _oauth_callback_uri()
     if not callback.startswith("https://"):
         raise HTTPException(404, "Client metadata requires an HTTPS console URL.")
+    site = callback.removesuffix("/api/v1/mcp-servers/oauth/callback")
     return {
         "client_id": client_metadata_url(callback),
         "client_name": "Preloop",
+        "client_uri": site,
+        "logo_uri": site + "/images/mcp-client.png",
         "redirect_uris": [callback],
         "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"],

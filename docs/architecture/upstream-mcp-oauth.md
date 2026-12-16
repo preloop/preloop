@@ -52,6 +52,13 @@ the external HTTPS `PRELOOP_URL` and allow anonymous GET requests to
 `/api/v1/mcp-servers/oauth/client.json` through the reverse proxy. The issuer
 must be able to fetch that URL. Preloop checks that it serves the matching
 client document and exact callback before redirecting the browser.
+
+The client home page is the configured public site (`PRELOOP_URL`). The
+frontend serves the brand mark at `/images/mcp-client.png` on that same site.
+For white-label builds, set `branding.mcp_client_logo` in `brands.yaml` to a
+path under the frontend public directory. Use a square PNG of at least 256
+pixels per side and under 100,000 bytes. The default is `/images/favicon.png`.
+
 Vercel MCP uses the public document. Its dynamic registration endpoint
 requires approved redirect URIs. Leave `response_mode` unset for a browser
 redirect and keep S256 PKCE enabled.
