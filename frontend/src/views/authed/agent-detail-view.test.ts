@@ -1744,8 +1744,14 @@ describe('AgentDetailView', () => {
     await waitUntil(() => flowCalls === 1);
     try {
       invalidateApiCaches();
-      (el as any).onBeforeEnter({ params: { agentId: 'agent-2' } });
+      history.replaceState(history.state, '', '?tab=sessions');
+      (el as any).onBeforeEnter({
+        params: { agentId: 'agent-2' },
+        search: '?tab=associated-flows',
+      });
       await (el as any).loadInFlight;
+      expect(el.agentId).to.equal('agent-2');
+      expect((el as any).activeTab).to.equal('associated-flows');
       await waitUntil(() => flowCalls === 2);
       releaseOld();
       await stale;
