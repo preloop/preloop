@@ -549,6 +549,9 @@ def test_flow_groups_one_membership_and_never_run(
         ]
     }
     assert tracker["multiple"]["flows"] == 1 and tracker["unassigned"]["flows"] == 2
+    # Largest group first, so the groups worth acting on lead the page.
+    ordered = client.get("/api/v1/flows/groups", params={"by": "tracker"}).json()
+    assert [g["key"] for g in ordered["items"]] == ["unassigned", "multiple"]
     never = client.get("/api/v1/flows/count", params={"never_run": "true"}).json()
     assert never == {"matched": 2, "total": 3}
     members = client.get("/api/v1/flows/groups/state/enabled/flows").json()["items"]

@@ -29723,7 +29723,13 @@ paths:
 
         Visibility is applied before paging and ``X-Total-Count`` carries how many
 
-        flows the caller can see.'
+        matching flows the caller can see. Use limit=0 for the independent count.
+
+        Repeat sort for secondary keys and prefix a key with - for descending.
+
+        Asking for the ``retired`` status lists retired flows without
+
+        ``include_retired``; every other status leaves them out by default.'
       operationId: read_flow_summaries_api_v1_flows_summary_get
       security:
       - bearerAuth: []
@@ -29742,7 +29748,7 @@ paths:
         schema:
           type: integer
           maximum: 500
-          minimum: 1
+          minimum: 0
           default: 100
           title: Limit
       - name: include_stats
@@ -29770,6 +29776,55 @@ paths:
           default: false
           title: Include Retired
         description: Also list retired flows, which are left out by default.
+      - name: search
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Search
+      - name: type
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              anyOf:
+              - type: string
+                format: uuid
+              - const: custom
+                type: string
+          - type: 'null'
+          title: Type
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              enum:
+              - enabled
+              - paused
+              - draft
+              - failing
+              - retired
+              type: string
+          - type: 'null'
+          title: Status
+      - name: sort
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              type: string
+              pattern: ^-?(flow|trigger|status|last_run|runs|failed|tokens|cost)$
+            maxItems: 8
+          - type: 'null'
+          title: Sort
       responses:
         '200':
           description: Successful Response

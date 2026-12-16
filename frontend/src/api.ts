@@ -5873,6 +5873,8 @@ export interface FlowSummary {
   execution_stats: Record<string, any> | null;
   /** Read-only review flow: only its CI identity may start it. */
   ci_only?: boolean;
+  /** Set once retired: nothing starts it until it is restored (paused). */
+  retired_at?: string | null;
 }
 
 /** List presentation metadata; statistics are opt-in, configurations omitted. */

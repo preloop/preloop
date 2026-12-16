@@ -12,6 +12,7 @@ import { writeFile } from 'node:fs/promises';
 import { arch, cpus, totalmem } from 'node:os';
 import {
   assess,
+  readSize,
   observe,
   presentation,
   type Destination,
@@ -446,10 +447,7 @@ async function measure(
     )
       reads.push({
         at,
-        size:
-          url.searchParams.get('limit') ??
-          url.searchParams.get('page_size') ??
-          'unbounded',
+        size: readSize(resource, url, response.headers()['x-total-count']),
       });
     if (
       journey.api.test(resource.replace(/\/counts?$/, '')) &&

@@ -1,6 +1,7 @@
 """List endpoints report a total and filter visibility before paging."""
 
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -10,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import crud, models
 from preloop.models.schemas.flow import FlowCreate
+from preloop.models.schemas.flow_execution import FlowExecutionCreate
 from preloop.plugins import account_hooks
 
 
@@ -245,3 +247,179 @@ def test_flow_choice_scopes() -> None:
         setattr(flow, field, original)
     config["repositories"] = [{"project_id": "a"}, {"project_id": "a"}]
     assert choices() is None
+
+
+def test_summary_filter_and_count_use_all_visible_rows(
+    client: TestClient, account_flows: list[models.Flow], hide_odd_flows: None
+) -> None:
+    """Search and sort precede the page boundary and cannot reveal denied rows."""
+    path = "/api/v1/flows/summary"
+    for query, names in [
+        ("hidden", []),
+        ("flow-4", ["shown-flow-4"]),
+        ("PuSh", ["shown-flow-4", "shown-flow-2", "shown-flow-0"]),
+        ("custom flow", ["shown-flow-4", "shown-flow-2", "shown-flow-0"]),
+    ]:
+        params = {"search": query, "sort": "-flow", "type": "custom"}
+        count = client.get(path, params={**params, "limit": 0})
+        assert count.status_code == 200, count.text
+        assert count.json() == []
+        assert count.headers["X-Total-Count"] == str(len(names))
+        for skip, name in enumerate(names):
+            page = client.get(path, params={**params, "skip": skip, "limit": 1})
+            assert page.headers["X-Total-Count"] == str(len(names))
+            assert [row["name"] for row in page.json()] == [name]
+    assert client.get(path, params={"sort": "unknown"}).status_code == 422
+
+
+def test_summary_range_sort_status_and_type(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Rank the full list by measured values, with the same window as the cells."""
+
+    def create(name: str, **fields: Any) -> models.Flow:
+        """Create a flow in the test account."""
+        return crud.crud_flow.create(
+            db_session,
+            flow_in=FlowCreate(
+                name=name, prompt_template="Check the result", agent_config={}, **fields
+            ),
+            account_id=test_user.account_id,
+        )
+
+    preset = create("Review template", is_preset=True, is_enabled=False)
+    create("Blank")
+    busy = create("Review", source_preset_id=preset.id, trigger_event_source="webhook")
+    run = crud.crud_flow_execution.create(
+        db_session,
+        FlowExecutionCreate.model_validate({"flow_id": busy.id, "status": "FAILED"}),
+    )
+    crud.crud_api_usage.log_gateway_request(
+        db_session,
+        endpoint="/v1/responses",
+        method="POST",
+        status_code=200,
+        duration=0.1,
+        user_id=str(test_user.id),
+        account_id=str(test_user.account_id),
+        flow_id=str(busy.id),
+        flow_execution_id=str(run.id),
+        model_alias="example",
+        provider_name="example",
+        prompt_tokens=4,
+        completion_tokens=2,
+        total_tokens=6,
+        estimated_cost=0.05,
+    )
+    now = datetime.now(UTC)
+    past = (now - timedelta(days=1)).isoformat()
+    future = (now + timedelta(days=1)).isoformat()
+    path = "/api/v1/flows/summary"
+    for key in ("runs", "failed", "tokens", "cost", "last_run"):
+        page = client.get(
+            path,
+            params={
+                "limit": 1,
+                "stats_since": past,
+                "include_stats": "true",
+                "sort": "-" + key,
+            },
+        )
+        assert page.status_code == 200, page.text
+        (row,) = page.json()
+        assert row["name"] == "Review"
+        stats = row["execution_stats"]
+        assert stats["failed"] == stats["runs"] == 1
+        assert stats["token_usage"]["total_tokens"] == 6
+        assert stats["cost"] == 0.05
+    cases: list[tuple[dict[str, Any], list[str]]] = [
+        ({"status": "failing", "stats_since": past}, ["Review"]),
+        ({"status": "failing", "stats_since": future}, []),
+        ({"status": "paused"}, ["Review template"]),
+        ({"status": ["draft", "paused"], "sort": "flow"}, ["Blank", "Review template"]),
+        ({"status": "enabled", "search": "template"}, ["Review"]),
+        ({"type": str(preset.id)}, ["Review"]),
+        ({"type": "custom", "sort": ["status", "-flow"]}, ["Blank", "Review template"]),
+        ({"sort": ["trigger", "flow"]}, ["Blank", "Review template", "Review"]),
+        ({"search": "%"}, []),
+    ]
+    for filters, expected in cases:
+        page = client.get(path, params={**filters, "limit": 50})
+        count = client.get(path, params={**filters, "limit": 0})
+        assert page.status_code == count.status_code == 200
+        assert count.headers["X-Total-Count"] == str(len(expected))
+        assert [row["name"] for row in page.json()] == expected
+        assert not count.json()
+
+
+@pytest.mark.parametrize("hidden", [False, True])
+def test_summary_catalogue_filters_leave_retired_flows_out(
+    client: TestClient,
+    db_session: Session,
+    account_flows: list[models.Flow],
+    hidden: bool,
+) -> None:
+    """Search, sort and status keep retired flows out unless asked for.
+
+    The retirement predicate and the catalogue filters both apply, in the SQL
+    path and in the authorizer path, and the count agrees with the rows.
+    """
+    retired = account_flows[0]
+    crud.crud_flow.set_lifecycle(db_session, flow=retired, retired=True)
+    authorizer = account_hooks.get_authorizer()
+    if hidden:
+        account_hooks.register_authorizer(
+            lambda ctx, action, resource: None  # visible, but per-row path
+        )
+    try:
+        path = "/api/v1/flows/summary"
+        params: dict[str, Any] = {"search": "flow", "sort": "flow", "limit": 50}
+        default = client.get(path, params=params)
+        assert default.status_code == 200, default.text
+        names = [row["name"] for row in default.json()]
+        assert retired.name not in names
+        assert default.headers["X-Total-Count"] == "5" == str(len(names))
+        assert names == sorted(names)
+
+        count = client.get(path, params={**params, "limit": 0})
+        assert count.headers["X-Total-Count"] == "5"
+
+        paused = client.get(path, params={**params, "status": "paused"})
+        assert [row["name"] for row in paused.json()] == []
+        assert paused.headers["X-Total-Count"] == "0"
+
+        everything = client.get(path, params={**params, "include_retired": "true"})
+        rows = {row["name"]: row for row in everything.json()}
+        assert everything.headers["X-Total-Count"] == "6"
+        assert rows[retired.name]["retired_at"] is not None
+        # A retired flow is also paused, but its state reads Retired.
+        retired_paused = client.get(
+            path, params={**params, "include_retired": "true", "status": "paused"}
+        )
+        assert [row["name"] for row in retired_paused.json()] == []
+        retired_only = client.get(path, params={**params, "status": "retired"})
+        assert [row["name"] for row in retired_only.json()] == [retired.name]
+    finally:
+        account_hooks.register_authorizer(authorizer)
+
+
+def test_summary_retired_status_lists_only_retired_flows(
+    client: TestClient, db_session: Session, account_flows: list[models.Flow]
+) -> None:
+    """The retired status is the "Retired" scope: those flows and their count."""
+    retired = account_flows[:2]
+    for flow in retired:
+        crud.crud_flow.set_lifecycle(db_session, flow=flow, retired=True)
+    path = "/api/v1/flows/summary"
+    page = client.get(path, params={"status": "retired", "sort": "flow"})
+    assert page.status_code == 200, page.text
+    assert sorted(row["name"] for row in page.json()) == sorted(
+        flow.name for flow in retired
+    )
+    assert page.headers["X-Total-Count"] == "2"
+    count = client.get(path, params={"status": "retired", "limit": 0})
+    assert count.headers["X-Total-Count"] == "2"
+    paused = client.get(path, params={"status": "paused"})
+    assert paused.headers["X-Total-Count"] == "0"
+    mixed = client.get(path, params={"status": ["retired", "enabled"]})
+    assert mixed.headers["X-Total-Count"] == "6"

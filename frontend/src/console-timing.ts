@@ -148,7 +148,7 @@ export function observe({
     const scope = root.shadowRoot ?? root;
     const matches = Array.from(scope.querySelectorAll(selector));
     for (const child of scope.querySelectorAll(
-      'view-header,data-table,tools-editor-component,preloop-session-observer,session-list-panel,console-skeleton,tool-list-item,console-route-skeleton,console-windowed-list,sessions-collection,session-table,work-case,inbox-needs-you,console-runs-page'
+      'view-header,data-table,tools-editor-component,preloop-session-observer,session-list-panel,console-skeleton,tool-list-item,console-route-skeleton,console-windowed-list,sessions-collection,session-table,work-case,inbox-needs-you,console-runs-page,flow-windowed-list,console-flow-groups,plan-rows,plan-card,dashboard-view'
     )) {
       if (child.shadowRoot) matches.push(...find(child, selector));
     }
@@ -302,4 +302,20 @@ export function observe({
       state.issues.push('existing navigation reordered');
     if (!marked.has('content')) state.issues.push('missing first visible fact');
   };
+}
+
+/** The flows API returns a count header with an empty body at limit zero. */
+export function readSize(resource: string, url: URL, total?: string): string {
+  const size =
+    url.searchParams.get('limit') ??
+    url.searchParams.get('page_size') ??
+    'unbounded';
+  if (
+    /^flows(\/summary)?$/.test(resource) &&
+    size === '0' &&
+    total &&
+    /^\d+$/.test(total)
+  )
+    return 'count';
+  return size;
 }
