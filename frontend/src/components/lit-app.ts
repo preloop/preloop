@@ -2,6 +2,7 @@ import { withWeeklyReportRoutes } from '../weekly-report-routes';
 import { REST_API_PREFIX } from '../api-path';
 import { installSupportAssistant } from '../support-loader';
 import { runtimeSessionPathRedirect } from '../utils/runtime-session-route';
+import { talkAliasTarget } from '../utils/session-window';
 import { isNewConsole } from '../utils/console-preferences';
 import { consoleHref, withConsoleAliases } from '../console-route-aliases';
 import { inboxRoutes } from '../console-inbox-item';
@@ -138,7 +139,22 @@ export function consoleChildRoutes(): Route[] {
     // Before ':agentId' would not matter to Vaadin Router (it matches
     // the full path), but keeping the more specific route first is how
     // the file reads elsewhere.
-    { path: '/agents/:agentId/talk', component: 'agent-talk-view' },
+    {
+      // In the new console an old Talk link that names a session opens its
+      // case in Live with the composer focused. Without a session the Talk
+      // page still resolves the latest one or offers New session.
+      path: '/agents/:agentId/talk',
+      component: 'agent-talk-view',
+      action: (context, commands) => {
+        if (!isNewConsole()) return undefined;
+        const target = talkAliasTarget(
+          context.pathname,
+          context.search,
+          context.hash
+        );
+        return target ? commands.redirect(target) : undefined;
+      },
+    },
     {
       path: '/flow-conversations/:conversationId/talk',
       component: 'agent-talk-view',

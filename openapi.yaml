@@ -35614,6 +35614,96 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/runtime-sessions/workers/results/counts:
+    get:
+      tags:
+      - Session Supervision
+      summary: Count Worker Results
+      description: Count worker results per outcome within the caller's visibility.
+      operationId: count_worker_results_api_v1_runtime_sessions_workers_results_counts_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: parent
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Parent
+      - name: q
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 200
+          - type: 'null'
+          title: Q
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkerResultCounts'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/runtime-sessions/workers/spawns/{spawn_id}:
+    get:
+      tags:
+      - Session Supervision
+      summary: Read Worker Spawn
+      description: 'Read one worker by spawn id, so a parent can show the exact child.
+
+
+        An unclaimed worker has no session of its own and is visible through its
+
+        parent. A hidden or unknown spawn is 404, never a sibling.'
+      operationId: read_worker_spawn_api_v1_runtime_sessions_workers_spawns__spawn_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: spawn_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Spawn Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TreeNode'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/runtime-sessions/workers/results:
     get:
       tags:
@@ -35639,6 +35729,24 @@ paths:
             type: string
           - type: 'null'
           title: Result
+      - name: parent
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Parent
+      - name: q
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 200
+          - type: 'null'
+          title: Q
       - name: limit
         in: query
         required: false
@@ -43558,6 +43666,10 @@ components:
           - type: string
           - type: 'null'
           title: Control Offline Reason
+        deduplicated:
+          type: boolean
+          title: Deduplicated
+          default: false
       type: object
       required:
       - command_id
@@ -43785,6 +43897,12 @@ components:
             format: uuid
           - type: 'null'
           title: Runtime Session Id
+        client_request_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Client Request Id
       type: object
       required:
       - message
@@ -93424,6 +93542,18 @@ components:
       - label
       title: WorkItemSlice
       description: One contributor dimension (agent, flow, model or user) of a group.
+    WorkerResultCounts:
+      properties:
+        counts:
+          additionalProperties:
+            type: integer
+          type: object
+          title: Counts
+      type: object
+      required:
+      - counts
+      title: WorkerResultCounts
+      description: Visible results per outcome, scoped like the page.
     WorkerResults:
       properties:
         items:

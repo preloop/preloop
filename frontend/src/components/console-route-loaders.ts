@@ -77,6 +77,7 @@ export const consoleRouteLoaders = {
   'agents-view': () => import('../views/authed/agents-view'),
   'agent-detail-view': () => import('../views/authed/agent-detail-view'),
   'agent-talk-view': () => import('../views/authed/agent-talk-view'),
+  'session-case-view': () => import('../views/authed/session-case-view'),
   'attention-view': () => import('../views/authed/attention-view'),
   'inbox-view': () => import('../views/authed/inbox-view'),
 };
