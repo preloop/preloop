@@ -12,6 +12,7 @@ import {
   type SessionQuery,
   type SessionRow,
   type SavedSessionView,
+  type SessionViewProposal,
 } from '../../session-reader-api';
 import { type SessionTable } from '../../components/session-table';
 import { type SessionViews } from '../../components/session-views';
@@ -460,10 +461,274 @@ describe('Sessions collection', () => {
     expect(el.shadowRoot!.querySelectorAll('button.remove')).to.have.length(6);
   });
 
+  it('previews the precise draft for a peer and saves only the definition', async () => {
+    const drafts: Array<SessionViewProposal & { member_id: string }> = [];
+    let saveBody: unknown;
+    views = (url, method, body) => {
+      if (url.endsWith('/members'))
+        return json({
+          items: [
+            { id: 'one', name: 'Review member' },
+            { id: 'two', name: 'Project member' },
+          ],
+          next_offset: null,
+        });
+      if (url.endsWith('/preview')) {
+        drafts.push(body as SessionViewProposal & { member_id: string });
+        return json({
+          definition: 'allowed',
+          turn: drafts.length === 1 ? 'blocked' : 'indeterminate',
+        });
+      }
+      if (url.endsWith('/run'))
+        return json({ saved_search: view, search: page() });
+      saveBody = body;
+      return json({ ...view, visibility: 'account' }, 201);
+    };
+    const el = await mount('?q=subject&state=live');
+    const d = dialogs(el);
+    await d.show('save');
+    const name = find<HTMLInputElement>(d, '[name=name]');
+    name.value = 'Live work';
+    name.dispatchEvent(new Event('input'));
+    await d.updateComplete;
+    expect(drafts).to.be.empty;
+    expect(find(d, '[name=member]')).to.equal(null);
+    find(d, '[name=account]').click();
+    await waitUntil(
+      () =>
+        !!find(d, '[name=member]') &&
+        !!d.shadowRoot!.textContent?.includes('Refused')
+    );
+    expect(drafts[0]).to.deep.equal({
+      member_id: 'one',
+      draft: {
+        name: 'Live work',
+        visibility: 'account',
+        query: 'subject',
+        filters: { version: 2, state: 'live' },
+      },
+    });
+    expect(d.shadowRoot!.textContent).to.include('Allowed');
+    expect(d.shadowRoot!.textContent).to.include('No approver');
+    const selector = find<HTMLSelectElement>(d, '[name=member]');
+    selector.value = 'two';
+    selector.dispatchEvent(new Event('change'));
+    await waitUntil(
+      () =>
+        drafts.length === 2 &&
+        !!d.shadowRoot!.textContent?.includes('Cannot tell yet')
+    );
+    expect(drafts[1].member_id).to.equal('two');
+    expect(saveBody).to.be.undefined;
+    button(d, 'Save view').click();
+    await waitUntil(() => !!saveBody);
+    expect(saveBody).to.deep.equal(drafts[1].draft);
+  });
+
+  it('drops stale draft and member replies on change, private and lost scope', async () => {
+    const pending: ((res: Response) => void)[] = [];
+    views = (url) =>
+      url.endsWith('/members')
+        ? json({
+            items: [
+              { id: 'one', name: 'First peer' },
+              { id: 'two', name: 'Second peer' },
+            ],
+            next_offset: null,
+          })
+        : new Promise((resolve) => pending.push(resolve));
+    const el = await mount('?state=live');
+    const d = dialogs(el);
+    await d.show('edit', undefined, view);
+    find(d, '[name=account]').click();
+    await waitUntil(() => pending.length === 1);
+    expect(button(d, 'Save changes').disabled).to.equal(true);
+    const selector = find<HTMLSelectElement>(d, '[name=member]');
+    selector.value = 'two';
+    selector.dispatchEvent(new Event('change'));
+    await waitUntil(() => pending.length === 2);
+    pending[1](json({ definition: 'blocked', turn: 'blocked' }));
+    await waitUntil(() => !!d.shadowRoot!.textContent?.includes('Refused'));
+    pending[0](json({ definition: 'allowed', turn: 'allowed' }));
+    await nextFrame();
+    expect(d.shadowRoot!.textContent).not.to.include('Allowed');
+    const name = find<HTMLInputElement>(d, '[name=name]');
+    name.value = 'Updated';
+    name.dispatchEvent(new Event('input'));
+    await d.updateComplete;
+    expect(d.shadowRoot!.textContent).not.to.include('Refused');
+    await waitUntil(() => pending.length === 3);
+    find(d, '[name=account]').click();
+    pending[2](json({ definition: 'allowed', turn: 'allowed' }));
+    await nextFrame();
+    expect(d.shadowRoot!.textContent).not.to.include('First peer');
+    expect(d.shadowRoot!.textContent).not.to.include('Allowed');
+    find(d, '[name=account]').click();
+    await waitUntil(() => pending.length === 4);
+    cache.dispose();
+    pending[3](json({ definition: 'allowed', turn: 'allowed' }));
+    await nextFrame();
+    expect(find(el, 'session-views')).to.equal(null);
+    expect(d.shadowRoot!.textContent).not.to.include('Second peer');
+  });
+
+  it('keeps the directory private without permission and still explains sharing', async () => {
+    let calls = 0;
+    views = () => {
+      calls++;
+      return json({}, 403);
+    };
+    const el = await mount('?state=live', [
+      'view_runtime_sessions',
+      'share_session_searches',
+    ]);
+    const d = dialogs(el);
+    await d.show('save');
+    find(d, '[name=account]').click();
+    await d.updateComplete;
+    expect(d.shadowRoot!.textContent).to.include('Cannot tell yet');
+    expect(d.shadowRoot!.textContent).to.include('Each person sees only');
+    expect(find(d, '[name=member]')).to.equal(null);
+    expect(calls).to.equal(0);
+    expect(button(d, 'Save view').disabled).to.equal(false);
+  });
+
+  it('checks changed criteria for the owned view and clears access on refusal', async () => {
+    const payloads: unknown[] = [];
+    views = (url, method, body) => {
+      if (url.endsWith('/members'))
+        return json({
+          items: [{ id: 'one', name: 'Review member' }],
+          next_offset: null,
+        });
+      if (url.endsWith('/preview')) {
+        payloads.push(body);
+        return payloads.length === 1
+          ? json({ definition: 'allowed', turn: 'allowed' })
+          : json({}, 403);
+      }
+      throw new Error('Unexpected save');
+    };
+    const el = await mount('?state=idle');
+    const d = dialogs(el);
+    await d.show('update', undefined, { ...view, visibility: 'account' });
+    await waitUntil(() => !!find(d, '.access-row sl-badge'));
+    expect(payloads[0]).to.deep.equal({
+      member_id: 'one',
+      saved_search_id: view.id,
+      draft: {
+        name: view.name,
+        query: '',
+        filters: { version: 2, state: 'idle' },
+        visibility: 'account',
+      },
+    });
+    d.criteria = {
+      query: 'different',
+      filters: { version: 2, state: 'ended' },
+    };
+    await d.updateComplete;
+    expect(d.shadowRoot!.textContent).not.to.include('Allowed');
+    await waitUntil(() => cache.disposed);
+    await nextFrame();
+    expect(find(el, 'session-views')).to.equal(null);
+    expect(d.shadowRoot!.textContent).not.to.include('Review member');
+  });
+
+  it('clears unavailable members, handles retry and pages without disclosing past results', async () => {
+    let reads = 0;
+    let previews = 0;
+    views = (url) => {
+      if (url.endsWith('/members')) {
+        const first = ++reads <= 2;
+        return json({
+          items: [
+            {
+              id: first ? 'one' : 'two',
+              name: first ? 'First peer' : 'Second peer',
+            },
+          ],
+          next_offset: first ? 50 : null,
+        });
+      }
+      if (++previews === 1) return json({ detail: 'private details' }, 404);
+      return json({
+        definition: 'allowed',
+        turn: previews === 2 ? 'blocked' : 'allowed',
+      });
+    };
+    const el = await mount('?state=live');
+    const d = dialogs(el);
+    await d.show('edit', undefined, { ...view, visibility: 'account' });
+    await waitUntil(() => !!button(d, 'Retry preview'));
+    expect(d.shadowRoot!.textContent).to.include('Cannot tell yet');
+    expect(d.shadowRoot!.textContent).not.to.include('First peer');
+    expect(d.shadowRoot!.textContent).not.to.include('private details');
+    button(d, 'Retry preview').click();
+    await waitUntil(() => !!d.shadowRoot!.textContent?.includes('Refused'));
+    button(d, 'Next members').click();
+    await waitUntil(
+      () =>
+        !!d.shadowRoot!.textContent?.includes('Second peer') &&
+        !!find(d, '.access-row sl-badge')
+    );
+    expect(d.shadowRoot!.textContent).not.to.include('Refused');
+    expect(d.shadowRoot!.textContent).not.to.include('First peer');
+    expect(button(d, 'Next members').disabled).to.equal(true);
+  });
+
+  for (const change of [
+    { person: 'next', effectivePerson: 'next' },
+    { account: 'other' },
+  ]) {
+    it(
+      'never sends an existing draft to a changed ' + Object.keys(change)[0],
+      async () => {
+        let resolve!: (response: Response) => void;
+        let calls = 0;
+        views = () => {
+          calls++;
+          return new Promise((done) => (resolve = done));
+        };
+        const el = await mount('?q=unshared');
+        const d = dialogs(el);
+        await d.show('save');
+        find(d, '[name=account]').click();
+        await waitUntil(() => !!resolve);
+        const replacement = new ConsoleReadCache({ ...cache.scope, ...change });
+        try {
+          d.session = { ...d.session, cache: replacement };
+          await d.updateComplete;
+          resolve(
+            json({
+              items: [{ id: 'old', name: 'Old member' }],
+              next_offset: null,
+            })
+          );
+          await nextFrame();
+          expect(find(d, 'dialog[open]')).to.equal(null);
+          expect(d.shadowRoot!.textContent).not.to.include('Old member');
+          expect(d.shadowRoot!.textContent).not.to.include('unshared');
+          expect(calls).to.equal(1);
+        } finally {
+          replacement.dispose();
+        }
+      }
+    );
+  }
+
   it('waits for confirmation before sharing or deleting a view', async () => {
     let confirm!: (result: Response) => void;
     let removed = false;
-    views = (_url, method, body) => {
+    views = (url, method, body) => {
+      if (url.endsWith('/members'))
+        return json({
+          items: [{ id: 'one', name: 'Review member' }],
+          next_offset: null,
+        });
+      if (url.endsWith('/preview'))
+        return json({ definition: 'allowed', turn: 'blocked' });
       if (method === 'DELETE') {
         removed = true;
         return json({}, 204);
@@ -475,7 +740,7 @@ describe('Sessions collection', () => {
     const d = dialogs(el);
     await d.show('edit', undefined, view);
     find(d, '[name=account]').click();
-    await d.updateComplete;
+    await waitUntil(() => !!d.shadowRoot!.textContent?.includes('Refused'));
     button(d, 'Save changes').click();
     await waitUntil(() => !!confirm);
     expect(!!find(d, 'dialog[open]')).to.equal(true);
@@ -565,6 +830,7 @@ describe('Sessions collection', () => {
       'The account can read this search text.'
     );
     account.click();
+    await d.updateComplete;
     const field = find<HTMLInputElement>(d, '[name=name]');
     field.value = 'Other';
     field.dispatchEvent(new Event('input'));

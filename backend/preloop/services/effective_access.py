@@ -151,7 +151,7 @@ def parse_client_id(subject_id: str) -> tuple[UUID, str]:
     return UUID(user), client
 
 
-def _combine(stages: list[Stage]) -> tuple[Outcome, Stage | None]:
+def combine_stages(stages: list[Stage]) -> tuple[Outcome, Stage | None]:
     """Block beats unknown beats approval; only all-pass is allowed."""
     for wanted, outcome in (
         ("block", "blocked"),
@@ -166,6 +166,23 @@ def _combine(stages: list[Stage]) -> tuple[Outcome, Stage | None]:
     return "allowed", None
 
 
+def resolve_member(
+    db: Session, account_id: UUID, member_id: UUID
+) -> tuple[models.User, Stage]:
+    """Resolve the membership stage for tool and console previews."""
+    user = crud_user.get(db, id=member_id, account_id=str(account_id))
+    if user is None or user.account_id != account_id:
+        raise PreviewNotFoundError("Member not found")
+    stage = (
+        Stage("membership", "Membership", "pass", "Active member")
+        if user.is_active
+        else Stage(
+            "membership", "Membership", "block", "Membership revoked or inactive"
+        )
+    )
+    return user, stage
+
+
 def _resolve_subject(
     db: Session, account_id: UUID, kind: SubjectKind, subject_id: str
 ) -> tuple[_Caller, Stage, UUID | None, UUID | None, UUID | None]:
@@ -176,16 +193,7 @@ def _resolve_subject(
     """
     account = str(account_id)
     if kind == "member":
-        user = crud_user.get(db, id=UUID(subject_id))
-        if user is None or user.account_id != account_id:
-            raise PreviewNotFoundError("Member not found")
-        stage = (
-            Stage("membership", "Membership", "pass", "Active member")
-            if user.is_active
-            else Stage(
-                "membership", "Membership", "block", "Membership revoked or inactive"
-            )
-        )
+        user, stage = resolve_member(db, account_id, UUID(subject_id))
         return _Caller(account, str(user.id)), stage, user.id, None, None
     if kind == "agent":
         agent = crud_managed_agent.get(db, id=UUID(subject_id), account_id=account)
@@ -698,7 +706,7 @@ def preview_access(
         )
     if server is not None:
         unknowns.append(UPSTREAM_LIMIT)
-    outcome, controlling = _combine(stages)
+    outcome, controlling = combine_stages(stages)
     signin, if_signed_in = _signin(
         stages, server, credential.get("upstream", {}).get("missing") == "own_sign_in"
     )
@@ -788,7 +796,7 @@ def _signin(
         Stage(s.key, s.label, "pass", "Signed in") if s is credential else s
         for s in stages
     ]
-    outcome, _ = _combine(hypothetical)
+    outcome, _ = combine_stages(hypothetical)
     return [
         {"server_id": str(server.id), "server_name": server.name, "pending": pending}
     ], outcome
