@@ -1,0 +1,234 @@
+"""Model, tool and limit evidence follows independent authorized windows."""
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from preloop.api.endpoints import console_navigation
+from preloop.models import models
+from preloop.models.crud.briefing_traffic import forecast
+from preloop.models.crud.budget import get_period_start
+from tests.api.test_console_navigation import _seed
+from tests.api.test_console_preferences import _save
+from tests.models.crud.test_overview_pulse import _audit
+
+ROOT = "/api/v1/console/briefing/"
+
+
+def test_all_sections_and_switch(client: TestClient) -> None:
+    """The saved switch gates every read, including the independent counts."""
+    paths = [
+        "usage",
+        "gateway",
+        "activity",
+        "delivery",
+        "compliance",
+        "inventory",
+        "inventory/page?tab=agents",
+    ]
+    for path in paths:
+        assert client.get(ROOT + path).status_code == 403
+    _save(client, new_console=True)
+    for path in paths:
+        response = client.get(ROOT + path)
+        assert response.status_code == 200, response.text
+        assert response.headers["cache-control"] == "private, no-store"
+        assert "series" not in response.json()
+    assert client.get(ROOT + "usage?range=all").status_code == 422
+    assert client.get(ROOT + "usage?scope=" + "a" * 64).status_code == 409
+    assert client.get(ROOT + "delivery?limit=51").status_code == 422
+    _save(client, new_console=False)
+    assert client.get(ROOT + "activity").status_code == 403
+
+
+def test_pricing_and_budget(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    test_viewer_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A missing price, a measured zero, a prior and a calendar rollup differ."""
+    _save(client, new_console=True)
+    now = datetime.now(UTC)
+    for days, amount in ((1, 0), (2, None), (8, 4), (15, 5)):
+        row = _seed(db_session, test_user, "paid")
+        row.timestamp = (now - timedelta(days=days)).replace(tzinfo=None)
+        row.total_tokens = 10
+        row.estimated_cost = amount
+    _seed(db_session, test_viewer_user, "paid")
+    policy = _seed(db_session, test_user, "budget")
+    policy.subject_type = "global"
+    db_session.add(
+        models.BudgetSpendActivity(
+            account_id=test_user.account_id,
+            subject_type="account",
+            period="monthly",
+            period_start=get_period_start(now, models.BudgetPeriod.monthly),
+            spend_usd=2,
+        )
+    )
+    db_session.flush()
+    url = ROOT + "usage?range=7d"
+    spend = client.get(url).json()
+    assert (
+        spend["unit"] == "dollars" and spend["headline"] == 0 and spend["prior"] is None
+    )
+    assert spend["details"]["current"]["zero_priced"] == 1
+    assert spend["coverage"]["unpriced"] == 1
+    assert spend["details"]["budgets"][0]["spend"] == 2
+    assert not spend["details"]["budgets"][0]["matches_range"]
+    _save(client, usage_unit="tokens")
+    usage = client.get(url).json()
+    assert (
+        usage["unit"] == "tokens" and usage["headline"] == 20 and usage["prior"] == 10
+    )
+    assert [v for v in usage["series"] if v is not None] == [10, 10]
+    assert client.get(url + "&unit=dollars").json()["unit"] == "dollars"
+    monkeypatch.setattr(console_navigation, "members_have_full_access", lambda: False)
+    monkeypatch.setattr(
+        console_navigation, "get_user_permissions", lambda *_: ["view_audit_logs"]
+    )
+    assert not client.get(url).json()["visible"]
+    assert "model" not in client.get(ROOT + "gateway").json()["details"]["planes"]
+
+
+def test_gateway(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Read counts and numeric headers without any credential or request text."""
+    _save(client, new_console=True)
+    token = _seed(db_session, test_user, "client")
+    key = models.ApiKey(
+        account_id=test_user.account_id,
+        user_id=test_user.id,
+        name="private-value",
+        key_hash="private-value",
+        key_prefix="sensitive",
+    )
+    db_session.add(key)
+    db_session.flush()
+    endpoint = ROOT + "gateway"
+    idle = client.get(endpoint)
+    assert idle.json()["unit"] == "requests"
+    assert idle.json()["visible"] and idle.json()["details"]["active_keys"] == 1
+    assert all(not p["served"] for p in idle.json()["details"]["planes"].values())
+    assert all(
+        text not in idle.text
+        for text in ("private-value", "sensitive", token.token_hash)
+    )
+    _audit(db_session, test_user.account_id, "tool_call", "failed", datetime.now(UTC))
+    db_session.flush()
+    assert client.get(endpoint).json()["unit"] == "calls"
+    usage = _seed(db_session, test_user, "paid")
+    old = _seed(db_session, test_user, "paid")
+    old.model_alias = "out-of-range"
+    old.timestamp = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=31)
+    old.meta_data = {"rate_limit": {"requests_limit": 67}}
+    usage.status_code = 429
+    usage.meta_data = {
+        "rate_limit": {"requests_limit": 10, "headers": {"key": "private-value"}}
+    }
+    db_session.flush()
+    gateway = client.get(endpoint)
+    model = gateway.json()["details"]["planes"]["model"]
+    assert model["endpoints"] == ["/openai/v1", "/anthropic/v1", "/google/v1"]
+    assert model["failed"] == model["rate_limited"] == 1
+    assert model["limits"][0]["requests_limit"] == 10
+    assert "out-of-range" not in gateway.text and "private-value" not in gateway.text
+
+
+def test_threshold() -> None:
+    """Projection starts at one tenth of a finite period with positive spend."""
+    start = datetime.now(UTC)
+    end = start + timedelta(days=10)
+    tenth = start + timedelta(days=1)
+    assert forecast(1, start, end, tenth) == 10
+    assert forecast(1, start, end, tenth - timedelta(microseconds=1)) is None
+    assert forecast(0, start, end, tenth) is None
+    assert forecast(1, None, None, tenth) is None
+    assert forecast(1, start, end, end) is None
+
+
+def test_period_edges(db_session: Session, test_user: models.User) -> None:
+    """A sample on a shared edge belongs only to the newer interval."""
+    from preloop.models.crud.briefing_traffic import usage
+    from preloop.models.crud.console_briefing import Read
+    from preloop.models.crud.console_inbox import InboxAccess
+
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    for days, cost in ((2, 1), (1, 2), (0, 4)):
+        row = _seed(db_session, test_user, "paid")
+        row.timestamp = (now - timedelta(days=days)).replace(tzinfo=None)
+        row.estimated_cost = cost
+    db_session.flush()
+    read = Read(
+        db_session, test_user, "scope", None, {"cost"}, InboxAccess(), "24h", now
+    )
+    data = usage(read, "dollars")
+    assert data.prior == 1 and data.headline == 2
+    assert data.series == [2] + [None] * 23
+    assert data.details["budgets"] == []
+
+
+def test_resolved_tool_and_labels(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Use a refusal once and never send untrusted endpoint or provider text."""
+    _save(client, new_console=True)
+    now = datetime.now(UTC)
+    for action, status, seconds in (
+        ("tool_call", "pending_approval", 2),
+        ("approval_created", "success", 1),
+        ("approval_denied", "success", 0),
+    ):
+        _audit(
+            db_session,
+            test_user.account_id,
+            action,
+            status,
+            now - timedelta(seconds=seconds),
+            {
+                **({"correlation_id": "sample"} if action != "approval_denied" else {}),
+                **({"approval_id": "event"} if action != "tool_call" else {}),
+            },
+            "https://example.com/hidden",
+        )
+    usage = _seed(db_session, test_user, "paid")
+    usage.model_alias = "https://example.com/hidden"
+    usage.provider_name = "private@example.com"
+    usage.meta_data = {"rate_limit": {"requests_remaining": 0}}
+    db_session.flush()
+    response = client.get(ROOT + "gateway")
+    assert "example.com" not in response.text
+    planes = response.json()["details"]["planes"]
+    assert planes["tool"]["requests"] == planes["tool"]["failed"] == 1
+    assert planes["model"]["limits"][0]["requests_remaining"] == 0
+    activity = client.get(ROOT + "activity?kind=tool&filter=errors")
+    assert activity.json()["headline"] == 1
+    assert "example.com" not in activity.text
+
+
+def test_rate_snapshot_failure(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Optional header failure does not turn a served plane into an idle plane."""
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from preloop.models.crud.api_usage import crud_api_usage
+
+    def unavailable(*args: object, **kwargs: object) -> None:
+        raise SQLAlchemyError("rate limits unavailable")
+
+    _save(client, new_console=True)
+    _seed(db_session, test_user, "paid")
+    monkeypatch.setattr(crud_api_usage, "get_latest_rate_limit_snapshots", unavailable)
+    result = client.get(ROOT + "gateway").json()
+    assert result["coverage"]["limits"] == "unavailable"
+    assert result["details"]["planes"]["model"]["served"]
+    assert result["headline"] == 1

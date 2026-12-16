@@ -923,6 +923,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "agent_reservation",
         "20270219_console_outcome",
         "20270219_console_plan",
+        "console_views",
+        "briefing_snapshot",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name
