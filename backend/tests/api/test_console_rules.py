@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.crud import console_preference
+from preloop.models.crud import console_preference, crud_account
 from tests.api.test_console_inbox import request, workflow
 from tests.api.test_effective_access import _agent, _counts, _server
 from tests.api.test_tool_inventory import seed
@@ -137,6 +137,11 @@ def test_preview_as_member(
     """Choose a visible member and recheck membership before applying the rule."""
     from tests.api.test_access_requests import member
 
+    account = crud_account.get(db_session, id=test_user.account_id)
+    assert account is not None
+    crud_account.update(
+        db_session, db_obj=account, obj_in={"primary_user_id": test_user.id}
+    )
     caller = member(db_session, test_user)
     server = _server(db_session, test_user.account_id)
     flow = workflow(db_session, test_user, users=[test_user.id])
@@ -709,3 +714,118 @@ def test_disable_and_delete_preview(
             == 200
         )
     assert editor.get(ROOT + "/index?count=true").json()["total"] == 0
+
+
+def test_private_consent_is_never_a_rule_source(
+    db_session: Session, test_user: models.User
+) -> None:
+    """A proposal reviewer cannot derive a rule from renamed owner consent."""
+    from preloop.models import crud
+    from preloop.models.crud import console_rules
+    from tests.api.test_private_approval_reads import _consent
+    from tests.endpoints.test_work_cases import _member
+
+    owner = _member(db_session, test_user.account_id)
+    row = _consent(db_session, owner, test_user)
+    crud.crud_approval_request.update(
+        db_session, db_obj=row, obj_in={"tool_name": "other_label"}
+    )
+    for user in (owner, test_user):
+        assert (
+            console_rules.routed_case(db_session, user, row.id, reviewer=True) is None
+        )
+
+
+def test_effective_workflow_index(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A rule, tool pin and real default agree with workflow filters and counts."""
+    account = test_user.account_id
+    pinned, inherited, default = [
+        workflow(db_session, test_user, users=[test_user.id]) for _ in range(3)
+    ]
+    default.is_default = True
+    tool = models.ToolConfiguration(
+        account_id=account,
+        tool_name="review",
+        tool_source="builtin",
+        approval_workflow_id=inherited.id,
+    )
+    other = models.ToolConfiguration(
+        account_id=account, tool_name="archive", tool_source="agent"
+    )
+    db_session.add_all([tool, other])
+    db_session.flush()
+    for order, (config, pin, action) in enumerate(
+        [
+            (tool, pinned.id, "require_approval"),
+            (tool, None, "require_approval"),
+            (tool, None, "require_approval"),
+            (other, None, "require_approval"),
+            (tool, None, "deny"),
+            (tool, pinned.id, "allow"),
+        ]
+    ):
+        db_session.add(
+            models.ToolAccessRule(
+                account_id=account,
+                tool_configuration_id=config.id,
+                approval_workflow_id=pin,
+                description=f"Check {order}",
+                priority=order,
+                action=action,
+                is_enabled=order != 2,
+            )
+        )
+    db_session.commit()
+    index = ROOT + "/index?sort=order"
+    directory = ROOT + "/directory?kind=workflows"
+    rows = editor.get(index).json()["items"]
+    assert [(row["workflow"], row["workflow_source"]) for row in rows] == [
+        (pinned.name, "rule"),
+        (inherited.name, "tool"),
+        (inherited.name, "tool"),
+        (default.name, "account"),
+        (None, None),
+        (None, None),
+    ]
+    workflows = editor.get(directory).json()["items"]
+    assert all(w["requires_replacement"] for w in workflows)
+    usage = {w["name"]: w["used"] for w in workflows}
+    for flow, size in [(pinned, 1), (inherited, 2), (default, 1)]:
+        assert usage[flow.name] == size
+        for key in (str(flow.id), flow.name):
+            filtered = editor.get(index, params={"workflow": key, "count": True}).json()
+            assert filtered == {"total": 6, "matched": size}
+    default.is_default = False
+    db_session.commit()
+    row = editor.get(index).json()["items"][3]
+    assert row["workflow_id"] is None and row["workflow_source"] == "missing"
+    with patch(
+        "preloop.api.endpoints.console_rules.may",
+        side_effect=lambda db, user, permission: permission == "view_approvals",
+    ):
+        for entry in editor.get(directory).json()["items"]:
+            assert entry["used"] is None and entry["rules"] == []
+            assert "requires_replacement" not in entry
+    foreign = crud_account.create(db_session, obj_in={"organization_name": "Other"})
+    pinned.account_id = foreign.id
+    default.is_default = True
+    db_session.commit()
+    unavailable = editor.get(index).json()["items"][0]
+    assert unavailable["workflow_source"] == "unavailable"
+    assert unavailable["workflow"] is None and unavailable["workflow_id"] is None
+    with patch(
+        "preloop.api.endpoints.console_rules.may",
+        side_effect=lambda db, user, permission: permission != "view_approvals",
+    ):
+        hidden = editor.get(index, params={"workflow": str(pinned.id)}).json()
+        assert len(hidden["items"]) == 6
+        assert all(
+            not any(key.startswith("workflow") for key in item)
+            for item in hidden["items"]
+        )
+        assert editor.get(directory).status_code == 403
+        details = editor.get(ROOT + "/detail", params={"rule_id": rows[3]["id"]})
+        assert details.status_code == 200
+        assert "approval_workflow_id" not in details.json()["rules"][0]

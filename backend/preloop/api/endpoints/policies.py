@@ -1525,10 +1525,31 @@ def current_file(
     account: models.Account = Depends(get_account_for_user),
     current_user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
+    defaults_only: bool = False,
 ) -> dict[str, Any]:
     """Read the redacted export and its baseline together."""
     policy = export_current_policy(db, account.id)
     active = PolicyVersionService(db, str(account.id)).get_active_snapshot()
+    if defaults_only:
+        from preloop.api.endpoints.console_rules import may
+
+        # Review checks the whole baseline, but editing defaults must not
+        # resubmit every tool, workflow and server in the account.
+        visible = may(db, current_user, "view_approvals")
+        document = policy.model_dump(
+            mode="json",
+            include={"version", "metadata", "defaults"},
+            exclude=None if visible else {"defaults": {"default_approval_workflow"}},
+            exclude_none=True,
+        )
+        return {
+            "text": yaml.safe_dump(document, sort_keys=False, allow_unicode=True),
+            "baseline": _baseline(policy, active),
+            "can_view_workflows": visible,
+            "version": {"id": active.id, "version_number": active.version_number}
+            if active
+            else None,
+        }
     return {
         "text": export_policy_to_yaml(policy),
         "baseline": _baseline(policy, active),

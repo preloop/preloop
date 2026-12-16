@@ -1,3 +1,5 @@
+import { canonicalRulesAddress } from '../../components/rule-navigation';
+import { pageTitle } from '../../utils/page-title';
 import '../../components/builtin-agent-settings';
 import '../../components/write-rule';
 import {
@@ -415,13 +417,19 @@ export class ToolRulePage extends LitElement {
   @state() private editorAddress = '';
   async onAfterEnter(location: RouterLocation): Promise<void> {
     this.params = location.searchParams;
-    if (this.params.get('builtin') === 'preloop_agent')
-      await consoleSessionReady();
-    this.builtin =
-      isNewConsole() && this.params.get('builtin') === 'preloop_agent';
-    if (this.builtin) return;
     if (consoleSessionResolving()) await consoleSessionReady();
     const frame = currentConsoleSession();
+    this.builtin =
+      isNewConsole() && this.params.get('builtin') === 'preloop_agent';
+    if (frame?.enabled && isNewConsole() && this.isConnected) {
+      canonicalRulesAddress();
+      document.title = pageTitle(
+        this.params.has('from_approval') || this.params.has('fromCase')
+          ? 'Create a rule from this call'
+          : 'Rule editor'
+      );
+    }
+    if (this.builtin) return;
     this.editorSession = undefined;
     if (
       frame?.enabled &&

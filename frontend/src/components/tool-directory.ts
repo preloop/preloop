@@ -296,6 +296,59 @@ export class ToolDirectoryList extends ConsoleWindowedList {
     ...ConsoleWindowedList.styles,
     choiceStyles,
     css`
+      :host([label='Rules']) :is(td, th):not(.action) {
+        padding-inline: var(--sl-spacing-small);
+      }
+      :host([label='Rules']) .name a,
+      :host([label='Rules']) .fact a.workflow {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        align-content: center;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        line-height: 1.4;
+        overflow: hidden;
+      }
+      :host([label='Rules']) .details > div:nth-of-type(4),
+      :host([label='Rules']) .details > strong,
+      :host([label='Approval workflows']) .details > strong {
+        display: block;
+        max-width: 100%;
+      }
+      :host([label='Rules']) .details > div:nth-of-type(4) a {
+        max-width: 100%;
+      }
+      :host([label='Native tools']) sl-switch::part(base) {
+        min-height: var(--hit);
+        align-items: center;
+      }
+      @media (max-width: 767px) {
+        :host(
+            :is(
+              [label='Rules'],
+              [label='Approval workflows'],
+              [label='Native tools']
+            )
+          )
+          .sort {
+          display: none;
+        }
+        :host([label='Rules']) .fact:nth-child(2) {
+          width: auto;
+        }
+        :host(:is([label='Rules'], [label='Approval workflows'])) .name a {
+          display: -webkit-box;
+          -webkit-box-orient: vertical;
+          -webkit-line-clamp: 2;
+          overflow-wrap: anywhere;
+          white-space: normal;
+          line-height: 1.4;
+          min-height: var(--hit);
+          align-content: center;
+          padding-block: var(--sl-spacing-2x-small);
+        }
+      }
       .coverage {
         background: transparent;
         border: none;

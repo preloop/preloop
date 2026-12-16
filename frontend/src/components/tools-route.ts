@@ -219,6 +219,19 @@ export const toolsLayout = css`
     border-bottom: 1px solid var(--console-hairline);
     flex-wrap: wrap;
   }
+  nav[aria-label='Rules'] {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    min-width: 0;
+    scrollbar-width: thin;
+    gap: 0 var(--sl-spacing-large);
+  }
+  nav[aria-label='Rules'] a {
+    flex: none;
+    box-sizing: border-box;
+    white-space: nowrap;
+    outline-offset: -2px;
+  }
   nav a,
   .links a,
   .bar a {
@@ -274,7 +287,8 @@ export const toolsLayout = css`
     }
   }
   @media (max-width: 767px) {
-    nav {
+    nav,
+    nav[aria-label='Rules'] {
       gap: var(--sl-spacing-medium);
     }
     .bar sl-input,
@@ -289,6 +303,9 @@ export const toolsLayout = css`
     .bar .count {
       margin-left: 0;
     }
+    .page:has(nav[aria-label='Rules']) header .actions {
+      justify-content: flex-start;
+    }
     .actions {
       width: 100%;
       justify-content: flex-end;
@@ -297,9 +314,18 @@ export const toolsLayout = css`
 `;
 
 export const directoryColumns: Record<
-  'workflows' | 'native' | 'sets',
+  'workflows' | 'native' | 'sets' | 'rules',
   ConsoleColumn[]
 > = {
+  rules: [
+    { label: 'Rule', sort: 'name' },
+    { label: 'State' },
+    { label: 'Applies to', sort: 'source' },
+    { label: 'Outcome', sort: 'action' },
+    { label: 'Workflow' },
+    { label: 'Order', sort: 'order', numeric: true },
+    { label: 'Last match' },
+  ],
   workflows: [
     { label: 'Workflow', sort: 'name' },
     { label: 'State', sort: 'state' },
@@ -323,9 +349,44 @@ export const directoryColumns: Record<
     { label: 'Endpoint', sort: 'slug' },
   ],
 };
+export const panels = {
+  defaults: [
+    'Policy defaults',
+    'Choose what happens when no rule matches an MCP tool call.',
+    'Review changes',
+  ],
+  'tools-seen': [
+    'Tools seen',
+    'Review routes as they first appear.',
+    'Review next',
+  ],
+  'sensitive-data': [
+    'Sensitive data',
+    'Check where sensitive data can appear.',
+    'Add data rule',
+  ],
+  files: [
+    'Policy file',
+    'Compare the proposed file with the active rules.',
+    'Apply file',
+  ],
+  'access-rules': [
+    'Access rules',
+    'Check how resource access is limited.',
+    'Add access rule',
+  ],
+  governance: [
+    'AI usage policy',
+    'See what the next review will check.',
+    'Save guidance',
+  ],
+} as const;
+export type Panel = keyof typeof panels;
+
 export function rulesTabs(
   heading: string,
-  permissions: UserPermissions
+  permissions: UserPermissions,
+  policies = true
 ): unknown {
   const workflowPage = '/console/rules/approval-workflows';
   const root = '/console/rules';
@@ -339,7 +400,7 @@ export function rulesTabs(
       (
         href === workflowPage
           ? hasPermission(permissions, 'view_approvals')
-          : hasPermission(permissions, 'view_policies')
+          : policies && hasPermission(permissions, 'view_policies')
       )
         ? html`<a
             href=${href}
@@ -353,6 +414,11 @@ export function rulesTabs(
 }
 
 export const ruleDirectoryLayout = css`
+  :is(tool-directory-list, console-windowed-list)[label='Rules'] {
+    --console-columns: minmax(0, 2.6fr) minmax(0, 0.75fr) minmax(0, 1.8fr)
+      minmax(0, 0.9fr) minmax(0, 2fr) 4.5rem 6rem 5rem;
+  }
+
   .bar .search {
     width: clamp(12rem, 23vw, 22rem);
   }
@@ -373,7 +439,47 @@ export const ruleDirectoryLayout = css`
     min-height: var(--target);
     width: 6rem;
   }
+  .bar .phone {
+    display: none;
+  }
+  .bar .choices {
+    display: contents;
+  }
   @media (max-width: 767px) {
+    .page {
+      gap: var(--sl-spacing-small);
+    }
+    .actions {
+      justify-content: flex-start;
+    }
+    .bar {
+      display: grid;
+      gap: var(--sl-spacing-x-small) var(--sl-spacing-small);
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+    .bar .phone {
+      display: block;
+    }
+    .bar .wide,
+    .bar:not([data-expanded]) .choices,
+    .bar .filter-slot {
+      display: none;
+    }
+    .bar[data-expanded] .choices {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-column: 1 / -1;
+      gap: var(--sl-spacing-small);
+    }
+    .bar .choices > * {
+      width: 100%;
+    }
+    .bar .count {
+      grid-column: 1/-1;
+      min-height: 1.55em;
+      justify-content: flex-start;
+      width: auto;
+    }
     .bar .search,
     .bar .more,
     .bar .fine {
@@ -389,6 +495,12 @@ export const ruleDirectoryLayout = css`
 `;
 
 const placeholderStyles = css`
+  @media (max-width: 767px) {
+    :is(.page:has(nav[aria-label='Rules']), .page:has(.default))
+      console-windowed-list::part(narrow-sort) {
+      display: none;
+    }
+  }
   console-windowed-list::part(sort) {
     padding: 0;
   }
@@ -407,6 +519,13 @@ const placeholderStyles = css`
   .default {
     height: var(--target);
   }
+  [data-skeleton-facts] {
+    display: grid;
+    gap: var(--sl-spacing-medium);
+  }
+  [data-skeleton-facts] .reserve {
+    width: min(100%, 32rem);
+  }
   .default {
     width: 13rem;
   }
@@ -422,6 +541,76 @@ const placeholderStyles = css`
     height: 1.55em;
   }
 `;
+
+/** Show the final Rules navigation while the host module is loading. */
+export function rulesRoute(
+  path: string,
+  params: URLSearchParams,
+  permissions: UserPermissions
+): ConsoleRouteShape | undefined {
+  if (
+    !hasPermission(permissions, 'view_policies') ||
+    params.get('editor') === 'advanced'
+  )
+    return;
+  const panel = consolePanel(path, params) || 'rules';
+  const key =
+    panel === 'rules' && params.get('defaults') === '1' ? 'defaults' : panel;
+  const list = key === 'rules';
+  if (!list && !Object.prototype.hasOwnProperty.call(panels, key)) return;
+  const [heading, state, action] = list
+    ? [
+        'Rules',
+        'See which calls will be held and who will be asked.',
+        'Write a rule',
+      ]
+    : panels[key as Panel];
+  const active = ['files', 'sensitive-data'].includes(key) ? heading : 'Rules';
+  const columns =
+    list && hasPermission(permissions, 'view_tools')
+      ? directoryColumns.rules
+      : undefined;
+  return {
+    heading,
+    columns,
+    pending: {
+      styles: [toolsLayout, placeholderStyles, ruleDirectoryLayout],
+      content: html`<div class="page">
+        ${active !== heading ? html`<div class="links"><a>Rules</a>${heading}</div>` : nothing}
+        <header>
+          <div>
+            <h1 tabindex="-1">${heading}</h1>
+            <div class="state">${state}</div>
+          </div>
+          <div class="actions" inert aria-hidden="true">
+            <sl-button size="small" disabled caret>More</sl-button>
+            ${key === 'tools-seen' || hasPermission(permissions, list ? 'manage_tools' : 'manage_policies') ? html`<sl-button size="small" disabled variant="primary">${action}</sl-button>` : nothing}
+          </div>
+        </header>
+        ${rulesTabs(active, permissions)}
+        ${
+          columns
+            ? html` <div class="bar" inert aria-hidden="true">
+                  <span class="search-slot search"></span>
+                  <span class="filter-slot"></span
+                  ><span class="filter-slot"></span>
+                  <sl-button size="small" disabled>Filters</sl-button>
+                  <span class="count" data-skeleton-count></span>
+                </div>
+                <console-windowed-list
+                  inert
+                  loading
+                  label="Rules"
+                  .columns=${columns}
+                ></console-windowed-list>`
+            : html`<div data-skeleton-facts>
+                ${Array.from({ length: 5 }, () => html`<span class="reserve" data-skeleton-row></span>`)}
+              </div>`
+        }
+      </div>`,
+    },
+  };
+}
 
 /** Resolve the same panel and columns as the host without importing any readers. */
 export function toolsRoute(
@@ -521,7 +710,7 @@ export function toolsRoute(
             aria-hidden="true"
           >
             ${sets ? pendingSetActions : nothing}
-            ${!workflows && !sets ? html`<sl-button size="small" disabled caret>More</sl-button>` : nothing}
+            ${!sets && (!workflows || can('view_policies')) ? html`<sl-button size="small" disabled caret>More</sl-button>` : nothing}
             ${action ? html`<sl-button size="small" disabled variant="primary">${action}</sl-button>` : nothing}
           </div>
         </header>
@@ -538,6 +727,7 @@ export function toolsRoute(
                   ></span>
                   ${!tools ? html`<span class="filter-slot"></span>` : nothing}
                   ${rules || (inventory && detail !== 'rules') ? html`<span class="filter-slot"></span>` : nothing}
+                  ${rules ? html`<sl-button class="phone" size="small" disabled>Filters</sl-button>` : nothing}
                   ${inventory ? html`<sl-button size="small" disabled>Filters</sl-button>` : nothing}
                   ${selected ? html`<a>Clear filters</a>` : nothing}
                   ${servers ? html`<span class="reserve"></span>` : nothing}

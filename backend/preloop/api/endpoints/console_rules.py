@@ -117,6 +117,7 @@ def rule_index(
     require(db, current_user, "view_policies")
     require(db, current_user, "view_tools")
     try:
+        approvals = may(db, current_user, "view_approvals")
         return store.rule_index(
             db,
             current_user,
@@ -130,11 +131,33 @@ def rule_index(
             sort=sort,
             cursor=cursor,
             limit=limit,
-            cases=may(db, current_user, "view_approvals"),
-            routing=may(db, current_user, "view_approvals"),
+            cases=approvals,
+            routing=approvals,
         )
     except ValueError as exc:
         raise HTTPException(422, "Check the rule order and page.") from exc
+
+
+def _show_usage(
+    db: Session,
+    user: models.User,
+    routing: rules.Routing,
+    items: list[dict[str, Any]],
+) -> None:
+    """Distinguish visible routed rules from direct bindings needed for removal."""
+    visible = may(db, user, "view_tools") and may(db, user, "view_policies")
+    manage = may(db, user, "manage_approval_workflows")
+    usage = store.workflow_usage(db, user) if visible else {}
+    for item in items:
+        if manage:
+            # Even a tool with no visible holds can require a replacement.
+            # Do not expose counts of references outside the visible index.
+            item["requires_replacement"] = bool(item["used"] or item["default"])
+        used, labels = usage.get(item["id"], (0, []))
+        item.update(
+            used=used if visible else None,
+            rules=labels if routing.show_rules else [],
+        )
 
 
 @router.get("/directory")
@@ -162,6 +185,7 @@ def rule_directory(
             dict(routing.describe(w), source=w.approval_type)
             for w in routing.flows.values()
         ]
+        _show_usage(db, user, routing, items)
     elif kind == "members":
         require(db, user, "manage_tools")
         require(db, user, "view_users")
@@ -224,6 +248,7 @@ def rule_directory(
                     action=first.action if first else None,
                     workflow=names.get(flow) if flow else None,
                     enabled=config is None or config.is_enabled,
+                    config_id=config.id if config else None,
                 )
             )
     total = len(items)
@@ -303,14 +328,19 @@ def rule_detail(
             t["name"] != tool or source != t["id"].partition("/")[0]
         ):
             continue
+        approvals = may(db, current_user, "view_approvals")
         first = (
             store.case_links(db, current_user, [str(rule_id)], first=True)
-            if rule_id and may(db, current_user, "view_approvals")
+            if rule_id and approvals
             else {}
         )
+        entries = [rules.serialize(r) for r in t["rules"]]
+        if not approvals:
+            for entry in entries:
+                entry.pop("approval_workflow_id", None)
         return dict(
             tool=rules.project(t),
-            rules=[rules.serialize(r) for r in t["rules"]],
+            rules=entries,
             case=first.get(str(rule_id)),
         )
     raise HTTPException(404, "The original tool is unavailable or read-only.")
@@ -975,6 +1005,7 @@ def check_routing(
         **props,
     )
     route = routing.describe(proposed)
+    _show_usage(db, user, routing, [route])
     if not route["ready"]:
         raise HTTPException(
             409, "Choose eligible reviewers and an available destination."

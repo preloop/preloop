@@ -176,9 +176,8 @@ describe('delayed Tools and Flow modules', () => {
   }
 
   for (const [address, heading, active, column] of [
-    ['/console/people', 'People', 'Members', 'Person'],
-    ['/console/people/invitations', 'Pending invitations', 'Members', 'Person'],
-    ['/console/people/roles', 'Roles', 'Roles', 'Role'],
+    ['/console/rules', 'Rules', 'Rules', 'Rule'],
+    ['/console/policies?state=on', 'Rules', 'Rules', 'Rule'],
     ['/console/tools', 'Tools', 'Servers', 'Server'],
     [
       '/console/tools?scope=all&mcp_rule=no_rules',

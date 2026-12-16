@@ -1,4 +1,10 @@
-import { send, routeText, type Destination } from './rule-matches';
+import { focusTitle } from './tool-directory';
+import {
+  send,
+  routeText,
+  workflowUsage,
+  type Destination,
+} from './rule-matches';
 import { currentConsoleSession } from '../console-session';
 import { confirmDialog } from './confirm-dialog';
 import {
@@ -94,7 +100,7 @@ interface Team {
 export class ApprovalWorkflowDialog extends LitElement {
   @property({ type: Boolean }) open = false;
   @property({ type: Boolean, reflect: true }) reviewed = false;
-  @property({ type: Number }) dependencies = 0;
+  @property({ type: Number }) dependencies: number | null = 0;
   @state() private route?: Destination;
   @property() initialModel = '';
 
@@ -384,6 +390,11 @@ export class ApprovalWorkflowDialog extends LitElement {
       this._slackLoad++;
       this._channelLoad++;
     }
+  }
+
+  protected updated(changes: PropertyValues<this>): void {
+    if (this.reviewed && this.open && changes.has('open'))
+      void focusTitle(this);
   }
 
   private async _loadData() {
@@ -1264,7 +1275,7 @@ DENY if:
                   their own call.
                 </p>
                 <p>
-                  ${this.route.used} dependent rules and tool defaults.
+                  ${workflowUsage(this.route.used)}
                   ${this.route.rules.join(', ')}
                 </p>
                 ${this.route.unanswered === 'Approve' ? html`<strong>Unanswered calls can run automatically.</strong>` : ''}
@@ -1281,7 +1292,7 @@ DENY if:
             : ''
         }
         <div ?hidden=${!!this.route}>
-          ${this.reviewed ? html`<p>${this.dependencies} dependent rules and tool defaults. Review who can decide before saving.</p>` : ''}
+          ${this.reviewed ? html`<p>${workflowUsage(this.dependencies)} Review who can decide before saving.</p>` : ''}
           <div class="form-field">
             <label class="form-label required">Name</label>
             <sl-input
