@@ -6,6 +6,7 @@ import {
 } from '../../utils/approval-question';
 import '../../components/approval-readiness';
 import { askedByArgumentRule } from '../../utils/talk-control';
+import { sqlStatements } from '../../utils/sql-inspection';
 import { approvalDecisionCause } from '../../utils/approvals';
 import { hasExternalDecision } from '../../actions/approval-actions';
 import { REST_API_PREFIX } from '../../api-path';
@@ -1733,7 +1734,21 @@ export class ApprovalView extends AuthedElement {
       !isReference && !request.rule_context?.tool_args_redacted
         ? request.rule_context?.code_inspection
         : undefined;
+    const sql =
+      !isReference &&
+      !request.rule_context?.reference_only &&
+      !request.rule_context?.tool_args_redacted
+        ? request.rule_context?.sql_inspection
+        : undefined;
     const argsSection = html`
+      ${
+        sql
+          ? html`<section class="content-section">
+              <h2>Statements</h2>
+              ${sqlStatements(sql)}
+            </section>`
+          : nothing
+      }
       ${
         inspection
           ? html`<section class="content-section">
