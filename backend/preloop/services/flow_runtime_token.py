@@ -295,6 +295,10 @@ def create_flow_runtime_token(
             context_data[SUMMARY_OPT_OUT] = True
         if strict_route:
             context_data["zdr_route"] = strict_route
+        if owner_user_id is not None:
+            # Distinguish an explicit conversation owner from a legacy flow's
+            # account fallback, even when both resolve to the same person.
+            context_data["conversation_owner_user_id"] = str(owner_user_id)
         if attempt_id is not None:
             context_data["runtime_attempt_id"] = str(attempt_id)
         from preloop.services.read_only_review import (
