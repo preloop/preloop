@@ -1568,6 +1568,7 @@ export class ConsoleShell extends LitElement {
               class="skip-link"
               href="#console-main"
               router-ignore
+              ?inert=${this._newFrame && this._drawerOpen}
               @click=${this._skipToContent}
               >Skip to content</a
             >`
