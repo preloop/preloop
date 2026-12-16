@@ -31,11 +31,18 @@ export interface Destination {
   default: boolean;
   timeout: number;
   unanswered: string;
-  used: number;
+  used: number | null;
   rules: string[];
   revision: string;
   fallback?: string;
 }
+export function workflowUsage(count: number | null): string {
+  if (count == null) return 'Rule count unavailable.';
+  return count === 1
+    ? '1 rule uses this workflow.'
+    : count.toLocaleString() + ' rules use this workflow.';
+}
+
 export interface Tool {
   id: string;
   name: string;
@@ -119,6 +126,7 @@ export function invalidateRules(session: ConsoleSession): void {
     directory + '.count',
     root + '/detail',
     'native.defaults',
+    '/policies/current',
     'inbox',
     'home'
   );
@@ -431,6 +439,7 @@ export class RulePicker extends LitElement {
   @property() label = 'Tool';
   @property() selected = '';
   @property() selectedName = '';
+  @property({ type: Boolean }) byName = false;
   @property() placeholder = 'Choose a tool';
   @property() source = '';
   @property() omit = '';
@@ -463,7 +472,8 @@ export class RulePicker extends LitElement {
     const rows = p?.rows
       .slice(this.offset, this.offset + 50)
       .filter((r) => r.id !== this.omit);
-    const selected = rows?.find((r) => r.id === this.selected);
+    const keyOf = (row: Tool): string => (this.byName ? row.name : row.id);
+    const selected = rows?.find((r) => keyOf(r) === this.selected);
     return html`<div>
       <label
         >${this.label}
@@ -471,7 +481,7 @@ export class RulePicker extends LitElement {
           .value=${this.selected}
           @change=${(e: Event) => {
             const key = (e.target as HTMLSelectElement).value;
-            const choice = p?.rows.find((r) => r.id === key);
+            const choice = p?.rows.find((r) => keyOf(r) === key);
             if (!key || choice)
               this.dispatchEvent(new CustomEvent('choose', { detail: choice }));
           }}
@@ -479,8 +489,8 @@ export class RulePicker extends LitElement {
           <option value="" ?selected=${!this.selected}>
             ${this.placeholder}
           </option>
-          ${this.selected && !selected ? html`<option selected value=${this.selected}>${this.selectedName || 'Current selection'}</option>` : nothing}
-          ${rows?.map((r) => html`<option value=${r.id} ?selected=${this.selected === r.id} ?disabled=${r.unavailable || r.ready === false}>${this.kind === 'tools' ? r.source_name + ' · ' : ''}${r.name}${r.ready === false ? ' · Needs setup' : ''}</option>`)}
+          ${this.selected && !selected ? html`<option selected value=${this.selected}>${(this.byName ? this.selected : this.selectedName) || 'Current selection'}</option>` : nothing}
+          ${rows?.map((r) => html`<option value=${keyOf(r)} ?selected=${this.selected === keyOf(r)} ?disabled=${r.unavailable || r.ready === false}>${this.kind === 'tools' ? r.source_name + ' · ' : ''}${r.name}${r.ready === false ? ' · Needs setup' : ''}</option>`)}
         </select></label
       >
       ${p?.pageFailed ? html`<p role="alert">Could not load choices. <button @click=${() => p.retry()}>Retry</button></p>` : nothing}

@@ -9,7 +9,7 @@ import type { ConsoleSession } from '../../console-session';
 import { modelSource } from './model-data';
 import { CONSOLE_PAGE_SIZE } from '../../console-paging';
 import { warmOnIntent } from '../../console-intent';
-import { pressConsoleLink } from '../../console-transition';
+import { focusRulesPage, rulesMore } from '../../components/rule-navigation';
 import { hasPermission } from '../../permissions';
 import { pageTitle } from '../../utils/page-title';
 import { formatRelativeTime } from '../../utils/date';
@@ -32,34 +32,8 @@ import { PolicyFiles } from './rule-files';
 import type { AccessRulesPanel } from './hierarchy/access-rules-panel';
 import type { GovernancePolicyPanel } from '../../components/governance-policy-panel';
 
-const panels = {
-  'tools-seen': [
-    'Tools seen',
-    'Review routes as they first appear.',
-    'Review next',
-  ],
-  'sensitive-data': [
-    'Sensitive data',
-    'Check where sensitive data can appear.',
-    'Add data rule',
-  ],
-  files: [
-    'Policy file',
-    'Compare the proposed file with the active rules.',
-    'Apply file',
-  ],
-  'access-rules': [
-    'Access rules',
-    'Check how resource access is limited.',
-    'Add access rule',
-  ],
-  governance: [
-    'AI usage policy',
-    'See what the next review will check.',
-    'Save guidance',
-  ],
-} as const;
-export type Panel = keyof typeof panels;
+import { panels, rulesTabs, type Panel } from '../../components/tools-route';
+export type { Panel } from '../../components/tools-route';
 type Route = {
   id: string;
   tool_name: string;
@@ -133,6 +107,17 @@ export class RulePanels extends LitElement {
         min-height: var(--target);
         min-width: var(--target);
       }
+      .defaults {
+        max-width: var(--console-reading-width, 68ch);
+      }
+      .defaults > * {
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      .defaults sl-switch::part(base) {
+        min-height: var(--target);
+        align-items: center;
+      }
       .surface pre,
       textarea.code {
         font-family: var(--sl-font-mono);
@@ -205,6 +190,7 @@ export class RulePanels extends LitElement {
   @property({ attribute: false }) session!: ConsoleSession;
   @property() address = location.href;
   @property() panel!: Panel;
+  @state() private builtin = false;
   @state() capabilities?: CapabilitySet;
   @state() error = '';
   @state() message = '';
@@ -240,6 +226,7 @@ export class RulePanels extends LitElement {
     this.reveal = false;
     this.filters = {};
     this.capabilities = undefined;
+    this.builtin = false;
     this.error = this.message = this.pending = '';
     this.reviewing = false;
   }
@@ -290,7 +277,11 @@ export class RulePanels extends LitElement {
       this.filters.server = p.get('server') || '';
       this.filters.tool = p.get('tool') || '';
       this.loadList();
-    } else if (this.panel === 'files' || this.panel === 'sensitive-data') {
+    } else if (
+      this.panel === 'files' ||
+      this.panel === 'sensitive-data' ||
+      this.panel === 'defaults'
+    ) {
       this.files.start();
     }
     void getFeatures()
@@ -299,7 +290,10 @@ export class RulePanels extends LitElement {
         if (signal.aborted) return;
         if (this.panel === 'access-rules' && capabilities.has('abac_rules'))
           await import('./hierarchy/access-rules-panel');
-        if (!signal.aborted) this.capabilities = capabilities;
+        if (!signal.aborted) {
+          this.capabilities = capabilities;
+          this.builtin = response.features.preloop_agent === true;
+        }
       })
       .catch(() => {
         if (!signal.aborted) this.capabilities = new Set();
@@ -388,7 +382,8 @@ export class RulePanels extends LitElement {
       ${list.render(label, columns, present, (v) => this.updateFilter('sort', v), filtered ? html`No matching rows. ${clear}` : empty)}
     </section>`;
   }
-  protected updated(): void {
+  protected updated(changes: PropertyValues<this>): void {
+    if (changes.has('panel') || changes.has('address')) focusRulesPage(this);
     if (!this.reveal || !this.list?.pager.ready) return;
     const id = this.filters.item;
     const list = this.renderRoot.querySelector<ToolDirectoryList>(
@@ -614,25 +609,20 @@ export class RulePanels extends LitElement {
   }
   private more(): unknown {
     const p = this.panel;
-    return html`<sl-dropdown hoist placement="bottom-end">
-      <sl-button slot="trigger" size="small" caret>More</sl-button>
-      <sl-menu
-        @sl-select=${(event: CustomEvent) => {
-          const path = event.detail.item.value;
-          if (path)
-            import('../../router').then(({ Router }) => Router.go(path));
-        }}
-      >
-        ${p === 'sensitive-data' || p === 'files' ? this.files.more() : nothing}
-        ${p === 'tools-seen' ? html`<sl-menu-item @click=${() => this.list?.pager.refresh()}>Refresh</sl-menu-item>` : nothing}
-        ${this.capabilities?.has('abac_rules') && p !== 'access-rules' ? html`<sl-menu-item value="/console/rules?tab=access-rules">Access rules</sl-menu-item>` : nothing}
-        ${this.capabilities?.has('governance_review') && p !== 'governance' ? html`<sl-menu-item value="/console/rules?tab=governance">AI usage policy</sl-menu-item>` : nothing}
-        ${p !== 'tools-seen' ? html`<sl-menu-item value="/console/rules?tab=tools-seen">Tools seen</sl-menu-item>` : nothing}
-        <sl-menu-item value="/console/rules?defaults=1"
-          >Policy defaults</sl-menu-item
-        >
-      </sl-menu></sl-dropdown
-    >`;
+    const actions =
+      p === 'sensitive-data' || p === 'files'
+        ? this.files.more()
+        : p === 'tools-seen'
+          ? html`<sl-menu-item @click=${() => this.list?.pager.refresh()}
+              >Refresh</sl-menu-item
+            >`
+          : nothing;
+    return rulesMore(
+      this.session.permissions,
+      this.capabilities,
+      this.builtin,
+      actions
+    );
   }
   render(): unknown {
     if (
@@ -676,27 +666,11 @@ export class RulePanels extends LitElement {
         </div>
         <div class="actions">
           ${this.more()}
-          ${this.manage || p === 'tools-seen' ? html`<sl-button size="small" variant="primary" ?disabled=${!!waiting || this.reviewing || !!this.pending || this.files.busy} @click=${this.primary}>${this.reviewing ? 'Checking…' : action}</sl-button>` : nothing}
+          ${this.manage || p === 'tools-seen' ? html`<sl-button size="small" variant="primary" ?disabled=${!!waiting || this.reviewing || !!this.pending || this.files.busy || (p === 'defaults' && !this.files.canReviewDefaults)} @click=${this.primary}>${this.reviewing ? 'Checking…' : action}</sl-button>` : nothing}
         </div>
       </header>
-      <nav aria-label="Rules">
-        ${[
-          ['Rules', ''],
-          ['Approval workflows', '/approval-workflows'],
-          ['Sensitive data', '/sensitive-data'],
-          ['Policy file', '/policy-file'],
-        ].map(([label, path]) =>
-          label === 'Approval workflows' && !this.can('view_approvals')
-            ? nothing
-            : html`<a
-                href=${'/console/rules' + path}
-                @pointerdown=${pressConsoleLink}
-                aria-current=${active === label ? 'page' : 'false'}
-                >${label}</a
-              >`
-        )}
-      </nav>
-      ${!this.manage ? html`<div class="note">You cannot ${p === 'tools-seen' ? 'decide a route' : p === 'files' ? 'apply a policy file' : p === 'governance' ? 'save guidance' : access ? 'add an access rule' : 'add a data rule'} here. An account admin can review your access.</div>` : nothing}
+      ${rulesTabs(active, this.session.permissions)}
+      ${!this.manage ? html`<div class="note">You cannot ${p === 'tools-seen' ? 'decide a route' : p === 'defaults' ? 'change policy defaults' : p === 'files' ? 'apply a policy file' : p === 'governance' ? 'save guidance' : access ? 'add an access rule' : 'add a data rule'} here. An account admin can review your access.</div>` : nothing}
       ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
       ${this.message ? html`<p role="status">${this.message}</p>` : nothing}
       ${

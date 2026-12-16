@@ -308,3 +308,64 @@ def test_stored_records_require_current_rules(client: TestClient) -> None:
         )
         assert response.status_code == 409, response.text
         write.assert_not_called()
+
+
+def test_reviewed_file_handles_concurrent_policy_writes(client: TestClient) -> None:
+    """A busy account needs a retry and must not consume the reviewed file."""
+    files = {"file": ("policy.yaml", DRAFT)}
+    busy = OperationalError(None, None, Mock(sqlstate="55P03"))
+    with patch.object(rule_panels, "lock_review", side_effect=busy) as lock:
+        review = client.post(POLICY + "/review", files=files)
+        lock.assert_not_called()
+        form = {"expected_revision": review.json()["revision"]}
+        result = client.post(POLICY + "/apply-reviewed", files=files, data=form)
+    assert result.status_code == 409
+    assert result.headers["Retry-After"] == "1"
+    assert client.get(POLICY + "/history?count=true").json()["total"] == 0
+    assert (
+        client.post(POLICY + "/apply-reviewed", files=files, data=form).status_code
+        == 200
+    )
+
+
+def test_defaults_only_review(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Apply just the reviewed defaults, preserving workflows and file versions."""
+    from tests.api.test_console_inbox import workflow
+
+    route = workflow(db_session, test_user, users=[test_user.id])
+    db_session.commit()
+    current = POLICY + "/current?defaults_only=true"
+    initial = client.get(current).json()
+    assert initial["baseline"] == client.get(POLICY + "/current").json()["baseline"]
+    assert route.name not in initial["text"]
+    draft = (
+        "version: '1.0'\nmetadata: {name: Example}\ndefaults:\n"
+        "  unknown_tools: deny\n  require_approval_for_new_tools: true\n"
+        f"  default_approval_workflow: {route.name}\n"
+    )
+    files = {"file": ("policy.yaml", draft)}
+    review = client.post(
+        POLICY + "/review", files=files, data={"baseline": initial["baseline"]}
+    )
+    assert review.status_code == 200, review.text
+    impact = review.json()
+    assert impact["requires"] == ["manage_policies"]
+    assert client.get(current).json()["baseline"] == initial["baseline"]
+    applied = client.post(
+        POLICY + "/apply-reviewed",
+        files=files,
+        data={"expected_revision": impact["revision"]},
+    )
+    assert applied.status_code == 200, applied.text
+    result = client.get(current).json()
+    assert "unknown_tools: deny" in result["text"]
+    assert "require_approval_for_new_tools: true" in result["text"]
+    assert route.name in result["text"] and "approval_workflows:" not in result["text"]
+    assert result["version"]["version_number"] == applied.json()["version"]
+    assert client.get(POLICY + "/history?count=true").json()["matched"] == 1
+    with patch("preloop.api.endpoints.console_rules.may", return_value=False):
+        hidden = client.get(current).json()
+        assert hidden["can_view_workflows"] is False
+        assert route.name not in hidden["text"]

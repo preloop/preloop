@@ -1,3 +1,4 @@
+import { focusRulesPage } from './rule-navigation';
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import type { ConsoleSession } from '../console-session';
@@ -172,6 +173,10 @@ export class WriteRule extends LitElement {
       });
       void this.start();
     }
+  }
+  protected updated(changes: PropertyValues<this>): void {
+    if (!this.overlay && (changes.has('address') || changes.has('session')))
+      focusRulesPage(this);
   }
   private clear(): void {
     ++this.version;
@@ -759,22 +764,24 @@ export class WriteRule extends LitElement {
       >
       ${
         d.action === 'require_approval'
-          ? html`<rule-picker
-                kind="workflows"
-                label="Approval workflow"
-                placeholder="Choose who will be asked"
-                .session=${this.session}
-                .selected=${d.workflow_id || ''}
-                @choose=${(e: CustomEvent<Destination>) => this.patch({ workflow_id: e.detail?.id })}
-              ></rule-picker>
-              <div class="links">
-                ${hasPermission(this.session.permissions, 'manage_approval_workflows') ? html`<sl-button size="small" @click=${() => (this.workflow = true)}>Create workflow</sl-button>` : nothing}<a
-                  href="/console/rules/approval-workflows"
-                  target="_blank"
-                  rel="noopener"
-                  >Approval workflows</a
-                >
-              </div>`
+          ? !hasPermission(this.session.permissions, 'view_approvals')
+            ? html`<p>You need approval access to choose a workflow.</p>`
+            : html`<rule-picker
+                  kind="workflows"
+                  label="Approval workflow"
+                  placeholder="Choose who will be asked"
+                  .session=${this.session}
+                  .selected=${d.workflow_id || ''}
+                  @choose=${(e: CustomEvent<Destination>) => this.patch({ workflow_id: e.detail?.id })}
+                ></rule-picker>
+                <div class="links">
+                  ${hasPermission(this.session.permissions, 'manage_approval_workflows') ? html`<sl-button size="small" @click=${() => (this.workflow = true)}>Create workflow</sl-button>` : nothing}<a
+                    href="/console/rules/approval-workflows"
+                    target="_blank"
+                    rel="noopener"
+                    >Approval workflows</a
+                  >
+                </div>`
           : nothing
       }
       <label
@@ -1077,10 +1084,8 @@ export class WriteRule extends LitElement {
               ${this.controls()}
             </header>
             <div class="links">
-              <a href=${this.back}>Back</a><a href="/console/rules">Rules</a
-              ><a href="/console/rules/approval-workflows"
-                >Approval workflows</a
-              >
+              <a href=${this.back}>Back</a><a href="/console/rules">Rules</a>
+              ${hasPermission(this.session.permissions, 'view_approvals') ? html`<a href="/console/rules/approval-workflows">Approval workflows</a>` : nothing}
             </div>
             ${content}
           </main>`

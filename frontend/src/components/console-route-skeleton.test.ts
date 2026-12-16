@@ -176,6 +176,8 @@ describe('delayed Tools and Flow modules', () => {
   }
 
   for (const [address, heading, active, column] of [
+    ['/console/rules', 'Rules', 'Rules', 'Rule'],
+    ['/console/policies?state=on', 'Rules', 'Rules', 'Rule'],
     ['/console/tools', 'Tools', 'Servers', 'Server'],
     [
       '/console/tools?scope=all&mcp_rule=no_rules',

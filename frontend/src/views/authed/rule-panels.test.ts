@@ -67,6 +67,7 @@ describe('Rules panels in the personal console', () => {
   let calls: URL[];
   let writes: { path: string; body: unknown }[];
   let features: Record<string, boolean>;
+  let instanceAdmin: boolean;
   let hold: boolean;
   let release: () => void;
   let gate: Promise<void>;
@@ -93,6 +94,7 @@ describe('Rules panels in the personal console', () => {
     calls = [];
     writes = [];
     features = {};
+    instanceAdmin = false;
     version = 1;
     stale = false;
     revision = 'first';
@@ -119,6 +121,26 @@ describe('Rules panels in the personal console', () => {
         });
       const ok = (value: unknown) => Response.json(value);
       if (key === '/features') return ok({ features });
+      if (key === '/auth/users/me')
+        return ok({
+          permissions: session.permissions,
+          is_superuser: instanceAdmin,
+        });
+      if (
+        [
+          '/tools/rules',
+          '/policies/model-io-rules',
+          '/approval-workflows',
+        ].includes(key)
+      )
+        return ok([]);
+      if (key === '/policies/proposals') return ok([]);
+      if (key.startsWith('/console/rules/'))
+        return ok(
+          p.has('count')
+            ? { matched: 0, total: 0 }
+            : { items: [], nextCursor: null }
+        );
       if (key === '/policies/current')
         return ok({
           text: "version: '1.0'\nmetadata: {name: Example}\n",
@@ -501,6 +523,268 @@ describe('Rules panels in the personal console', () => {
     session.cache.dispose();
     await panel.updateComplete;
     expect(panel.dirty).to.equal(false);
+  });
+  for (const plugins of [true, false])
+    it(
+      'shares More destinations with Rules and workflows when plugins are ' +
+        (plugins ? 'on' : 'off'),
+      async () => {
+        session.permissions!.push(
+          'view_tools',
+          'manage_tools',
+          'manage_agents'
+        );
+        features = {
+          abac_rules: plugins,
+          governance_review: plugins,
+          preloop_agent: plugins,
+        };
+        const links = (root: ShadowRoot) =>
+          Array.from(
+            root.querySelectorAll('header sl-menu-item[value^="/console/"]'),
+            (item) => item.getAttribute('value')
+          );
+        const panel = await mount(path + '?defaults=1');
+        await waitUntil(
+          () => !!panel.shadowRoot!.querySelector('[data-testid=unknown-tools]')
+        );
+        const expected = links(panel.shadowRoot!);
+        for (const suffix of [
+          '?tab=access-rules',
+          '?tab=governance',
+          '/edit?builtin=preloop_agent',
+        ])
+          expect(expected.includes(path + suffix)).to.equal(plugins);
+        expect(expected).to.include.members([
+          path + '?defaults=1',
+          path + '?tab=tools-seen',
+          path + '?editor=advanced',
+        ]);
+        for (const kind of ['rules', 'workflows']) {
+          const node = await fixture(
+            html`<rule-directory
+              .session=${session}
+              .kind=${kind}
+            ></rule-directory>`
+          );
+          await waitUntil(
+            () => links(node.shadowRoot!).length === expected.length
+          );
+          expect(links(node.shadowRoot!)).to.deep.equal(expected);
+        }
+      }
+    );
+
+  for (const admin of [false, true])
+    it(
+      'honors the hidden Policies setting on workflows with instance admin ' +
+        admin,
+      async () => {
+        instanceAdmin = admin;
+        features.policies_console = false;
+        const node = await fixture(
+          html`<rule-directory
+            .session=${session}
+            kind="workflows"
+          ></rule-directory>`
+        );
+        await waitUntil(() =>
+          calls.some((c) => c.pathname.endsWith('/auth/users/me'))
+        );
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+        expect(node.shadowRoot!.querySelectorAll('nav a').length).to.equal(
+          admin ? 4 : 1
+        );
+        expect(!!node.shadowRoot!.querySelector('header sl-dropdown')).to.equal(
+          admin
+        );
+      }
+    );
+
+  it('keeps the coverage editor and generator under the same navigation', async () => {
+    session.permissions!.push('view_tools', 'manage_tools');
+    history.replaceState(null, '', '/console/policies?editor=advanced');
+    const page = await fixture(html`<policies-view></policies-view>`);
+    const root = page.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('[data-testid=rule-search]'));
+    expect(root.querySelectorAll('nav a')).to.have.length(4);
+    expect(
+      root.querySelector('sl-tab-group, view-header, #policy-defaults')
+    ).to.equal(null);
+    expect(button(root, 'Describe a change')).to.exist;
+    expect(button(root, 'Import YAML')).to.exist;
+    expect(button(root, 'Export YAML')).to.exist;
+    expect(button(root, 'Policy defaults')).to.exist;
+  });
+
+  it('keeps unrelated edits and requires a workflow before reviewing first use', async () => {
+    const file = await mount(path + '/policy-file');
+    await waitUntil(() => !!file.shadowRoot!.querySelector('pre'));
+    button(file.shadowRoot!, 'Edit draft').click();
+    await waitUntil(() => !!file.shadowRoot!.querySelector('textarea'));
+    const field = file.shadowRoot!.querySelector('textarea')!;
+    field.value =
+      "version: '1.0'\nmetadata: {name: Example}\ntools: [] # keep this draft\n";
+    field.dispatchEvent(new Event('input'));
+    const panel = await mount(path + '?defaults=1');
+    const root = panel.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('[data-testid=approve-once]'));
+    const first = root.querySelector<HTMLInputElement>(
+      '[data-testid=approve-once]'
+    )!;
+    first.checked = true;
+    first.dispatchEvent(new Event('sl-change'));
+    await panel.updateComplete;
+    expect(button(root, 'Review changes').hasAttribute('disabled')).to.equal(
+      true
+    );
+    root.querySelector('rule-picker')!.dispatchEvent(
+      new CustomEvent('choose', {
+        detail: { id: 'workflow', name: 'Review' },
+      })
+    );
+    await panel.updateComplete;
+    expect(writes).to.be.empty;
+    button(root, 'Review changes').click();
+    await waitUntil(() => !!root.querySelector('sl-dialog[open]'));
+    expect(writes.map((r) => r.path)).to.eql(['/policies/review']);
+    const form = writes[0].body as FormData;
+    expect(form.get('baseline')).to.equal('base');
+    const text = await (form.get('file') as File).text();
+    expect(text).to.contain('tools: [] # keep this draft');
+    expect(text).to.contain('default_approval_workflow: Review');
+    expect(text).to.contain('require_approval_for_new_tools: true');
+    expect(root.textContent).not.to.contain(
+      'Unmatched MCP calls will be allowed'
+    );
+    session.cache.dispose();
+    await panel.updateComplete;
+    expect(root.querySelector('rule-picker,sl-dialog')).to.equal(null);
+  });
+
+  it('shares defaults with the policy draft and sends no change before review', async () => {
+    const panel = await mount('/console/policies?defaults=1&keep=1#here');
+    expect(location.pathname + location.search + location.hash).to.equal(
+      '/console/rules?defaults=1&keep=1#here'
+    );
+    const root = panel.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('[data-testid=unknown-tools]'));
+    expect(root.querySelectorAll('nav a')).to.have.length(4);
+    expect(
+      root.querySelector('nav [aria-current=page]')?.textContent?.trim()
+    ).to.equal('Rules');
+    const select = root.querySelector<HTMLSelectElement>(
+      '[data-testid=unknown-tools]'
+    )!;
+    select.value = 'deny';
+    select.dispatchEvent(new Event('sl-change'));
+    await panel.updateComplete;
+    expect(panel.dirty).to.equal(true);
+    expect(writes).to.be.empty;
+    const file = await mount(path + '/policy-file');
+    await waitUntil(() => !!file.shadowRoot!.querySelector('textarea'));
+    expect(file.shadowRoot!.querySelector('textarea')!.value).to.include(
+      'unknown_tools: deny'
+    );
+    expect(writes).to.be.empty;
+  });
+
+  it('keeps hidden workflows and unavailable plugins out of the defaults panel', async () => {
+    session.permissions = ['view_policies'];
+    const panel = await mount(path + '?defaults=1');
+    const root = panel.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('[data-testid=approve-once]'));
+    expect(root.querySelectorAll('nav a')).to.have.length(3);
+    expect(root.querySelector('rule-picker')).to.equal(null);
+    expect(root.querySelector('sl-button[variant=primary]')).to.equal(null);
+    expect(root.querySelector('sl-menu-item[value*="access-rules"]')).to.equal(
+      null
+    );
+    expect(root.querySelector('sl-menu-item[value*="governance"]')).to.equal(
+      null
+    );
+    expect(
+      root.querySelector<HTMLInputElement>('[data-testid=approve-once]')
+        ?.disabled
+    ).to.equal(true);
+    expect(
+      calls.some((url) => url.searchParams.get('kind') === 'workflows')
+    ).to.equal(false);
+    expect(writes).to.be.empty;
+  });
+
+  it('protects the file draft across Rules, proposals and Approval workflows', async () => {
+    session.permissions!.push('view_tools');
+    const outlet = await fixture<HTMLElement>(html`<div></div>`);
+    const router = new Router(outlet);
+    const file = path + '/policy-file';
+    const workflows = path + '/approval-workflows';
+    const visit = (target: string) =>
+      router.render(target, { history: 'push' });
+    const panel = () =>
+      outlet
+        .querySelector('policies-view')
+        ?.shadowRoot?.querySelector('rule-panels')?.shadowRoot;
+    try {
+      await router.setRoutes(
+        [
+          { path, component: 'policies-view', reuseAcrossAliases: true },
+          { path: file, component: 'policies-view', reuseAcrossAliases: true },
+          { path: workflows, component: 'tools-view' },
+          { path: '/console', component: 'div' },
+        ],
+        true
+      );
+      await visit(file);
+      await waitUntil(() => !!panel()?.querySelector('pre'));
+      expect(panel()!.activeElement?.localName).to.equal('h1');
+      button(panel()!, 'Edit draft').click();
+      await waitUntil(() => !!panel()?.querySelector('textarea'));
+      const field = panel()!.querySelector('textarea')!;
+      field.value = 'local draft';
+      field.dispatchEvent(new Event('input'));
+      await visit(path + '?proposal=example');
+      await waitUntil(() =>
+        calls.some((u) => u.searchParams.get('proposal') === 'example')
+      );
+      expect(
+        outlet
+          .querySelector('policies-view')!
+          .shadowRoot!.querySelector('rule-panels')
+      ).to.equal(null);
+      await visit(workflows);
+      await waitUntil(
+        () =>
+          !!outlet
+            .querySelector('tools-view')
+            ?.shadowRoot?.querySelector('rule-directory')
+      );
+      const directory = outlet
+        .querySelector('tools-view')!
+        .shadowRoot!.querySelector('rule-directory')!;
+      await directory.updateComplete;
+      expect(directory.shadowRoot!.activeElement?.localName).to.equal('h1');
+      const unload = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(unload);
+      expect(unload.defaultPrevented).to.equal(true);
+      const leaving = visit('/console');
+      await answerConfirmDialog(false);
+      await leaving;
+      expect(location.pathname).to.equal(workflows);
+      await visit(file);
+      await waitUntil(() => !!panel()?.querySelector('textarea'));
+      expect(panel()!.querySelector('textarea')!.value).to.equal('local draft');
+      await visit(workflows);
+      const discard = visit('/console');
+      await answerConfirmDialog(true);
+      await discard;
+      await visit(file);
+      await waitUntil(() => !!panel()?.querySelector('pre'));
+      expect(panel()!.querySelector('textarea')).to.equal(null);
+      expect(writes).to.be.empty;
+    } finally {
+      router.unsubscribe();
+    }
   });
   it('requires a new dry count after a rewrite is interrupted', async () => {
     stale = true;
