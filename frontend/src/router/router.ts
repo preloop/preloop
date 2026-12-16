@@ -61,6 +61,10 @@ export interface Route {
   path: string;
   /** Custom element name to render when this route matches. */
   component?: string;
+  /** Keep a stateful host when its sibling aliases select different panels. */
+  reuseAcrossAliases?: boolean;
+  /** Disambiguate pages sharing a pathname before loading either module. */
+  matchesSearch?: (params: URLSearchParams) => boolean;
   /** Navigate here instead of rendering. Replaces the current history entry. */
   redirect?: string;
   children?: readonly Route[];
@@ -410,10 +414,12 @@ export class Router {
    * route (a path that rendered not-found before its route existed).
    */
   async refreshRoutes(options: { render?: boolean } = {}): Promise<void> {
-    const before = this.match(window.location.pathname)?.chain ?? [];
+    const before =
+      this.match(window.location.pathname, window.location.search)?.chain ?? [];
     this.#flat = flattenRoutes(this.#routes);
     if (!options.render || !this.#outlet) return;
-    const after = this.match(window.location.pathname)?.chain ?? [];
+    const after =
+      this.match(window.location.pathname, window.location.search)?.chain ?? [];
     if (before[before.length - 1] === after[after.length - 1]) return;
     const { pathname, search, hash } = window.location;
     await this.render({ pathname, search, hash }, { history: 'replace' });
@@ -429,12 +435,17 @@ export class Router {
 
   /** Match a pathname without rendering. Exposed for tests. */
   match(
-    pathname: string
+    pathname: string,
+    search = ''
   ): { chain: Route[]; params: Record<string, string> } | null {
     const normalized = normalizePath(pathname);
     for (const candidate of this.#flat) {
       const found = candidate.pattern.exec(normalized);
       if (!found) continue;
+      const matchesSearch =
+        candidate.chain[candidate.chain.length - 1]?.matchesSearch;
+      if (matchesSearch && !matchesSearch(new URLSearchParams(search)))
+        continue;
       const params: Record<string, string> = {};
       let decoded = true;
       for (let index = 0; index < candidate.keys.length; index++) {
@@ -532,7 +543,7 @@ export class Router {
   }> {
     const outlet = this.#outlet;
     if (!outlet) return { stale: true };
-    const hit = this.match(target.pathname);
+    const hit = this.match(target.pathname, target.search);
     if (!hit) return { stale: true };
 
     const context: RouterLocation = {
@@ -590,7 +601,10 @@ export class Router {
       const reusable =
         !diverged &&
         !element &&
-        this.#chain[level] === route &&
+        (this.#chain[level] === route ||
+          (route.reuseAcrossAliases &&
+            this.#chain[level]?.reuseAcrossAliases &&
+            route.component === this.#chain[level]?.component)) &&
         this.#elements[level]?.parentElement === parent &&
         (!route.component ||
           this.#elements[level]?.localName === route.component);

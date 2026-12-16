@@ -1,3 +1,6 @@
+import { consoleHref } from '../../console-route-aliases';
+import { isNewConsole } from '../../utils/console-preferences';
+import '../../components/view-header';
 import { loadCapabilities } from '../../capabilities';
 import { REST_API_PREFIX } from '../../api-path';
 import consoleStyles from '../../styles/console-styles.css?inline';
@@ -1087,12 +1090,18 @@ export class NotificationPreferencesView extends AuthedElement {
     }
 
     return html`
-      <div class="header">
-        <h1>Notifications</h1>
-        <p>Manage how you receive approval request notifications</p>
-        ${this.chatAvailable ? html`<a href="/console/settings/chat">Chat connections</a>` : ''}
-      </div>
-
+      ${
+        isNewConsole()
+          ? html`<view-header
+              headerText="Notifications"
+              description="Manage how you receive approval request notifications"
+            ></view-header>`
+          : html`<div class="header">
+              <h1>Notifications</h1>
+              <p>Manage how you receive approval request notifications</p>
+              ${this.chatAvailable ? html`<a href=${consoleHref('/console/settings/chat')}>Chat connections</a>` : ''}
+            </div>`
+      }
       ${
         this.successMessage
           ? html`

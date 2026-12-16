@@ -113,7 +113,16 @@ describe('console route aliases', () => {
         .replace(/\$$/, '')
         .replace(/\(\[\^\/\]\+\)/g, 'x-1')
         .replace(/\\/g, '');
-      const first = compiled.find((entry) => entry.pattern.test(probe));
+      // The two lists intentionally share a pathname. Probe each one with
+      // its own explicit selection, independently of the frame default.
+      const params = new URLSearchParams(
+        leafRoute.component === 'runtime-sessions-view' ? 'view=all' : ''
+      );
+      const first = compiled.find(
+        (entry) =>
+          entry.pattern.test(probe) &&
+          (entry.chain.at(-1)?.matchesSearch?.(params) ?? true)
+      );
       expect(first?.chain.at(-1)?.component, probe).to.equal(
         leafRoute.component
       );

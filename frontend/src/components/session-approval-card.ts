@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { hasExternalDecision } from '../actions/approval-actions';
 import { scopesForRequest } from '../utils/talk-control';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -331,7 +332,9 @@ export class SessionApprovalCard extends LitElement {
           )}
         </header>
         ${by ? html`<span class="keys">Resolved · ${by}</span>` : nothing}
-        <a href=${`/console/approval/${encodeURIComponent(r.id)}`}>Details</a>
+        <a href=${consoleHref(`/console/approval/${encodeURIComponent(r.id)}`)}
+          >Details</a
+        >
       </article>`;
     }
     const command = commandOf(r.tool_args);
@@ -455,7 +458,7 @@ export class SessionApprovalCard extends LitElement {
       ${this.error ? html`<p class="error" role="alert">${this.error}</p>` : nothing}
       ${r.resolved_at ? html`<p>Resolved ${parseUTCDate(r.resolved_at).toLocaleString()} · ${approvedAtTimeout ? 'Preloop' : r.was_bypassed ? 'Bypass' : r.decided_by_ai ? 'AI decision' : r.decided_by_human ? 'Human decision' : 'Decision attribution unavailable'}</p>` : nothing}
       ${r.approver_comment ? html`<p>${r.approver_comment}</p>` : nothing}
-      <a href=${`/console/approval/${encodeURIComponent(r.id)}`}
+      <a href=${consoleHref(`/console/approval/${encodeURIComponent(r.id)}`)}
         >Approval details</a
       >
     </article>`;

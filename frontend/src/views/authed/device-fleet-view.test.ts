@@ -940,12 +940,12 @@ describe('Device fleet', () => {
   it('registers only with the fleet capability', () => {
     expect(
       capabilityRoutesFor(new Set()).some(
-        (r) => r.path === 'settings/device-fleet'
+        (r) => r.path === 'settings/device-fleet' || r.path === 'devices'
       )
     ).to.equal(false);
     expect(
       capabilityRoutesFor(new Set(['fleet_coverage'])).map((r) => r.path)
-    ).to.eql(['settings/device-fleet']);
+    ).to.eql(['settings/device-fleet', 'devices']);
   });
   it('without RBAC permits only the selected account owner', () => {
     expect(

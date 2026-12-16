@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { getUserProfile, hasPermission } from '../api';
@@ -99,7 +100,9 @@ export class AuditIntegrityStrip extends LitElement {
           >Sealed</span
         >
         <span class="meta" aria-hidden="true">·</span>
-        <a href="/console/settings/records#audit-integrity">Verify</a>
+        <a href=${consoleHref('/console/settings/records#audit-integrity')}
+          >Verify</a
+        >
       </div>
     `;
   }

@@ -3,7 +3,7 @@ import { customElement, property, query, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '../components/logo-component';
 import { Router } from '../router';
-import { legacyConsolePath } from '../console-route-aliases';
+import { consolePanel, legacyConsolePath } from '../console-route-aliases';
 
 /**
  * The new console frame: sidebar (232 px), icon rail (64 px, 768 to
@@ -226,13 +226,13 @@ const TREE: readonly EntrySpec[] = [
     section: 'Work',
     links: [
       {
-        label: 'Sessions',
-        href: '/console/runtime-sessions',
+        label: 'All sessions',
+        href: '/console/sessions',
         allowed: perm('view_runtime_sessions'),
       },
       {
-        label: 'Conversations',
-        href: '/console/sessions',
+        label: 'Can continue',
+        href: '/console/sessions?view=continue',
         allowed: perm('view_runtime_sessions'),
       },
       {
@@ -478,8 +478,13 @@ const OWNERS: ReadonlyArray<[RegExp, NavEntryId]> = [
  * page claims (the in-shell not-found) has no owner, so nothing is falsely
  * marked current.
  */
-export function navOwner(pathname: string): NavEntryId | null {
+export function navOwner(pathname: string, search = ''): NavEntryId | null {
   const path = legacyConsolePath(pathname);
+  if (path === '/console/tools') {
+    const panel = consolePanel(pathname, new URLSearchParams(search));
+    if (panel === 'clients') return 'agents';
+    if (panel === 'workflows') return 'rules';
+  }
   // New-only Settings children map to their old hosts already; the bare
   // Settings landing paths are Settings.
   for (const [pattern, id] of OWNERS) {

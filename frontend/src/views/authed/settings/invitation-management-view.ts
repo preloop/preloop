@@ -1,3 +1,4 @@
+import { consoleHref } from '../../../console-route-aliases';
 import { relativeTime } from '../../../utils/relative-time';
 import {
   formatFutureRelativeTime,
@@ -367,7 +368,8 @@ export class InvitationManagementView extends LitElement {
           <p>${empty}</p>
           ${
             this.activeTab === 'pending' && !this.error
-              ? html`<a href="/console/settings/invitations?tab=accepted"
+              ? html`<a
+                  href=${consoleHref('/console/settings/invitations?tab=accepted')}
                   >View accepted invitations</a
                 >`
               : nothing

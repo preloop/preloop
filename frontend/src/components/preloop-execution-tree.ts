@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import {
   LitElement,
   html,
@@ -304,7 +305,7 @@ export class PreloopExecutionTree extends LitElement {
             : html`<span class="toggle-spacer"></span>`
         }
         <span class="flow">
-          <a href="/console/flows/executions/${node.id}"
+          <a href=${consoleHref(`/console/flows/executions/${node.id}`)}
             >${node.flow_name || 'Flow'}</a
           >
         </span>

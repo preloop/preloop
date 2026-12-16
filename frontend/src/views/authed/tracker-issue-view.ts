@@ -1,3 +1,4 @@
+import { consoleHref } from '../../console-route-aliases';
 import { REST_API_PREFIX } from '../../api-path';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { LitElement, html, css, unsafeCSS, nothing } from 'lit';
@@ -171,7 +172,9 @@ export class TrackerIssueView extends LitElement {
   private _similarIssuesHref(): string {
     const projectId = this._issue?.project_id || '';
     const shortId = projectId.split('-')[0];
-    return shortId ? `/console/issues?projects=${shortId}` : '/console/issues';
+    return shortId
+      ? consoleHref(`/console/issues?projects=${shortId}`)
+      : consoleHref('/console/issues');
   }
 
   private async _load() {
@@ -215,7 +218,7 @@ export class TrackerIssueView extends LitElement {
             <sl-button
               variant="text"
               size="small"
-              href="/console/trackers/${this._trackerId}"
+              href=${consoleHref(`/console/trackers/${this._trackerId}`)}
             >
               <sl-icon slot="prefix" name="arrow-left"></sl-icon>
               Back to tracker
@@ -238,9 +241,11 @@ export class TrackerIssueView extends LitElement {
     return html`
       <view-header headerText=${issue.title} width="narrow">
         <div slot="top" class="breadcrumb">
-          <a href="/console/trackers">Trackers</a>
+          <a href=${consoleHref('/console/trackers')}>Trackers</a>
           <span>/</span>
-          <a href="/console/trackers/${this._trackerId}">${trackerName}</a>
+          <a href=${consoleHref(`/console/trackers/${this._trackerId}`)}
+            >${trackerName}</a
+          >
           <span>/</span>
           <span>${issue.key}</span>
         </div>

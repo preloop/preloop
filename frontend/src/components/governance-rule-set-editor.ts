@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -450,7 +451,7 @@ export class GovernanceRuleSetEditor extends LitElement {
             ${actionMeta.label}${
               rule.action === 'require_approval' && workflow
                 ? html` <a
-                    href=${`/console/tools?tab=workflows&edit_workflow=${encodeURIComponent(workflow.id)}`}
+                    href=${consoleHref(`/console/tools?tab=workflows&edit_workflow=${encodeURIComponent(workflow.id)}`)}
                     style="font-weight: normal; font-size: var(--sl-font-size-x-small);"
                     >(${workflow.name})</a
                   >`
@@ -515,12 +516,12 @@ export class GovernanceRuleSetEditor extends LitElement {
         ${
           this.serverId
             ? html`<a
-                href=${`/console/policies?server=${encodeURIComponent(this.serverId)}`}
+                href=${consoleHref(`/console/policies?server=${encodeURIComponent(this.serverId)}`)}
                 >View server policy</a
               > `
             : ''
         }
-        ${this.toolName && !this.readOnly && (this.serverId || this.builtin) ? html`${this.serverId ? ' · ' : ''}<a target="_blank" rel="noopener" href=${`/console/policies?${this.serverId ? `server=${encodeURIComponent(this.serverId)}&` : ''}tool=${encodeURIComponent(this.toolName)}`}>Add in Policies (new tab)</a>` : ''}
+        ${this.toolName && !this.readOnly && (this.serverId || this.builtin) ? html`${this.serverId ? ' · ' : ''}<a target="_blank" rel="noopener" href=${consoleHref(`/console/policies?${this.serverId ? `server=${encodeURIComponent(this.serverId)}&` : ''}tool=${encodeURIComponent(this.toolName)}`)}>Add in Policies (new tab)</a>` : ''}
       </p>
       <div class="rules-list">
         ${

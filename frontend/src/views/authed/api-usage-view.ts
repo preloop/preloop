@@ -1,3 +1,4 @@
+import { consoleHref, legacyConsolePath } from '../../console-route-aliases';
 import '@shoelace-style/shoelace/dist/components/visually-hidden/visually-hidden.js';
 import { historyStateForNavigation } from '../../utils/in-app-history';
 import {
@@ -715,7 +716,8 @@ export class ApiUsageView extends LitElement {
   }
 
   private readonly restoreRangeFromLocation = () => {
-    if (window.location.pathname !== '/console/cost/gateway') return;
+    if (legacyConsolePath(window.location.pathname) !== '/console/cost/gateway')
+      return;
     this.readInvestigation();
   };
 
@@ -1174,7 +1176,9 @@ export class ApiUsageView extends LitElement {
 
   private getRuntimeSessionHref(session: GatewayUsageBySession): string | null {
     return session.runtime_session_id
-      ? `/console/runtime-sessions?sessionId=${session.runtime_session_id}`
+      ? consoleHref(
+          `/console/runtime-sessions?sessionId=${session.runtime_session_id}`
+        )
       : null;
   }
 
@@ -1783,7 +1787,7 @@ export class ApiUsageView extends LitElement {
                       ? html`Flow execution:
                           <a
                             class="session-link"
-                            href=${`/console/flows/executions/${sourceId}`}
+                            href=${consoleHref(`/console/flows/executions/${sourceId}`)}
                             title=${sourceId}
                             >${this.shortSourceId(sourceId)}</a
                           >`

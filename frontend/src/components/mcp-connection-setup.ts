@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { LitElement, css, html, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -555,7 +556,9 @@ export class McpConnectionSetup extends LitElement {
             @click=${this.checkClient}
             >Check client activity</sl-button
           >
-          <a href="/console/tools?tab=clients">Connected clients</a>
+          <a href=${consoleHref('/console/tools?tab=clients')}
+            >Connected clients</a
+          >
         </div>
         <div role="status">
           ${this.clientError ? html`<p>Blocked: client activity could not be loaded. Try again.</p>` : nothing}

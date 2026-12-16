@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { css, html, LitElement, nothing, type PropertyValues } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -341,7 +342,7 @@ export class RunInvestigation extends LitElement {
               hasPermission(this.permissions, 'view_flows')
               ? html`<a
                   @click=${this.rememberLink}
-                  href=${'/console/flows/executions/' + encodeURIComponent(run) + '?' + target}
+                  href=${consoleHref('/console/flows/executions/' + encodeURIComponent(run) + '?' + target)}
                   >Run ${run}</a
                 >`
               : html`Session ${row.id}`
@@ -372,7 +373,9 @@ export class RunInvestigation extends LitElement {
             </details>`
           : nothing
       }
-      <a @click=${this.rememberLink} href=${'/console/artifacts?' + target}
+      <a
+        @click=${this.rememberLink}
+        href=${consoleHref('/console/artifacts?' + target)}
         >Artifacts${count ? ' (' + count + ')' : ''}</a
       >
       ${
@@ -394,7 +397,7 @@ export class RunInvestigation extends LitElement {
               ${this.modelSpend(row.id)}
               <a
                 @click=${this.rememberLink}
-                href="/console/cost/spend?tab=sessions"
+                href=${consoleHref('/console/cost/spend?tab=sessions')}
                 >All session spend</a
               >
             </details>`

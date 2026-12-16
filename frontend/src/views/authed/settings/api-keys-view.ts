@@ -1,3 +1,4 @@
+import { consoleHref } from '../../../console-route-aliases';
 import {
   apiKeyDisplayName,
   apiKeySearchQuery,
@@ -423,7 +424,7 @@ export class ApiKeysView extends LitElement {
         value: (key) => key.name,
         cell: (key) =>
           html`<div class="key-name">
-            <a href="/console/settings/api-keys/${key.id}"
+            <a href=${consoleHref(`/console/settings/api-keys/${key.id}`)}
               >${apiKeyDisplayName(key.name).name}</a
             >
             ${

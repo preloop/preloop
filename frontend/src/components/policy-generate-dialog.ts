@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { REST_API_PREFIX } from '../api-path';
 import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -599,7 +600,9 @@ export class PolicyGenerateDialog extends LitElement {
                     this._isMissingModelError
                       ? html`
                           <div>
-                            <a class="models-link" href="/console/ai-models"
+                            <a
+                              class="models-link"
+                              href=${consoleHref('/console/ai-models')}
                               >Open Models settings</a
                             >
                           </div>

@@ -1,3 +1,5 @@
+import { isNewConsole } from '../../utils/console-preferences';
+import { consoleHref } from '../../console-route-aliases';
 import { ExecutionSequence } from '../../utils/execution-sequence';
 import { repeat } from 'lit/directives/repeat.js';
 import { flowRuntimeLabel } from '../../utils/flow-runtime';
@@ -4377,7 +4379,7 @@ ${execution.resolved_input_prompt}</pre>
             this.canViewSessions && session.runtime_session_id
               ? html`<a
                   class="strip-link"
-                  href=${'/console/runtime-sessions?sessionId=' + encodeURIComponent(session.runtime_session_id)}
+                  href=${consoleHref('/console/runtime-sessions?sessionId=' + encodeURIComponent(session.runtime_session_id))}
                   >${shortenIdentifier(id)}</a
                 >`
               : shortenIdentifier(id)
@@ -4673,7 +4675,7 @@ ${execution.resolved_input_prompt}</pre>
           ${formatEstimatedCost(totals.estimated_cost)}`
         : '';
     const href = resumeOf
-      ? router.urlForPath(`/console/flows/executions/${resumeOf}`)
+      ? router.urlForPath(consoleHref(`/console/flows/executions/${resumeOf}`))
       : '';
     const body = resumeOf
       ? html`Continuation of original execution
@@ -4733,7 +4735,9 @@ ${execution.resolved_input_prompt}</pre>
                             >`
                           : html`<a
                               href=${router.urlForPath(
-                                `/console/flows/executions/${followUp.id}`
+                                consoleHref(
+                                  `/console/flows/executions/${followUp.id}`
+                                )
                               )}
                               >Continuation ${index + 1}</a
                             >`
@@ -4748,7 +4752,7 @@ ${execution.resolved_input_prompt}</pre>
                   ? html`<p>
                       Showing the first 100 continuations.
                       <a
-                        href=${`/console/flows/executions?flow_id=${encodeURIComponent(execution.flow_id)}`}
+                        href=${consoleHref(`/console/flows/executions?flow_id=${encodeURIComponent(execution.flow_id)}`)}
                         >View all executions for this flow</a
                       >.
                     </p>`
@@ -4907,7 +4911,10 @@ ${execution.resolved_input_prompt}</pre>
     // Waiting for router to set executionId
     if (!this.executionId) {
       return html`
-        <view-header headerText="Flow execution" width="wide"></view-header>
+        <view-header
+          headerText=${isNewConsole() ? 'Run' : 'Flow execution'}
+          width="wide"
+        ></view-header>
         <div class="page-loading">
           <sl-spinner style="font-size: 3rem;"></sl-spinner>
           <p>Loading…</p>
@@ -4917,7 +4924,10 @@ ${execution.resolved_input_prompt}</pre>
 
     if (this.isLoading) {
       return html`
-        <view-header headerText="Flow execution" width="wide"></view-header>
+        <view-header
+          headerText=${isNewConsole() ? 'Run' : 'Flow execution'}
+          width="wide"
+        ></view-header>
         <div class="page-loading">
           <sl-spinner style="font-size: 3rem;"></sl-spinner>
           <p>Loading execution details…</p>
@@ -4927,12 +4937,15 @@ ${execution.resolved_input_prompt}</pre>
 
     if (this.loadingError || !this.execution) {
       return html`
-        <view-header headerText="Flow execution" width="wide">
+        <view-header
+          headerText=${isNewConsole() ? 'Run' : 'Flow execution'}
+          width="wide"
+        >
           <div slot="top" class="back-row">
             <sl-button
               variant="text"
               size="small"
-              href="/console/flows/executions"
+              href=${consoleHref('/console/flows/executions')}
             >
               <sl-icon slot="prefix" name="arrow-left"></sl-icon> All executions
             </sl-button>
@@ -4958,14 +4971,14 @@ ${execution.resolved_input_prompt}</pre>
 
     return html`
       <view-header
-        headerText=${this.flow?.name || execution.flow_name || 'Flow execution'}
+        headerText=${this.flow?.name || execution.flow_name || (isNewConsole() ? 'Run' : 'Flow execution')}
         width="wide"
       >
         <div slot="top" class="back-row">
           <sl-button
             variant="text"
             size="small"
-            href="/console/flows/executions"
+            href=${consoleHref('/console/flows/executions')}
           >
             <sl-icon slot="prefix" name="arrow-left"></sl-icon> All executions
           </sl-button>
@@ -5385,7 +5398,9 @@ ${log.payload.content}</pre>
       });
       if (!confirmed) return;
       const result = await recoverNativeReview(this.executionId);
-      window.location.href = `/console/flows/executions/${result.id}`;
+      window.location.href = consoleHref(
+        `/console/flows/executions/${result.id}`
+      );
     } catch (error) {
       showToast(
         error instanceof Error ? error.message : 'Failed to recover the review',
@@ -5415,7 +5430,9 @@ ${log.payload.content}</pre>
       // Navigate to the new execution
       // Backend returns { id, status, flow_id }
       if (result.id) {
-        window.location.href = `/console/flows/executions/${result.id}`;
+        window.location.href = consoleHref(
+          `/console/flows/executions/${result.id}`
+        );
       }
     } catch (error) {
       console.error('Failed to retry execution:', error);

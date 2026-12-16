@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
@@ -275,7 +276,7 @@ export class MCPSetupDialog extends LitElement {
       </section>
       <p>
         <a
-          href="/console/tools?tab=clients"
+          href=${consoleHref('/console/tools?tab=clients')}
           @click=${(event: MouseEvent) => {
             if (
               !event.metaKey &&
