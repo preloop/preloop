@@ -1,3 +1,5 @@
+import { PagedFlows } from './paged-flows';
+import type { FlowListSession } from './flows-route';
 import {
   getConsoleSnapshotScope,
   readConsoleSnapshot,
@@ -962,8 +964,20 @@ export class FlowsView extends LitElement {
   private hasInitializedPresetVisibility = false;
   private narrowViewportSubscription: NarrowViewportSubscription | null = null;
 
+  consoleSession?: FlowListSession;
+  private paged?: PagedFlows;
+
   async connectedCallback() {
     super.connectedCallback();
+    if (this.consoleSession?.enabled) {
+      this.isLoading = false;
+      this.paged = new PagedFlows(this, this.consoleSession, (busy) => {
+        this.isLoading = busy;
+        this.requestUpdate();
+      });
+      this.paged.connect();
+      return;
+    }
     this.unsubscribeCacheReset = onApiCachesInvalidated(() => {
       const generation = ++this.flowsLoadGeneration;
       ++this.statsLoadGeneration;
@@ -992,6 +1006,8 @@ export class FlowsView extends LitElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    this.paged?.disconnect();
+    this.paged = undefined;
     this.unsubscribeCacheReset?.();
     this.unsubscribeCacheReset = null;
     ++this.flowsLoadGeneration;
@@ -1582,6 +1598,7 @@ export class FlowsView extends LitElement {
    * search had already taken off the page for a frame.
    */
   protected willUpdate(): void {
+    if (this.paged) return;
     // Name order first, so the model's stable sort breaks ties by name and
     // rows never shuffle between renders of the same data.
     this.table.data = sortFlowListRows(
@@ -1861,6 +1878,7 @@ export class FlowsView extends LitElement {
   // --- Rendering ---
 
   render() {
+    if (this.paged) return this.paged.render();
     // Every run in flight, queued ones included: a run waiting for a worker
     // is the one an operator most often wants to see and stop, and it used
     // to be fetched and then filtered out of this section.
