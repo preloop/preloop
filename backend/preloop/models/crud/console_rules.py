@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import String, and_, func, or_, select, true, update
+from sqlalchemy import String, and_, case, func, or_, select, true, update
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -13,29 +13,12 @@ from preloop.models.crud.owner_consent import visible_approval
 from preloop.models.crud.tool_configuration import get_or_create_tool_configuration_sync
 
 
-def rule_index(
-    db: Session,
-    user: models.User,
-    *,
-    count: bool,
-    q: str = "",
-    source: str = "",
-    scope: str = "",
-    state: str = "",
-    action: str = "",
-    workflow: str = "",
-    sort: str = "name",
-    cursor: str | None = None,
-    limit: int = 50,
-    cases: bool = False,
-    routing: bool = False,
-) -> dict[str, Any]:
-    """Seek in the authorized rules, counting against the same filters."""
+def _visible_rules(db: Session, user: models.User, *, routing: bool) -> Any:
+    """Share the exact visibility and assignment predicate across both directories."""
     c, r, s = models.ToolConfiguration, models.ToolAccessRule, models.MCPServer
     w = models.ApprovalWorkflow
     name = func.coalesce(func.nullif(r.description, ""), c.tool_name)
     server = func.coalesce(s.name, c.tool_source)
-    flow = func.coalesce(r.approval_workflow_id, c.approval_workflow_id)
     fields = [
         r.id,
         name.label("name"),
@@ -65,10 +48,82 @@ def rule_index(
             ),
         )
     )
-    if routing:
-        query = query.outerjoin(
-            w, and_(w.id == flow, w.account_id == user.account_id)
-        ).add_columns(w.name.label("workflow"), w.id.label("workflow_id"))
+    if not routing:
+        return query
+
+    # As in the policy evaluator, resolve the pin before joining its name.
+    # An inaccessible pin must never turn into a different workflow.
+    fallback = (
+        select(w.id)
+        .where(w.account_id == user.account_id, w.is_default.is_(True))
+        .limit(1)
+        .correlate(None)
+        .scalar_subquery()
+    )
+    hold = r.action == "require_approval"
+    flow = func.coalesce(r.approval_workflow_id, c.approval_workflow_id, fallback)
+    return query.outerjoin(
+        w, and_(hold, w.id == flow, w.account_id == user.account_id)
+    ).add_columns(
+        w.name.label("workflow"),
+        w.id.label("workflow_id"),
+        case(
+            (~hold, None),
+            (flow.is_(None), "missing"),
+            (w.id.is_(None), "unavailable"),
+            (r.approval_workflow_id.is_not(None), "rule"),
+            (c.approval_workflow_id.is_not(None), "tool"),
+            else_="account",
+        ).label("workflow_source"),
+    )
+
+
+def workflow_usage(db: Session, user: models.User) -> dict[str, tuple[int, list[str]]]:
+    """Count linkable holds, with at most twenty permitted examples per route."""
+    rows = _visible_rules(db, user, routing=True).subquery()
+    key = rows.c.workflow_id
+    ranked = (
+        select(
+            key,
+            rows.c.name,
+            func.count().over(partition_by=key).label("total"),
+            func.row_number()
+            .over(partition_by=key, order_by=(rows.c.name, rows.c.id))
+            .label("position"),
+        )
+        .where(key.is_not(None))
+        .subquery()
+    )
+    usage: dict[str, tuple[int, list[str]]] = {}
+    for row in db.execute(
+        select(ranked).where(ranked.c.position <= 20).order_by(ranked.c.position)
+    ):
+        usage.setdefault(str(row.workflow_id), (row.total, []))[1].append(row.name)
+    return usage
+
+
+def rule_index(
+    db: Session,
+    user: models.User,
+    *,
+    count: bool,
+    q: str = "",
+    source: str = "",
+    scope: str = "",
+    state: str = "",
+    action: str = "",
+    workflow: str = "",
+    sort: str = "name",
+    cursor: str | None = None,
+    limit: int = 50,
+    cases: bool = False,
+    routing: bool = False,
+) -> dict[str, Any]:
+    """Seek in the authorized rules, counting against the same filters."""
+    c, r, s = models.ToolConfiguration, models.ToolAccessRule, models.MCPServer
+    w = models.ApprovalWorkflow
+    server = func.coalesce(s.name, c.tool_source)
+    query = _visible_rules(db, user, routing=routing)
     filters = []
     if q:
         filters.append(

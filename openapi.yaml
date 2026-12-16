@@ -41466,23 +41466,37 @@ paths:
       summary: Current File
       description: Read the redacted export and its baseline together.
       operationId: current_file_api_v1_policies_current_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: defaults_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Defaults Only
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
-                additionalProperties: true
                 type: object
+                additionalProperties: true
                 title: Response Current File Api V1 Policies Current Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
         '401':
           description: Invalid or expired credential
         '403':
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
-      security:
-      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/policies/history:
     get:

@@ -470,7 +470,7 @@ export class ConsoleWindowedList<
     const sorts = this.columns.filter((c) => c.sort);
     return html` ${
         sorts.length
-          ? html`<label class="sort"
+          ? html`<label class="sort" part="narrow-sort"
               >Sort by
               <select
                 .value=${this.sort}

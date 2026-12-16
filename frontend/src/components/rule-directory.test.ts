@@ -16,6 +16,12 @@ import {
 import type { RuleDirectory } from './rule-directory';
 import type { WriteRule } from './write-rule';
 import type { ToolDirectoryList } from './tool-directory';
+import { answerConfirmDialog } from '../utils/test-confirm-dialog';
+import { resetConfirmDialogForTests } from './confirm-dialog';
+import { pageTitle } from '../utils/page-title';
+import type { RouterLocation } from '../router';
+import type { ToolRulePage } from '../views/authed/tool-rule-page';
+import '../views/authed/tool-rule-page';
 import './rule-directory';
 import '../views/authed/tools-view';
 import '../views/authed/policies-view';
@@ -66,6 +72,9 @@ describe('Reviewed console rules', () => {
   let writes: { path: string; body: Draft }[];
   let fail = false;
   let empty = false;
+  let rows: unknown[];
+  let native: unknown;
+  let denied: boolean;
   let canSave = true;
   let hold = false;
   let release: () => void;
@@ -93,6 +102,9 @@ describe('Reviewed console rules', () => {
     setNewConsoleForTest(true);
     setConsoleSession(session);
     requests = [];
+    rows = items;
+    native = { ...tool, enabled: true };
+    denied = false;
     writes = [];
     fail = empty = hold = false;
     canSave = true;
@@ -109,7 +121,7 @@ describe('Reviewed console rules', () => {
       requests.push(url);
       const path = url.pathname.replace(/^\/api\/v1\/console\/rules/, '');
       const p = url.searchParams;
-      if (init?.method === 'POST')
+      if (init?.method === 'POST' || init?.method === 'PUT')
         writes.push({ path, body: JSON.parse(String(init.body)) });
       if (path === '/directory') {
         if (hold) await gate;
@@ -120,7 +132,9 @@ describe('Reviewed console rules', () => {
               ? [{ id: 'agent', name: 'Build service' }]
               : p.get('kind') === 'members'
                 ? [{ id: 'member', name: 'Operator' }]
-                : [tool];
+                : p.get('kind') === 'native'
+                  ? [native]
+                  : [tool];
         return Response.json(
           p.has('count')
             ? { matched: 1, total: 1 }
@@ -129,10 +143,11 @@ describe('Reviewed console rules', () => {
       }
       if (path === '/index') {
         if (hold) await gate;
+        if (denied) return Response.json({}, { status: 403 });
         if (fail) return Response.json({}, { status: 503 });
         if (p.has('count'))
           return Response.json({ matched: empty ? 0 : 96, total: 96 });
-        return Response.json({ items: empty ? [] : items, nextCursor: 'next' });
+        return Response.json({ items: empty ? [] : rows, nextCursor: 'next' });
       }
       if (path === '/case/one')
         return Response.json({
@@ -221,6 +236,7 @@ describe('Reviewed console rules', () => {
   afterEach(async () => {
     release();
     sinon.restore();
+    resetConfirmDialogForTests();
     resetConsolePreferencesForTest();
     setConsoleSession(null);
     localStorage.removeItem('accessToken');
@@ -295,6 +311,158 @@ describe('Reviewed console rules', () => {
       expect(root.querySelector('main')!.scrollWidth).to.be.at.most(width);
       expect(root.querySelectorAll('[variant=primary]')).to.have.length(1);
     });
+  it('links only visible held workflows, including inherited and legacy results', async () => {
+    const held = {
+      ...items[0],
+      action: 'require_approval',
+      workflow: 'Review',
+      workflow_id: 'chosen',
+    };
+    rows = [
+      { ...held, workflow_source: 'account' },
+      { ...held, id: 'tool', workflow_source: 'tool' },
+      { ...held, id: 'explicit', workflow_source: 'rule' },
+      { ...held, id: 'legacy' },
+      { ...held, id: 'name', workflow_id: undefined },
+      { ...held, id: 'gone', workflow: null, workflow_source: 'missing' },
+      { ...held, id: 'refuse', action: 'deny' },
+    ];
+    const root = await mount();
+    const list = root.querySelector<ToolDirectoryList>('tool-directory-list')!;
+    await waitUntil(() => list.rows.length === rows.length);
+    await list.updateComplete;
+    const values = Array.from(
+      list.shadowRoot!.querySelectorAll('tr.data td:nth-child(5)')
+    );
+    expect(
+      values.map((el) => el.querySelector('a')?.textContent?.trim())
+    ).to.deep.equal([
+      'Default: Review',
+      'Default: Review',
+      'Review',
+      'Review',
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(values[0].querySelector('a')?.getAttribute('href')).to.equal(
+      '/console/rules/approval-workflows?edit_workflow=chosen'
+    );
+    expect(values[4].textContent).to.contain('Review');
+    expect(values[5].textContent).to.contain('No workflow');
+    expect(values[6].textContent).not.to.contain('Review');
+  });
+
+  it('targets a single workflow for readers and removes routing on revocation', async () => {
+    session.permissions = ['view_tools', 'view_policies', 'view_approvals'];
+    rows = [
+      {
+        ...items[0],
+        action: 'require_approval',
+        workflow: 'Private review',
+        workflow_id: 'one',
+      },
+    ];
+    const root = await mount();
+    const list = root.querySelector<ToolDirectoryList>('tool-directory-list')!;
+    await waitUntil(() => list.rows.length === 1);
+    expect(
+      list.shadowRoot!.querySelector('.fact a')?.getAttribute('href')
+    ).to.equal('/console/rules/approval-workflows?tool=one');
+    denied = true;
+    const cached = await mount();
+    await waitUntil(() => session.cache.disposed);
+    expect(cached.querySelector('main')).to.equal(null);
+    expect(root.querySelector('main')).to.equal(null);
+  });
+
+  it('withholds workflow details, filters and links without approval access', async () => {
+    session.permissions = ['view_tools', 'view_policies'];
+    rows = [
+      {
+        ...items[0],
+        action: 'require_approval',
+        workflow: 'Private review',
+        workflow_id: 'one',
+      },
+    ];
+    hold = true;
+    const root = await mount();
+    release();
+    const list = root.querySelector<ToolDirectoryList>('tool-directory-list')!;
+    await waitUntil(() => list.rows.length === 1);
+    list
+      .shadowRoot!.querySelector<HTMLButtonElement>('.action button')!
+      .click();
+    await list.updateComplete;
+    expect(list.shadowRoot!.textContent).not.to.include('Private review');
+    expect(
+      list.shadowRoot!.querySelector('a[href*="approval-workflows"]')
+    ).to.equal(null);
+    button(root, 'Filters').click();
+    await (root.host as RuleDirectory).updateComplete;
+    expect(root.querySelector('[aria-label="Workflow"]')).to.equal(null);
+  });
+
+  it('wraps long rule and workflow names without widening the phone view', async () => {
+    await setViewport({ width: 390, height: 844 });
+    const name = 'A'.repeat(240);
+    const workflow = 'Approval '.repeat(30).trim();
+    rows = [
+      {
+        ...items[0],
+        name,
+        action: 'require_approval',
+        workflow,
+        workflow_id: 'chosen',
+        workflow_source: 'account',
+      },
+    ];
+    const root = await mount();
+    const list = root.querySelector<ToolDirectoryList>('tool-directory-list')!;
+    await waitUntil(
+      () => !!list.shadowRoot!.querySelector('tr.data .action button')
+    );
+    list
+      .shadowRoot!.querySelector<HTMLButtonElement>('.action button')!
+      .click();
+    await list.updateComplete;
+    const link = list.shadowRoot!.querySelector<HTMLElement>(
+      '.details a.workflow'
+    )!;
+    expect(link.textContent).to.contain(workflow);
+    expect(link.getBoundingClientRect().right).to.be.at.most(390);
+    expect(list.scrollWidth).to.be.at.most(390);
+    expect(
+      list.shadowRoot!.querySelector('.details strong')?.textContent
+    ).to.contain(name);
+  });
+  it('uses a single scrollable tab row and puts sorting under Filters on phones', async () => {
+    await setViewport({ width: 390, height: 844 });
+    rows = [{ ...items[0], name: 'Check inventory before dispatch · 123' }];
+    const root = await mount();
+    const list = root.querySelector<ToolDirectoryList>('tool-directory-list')!;
+    await waitUntil(() => list.rows.length === 1);
+    const tabs = Array.from(root.querySelectorAll('nav a'));
+    expect(
+      new Set(tabs.map((a) => a.getBoundingClientRect().top)).size
+    ).to.equal(1);
+    expect(
+      list.shadowRoot!.querySelector<HTMLElement>('.sort')!.offsetHeight
+    ).to.equal(0);
+    expect(root.querySelector<HTMLElement>('sl-select')!.offsetHeight).to.equal(
+      0
+    );
+    button(root, 'Filters').click();
+    await (root.host as RuleDirectory).updateComplete;
+    expect(
+      root.querySelector<HTMLElement>('[aria-label="Sort by"]')!.offsetHeight
+    ).to.be.greaterThan(0);
+    expect(
+      root.querySelector<HTMLElement>('sl-select')!.offsetHeight
+    ).to.be.greaterThan(0);
+  });
+
   it('keeps stale rows on a failed refresh, then clears them on scope disposal', async () => {
     const root = await mount();
     await waitUntil(
@@ -475,6 +643,106 @@ describe('Reviewed console rules', () => {
     expect(root.querySelector('header sl-menu-item[value=export]')).to.exist;
   });
 
+  it('keeps the editor title and the call origin on old bookmarks', async () => {
+    const page = await fixture<ToolRulePage>(
+      html`<tool-rule-page></tool-rule-page>`
+    );
+    for (const [search, title] of [
+      ['?keep=1', 'Rule editor'],
+      ['?fromCase=one', 'Create a rule from this call'],
+      ['?from_approval=one', 'Create a rule from this call'],
+    ]) {
+      history.replaceState(null, '', '/console/rule-editor' + search + '#here');
+      await page.onAfterEnter({
+        searchParams: new URLSearchParams(search),
+      } as RouterLocation);
+      await page.updateComplete;
+      expect(location.pathname + location.search + location.hash).to.equal(
+        '/console/rules/edit' + search + '#here'
+      );
+      expect(document.title).to.equal(pageTitle(title));
+    }
+  });
+
+  it('drops a pending workflow edit and its late results when access is revoked', async () => {
+    history.replaceState(
+      null,
+      '',
+      '/console/tools?edit_workflow=review&keep=1#where'
+    );
+    hold = true;
+    const root = await mount('workflows');
+    expect(
+      requests.some((r) => r.searchParams.get('scope') === 'review')
+    ).to.equal(true);
+    session.cache.dispose();
+    release();
+    await (root.host as RuleDirectory).updateComplete;
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(root.querySelector('main,approval-workflow-dialog')).to.equal(null);
+    expect(root.textContent).not.to.contain(flow.name);
+    expect(writes).to.be.empty;
+  });
+
+  async function nativeDetails(): Promise<ShadowRoot> {
+    const root = await mount('native');
+    const list = root.querySelector<ToolDirectoryList>('tool-directory-list')!;
+    await waitUntil(() => !!list.shadowRoot!.querySelector('.action button'));
+    list
+      .shadowRoot!.querySelector<HTMLButtonElement>('.action button')!
+      .click();
+    await list.updateComplete;
+    return list.shadowRoot!;
+  }
+
+  for (const enabled of [true, false])
+    it(
+      'confirms a native tool ' +
+        (enabled ? 'block' : 'unblock') +
+        ' before writing',
+      async () => {
+        native = { ...tool, enabled, config_id: enabled ? null : 'saved' };
+        const list = await nativeDetails();
+        const toggle = () => list.querySelector<HTMLInputElement>('sl-switch')!;
+        expect(toggle().checked).to.equal(!enabled);
+        toggle().dispatchEvent(new Event('sl-change'));
+        await answerConfirmDialog(false);
+        expect(writes).to.be.empty;
+        await waitUntil(() => !toggle().disabled);
+        toggle().dispatchEvent(new Event('sl-change'));
+        await answerConfirmDialog(true);
+        await waitUntil(() => writes.length === 1);
+        expect(writes[0].path).to.equal(
+          '/api/v1/tool-configurations' + (enabled ? '' : '/saved')
+        );
+        expect(writes[0].body).to.include({ is_enabled: !enabled });
+        if (enabled)
+          expect(writes[0].body).to.include({
+            tool_source: 'agent',
+            tool_name: tool.name,
+          });
+      }
+    );
+
+  it('dismisses the native confirmation when its scope goes away', async () => {
+    const list = await nativeDetails();
+    list.querySelector('sl-switch')!.dispatchEvent(new Event('sl-change'));
+    const question = () =>
+      document
+        .querySelector('confirm-dialog')
+        ?.shadowRoot?.querySelector('sl-dialog[open]');
+    await waitUntil(() => !!question());
+    session.cache.dispose();
+    await waitUntil(() => !question());
+    expect(writes).to.be.empty;
+  });
+
+  it('hides Block from native tool readers', async () => {
+    session.permissions = ['view_tools'];
+    const list = await nativeDetails();
+    expect(list.querySelector('sl-switch')).to.equal(null);
+  });
+
   it('reviews inherited native settings before applying', async () => {
     const root = await mount('native');
     await waitUntil(() => root.textContent?.includes('1 override') === true);
@@ -503,6 +771,14 @@ describe('Reviewed console rules', () => {
     expect(location.search).to.contain('keep=1');
     expect(location.hash).to.equal('#where');
     expect(location.search).not.to.contain('edit_workflow');
+    expect(location.pathname).to.equal('/console/rules/approval-workflows');
+    // A fast read can consume the query before the host finishes entering.
+    const host = root.host as RuleDirectory;
+    host.address = location.href;
+    await host.updateComplete;
+    const dialog = root.querySelector('approval-workflow-dialog[open]');
+    expect(dialog).to.exist;
+    await waitUntil(() => !!dialog!.shadowRoot!.activeElement);
     expect(writes).to.be.empty;
   });
   it('prevents duplicate confirmation and rereads the reviewed sample', async () => {

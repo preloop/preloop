@@ -8,11 +8,19 @@ import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
 import {
+  createToolConfiguration,
+  updateToolConfiguration,
   getApprovalWorkflow,
   getFeatures,
+  getUserProfile,
   getAccountGovernanceDefaults,
 } from '../api';
-import { hasCapability } from '../capabilities';
+import { capabilitiesOf } from '../capabilities';
+import {
+  canonicalRulesAddress,
+  focusRulesPage,
+  rulesMore,
+} from './rule-navigation';
 import type { ConsoleSession } from '../console-session';
 import { Router } from '../router';
 import { hasPermission } from '../permissions';
@@ -34,6 +42,7 @@ import {
   send,
   invalidateRules,
   routeText,
+  workflowUsage,
   duration,
   ruleStyles,
   type Tool,
@@ -54,6 +63,9 @@ interface Entry extends Tool, Destination {
   is_enabled: boolean;
   workflow?: string;
   workflow_id?: string;
+  workflow_source?: 'rule' | 'tool' | 'account' | 'missing' | 'unavailable';
+  requires_replacement?: boolean;
+  config_id?: string;
   case?: { id: string; time: string };
   mode: string;
   rule?: string;
@@ -75,15 +87,7 @@ const titles = {
   native: 'Native tools',
 };
 const columns: Record<Kind, ConsoleColumn[]> = {
-  rules: [
-    { label: 'Rule', sort: 'name' },
-    { label: 'State' },
-    { label: 'Applies to', sort: 'source' },
-    { label: 'Outcome', sort: 'action' },
-    { label: 'Workflow' },
-    { label: 'Order', sort: 'order', numeric: true },
-    { label: 'Last match' },
-  ],
+  rules: directoryColumns.rules,
   workflows: directoryColumns.workflows,
   native: directoryColumns.native,
 };
@@ -114,10 +118,6 @@ export class RuleDirectory extends LitElement {
     css`
       .surface h2 {
         margin: 0;
-      }
-      tool-directory-list[label='Rules'] {
-        --console-columns: minmax(0, 2.6fr) minmax(0, 0.75fr) minmax(0, 1.8fr)
-          minmax(0, 1fr) minmax(0, 1.55fr) 4.5rem 7rem 5rem;
       }
       .count sl-skeleton {
         width: 100%;
@@ -166,6 +166,9 @@ export class RuleDirectory extends LitElement {
   @state() private secret = '';
   @state() private features: Record<string, boolean | string[]> = {};
   @state() private extra = false;
+  @state() private phoneFilters = false;
+  @state() private changing = '';
+  private consumedAddress?: string;
   private timer?: number;
   private list?: Directory<Entry>;
   private exceptions?: Directory<{ id: string; name: string }>;
@@ -230,6 +233,9 @@ export class RuleDirectory extends LitElement {
     this.exceptions?.pager.disconnect();
     this.exceptions = undefined;
     this.features = {};
+    this.phoneFilters = false;
+    this.changing = '';
+    this.consumedAddress = undefined;
     this.dialog = '';
     this.selected = undefined;
     this.policy = null;
@@ -242,6 +248,17 @@ export class RuleDirectory extends LitElement {
     this.busy = false;
   }
   protected willUpdate(changes: PropertyValues<this>): void {
+    // The host may finish entering after a fast workflow read consumed its
+    // edit parameter. That address belongs to the dialog we just opened.
+    if (
+      changes.has('address') &&
+      !changes.has('session') &&
+      !changes.has('kind') &&
+      this.address === this.consumedAddress
+    ) {
+      this.consumedAddress = undefined;
+      return;
+    }
     if (
       changes.has('address') ||
       changes.has('session') ||
@@ -252,7 +269,7 @@ export class RuleDirectory extends LitElement {
       if (
         !this.session?.enabled ||
         this.session.cache.disposed ||
-        !this.allowed
+        (!this.allowed && !(this.kind === 'rules' && this.can('view_policies')))
       )
         return;
       this.stop = this.session.cache.onDispose(() => {
@@ -260,7 +277,11 @@ export class RuleDirectory extends LitElement {
         this.requestUpdate();
       });
       const { signal } = (this.controller = new AbortController());
-      const url = new URL(this.address),
+      const url = new URL(
+          this.workflows && this.address === location.href
+            ? canonicalRulesAddress()
+            : this.address
+        ),
         p = url.searchParams;
       this.filters = {
         q: p.get(this.native ? 'native_q' : 'q') || '',
@@ -270,7 +291,7 @@ export class RuleDirectory extends LitElement {
         source: p.get(this.native ? 'native_agent' : 'server') || '',
         scope: p.get('tool') || '',
         action: p.get('outcome') || '',
-        workflow: p.get('workflow') || '',
+        workflow: this.can('view_approvals') ? p.get('workflow') || '' : '',
         sort: p.get('sort') || 'name',
       };
       this.extra = !!(
@@ -279,29 +300,50 @@ export class RuleDirectory extends LitElement {
         (this.filters.source && !this.native)
       );
       document.title = pageTitle(this.heading);
+      if (!this.native && this.can('view_policies')) {
+        void getFeatures()
+          .then(async ({ features }) => {
+            if (signal.aborted) return;
+            this.features = features ?? {};
+            // The shell lets instance admins see the Policies page even
+            // when the deployment hides its links from other members.
+            if (this.workflows && features?.policies_console === false) {
+              const profile = await getUserProfile();
+              if (!signal.aborted && profile.is_superuser === true)
+                this.features = { ...features, policies_console: true };
+            }
+          })
+          .catch(() => {});
+      }
+      if (!this.allowed) return;
       this.refresh();
       if (this.native && this.can('view_policies'))
         void this.loadDefaults(signal);
       if (this.workflows && (p.has('edit_workflow') || p.has('ai_model_id'))) {
         const id = p.get('edit_workflow') || 'new';
+        const requested = url.href;
         url.searchParams.delete('edit_workflow');
         if (url.pathname === '/console/tools')
           url.searchParams.set('tab', 'workflows');
         if (this.manage)
           void this.editWorkflow(id).then(() => {
-            if (!signal.aborted) history.replaceState(history.state, '', url);
+            if (signal.aborted || location.href !== requested) return;
+            this.consumedAddress = url.href;
+            history.replaceState(history.state, '', url);
           });
         else this.error = 'You cannot edit approval workflows here.';
       }
-      if (this.kind === 'rules') {
-        if (writeDialog(p) && this.manage) this.dialog = 'write';
-        void getFeatures()
-          .then((r) => {
-            if (!signal.aborted) this.features = r.features;
-          })
-          .catch(() => {});
-      }
+      if (this.kind === 'rules' && writeDialog(p) && this.manage)
+        this.dialog = 'write';
     }
+  }
+  protected updated(changes: PropertyValues<this>): void {
+    if (
+      !this.native &&
+      !this.dialog &&
+      (changes.has('address') || changes.has('kind'))
+    )
+      focusRulesPage(this);
   }
   private async loadDefaults(signal: AbortSignal): Promise<void> {
     const saved = this.session.cache.read(
@@ -384,6 +426,13 @@ export class RuleDirectory extends LitElement {
               ),
             ]);
       if (signal.aborted) return;
+      if (
+        id !== 'new' &&
+        (!this.manage || !this.allowed || facts?.items[0]?.id !== id)
+      ) {
+        this.error = 'The approval workflow is no longer available.';
+        return;
+      }
       this.policy = policy;
       this.selected = facts?.items[0];
       this.dialog = 'workflow';
@@ -562,14 +611,17 @@ export class RuleDirectory extends LitElement {
     return {
       id: row.id,
       name: row.name,
-      href: this.manage ? href : workflowPage + '?tool=' + row.id,
+      href: this.manage
+        ? href
+        : workflowPage + '?tool=' + encodeURIComponent(row.id),
       activate: this.manage ? () => this.editWorkflow(row.id) : undefined,
+      annotation: row.default ? html`<small>Default</small>` : nothing,
       facts: [
         statusBadge(row.state, row.ready ? 'success' : 'warning'),
         row.reviewers || 'No eligible reviewer',
         row.channel,
         row.unanswered + ' · ' + duration(row.timeout),
-        row.used,
+        row.used ?? '—',
       ],
       actions: html`<section>
         <div class="full">
@@ -582,7 +634,7 @@ export class RuleDirectory extends LitElement {
             Notice preview · An agent requested a tool call. Review the matching
             rule and protected arguments in the case.
           </p>
-          ${row.used ? html`<a href=${'/console/rules?workflow=' + row.id}>Used by ${row.used}</a> ${row.rules.join(', ')}` : nothing}
+          ${row.used && this.can('view_policies') && this.can('view_tools') ? html`<a href=${'/console/rules?workflow=' + encodeURIComponent(row.id)}>Used by ${row.used} ${row.used === 1 ? 'rule' : 'rules'}</a> ${row.rules?.join(', ')}` : nothing}
         </div>
         ${
           this.manage
@@ -605,6 +657,54 @@ export class RuleDirectory extends LitElement {
         }
       </section>`,
     };
+  }
+  private async toggleBlock(
+    row: Entry,
+    toggle: HTMLInputElement
+  ): Promise<void> {
+    toggle.checked = !row.enabled;
+    if (this.changing || !this.can('manage_tools')) return;
+    const signal = this.controller!.signal;
+    const verb = row.enabled ? 'Block' : 'Unblock';
+    this.changing = row.id;
+    this.message = this.error = '';
+    try {
+      if (
+        !(await confirmDialog({
+          title: verb + ' ' + row.name + '?',
+          signal,
+          returnFocusOnCancel: toggle,
+          message: row.enabled
+            ? 'Native calls checked by Preloop will be refused. Existing rules stay in place.'
+            : 'Native calls checked by Preloop will follow the existing rules and approval settings.',
+          confirmLabel: verb,
+          variant: row.enabled ? 'danger' : 'primary',
+        })) ||
+        signal.aborted ||
+        !this.can('manage_tools')
+      )
+        return;
+      if (row.config_id)
+        await updateToolConfiguration(row.config_id, {
+          is_enabled: !row.enabled,
+        });
+      else
+        await createToolConfiguration({
+          tool_source: 'agent',
+          tool_name: row.name,
+          account_id: '',
+          is_enabled: !row.enabled,
+        });
+      if (!signal.aborted) this.changed();
+    } catch {
+      if (!signal.aborted) {
+        this.error =
+          'Could not verify the tool setting. Check the current state before trying again.';
+        this.changed();
+      }
+    } finally {
+      if (!signal.aborted) this.changing = '';
+    }
   }
   private nativeRow(row: Entry): ConsoleRow {
     const href =
@@ -634,9 +734,20 @@ export class RuleDirectory extends LitElement {
         row.adapters.map(nativeAdapterGroupName).join(', ') ||
           'Seen from agents',
         row.rule || 'Account default',
-        row.workflow || 'Inherited',
+        this.can('view_approvals') ? row.workflow || 'Inherited' : '—',
       ],
       actions: html`<section>
+        ${
+          this.can('manage_tools')
+            ? html`<sl-switch
+                aria-label=${'Block ' + row.name}
+                ?checked=${!row.enabled}
+                ?disabled=${!!this.changing}
+                @sl-change=${(event: Event) => this.toggleBlock(row, event.currentTarget as HTMLInputElement)}
+                >Block</sl-switch
+              >`
+            : nothing
+        }
         <p class="full">
           No device evidence. A native call can be held only when the agent
           reports it through an installed approval check.
@@ -647,6 +758,21 @@ export class RuleDirectory extends LitElement {
         ><a href="/console/agents">Agents</a>
       </section>`,
     };
+  }
+  private workflowFact(row: Entry): unknown {
+    if (row.action !== 'require_approval' || !this.can('view_approvals'))
+      return '—';
+    if (row.workflow_source === 'missing') return 'No workflow';
+    if (row.workflow_source === 'unavailable' || !row.workflow?.trim())
+      return 'Unavailable';
+    const inherited =
+      row.workflow_source === 'tool' || row.workflow_source === 'account';
+    const name = inherited ? 'Default: ' + row.workflow : row.workflow;
+    if (!row.workflow_id) return name;
+    const href = this.can('manage_approval_workflows')
+      ? flowLink(row.workflow_id)
+      : workflowPage + '?tool=' + encodeURIComponent(row.workflow_id);
+    return html`<a class="workflow" href=${href} title=${name}>${name}</a>`;
   }
   private row = (row: Entry): ConsoleRow => {
     if (this.workflows) return this.workflowRow(row);
@@ -666,20 +792,23 @@ export class RuleDirectory extends LitElement {
     return {
       id: row.id,
       name: row.name,
-      href: this.manage ? href : '/console/rules?tool=' + row.id,
-      warm: this.manage
-        ? () => {
-            const filters = { rule_id: row.id };
-            const saved = this.session.cache.read<Detail>(
-              { resource: root + '/detail', filters },
-              (signal) =>
-                request(root + '/detail?' + new URLSearchParams(filters), {
-                  signal,
-                })
-            );
-            void saved.refresh.catch(() => {});
-          }
-        : undefined,
+      href: this.manage
+        ? href
+        : '/console/rules?tool=' + encodeURIComponent(row.id),
+      warm:
+        this.manage && this.can('view_approvals')
+          ? () => {
+              const filters = { rule_id: row.id };
+              const saved = this.session.cache.read<Detail>(
+                { resource: root + '/detail', filters },
+                (signal) =>
+                  request(root + '/detail?' + new URLSearchParams(filters), {
+                    signal,
+                  })
+              );
+              void saved.refresh.catch(() => {});
+            }
+          : undefined,
       facts: [
         statusBadge(
           row.is_enabled ? 'On' : 'Off',
@@ -687,9 +816,9 @@ export class RuleDirectory extends LitElement {
         ),
         source + ' · ' + row.tool_name,
         result(row.action),
-        row.workflow || '—',
+        this.workflowFact(row),
         row.priority + 1,
-        row.case
+        row.case && this.can('view_approvals')
           ? html`<a
               href=${'/console/approvals/' + row.case.id}
               title=${row.case.time}
@@ -699,17 +828,27 @@ export class RuleDirectory extends LitElement {
       ],
       actions: html`<section>
         ${this.manage ? html`<a href=${href}>Compare and edit</a><a href=${href + '&operation=toggle'}>${row.is_enabled ? 'Disable' : 'Enable'}</a>` : nothing}
-        ${row.workflow_id ? html`<a href=${this.can('manage_approval_workflows') ? flowLink(row.workflow_id) : workflowPage}>Workflow</a>` : nothing}
         ${this.manage ? html`<sl-button variant="danger" outline class="danger" size="small" href=${href + '&operation=delete'}>Delete</sl-button>` : nothing}
       </section>`,
     };
   };
   private navigation(): unknown {
     if (this.native) return tabs('Native tools');
-    return rulesTabs(this.heading, this.session.permissions);
+    return rulesTabs(
+      this.heading,
+      this.session.permissions,
+      !this.workflows || this.features.policies_console !== false
+    );
   }
   private more(): unknown {
-    if (this.workflows) return nothing;
+    if (this.workflows && this.features.policies_console === false)
+      return nothing;
+    if (!this.native)
+      return rulesMore(
+        this.session.permissions,
+        capabilitiesOf(this.features),
+        this.features.preloop_agent === true
+      );
     return html`<sl-dropdown hoist placement="bottom-end"
       ><sl-button slot="trigger" size="small" caret>More</sl-button
       ><sl-menu
@@ -724,39 +863,21 @@ export class RuleDirectory extends LitElement {
           } else if (path) Router.go(path);
         }}
       >
-        ${
-          this.native
-            ? html`<sl-menu-item
-                  value="/console/agents/connections?dialog=connect"
-                  >Connect an agent</sl-menu-item
-                >
-                <sl-menu-item value="/console/tools?setup=mcp"
-                  >Connection setup</sl-menu-item
-                >
-                ${this.can('manage_tools') ? html`<sl-menu-item value="import">Import configuration</sl-menu-item>` : nothing}
-                <sl-menu-item value="export" ?disabled=${this.exporting}
-                  >Export configuration</sl-menu-item
-                >
-                ${this.can('manage_tools') ? html`<sl-menu-item @click=${() => this.openNative(true)}>Apply shell preset</sl-menu-item>` : nothing}
-                <sl-menu-item value=${this.advancedNativeUrl()}
-                  >Usage and tool settings</sl-menu-item
-                >
-                ${this.can('view_approvals') ? html`<sl-menu-item value="/console/rules/approval-workflows">Approval workflows</sl-menu-item>` : nothing}`
-            : html`${hasCapability(this.features, 'abac_rules') ? html`<sl-menu-item value="/console/rules?tab=access-rules">Access rules</sl-menu-item>` : nothing}
-                ${hasCapability(this.features, 'governance_review') ? html`<sl-menu-item value="/console/rules?tab=governance">AI usage policy</sl-menu-item>` : nothing}
-                <sl-menu-item value="/console/rules?tab=tools-seen"
-                  >Tools seen</sl-menu-item
-                >
-                <sl-menu-item value="/console/rules?defaults=1"
-                  >Policy defaults</sl-menu-item
-                >
-                <sl-menu-item value="/console/rules?editor=advanced"
-                  >Model rules and server coverage</sl-menu-item
-                >
-                ${this.can('manage_tools') ? html`<sl-menu-item value="/console/rules/edit?editor=advanced">Advanced conditions and past calls</sl-menu-item>` : nothing}
-                ${this.can('manage_agents') ? html`<sl-menu-item value="/console/agents/extensions">New extensions need approval</sl-menu-item>` : nothing}
-                ${this.features.preloop_agent === true ? html`<sl-menu-item value="/console/rules/edit?builtin=preloop_agent">Preloop agent · Built-in rule</sl-menu-item>` : nothing}`
-        }
+        <sl-menu-item value="/console/agents/connections?dialog=connect"
+          >Connect an agent</sl-menu-item
+        >
+        <sl-menu-item value="/console/tools?setup=mcp"
+          >Connection setup</sl-menu-item
+        >
+        ${this.can('manage_tools') ? html`<sl-menu-item value="import">Import configuration</sl-menu-item>` : nothing}
+        <sl-menu-item value="export" ?disabled=${this.exporting}
+          >Export configuration</sl-menu-item
+        >
+        ${this.can('manage_tools') ? html`<sl-menu-item @click=${() => this.openNative(true)}>Apply shell preset</sl-menu-item>` : nothing}
+        <sl-menu-item value=${this.advancedNativeUrl()}
+          >Usage and tool settings</sl-menu-item
+        >
+        ${this.can('view_approvals') ? html`<sl-menu-item value="/console/rules/approval-workflows">Approval workflows</sl-menu-item>` : nothing}
       </sl-menu></sl-dropdown
     >`;
   }
@@ -793,7 +914,7 @@ export class RuleDirectory extends LitElement {
         reviewed
         .initialModel=${new URL(this.address).searchParams.get('ai_model_id') || ''}
         .policy=${this.policy}
-        .dependencies=${this.selected?.used || 0}
+        .dependencies=${this.selected ? this.selected.used : 0}
         .existingPolicies=${this.list?.pager.rows || []}
         @saved=${this.saved}
         @close=${() => this.close()}
@@ -818,10 +939,18 @@ export class RuleDirectory extends LitElement {
                 <code>${this.secret}</code>`
             : removing && row
               ? html`<p>
-                    ${row.name} · ${row.used} dependent rules and tool defaults.
-                    ${row.rules.join(', ')}
+                    ${row.name} · ${workflowUsage(row.used)}
+                    ${row.rules?.join(', ')}
                   </p>
-                  ${row.used || row.default ? this.picker('Replacement workflow') : nothing}`
+                  ${
+                    (row.requires_replacement ?? (row.used || row.default))
+                      ? html`<p>
+                            Choose a replacement for existing rules and tool
+                            defaults before deleting this workflow.
+                          </p>
+                          ${this.picker('Replacement workflow')}`
+                      : nothing
+                  }`
               : this.plan
                 ? html`<p>
                       ${this.plan.route ? routeText(this.plan.route) : 'Native approval prompts will be approved automatically.'}
@@ -926,59 +1055,92 @@ export class RuleDirectory extends LitElement {
         class=${key === 'q' ? 'search' : 'fine'}
         @sl-input=${(e: Event) => this.updateFilter(key, (e.target as HTMLInputElement).value)}
       ></sl-input>`;
-    return html`<div class="bar">
+    const advanced = this.extra || this.phoneFilters;
+    const active = Object.entries(f).filter(
+      ([key, value]) => value && key !== 'q' && key !== 'sort'
+    ).length;
+    return html`<div class="bar" ?data-expanded=${this.phoneFilters}>
       ${text('q', 'Search ' + this.heading.toLowerCase())}
-      ${choice(
-        'state',
-        'All states',
-        this.native
-          ? Object.values(nativeFilters).map((v) => [v, v])
-          : this.workflows
-            ? [
-                ['Ready', 'Ready'],
-                ['Needs setup', 'Needs setup'],
-              ]
-            : [
-                ['on', 'On'],
-                ['off', 'Off'],
-              ]
-      )}
-      ${
-        this.native
-          ? choice('source', 'Any agent', [
-              ...NATIVE_ADAPTERS.map((a) => [a.value, a.label]),
-              ['seen', 'Seen from agents'],
-            ])
-          : this.workflows
-            ? choice(
-                'scope',
-                'All channels',
-                [
-                  'Inbox',
-                  'Slack',
-                  'Model',
-                  'Webhook',
-                  'Teams',
-                  'Mattermost',
-                ].map((v) => [v, v])
-              )
-            : html` ${choice('action', 'All decisions', Object.entries(actions))}
-                <sl-button
-                  size="small"
-                  aria-expanded=${this.extra}
-                  @click=${() => (this.extra = !this.extra)}
-                  >Filters</sl-button
-                >
-                ${
-                  this.extra
-                    ? html`${choice('source', 'All sources', [
-                        ['mcp', 'Servers'],
-                        ['builtin', 'Preloop'],
-                        ['agent', 'Native tools'],
-                      ])}${text('workflow', 'Workflow')}${text('scope', 'Tool or agent')}`
-                    : nothing
-                }`
-      }
+      <sl-button
+        size="small"
+        class="phone"
+        aria-expanded=${this.phoneFilters}
+        @click=${() => (this.phoneFilters = !this.phoneFilters)}
+        >Filters${active ? ' (' + active + ')' : nothing}</sl-button
+      >
+      <div class="choices">
+        ${choice(
+          'state',
+          'All states',
+          this.native
+            ? Object.values(nativeFilters).map((v) => [v, v])
+            : this.workflows
+              ? [
+                  ['Ready', 'Ready'],
+                  ['Needs setup', 'Needs setup'],
+                ]
+              : [
+                  ['on', 'On'],
+                  ['off', 'Off'],
+                ]
+        )}
+        ${
+          this.native
+            ? choice('source', 'Any agent', [
+                ...NATIVE_ADAPTERS.map((a) => [a.value, a.label]),
+                ['seen', 'Seen from agents'],
+              ])
+            : this.workflows
+              ? choice(
+                  'scope',
+                  'All channels',
+                  [
+                    'Inbox',
+                    'Slack',
+                    'Model',
+                    'Webhook',
+                    'Teams',
+                    'Mattermost',
+                  ].map((v) => [v, v])
+                )
+              : html` ${choice('action', 'All decisions', Object.entries(actions))}
+                  <sl-button
+                    size="small"
+                    class="wide"
+                    aria-expanded=${this.extra}
+                    @click=${() => (this.extra = !this.extra)}
+                    >Filters</sl-button
+                  >
+                  ${
+                    advanced
+                      ? html`${choice('source', 'All sources', [
+                          ['mcp', 'Servers'],
+                          ['builtin', 'Preloop'],
+                          ['agent', 'Native tools'],
+                        ])}${this.can('view_approvals') ? text('workflow', 'Workflow') : nothing}${text('scope', 'Tool or agent')}`
+                      : nothing
+                  }`
+        }
+        <sl-select
+          aria-label="Sort by"
+          class="phone"
+          size="small"
+          .value=${f.sort || 'name'}
+          @sl-change=${(event: Event) => this.updateFilter('sort', (event.target as HTMLSelectElement).value)}
+        >
+          ${columns[this.kind]
+            .filter((col) => col.sort)
+            .map(
+              (col) =>
+                html` <sl-option value=${col.sort!}
+                    >Sort by ${col.label} ↑</sl-option
+                  >
+                  <sl-option value=${'-' + col.sort}
+                    >Sort by ${col.label} ↓</sl-option
+                  >`
+            )}
+        </sl-select>
+      </div>
       <span class="count" data-skeleton-count aria-live="polite"
         >${count ? (count.total ? count.matched.toLocaleString() + ' of ' + count.total.toLocaleString() : nothing) : html`<sl-skeleton effect="none"></sl-skeleton>`}</span
       >
@@ -986,6 +1148,17 @@ export class RuleDirectory extends LitElement {
   }
   render(): unknown {
     if (!this.session?.enabled || this.session.cache.disposed) return nothing;
+    if (!this.allowed && this.kind === 'rules' && this.can('view_policies'))
+      return html`<main class="page">
+        <header>
+          <h1 tabindex="-1">Rules</h1>
+          ${this.more()}
+        </header>
+        ${this.navigation()}
+        <p role="status">
+          You need permission to view tools to see the rule list.
+        </p>
+      </main>`;
     if (!this.allowed)
       return html`<p role="alert">
         You cannot open ${this.heading} here. An account admin can review your
@@ -1071,7 +1244,7 @@ export class RuleDirectory extends LitElement {
               this.list.render(
                 this.heading,
                 columns[this.kind],
-                this.row,
+                this.changing ? (item) => this.row(item) : this.row,
                 (order) => this.updateFilter('sort', order),
                 this.list.totals?.total
                   ? html`No matches.
