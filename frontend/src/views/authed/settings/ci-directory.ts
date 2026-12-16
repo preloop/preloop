@@ -714,7 +714,7 @@ export class CiDirectory extends AgentCollection<Identity> {
         ?loading=${this.busy}
         ?disabled=${this.busy || (!this.secret && (shared ? !this.scope?.read_only || !this.admitted.length : !subscribe && !this.ready))}
         @click=${this.secret ? this.close : action}
-        >${this.secret ? 'Close and forget secret' : shared ? 'Save repositories' : subscribe || this.preview ? mode : 'Preview binding'}</sl-button
+        >${this.secret ? 'Close and forget secret' : shared ? 'Save repositories' : this.preview && mode === 'Add CI identity' && this.issue ? 'Create identity and key' : subscribe || this.preview ? mode : 'Preview binding'}</sl-button
       >
     </sl-dialog>`;
   }

@@ -388,7 +388,31 @@ export class ToolDirectoryList extends ConsoleWindowedList {
       .open:hover {
         background: transparent;
       }
+      .details > section .full a {
+        margin-inline-end: var(--sl-spacing-medium);
+      }
+      :host([label='Agents']) .details > strong {
+        display: block;
+        overflow-wrap: anywhere;
+      }
+      :host([label='Agents']) resource-actions {
+        --sl-input-height-small: var(--hit);
+      }
+      :host([label='Agents']) resource-actions::part(container) {
+        flex-wrap: wrap;
+      }
       @media (max-width: 767px) {
+        :host([label='Agents']) .name a,
+        :host([label='Connections']) .name a {
+          display: -webkit-box;
+          -webkit-line-clamp: 2;
+          -webkit-box-orient: vertical;
+          overflow-wrap: anywhere;
+          white-space: normal;
+          line-height: 1.4;
+          min-height: var(--hit);
+          align-content: center;
+        }
         td,
         th {
           padding-inline: var(--sl-spacing-small);

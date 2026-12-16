@@ -1,8 +1,11 @@
+import { peopleControls, peopleSearch } from './people-controls';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
-import { getFeatures, getRoles } from '../../api';
+import { getFeatures } from '../../api';
+import { accessRead } from '../../services/people-access';
+import { formatRelativeTime } from '../../utils/date';
 import {
   type ConsoleRouteShape,
   type ConsoleRouteSkeleton,
@@ -18,7 +21,7 @@ import { enterConsolePage } from '../../console-transition';
 import { hasPermission } from '../../permissions';
 import { pageTitle } from '../../utils/page-title';
 import consoleStyles from '../../styles/console-styles.css?inline';
-import type { Role } from '../../types';
+import type { Role, RoleListResponse } from '../../types';
 import { roleSummary } from '../../components/role-picker';
 import { orderedRoles, roleTitle } from '../../utils/role-label';
 import '../../components/role-assign-dialog';
@@ -142,23 +145,23 @@ export class RolesView extends LitElement {
   @state() private search = '';
   @state() private assigning = false;
   private cleanup: Array<() => void> = [];
+  private total?: number;
+  private observer?: AbortController;
+  private reset = (): void => {
+    this.observer?.abort();
+    this.roles = [];
+    this.total = undefined;
+    this.search = this.error = '';
+    this.enforced = this.assigning = false;
+    this.requestUpdate();
+  };
 
   static styles = [
     unsafeCSS(consoleStyles),
+    peopleControls,
     css`
       :host {
         display: block;
-      }
-      input[type='search'] {
-        font: inherit;
-        color: inherit;
-        background: var(--console-surface);
-        border: 1px solid var(--console-button-border);
-        border-radius: var(--sl-border-radius-medium);
-        min-height: var(--hit, 32px);
-        padding-inline: var(--sl-spacing-small);
-        width: min(19rem, 100%);
-        box-sizing: border-box;
       }
       .card {
         margin-top: var(--sl-spacing-medium);
@@ -187,12 +190,6 @@ export class RolesView extends LitElement {
         color: var(--console-meta-color);
         font-size: var(--console-text-meta);
       }
-      @media (max-width: 767px) {
-        input[type='search'] {
-          min-height: 44px;
-          width: 100%;
-        }
-      }
     `,
   ];
 
@@ -201,12 +198,10 @@ export class RolesView extends LitElement {
     void consoleSessionReady().then((session) => {
       if (!this.isConnected) return;
       this.session = session;
-      if (
-        !session?.enabled ||
-        !hasPermission(session.permissions, 'view_users')
-      )
-        return;
+      if (!session?.enabled || session.cache.disposed) return;
       document.title = pageTitle('Roles');
+      if (!hasPermission(session.permissions, 'view_users')) return;
+      this.cleanup.push(session.cache.onDispose(this.reset));
       this.assigning =
         new URLSearchParams(location.search).get('dialog') === 'assign';
       void this.load();
@@ -220,21 +215,54 @@ export class RolesView extends LitElement {
   }
 
   disconnectedCallback(): void {
+    this.reset();
     for (const release of this.cleanup.splice(0)) release();
     super.disconnectedCallback();
   }
 
   async load(): Promise<void> {
-    this.loading = true;
+    const session = this.session;
+    if (
+      !session?.enabled ||
+      session.cache.disposed ||
+      !hasPermission(session.permissions, 'view_users')
+    )
+      return;
+    this.observer?.abort();
+    this.observer = new AbortController();
+    const { signal } = this.observer;
     this.error = '';
-    try {
-      const features = await getFeatures().catch(() => null);
-      this.enforced = features?.features?.rbac === true;
-      this.roles = this.enforced ? rolesInOrder((await getRoles()).roles) : [];
-    } catch {
-      this.error = 'Could not load roles.';
-    } finally {
+    const read = session.cache.read(
+      { resource: 'roles' },
+      async (aborted) => {
+        const features = await getFeatures();
+        aborted.throwIfAborted();
+        if (features.features?.rbac !== true) return null;
+        return accessRead<RoleListResponse>('/roles', aborted);
+      },
+      signal
+    );
+    const show = (catalogue: RoleListResponse | null): void => {
+      this.enforced = !!catalogue;
+      this.roles = catalogue ? rolesInOrder(catalogue.roles) : [];
+      this.total = catalogue?.total ?? LABEL_ROWS.length;
       this.loading = false;
+    };
+    this.loading = !read.hit;
+    if (read.hit) show(read.hit.value);
+    try {
+      const result = await read.refresh;
+      if (!signal.aborted) show(result);
+    } catch {
+      if (signal.aborted) return;
+      this.loading = false;
+      this.error =
+        'Could not load roles.' +
+        (read.hit
+          ? ' Showing results saved ' +
+            formatRelativeTime(new Date(read.hit.savedAt).toISOString()) +
+            '.'
+          : '');
     }
   }
 
@@ -292,8 +320,12 @@ export class RolesView extends LitElement {
     if (this.session && !this.session.enabled)
       return html`<a href="/console/settings/users">Manage members</a>`;
     const shape = rolesShape(this.enforced ? permissions : []);
-    if (this.session && !hasPermission(permissions, 'view_users'))
+    if (
+      this.session &&
+      (this.session.cache.disposed || !hasPermission(permissions, 'view_users'))
+    )
       return html`<console-route-skeleton
+        directory
         .shape=${{ ...shape, action: undefined, filters: undefined, columns: undefined }}
         .busy=${false}
         ><p>
@@ -313,11 +345,12 @@ export class RolesView extends LitElement {
     );
     // Without role controls there are no stored roles: the labels are the list.
     const listed = this.enforced ? roles.length : labels.length;
-    const total = this.enforced ? this.roles.length : LABEL_ROWS.length;
+    const total = this.total;
     return html`<console-route-skeleton
+        directory
         .shape=${shape}
         .busy=${this.loading}
-        .count=${{ matched: listed, total }}
+        .count=${total === undefined ? undefined : { matched: listed, total }}
         @click=${(e: Event) => {
           const target = e.composedPath()[0] as HTMLElement;
           if (
@@ -330,14 +363,8 @@ export class RolesView extends LitElement {
           }
         }}
       >
-        <div slot="filters">
-          <input
-            type="search"
-            placeholder="Search roles"
-            aria-label="Search roles"
-            .value=${this.search}
-            @input=${(e: Event) => (this.search = (e.target as HTMLInputElement).value)}
-          />
+        <div slot="filters" class="filters">
+          ${peopleSearch('Search roles', this.search, (value) => (this.search = value))}
         </div>
         ${
           this.error
@@ -354,31 +381,33 @@ export class RolesView extends LitElement {
               : nothing
         }
         ${
-          !listed
-            ? html`<p>
-                No role matches.
-                <a
-                  href="/console/people/roles"
-                  @click=${(e: Event) => {
-                    e.preventDefault();
-                    this.search = '';
-                  }}
-                  >Clear search</a
-                >
-              </p>`
-            : this.enforced
-              ? html`<console-windowed-list
-                  label="Roles"
-                  .columns=${shape.columns}
-                  .rows=${roles}
-                  .present=${(row: Role) => this.presentRole(row)}
-                ></console-windowed-list>`
-              : html`<console-windowed-list
-                  label="Roles"
-                  .columns=${shape.columns}
-                  .rows=${labels}
-                  .present=${(row: LabelRow) => this.present(row)}
-                ></console-windowed-list>`
+          total === undefined
+            ? nothing
+            : !listed
+              ? html`<p>
+                  No role matches.
+                  <a
+                    href="/console/people/roles"
+                    @click=${(e: Event) => {
+                      e.preventDefault();
+                      this.search = '';
+                    }}
+                    >Clear search</a
+                  >
+                </p>`
+              : this.enforced
+                ? html`<console-windowed-list
+                    label="Roles"
+                    .columns=${shape.columns}
+                    .rows=${roles}
+                    .present=${(row: Role) => this.presentRole(row)}
+                  ></console-windowed-list>`
+                : html`<console-windowed-list
+                    label="Roles"
+                    .columns=${shape.columns}
+                    .rows=${labels}
+                    .present=${(row: LabelRow) => this.present(row)}
+                  ></console-windowed-list>`
         }
         ${
           this.enforced

@@ -1839,9 +1839,26 @@ def get_account_rate_limit_report(
     )
 
 
+def _seat_route_installed(request: Request) -> bool:
+    """Check the installed GET route, independently of plugin declarations."""
+    from fastapi import routing
+
+    app = request.app
+    if not hasattr(app.state, "copilot_seat_route"):
+        # Extension routes are fixed when the application starts.
+        contexts = getattr(routing, "iter_route_contexts", iter)
+        app.state.copilot_seat_route = any(
+            getattr(route, "path_format", "") == "/api/v1/cost/copilot/seat-activity"
+            and "GET" in (route.methods or ())
+            for route in contexts(app.routes)
+        )
+    return bool(app.state.copilot_seat_route)
+
+
 @router.get("/agents/directory")
 @require_permission("view_agents")
 def agent_directory_page(
+    request: Request,
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
@@ -1887,6 +1904,20 @@ def agent_directory_page(
         )
     except ValueError as exc:
         raise HTTPException(400, "Invalid agent filter or cursor") from exc
+    if count:
+        from preloop.models.crud import crud_copilot_import_connection
+        from preloop.utils.permissions import user_holds_permission
+
+        # A paused import still has useful snapshots. The extension enforces
+        # entitlement and rechecks access when serving the actual evidence.
+        page["copilot_seat_activity"] = (
+            _seat_route_installed(request)
+            and user_holds_permission(db, current_user, "view_cost")
+            and crud_copilot_import_connection.get_for_account(
+                db, account_id=account.id
+            )
+            is not None
+        )
     selected = {row["id"]: row for row in page.get("items", []) if row["agent_id"]}
     if selected:
         result = crud_managed_agent.list_for_account(

@@ -948,6 +948,9 @@ export class ToolsView extends LitElement {
   private async loadData() {
     if (this.directorySession) {
       this.renderRoot
+        .querySelector<ConnectionsView>('connections-view')
+        ?.refresh();
+      this.renderRoot
         .querySelector<ServerInventory>('server-inventory')
         ?.refresh();
       return;
@@ -2066,7 +2069,17 @@ export class ToolsView extends LitElement {
 
   // ─── Import / Export ─────────────────────────────────
 
-  private async _exportPolicies() {
+  private policyScopeCurrent(session?: ConsoleSession): boolean {
+    return (
+      !session ||
+      (this.isConnected &&
+        this.directorySession === session &&
+        !session.cache.disposed)
+    );
+  }
+
+  private async _exportPolicies(): Promise<void> {
+    const session = this.directorySession;
     this.isExporting = true;
     try {
       const response = await fetchWithAuth(
@@ -2077,6 +2090,7 @@ export class ToolsView extends LitElement {
         throw new Error(error.detail || 'Failed to export');
       }
       const blob = await response.blob();
+      if (!this.policyScopeCurrent(session)) return;
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -2086,19 +2100,21 @@ export class ToolsView extends LitElement {
       document.body.removeChild(a);
       window.URL.revokeObjectURL(url);
     } catch (err: any) {
-      this.error = err.message || 'Failed to export configuration';
+      if (this.policyScopeCurrent(session))
+        this.error = err.message || 'Failed to export configuration';
     } finally {
       this.isExporting = false;
     }
   }
 
-  private _triggerImport() {
+  private _triggerImport(): void {
+    const session = this.directorySession;
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = '.yaml,.yml';
     input.onchange = async () => {
       const file = input.files?.[0];
-      if (!file) return;
+      if (!file || !this.policyScopeCurrent(session)) return;
       await this._importFile(file);
     };
     input.click();
@@ -2110,7 +2126,8 @@ export class ToolsView extends LitElement {
    * Tools has no diff of its own, so the confirm points at the Policies page,
    * whose Import shows one before anything changes.
    */
-  private async _importFile(file: File) {
+  private async _importFile(file: File): Promise<void> {
+    const session = this.directorySession;
     const confirmed = await confirmDialog({
       title: 'Apply this configuration?',
       message: `Importing ${file.name} replaces the matching MCP servers, approval workflows and access rules with the ones in the file. This page applies it without a preview.`,
@@ -2119,6 +2136,7 @@ export class ToolsView extends LitElement {
       confirmLabel: 'Apply file',
       variant: 'danger',
     });
+    if (!this.policyScopeCurrent(session)) return;
     if (!confirmed) {
       showToast('Nothing was imported.', 'neutral', {
         label: 'Preview on Policies',
@@ -2145,10 +2163,12 @@ export class ToolsView extends LitElement {
         );
       }
 
+      if (!this.policyScopeCurrent(session)) return;
       showToast(`Imported ${file.name}.`, 'success');
       await this.loadData();
     } catch (err: any) {
-      this.error = err.message || 'Failed to import configuration';
+      if (this.policyScopeCurrent(session))
+        this.error = err.message || 'Failed to import configuration';
     }
   }
 
@@ -3817,7 +3837,11 @@ export class ToolsView extends LitElement {
       this.directorySession &&
       consolePanel(location.pathname, new URLSearchParams(location.search)) ===
         'clients'
-    )
+    ) {
+      const session = this.directorySession;
+      const can = (permission: string): boolean =>
+        this.policyScopeCurrent(session) &&
+        hasPermission(session.permissions, permission);
       return html`<connections-view
           .session=${this.directorySession}
           .address=${this.directoryAddress}
@@ -3830,20 +3854,21 @@ export class ToolsView extends LitElement {
                 if (action === 'setup') Router.go('/console/tools?setup=mcp');
                 if (action === 'connect')
                   Router.go('/console/tools?dialog=connect');
-                if (action === 'import') this._triggerImport();
-                if (action === 'export') void this._exportPolicies();
+                if (action === 'import' && can('manage_policies'))
+                  this._triggerImport();
+                if (action === 'export' && can('view_policies'))
+                  void this._exportPolicies();
               }}
             >
               <sl-menu-item value="setup">Connection setup</sl-menu-item>
               ${hasPermission(this.directorySession.permissions, 'create_mcp_servers') ? html`<sl-menu-item value="connect">Connect a server</sl-menu-item>` : nothing}
-              ${hasPermission(this.directorySession.permissions, 'manage_tools') ? html`<sl-menu-item value="import">Import</sl-menu-item>` : nothing}
-              <sl-menu-item value="export" ?disabled=${this.isExporting}
-                >Export</sl-menu-item
-              >
+              ${can('manage_policies') ? html`<sl-menu-item value="import">Import</sl-menu-item>` : nothing}
+              ${can('view_policies') ? html`<sl-menu-item value="export" ?disabled=${this.isExporting}>Export</sl-menu-item>` : nothing}
             </sl-menu>
           </sl-dropdown>
         </connections-view>
         ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
+    }
     if (this.directorySession) {
       const url = new URL(this.directoryAddress);
       const panel = consolePanel(url.pathname, url.searchParams);

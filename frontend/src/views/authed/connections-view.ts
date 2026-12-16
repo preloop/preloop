@@ -1,3 +1,4 @@
+import { formatCount, formatCountExact } from '../../utils/count-format';
 import { connectionsRoute } from './agent-routes';
 import '../../components/effective-access-preview';
 import '../../components/view-header';
@@ -66,7 +67,7 @@ export class ConnectionsView extends AgentCollection<Connection> {
     query: '',
     sort: '-seen',
     kind: '',
-    state: '',
+    state: 'active',
     seen: '',
     identify: '',
     agent: '',
@@ -372,10 +373,72 @@ export class ConnectionsView extends AgentCollection<Connection> {
       </section>`,
     };
   };
+  private get states(): Record<string, number> | undefined {
+    return (this.directory?.totals as { states?: Record<string, number> })
+      ?.states;
+  }
+  private stateCount(): unknown {
+    const states = this.states;
+    if (!states || !Object.keys(states).length)
+      return this.count('connections');
+    const order = [
+      'active',
+      'expired',
+      'inactive',
+      'paused',
+      'no_key',
+      'retired',
+      'revoked',
+    ];
+    const counts = this.directory!.totals!;
+    const summary = (format: typeof formatCount): string => {
+      const prefix = this.filtered
+        ? `${format(counts.matched)} of ${format(counts.total)} connections · `
+        : '';
+      return (
+        prefix +
+        order
+          .filter((state) => states[state] || state === 'active')
+          .map(
+            (state) =>
+              format(states[state] ?? 0) + ' ' + state.replace('_', ' ')
+          )
+          .join(' · ')
+      );
+    };
+    return html`${this.filtered ? html`<sl-button size="small" variant="text" @click=${this.clear}>Clear filters</sl-button>` : nothing}
+      <span
+        class="count"
+        data-skeleton-count
+        role="status"
+        title=${summary(formatCountExact)}
+      >
+        ${summary(formatCount)}
+      </span>`;
+  }
+  private noConnections(): unknown {
+    if (
+      this.filters.state === 'active' &&
+      this.states &&
+      Object.keys(this.states).length
+    )
+      return html`No active connections.
+        <sl-button size="small" @click=${() => this.change('state', 'all')}
+          >Show all states</sl-button
+        >`;
+    if (!this.directory?.totals && !this.filtered)
+      return this.directory?.pager.countFailed
+        ? nothing
+        : html`<sl-skeleton effect="none"></sl-skeleton>`;
+    return this.empty(
+      html`Connect an app to use tools through Preloop.
+        <a href="/console/tools?setup=mcp">Set up a connection</a>`
+    );
+  }
   render(): unknown {
     if (!this.live || !this.directory) return this.unavailable;
     const d = this.directory;
-    return html`<div class="page">
+    return html`<div class="page inventory">
       <view-header
         directory
         headerText="Connections"
@@ -405,26 +468,42 @@ export class ConnectionsView extends AgentCollection<Connection> {
       ${this.providers ? html`<upstream-connections></upstream-connections>` : nothing}
       <div class="bar">
         ${this.search(connectionsRoute.filters[0])}
-        ${this.pick(
-          'kind',
-          'All types',
-          Object.entries(label)
-            .filter(([k]) => k !== 'ci' || this.ci)
-            .map(([v, t]) => [v, t])
-        )}
-        ${this.pick('state', 'All states', [
-          ['active', 'Active'],
-          ['revoked', 'Revoked'],
-          ['expired', 'Expired'],
-          ...(this.ci
-            ? [
-                ['paused', 'Paused'],
-                ['retired', 'Retired'],
-                ['no_key', 'No key'],
-              ]
-            : []),
-        ])}
-        ${this.seen('Last used')}${this.count('connections')}
+        ${this.filterButton([this.filters.kind, this.filters.seen, this.filters.state !== 'active'].filter(Boolean).length, true)}
+        <div class="quick" ?data-open=${this.filtersOpen}>
+          ${this.pick(
+            'kind',
+            'All types',
+            Object.entries(label)
+              .filter(([k]) => k !== 'ci' || this.ci)
+              .map(([v, t]) => [v, t])
+          )}
+          <sl-select
+            aria-label="Connection state"
+            size="small"
+            .value=${this.filters.state}
+            @sl-change=${(e: Event) => this.change('state', (e.target as HTMLSelectElement).value)}
+          >
+            ${[
+              ['active', 'Active'],
+              ['all', 'All states'],
+              ['revoked', 'Revoked'],
+              ['expired', 'Expired'],
+              ['inactive', 'Inactive'],
+              ...(this.ci
+                ? [
+                    ['paused', 'Paused'],
+                    ['retired', 'Retired'],
+                    ['no_key', 'No key'],
+                  ]
+                : []),
+            ].map(
+              ([value, label]) =>
+                html`<sl-option value=${value}>${label}</sl-option>`
+            )}
+          </sl-select>
+          ${this.seen('Last used')}${this.phoneSort(connectionsRoute.columns)}
+        </div>
+        ${this.stateCount()}
       </div>
       ${this.notice ? html`<p role="status">${this.notice}</p>` : nothing}
       ${d.render(
@@ -432,10 +511,7 @@ export class ConnectionsView extends AgentCollection<Connection> {
         connectionsRoute.columns,
         (r) => this.row(r),
         this.sort,
-        this.empty(
-          html`Connect an app to use tools through Preloop.
-            <a href="/console/tools?setup=mcp">Set up a connection</a>`
-        )
+        this.noConnections()
       )}
       ${this.connecting ? html`<connect-agent .session=${this.session} @setup-close=${this.close} @verified=${() => this.refresh()}></connect-agent>` : nothing}
       ${this.editing && this.manager ? this.editor(this.editing) : nothing}
