@@ -493,13 +493,17 @@ export class WorkCase extends LitElement {
           <sl-icon name="chevron-right"></sl-icon>
         </a>`
     );
-    const body = links.length
-      ? links
-      : this.loading
-        ? html`<div class="side-obj">${this.stroke()}</div>`
-        : html`<div class="meta">
-            Nothing else in this case is visible to you.
-          </div>`;
+    // Case facts (a session's Asked by, Rules, Result, Cost and Record) sit
+    // in the same card above the links, and fold with it below medium.
+    const body = html`<slot name="case-blocks"></slot>${
+        links.length
+          ? links
+          : this.loading
+            ? html`<div class="side-obj">${this.stroke()}</div>`
+            : html`<div class="meta">
+                Nothing else in this case is visible to you.
+              </div>`
+      }`;
     if (this.medium)
       return html`<details class="side card" data-testid="in-this-case">
         <summary>In this case</summary>

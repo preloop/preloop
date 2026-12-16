@@ -1221,7 +1221,12 @@ export class SessionCaseView extends LitElement {
           row
             ? this.hosted
               ? [
-                  ...sessionFacts(row).slice(0, -1),
+                  // The thread's turn budget replaces the turn count, and
+                  // there is no controller to name without takeover.
+                  ...sessionFacts(row).filter(
+                    (fact) =>
+                      !/ turns?$/.test(fact) && fact !== controllerLabel(row)
+                  ),
                   ...hostedFacts(row, this.thread),
                 ]
               : sessionFacts(row)
@@ -1254,7 +1259,7 @@ export class SessionCaseView extends LitElement {
           this.noAccess
             ? nothing
             : html`<session-case-blocks
-                slot="side"
+                slot="case-blocks"
                 .data=${this.caseData}
                 .loading=${this.loading || (!this.caseData && !this.caseFailed)}
                 .failed=${this.caseFailed}

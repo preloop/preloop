@@ -4,18 +4,16 @@
  * names what is missing or hidden instead of guessing, and nothing here ever
  * shows held arguments or transcript text beyond the stored summary.
  *
- * Below the medium breakpoint the blocks fold into one disclosure, like the
- * case's own links.
+ * The blocks render inside the case's "In this case" card (its
+ * `case-blocks` slot), so they fold with the case's links below medium.
  */
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
-import { customElement, property, state } from 'lit/decorators.js';
+import { customElement, property } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import consoleStyles from '../styles/console-styles.css?inline';
 import type { SessionCase } from '../session-reader-api';
 import { retentionText } from '../work-case-api';
 import { formatRelativeTime } from '../utils/date';
-
-const MEDIUM = '(max-width: 1099px)';
 
 const STATE_WORDS: Record<SessionCase['result']['state'], string> = {
   live: 'Running now.',
@@ -90,11 +88,6 @@ export class SessionCaseBlocks extends LitElement {
   @property({ type: Boolean }) loading = false;
   @property({ type: Boolean }) failed = false;
   @property({ attribute: false }) retry?: () => void;
-  @state() private medium = false;
-  private media?: MediaQueryList;
-  private readonly onMedia = (event: { matches: boolean }): void => {
-    this.medium = event.matches;
-  };
 
   static styles = [
     unsafeCSS(consoleStyles),
@@ -102,18 +95,22 @@ export class SessionCaseBlocks extends LitElement {
       :host {
         display: block;
       }
-      .card {
-        padding: 12px 16px;
+      .blocks {
+        padding-bottom: 12px;
+        margin-bottom: 8px;
+        border-bottom: var(--console-card-border);
       }
       section + section {
         margin-top: 12px;
       }
       h3 {
         margin: 0 0 4px;
-        font-size: var(--console-text-meta);
-        color: var(--console-meta-color);
+        font-size: inherit;
         font-weight: 600;
-        text-transform: none;
+      }
+      section > p:not(.meta),
+      li {
+        color: var(--console-meta-color);
       }
       p {
         margin: 0;
@@ -164,33 +161,14 @@ export class SessionCaseBlocks extends LitElement {
         padding: 0;
         min-height: 32px;
       }
-      details > summary {
-        cursor: pointer;
-        min-height: 32px;
-        display: flex;
-        align-items: center;
-      }
       @media (max-width: 767px), (pointer: coarse) {
         li,
-        button,
-        details > summary {
+        button {
           min-height: 44px;
         }
       }
     `,
   ];
-
-  connectedCallback(): void {
-    super.connectedCallback();
-    this.media = matchMedia(MEDIUM);
-    this.medium = this.media.matches;
-    this.media.addEventListener('change', this.onMedia);
-  }
-
-  disconnectedCallback(): void {
-    super.disconnectedCallback();
-    this.media?.removeEventListener('change', this.onMedia);
-  }
 
   private block(id: string, title: string, body: unknown): unknown {
     return html`<section data-block=${id}>
@@ -341,13 +319,8 @@ export class SessionCaseBlocks extends LitElement {
 
   render(): unknown {
     const body = this.renderBlocks();
-    if (this.medium)
-      return html`<details class="card" data-testid="session-case-blocks">
-        <summary>Asked by, rules, result, cost and record</summary>
-        ${body}
-      </details>`;
     return html`<div
-      class="card"
+      class="blocks"
       data-testid="session-case-blocks"
       aria-busy=${String(this.loading && !this.data)}
     >
