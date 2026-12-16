@@ -436,10 +436,11 @@ export class ReviewSetup extends LitElement {
       const valid = new Set(this.repositoriesFor(tracker).map((p) => p.id));
       this.draft = {
         ...this.draft,
-        projects:
-          projectId && tracker === trackerId && valid.has(projectId)
+        projects: trackerId
+          ? projectId && tracker === trackerId && valid.has(projectId)
             ? [projectId]
-            : (saved.projects || []).filter((id) => valid.has(id)),
+            : []
+          : (saved.projects || []).filter((id) => valid.has(id)),
       };
       // Waiting for the first review survives reload. Earlier steps resume
       // without the rights confirmation.
@@ -458,6 +459,9 @@ export class ReviewSetup extends LitElement {
           if (trackerId && trackerId !== tracker)
             this.error =
               'That tracker is unavailable. Choose a connected tracker.';
+          else if (projectId && !valid.has(projectId))
+            this.error =
+              'That project is unavailable. Choose a project on this tracker.';
           this.save();
           for (const key of ['ai_model_id', 'trackerId', 'project'])
             url.searchParams.delete(key);

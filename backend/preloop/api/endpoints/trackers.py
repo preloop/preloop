@@ -64,6 +64,14 @@ from preloop.services.managed_credentials import (
 )
 from preloop.services.rate_limit import enforce_async
 from preloop.services.tracker_hooks import reconcile_project
+from preloop.services.tracker_preview import (
+    PresetDraft,
+    PresetPreview,
+    TrackerDraft,
+    TrackerPreview,
+    preset_preview,
+    tracker_preview,
+)
 from preloop.services.tracker_probe import (
     PROBE_BUSY_RETRY_AFTER_S,
     PROBE_DEADLINE_S,
@@ -1952,6 +1960,30 @@ async def list_projects_for_org(
 def _first_line(error: Exception) -> str:
     """A short, single-line error reason for API responses."""
     return (str(error).splitlines() or [type(error).__name__])[0][:200]
+
+
+@router.post("/work/trackers/preview")
+@require_permission("view_trackers")
+def preview_tracker_scope(
+    draft: TrackerDraft,
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> TrackerPreview:
+    """Compare proposed and saved project rules without contacting the provider."""
+    ensure_permission_in_oss(db, current_user, "view_trackers")
+    return tracker_preview(db, current_user, draft)
+
+
+@router.post("/work/trackers/preset-preview")
+@require_permission("execute_flows")
+def preview_tracker_preset(
+    draft: PresetDraft,
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> PresetPreview:
+    """Evaluate the bound preset without creating a flow, key or execution."""
+    ensure_permission_in_oss(db, current_user, "execute_flows")
+    return preset_preview(db, current_user, draft)
 
 
 @router.get("/work/trackers")

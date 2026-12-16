@@ -586,3 +586,366 @@ async def test_selected_repository_only(
         )
         call.assert_awaited_once()
         assert call.call_args.kwargs["project"].id == scope.project.id
+
+
+def test_draft_checks_saved_and_proposed_without_writing(
+    scope: SimpleNamespace, client: Any
+) -> None:
+    """Compare only submitted identities against the live tracker rules."""
+    path = "/api/v1/work/trackers/preview"
+    body: dict[str, Any] = {
+        "provider": "github",
+        "tracker_id": str(scope.tracker.id),
+        "rules": [
+            {
+                "scope_type": "ORGANIZATION",
+                "rule_type": "INCLUDE",
+                "identifier": "example",
+            },
+            {"scope_type": "PROJECT", "rule_type": "INCLUDE", "identifier": "43"},
+        ],
+        "samples": [
+            {"organization": "example", "identifier": "43"},
+            {"organization": "example", "identifier": "41"},
+        ],
+    }
+    result = client.post(path, json=body)
+    assert result.status_code == 200, result.text
+    data = result.json()
+    assert data["samples"] == [
+        {"saved": True, "proposed": True},
+        {"saved": True, "proposed": False},
+    ]
+    assert "hidden" not in result.text
+    assert "test_key" not in result.text
+    assert not scope.db.dirty
+    assert (
+        len(
+            crud.crud_tracker_scope_rule.get_by_tracker(
+                scope.db, tracker_id=scope.tracker.id
+            )
+        )
+        == 2
+    )
+    assert (
+        client.post(path, json={**body, "tracker_id": str(uuid4())}).status_code == 404
+    )
+    assert client.post(path, json={**body, "provider": "jira"}).status_code == 404
+    assert client.post(path, json={**body, "api_key": "ignored"}).status_code == 422
+    body["rules"][1]["rule_type"] = "EXCLUDE"
+    data = client.post(path, json=body).json()
+    assert data["samples"][0] == {"saved": True, "proposed": False}
+    assert data["samples"][1] == {"saved": True, "proposed": True}
+
+
+def test_preset_preview_uses_execution_scope_and_checks_every_target(
+    scope: SimpleNamespace, client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check a future clone, the real execution owner and a changed tool grant."""
+    from preloop.flow_presets import PRESET_SLUGS
+    from preloop.services import policy_evaluator
+    from preloop.services.preset_runner import TRIAGE_SLUG
+
+    account = crud.crud_account.get(scope.db, id=scope.user.account_id)
+    assert account is not None
+    owner = crud.crud_user.create(
+        scope.db,
+        obj_in={
+            "account_id": account.id,
+            "email": "owner@example.com",
+            "username": "runtime",
+            "hashed_password": "unused",
+            "is_active": True,
+        },
+    )
+    crud.crud_account.update(
+        scope.db, db_obj=account, obj_in={"primary_user_id": owner.id}
+    )
+    monkeypatch.setattr(crud.tool_sets, "can_manage", lambda *_: True)
+    calls = []
+    evaluate = policy_evaluator.evaluate_policy
+
+    def observe(*args: Any, **kwargs: Any) -> Any:
+        calls.append(kwargs)
+        return evaluate(*args, **kwargs)
+
+    monkeypatch.setattr(policy_evaluator, "evaluate_policy", observe)
+    preset = scope.create(
+        models.Flow,
+        name=PRESET_SLUGS[TRIAGE_SLUG],
+        is_preset=True,
+        prompt_template="Example",
+        agent_config={},
+        allowed_mcp_tools=[{"name": "get_issue"}],
+    )
+    path = "/api/v1/work/trackers/preset-preview"
+    target = {
+        "kind": "issue",
+        "issue_id": str(scope.first.id),
+        "tracker_id": str(scope.tracker.id),
+    }
+    body = {"preset_slug": TRIAGE_SLUG, "target": target}
+    result = client.post(path, json=body)
+    assert result.status_code == 200, result.text
+    preview = result.json()
+    assert preview["mode"] == "create"
+    assert preview["flow_id"] is None
+    assert preview["samples"][1]["outcome"] == "blocked"
+    assert all(c["record"] is False and c["user_id"] == owner.id for c in calls)
+    assert calls[0]["subject_context"]["runtime_principal_type"] == "flow_execution"
+    assert calls[0]["subject_context"]["flow_id"] is None
+    assert (
+        crud.crud_flow.get_by_source_preset(
+            scope.db, account_id=account.id, source_preset_id=preset.id
+        )
+        is None
+    )
+    flow = scope.create(
+        models.Flow,
+        name="Triage",
+        source_preset_id=preset.id,
+        account_id=account.id,
+        prompt_template="Example",
+        agent_config={},
+        allowed_mcp_tools=[{"tool_name": "get_issue"}, "add_comment"],
+    )
+    saved = client.post(path, json=body).json()
+    assert saved["mode"] == "run"
+    assert saved["flow_id"] == str(flow.id)
+    assert calls[-1]["subject_context"]["flow_id"] == str(flow.id)
+    assert saved["samples"][1]["outcome"] != "blocked"
+    CRUDBase(models.Flow).update(
+        scope.db, db_obj=flow, obj_in={"allowed_mcp_tools": []}
+    )
+    changed = client.post(path, json=body).json()
+    assert changed["revision"] != saved["revision"]
+    assert all(row["outcome"] == "blocked" for row in changed["samples"])
+    for other in ({"tracker_id": str(uuid4())}, {"issue_id": str(scope.private.id)}):
+        response = client.post(
+            path,
+            json={"preset_slug": TRIAGE_SLUG, "targets": [target, {**target, **other}]},
+        )
+        assert response.status_code == 404
+        assert scope.private.title not in response.text
+    assert client.post(path, json={**body, "confirm_create": True}).status_code == 422
+
+
+def test_reconnect_checks_managed_grant_without_resolving_it(
+    scope: SimpleNamespace, client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Missing plugin, changed grant and a lost project never borrow old evidence."""
+    from preloop.api.endpoints import trackers
+
+    tracker = crud.crud_tracker.update(
+        scope.db,
+        db_obj=scope.tracker,
+        obj_in={
+            "auth_type": "managed_oauth",
+            "tracker_type": "bitbucket",
+            "connection_details": {"workspace": "example"},
+            "is_valid": True,
+        },
+    )
+    flags = {"bitbucket_cloud_oauth": False}
+    monkeypatch.setattr(
+        trackers,
+        "get_plugin_manager",
+        lambda: SimpleNamespace(get_enabled_features=lambda: {"features": flags}),
+    )
+    secret = scope.create(
+        models.SecretReference,
+        account_id=tracker.account_id,
+        name="Provider",
+        backend_type="local_encrypted",
+        secret_kind="oauth_client_secret",
+        encrypted_value="synthetic",
+    )
+    config = scope.create(
+        models.OAuthProviderConfiguration,
+        account_id=tracker.account_id,
+        provider="bitbucket",
+        canonical_instance="https://example.com",
+        context="workspace",
+        client_id="synthetic",
+        client_secret_id=secret.id,
+        callback_uri="https://example.com/callback",
+        selected_permissions=[],
+    )
+    grant = scope.create(
+        models.OAuthToken,
+        account_id=tracker.account_id,
+        user_id=scope.user.id,
+        tracker_id=tracker.id,
+        provider="bitbucket",
+        auth_mode="managed_oauth",
+        status="active",
+        configuration_id=config.id,
+        configuration_version=config.version,
+        provider_subject="synthetic",
+        canonical_instance=config.canonical_instance,
+        access_token_encrypted="synthetic",
+    )
+    assert (
+        crud.crud_managed_oauth.grant_revision(
+            scope.db, account_id=uuid4(), tracker_id=tracker.id
+        )
+        is None
+    )
+    monkeypatch.setattr(
+        trackers, "create_tracker_client", AsyncMock(side_effect=AssertionError)
+    )
+    path = "/api/v1/work/trackers/preview"
+    body = {
+        "provider": "bitbucket",
+        "tracker_id": str(tracker.id),
+        "preferred": str(scope.project.id),
+    }
+    offline = client.post(path, json=body).json()
+    assert offline["authorization"] == "unavailable"
+    assert offline["project"] == scope.project.slug
+    flags["bitbucket_cloud_oauth"] = True
+    connected = client.post(path, json=body).json()
+    assert connected["authorization"] == "connected"
+    CRUDBase(models.OAuthToken).update(
+        scope.db, db_obj=grant, obj_in={"rotation_version": 2}
+    )
+    changed = client.post(path, json=body).json()
+    assert changed["revision"] != connected["revision"]
+    CRUDBase(models.OAuthToken).update(
+        scope.db, db_obj=grant, obj_in={"status": "invalidated"}
+    )
+    lost = client.post(
+        path, json={**body, "preferred": str(scope.private.project_id)}
+    ).json()
+    assert lost["authorization"] == "reconnect_required"
+    assert lost["project"] is None and not lost["samples"]
+
+
+def test_reviewer_uses_flow_rules_and_provider_target(
+    scope: SimpleNamespace, client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Compare the gateway's held decision with a private GitLab review draft."""
+    from preloop.flow_presets import PRESET_SLUGS
+    from preloop.services.preset_runner import REVIEWER_SLUG
+    from preloop.services.subject_governance import set_subject_governance
+    from preloop.services import policy_evaluator
+
+    tracker = crud.crud_tracker.update(
+        scope.db,
+        db_obj=scope.tracker,
+        obj_in={"tracker_type": "gitlab", "url": "https://example.com"},
+    )
+    preset = scope.create(
+        models.Flow,
+        name=PRESET_SLUGS[REVIEWER_SLUG],
+        is_preset=True,
+        prompt_template="Example",
+        agent_config={},
+    )
+    flow = scope.create(
+        models.Flow,
+        name="Review",
+        source_preset_id=preset.id,
+        account_id=scope.user.account_id,
+        prompt_template="Example",
+        agent_config={},
+        allowed_mcp_tools=["get_pull_request", "add_comment"],
+    )
+    account = crud.crud_account.get(scope.db, id=scope.user.account_id)
+    assert account is not None
+    meta = set_subject_governance(
+        account.meta_data,
+        subject_type="flows",
+        subject_id=str(flow.id),
+        config={
+            "tool_enabled_overrides": {"get_pull_request": False},
+            "tool_rules": {
+                "add_comment": [
+                    {"action": "require_approval", "description": "Review comments"}
+                ]
+            },
+        },
+    )
+    crud.crud_account.update(
+        scope.db,
+        db_obj=account,
+        obj_in={"primary_user_id": scope.user.id, "meta_data": meta},
+    )
+    request = {
+        "preset_slug": REVIEWER_SLUG,
+        "target": {
+            "kind": "pull_request",
+            "project_id": str(scope.project.id),
+            "tracker_id": str(tracker.id),
+            "number": 7,
+        },
+    }
+    path = "/api/v1/work/trackers/preset-preview"
+    evaluate = policy_evaluator.evaluate_policy
+    observed = []
+
+    def observe(*args: Any, **kwargs: Any) -> Any:
+        observed.append(kwargs)
+        return evaluate(*args, **kwargs)
+
+    monkeypatch.setattr(policy_evaluator, "evaluate_policy", observe)
+    result = client.post(path, json=request)
+    assert result.status_code == 200, result.text
+    read, post = result.json()["samples"]
+    assert read["outcome"] == "blocked"
+    assert post["outcome"] == "approval_required" and post["rule"] == "Review comments"
+    assert (
+        observed[-1]["tool_args"]["target"]
+        == "https://example.com/example/api/-/merge_requests/7"
+    )
+    assert observed[-1]["record"] is False
+    assert evaluate(scope.db, **observed[-1]).action == "require_approval"
+    monkeypatch.setattr(crud.tool_sets, "can_manage", lambda *_: False)
+    restricted = client.post(path, json=request)
+    assert "Review comments" not in restricted.text
+    assert all(s["outcome"] == "indeterminate" for s in restricted.json()["samples"])
+    CRUDBase(models.Flow).update(
+        scope.db,
+        db_obj=flow,
+        obj_in={"git_clone_config": {"publication_mode": "read_only"}},
+    )
+    assert client.post(path, json=request).status_code == 409
+
+
+def test_new_jira_scope_and_tracker_permissions(
+    scope: SimpleNamespace, client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check a new site's numeric scope and legacy keys without a saved subject."""
+    from preloop.services import tracker_preview
+
+    path = "/api/v1/work/trackers/preview"
+    body = {
+        "provider": "jira",
+        "rules": [
+            {
+                "rule_type": "INCLUDE",
+                "scope_type": "ORGANIZATION",
+                "identifier": "example.com",
+            },
+            {"rule_type": "EXCLUDE", "scope_type": "PROJECT", "identifier": "DOCS"},
+        ],
+        "samples": [
+            {"organization": "example.com", "identifier": "41", "slug": "API"},
+            {"organization": "example.com", "identifier": "42", "slug": "DOCS"},
+            {"organization": "other.example.com", "identifier": "43"},
+        ],
+    }
+    result = client.post(path, json=body)
+    assert result.status_code == 200, result.text
+    assert result.json()["samples"] == [
+        {"saved": None, "proposed": True},
+        {"saved": None, "proposed": False},
+        {"saved": None, "proposed": False},
+    ]
+    monkeypatch.setattr(tracker_preview, "has_permission", lambda *_: False)
+    assert client.post(path, json=body).status_code == 403
+    response = client.post(
+        path, json={**body, "provider": "github", "tracker_id": str(scope.tracker.id)}
+    )
+    assert response.status_code == 403
+    assert scope.tracker.name not in response.text

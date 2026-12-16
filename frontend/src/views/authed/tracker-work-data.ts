@@ -234,53 +234,15 @@ export function callerPath(value: string | null): string {
     keep.add('setup');
   }
   for (const key of [...url.searchParams.keys()])
-    if (!keep.has(key)) url.searchParams.delete(key);
+    if (
+      !keep.has(key) &&
+      !(key === 'setup' && url.searchParams.get(key) === 'reviews')
+    )
+      url.searchParams.delete(key);
+  if (url.searchParams.has('setup')) url.searchParams.set('setup', 'reviews');
   return (
     url.pathname +
     url.search +
     (/^#[a-zA-Z0-9_-]+$/.test(url.hash) ? url.hash : '')
   );
-}
-
-/** Preview the signed-in member's saved tool rules using the draft target.
- * Provider privileges and a future flow's own identity are separate checks.
- */
-export async function previewRule(
-  tool: string,
-  label: string,
-  args: Record<string, unknown>
-): Promise<string> {
-  const subject = currentConsoleSession()?.cache.scope.effectivePerson;
-  const unknown = label + ' · Cannot tell yet';
-  if (!subject || !can('view_policies')) return unknown;
-  try {
-    const result = await workRequest<
-      import('../../components/effective-access-preview').EffectiveAccess
-    >('/effective-access/preview', undefined, {
-      subject: { kind: 'member', id: subject },
-      tool_id: 'builtin/' + tool,
-      arguments: args,
-    });
-    const outcome = {
-      allowed: 'Allowed',
-      approval_required: 'Approval required',
-      blocked: 'Refused',
-      indeterminate: 'Cannot tell yet',
-    }[result.outcome];
-    if (!outcome) return unknown;
-    return [
-      label,
-      outcome,
-      result.credential?.upstream?.auth_type !== 'none'
-        ? result.credential?.upstream?.auth_type
-        : undefined,
-      result.controlling?.label,
-      result.controlling?.detail,
-      result.approval_route?.workflow_name,
-    ]
-      .filter(Boolean)
-      .join(' · ');
-  } catch {
-    return unknown;
-  }
 }

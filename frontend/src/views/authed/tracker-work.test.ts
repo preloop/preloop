@@ -2,19 +2,17 @@ import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
-import { resetRunPresetDialogForTests } from '../../components/run-preset-dialog';
+import {
+  openRunPresetDialog,
+  resetRunPresetDialogForTests,
+} from '../../components/run-preset-dialog';
 import { Router } from '../../router';
 import './trackers-view';
 import './tracker-detail-view';
 import { trackerRoute } from '../../console-loading';
 import './tracker-work';
 import '../../components/add-tracker-modal';
-import {
-  callerPath,
-  previewRule,
-  root,
-  safeSubject,
-} from './tracker-work-data';
+import { callerPath, root, safeSubject } from './tracker-work-data';
 import type { AddTrackerModal } from '../../components/add-tracker-modal';
 import type { TrackerWork } from './tracker-work';
 
@@ -110,22 +108,147 @@ describe('Tracker work in the new console', () => {
     expect(list()).to.be.undefined;
   });
 
-  it('labels rule outcomes and withholds an answer when the preview fails', async () => {
+  const draft = {
+    revision: 'one',
+    mode: 'run',
+    flow_name: 'Review',
+    flow_id: 'flow',
+    target: 'API',
+    sign_in: 'Installation',
+    runner: 'Default pool',
+    model: 'Default',
+    samples: [
+      { action: 'Read issue', outcome: 'allowed', rule: 'Project access' },
+      {
+        action: 'Post comment',
+        outcome: 'approval_required',
+        rule: 'External changes',
+        workflow: 'Project owners',
+      },
+    ],
+  };
+  const preset = {
+    presetSlug: 'issue-triage-assistant' as const,
+    target: { kind: 'issue' as const, issue_id: 'subject' },
+    trackers: ['example'],
+    issueKey: 'API',
+  };
+  const dialog = () => document.querySelector('run-preset-dialog')!.shadowRoot!;
+  const confirm = () =>
+    dialog().querySelector<HTMLElement>('[data-testid=run-preset-confirm]');
+
+  it('shows the held sample and rechecks the exact draft before dispatch', async () => {
+    request.callsFake(async () => json(draft));
+    await openRunPresetDialog(preset);
+    await waitUntil(() => !!confirm());
+    expect(dialog().textContent).to.contain('Held');
+    expect(dialog().textContent).to.contain('Project owners');
+    expect(dialog().textContent).to.contain('Cannot tell yet');
     request.callsFake(async () =>
       json({
-        outcome: 'approval_required',
-        credential: { upstream: { auth_type: 'none' } },
-        controlling: { label: 'External changes' },
-        approval_route: { workflow_name: 'Project owners' },
+        ...draft,
+        revision: 'two',
+        samples: [
+          {
+            action: 'Post comment',
+            outcome: 'blocked',
+            rule: 'Outside flow tools',
+          },
+        ],
       })
     );
-    expect(await previewRule('add_comment', 'Comment', {})).to.equal(
-      'Comment · Approval required · External changes · Project owners'
+    confirm()!.click();
+    await waitUntil(() => dialog().textContent!.includes('Access changed'));
+    expect(dialog().textContent).to.contain('Refused');
+    expect(dialog().textContent).not.to.contain('Project owners');
+    request.callsFake(async () => json({}, 403));
+    confirm()!.click();
+    await waitUntil(() => !confirm());
+    expect(dialog().textContent).not.to.contain('Outside flow tools');
+    expect(
+      request
+        .getCalls()
+        .filter((c) => String(c.args[0]).includes('/api/v1/'))
+        .every((c) =>
+          String(c.args[0]).endsWith('/work/trackers/preset-preview')
+        )
+    ).to.be.true;
+  });
+
+  it('discards late results after changing the target or losing the account', async () => {
+    let finish!: (response: Response) => void;
+    request.callsFake((url: string) =>
+      String(url).endsWith('/preset-preview')
+        ? new Promise<Response>((resolve) => (finish = resolve))
+        : Promise.resolve(json({}))
     );
-    request.callsFake(async () => json({}, 503));
-    expect(await previewRule('add_comment', 'Comment', {})).to.equal(
-      'Comment · Cannot tell yet'
+    const first = openRunPresetDialog(preset);
+    await waitUntil(() => !!finish);
+    request.callsFake(async () => json({ ...draft, flow_name: 'New flow' }));
+    await openRunPresetDialog({
+      ...preset,
+      issueKey: 'Next',
+      target: { kind: 'issue', issue_id: 'next' },
+    });
+    finish(json({ ...draft, flow_name: 'Old flow' }));
+    await first;
+    expect(dialog().textContent).not.to.contain('Old flow');
+    expect(dialog().textContent).to.contain('New flow');
+    cache.dispose();
+    await waitUntil(() => !dialog().textContent?.includes('Project owners'));
+    expect(confirm()).to.be.null;
+  });
+
+  it('requires an unchanged preview and an explicit click for a first run', async () => {
+    const dispatch = sinon.spy();
+    request.callsFake(async (url: string, init: RequestInit) => {
+      if (String(url).endsWith('/flows/run-preset')) {
+        dispatch(JSON.parse(String(init.body)));
+        return json({});
+      }
+      return json({ ...draft, mode: 'create', flow_id: null });
+    });
+    await openRunPresetDialog(preset);
+    await waitUntil(() => !!confirm());
+    expect(dialog().textContent).to.contain('proposed flow');
+    expect(dispatch.called).to.be.false;
+    confirm()!.click();
+    await waitUntil(() => dialog().textContent!.includes('No run receipt'));
+    expect(
+      request
+        .getCalls()
+        .filter((c) => String(c.args[0]).endsWith('/preset-preview'))
+    ).to.have.length(2);
+    expect(
+      dispatch.calledOnceWith({
+        preset_slug: preset.presetSlug,
+        target: preset.target,
+        confirm_create: true,
+      })
+    ).to.be.true;
+    expect(confirm()).to.be.null;
+  });
+
+  it('withholds dispatch when managed sign-in is unavailable', async () => {
+    request.callsFake(async () =>
+      json({ ...draft, authorization: 'unavailable' })
     );
+    await openRunPresetDialog(preset);
+    await waitUntil(() =>
+      dialog().textContent!.includes('Managed sign-in unavailable')
+    );
+    expect(confirm()).to.be.null;
+  });
+
+  it('keeps the existing probe for classic preset entry', async () => {
+    setConsoleSession({ enabled: false, cache, permissions: null });
+    request.callsFake(async () => json({ flow_id: 'flow', flow_name: 'Old' }));
+    await openRunPresetDialog({ ...preset, trackers: undefined });
+    expect(request.firstCall.args[0]).to.contain('/flows/run-preset');
+    expect(JSON.parse(request.firstCall.args[1].body).confirm_create).to.equal(
+      false
+    );
+    expect(dialog().textContent).not.to.contain('What this allows');
   });
 
   it('offers reconnect if sign-in failed even after verified hook delivery', async () => {
@@ -222,7 +345,11 @@ describe('Tracker work in the new console', () => {
           String(c.args[1]?.body).includes('automated-issue-implementation')
         )!.args[1].body
     );
-    expect(body.target).to.deep.equal({ kind: 'issue', issue_id: 'subject' });
+    expect(body.target).to.deep.equal({
+      kind: 'issue',
+      issue_id: 'subject',
+      tracker_id: 'example',
+    });
     expect(body.confirm_create).to.equal(false);
   });
 
@@ -363,9 +490,381 @@ describe('Tracker work in the new console', () => {
       selectedProjects: { owner: { '41': true } },
       projectLoadState: { owner: 'loaded' },
     });
+    await waitUntil(() => modal['bitbucketDcFeatureLoaded']);
     await modal.updateComplete;
     return modal;
   }
+
+  const scope = {
+    revision: 'one',
+    samples: [{ saved: null, proposed: true }],
+    flows: [],
+  };
+  const checkScope = async (modal: AddTrackerModal) => {
+    modal.shadowRoot!.querySelector<HTMLElement>('[variant=primary]')!.click();
+    await waitUntil(() => !!modal.shadowRoot!.querySelector('.scope-check'));
+  };
+
+  it('never opts a requested project or its organization back into saved access', async () => {
+    const modal = await selectedModal();
+    const projects = [
+      { id: '41', name: 'API' },
+      { id: '42', name: 'Docs' },
+    ];
+    modal._api = {
+      ...modal._api,
+      listProjectsForOrg: sinon.stub().resolves(projects),
+    };
+    Object.assign(modal, {
+      projects: {},
+      projectLoadState: {},
+      includeFutureProjects: true,
+      tracker: {
+        id: 'saved',
+        scope_rules: [
+          { scope_type: 'PROJECT', rule_type: 'EXCLUDE', identifier: '41' },
+        ],
+      },
+    });
+    await modal.loadProjects('owner');
+    await modal.loadProjects('other');
+    expect(modal['selectedProjects'].owner).to.deep.equal({
+      '41': false,
+      '42': true,
+    });
+    expect(modal['selectedOrgs'].other).not.to.be.true;
+  });
+
+  it('preselects only the requested accessible project on a new sign-in', async () => {
+    const modal = await selectedModal();
+    Object.assign(modal, {
+      projects: {},
+      projectLoadState: {},
+      selectedProjects: {},
+      selectedOrgs: {},
+    });
+    modal._api = {
+      ...modal._api,
+      listProjectsForOrg: sinon.stub().resolves([
+        { id: '41', name: 'API' },
+        { id: '42', name: 'Docs' },
+      ]),
+    };
+    await modal.loadProjects('owner');
+    expect(modal['selectedProjects'].owner['41']).to.be.true;
+    expect(modal['selectedProjects'].owner['42']).not.to.be.true;
+  });
+
+  it('samples the exact visible local project without changing scope', async () => {
+    const modal = await selectedModal();
+    Object.assign(modal, {
+      tracker: { id: 'saved', scope_rules: [] },
+      requestedProject: 'local-project',
+      projects: {
+        owner: [
+          { id: '41', name: 'Docs' },
+          { id: '42', name: 'API' },
+        ],
+      },
+      selectedProjects: { owner: { 41: true, 42: true } },
+    });
+    request.callsFake(async (url: string) =>
+      String(url).includes('preferred=local-project')
+        ? json({ items: [{ id: 'local-project', identifier: '42' }] })
+        : json(scope)
+    );
+    await checkScope(modal);
+    const body = JSON.parse(
+      request.getCalls().find((c) => String(c.args[0]).endsWith('/preview'))!
+        .args[1].body
+    );
+    expect(body.samples[0].identifier).to.equal('42');
+    expect(body.preferred).to.equal('local-project');
+  });
+
+  it('compares proposed inclusion and exclusion with the saved private host rules', async () => {
+    const modal = await selectedModal();
+    const projects = [
+      {
+        id: '41',
+        name: 'API',
+        identifier: '41',
+        can_register_hook: false,
+        can_post_review: null,
+      },
+      { id: '42', name: 'Docs', identifier: '42' },
+    ];
+    Object.assign(modal, {
+      tracker: {
+        id: 'saved',
+        scope_rules: [
+          { scope_type: 'PROJECT', rule_type: 'INCLUDE', identifier: '42' },
+        ],
+      },
+      projects: { owner: projects },
+    });
+    const updateTracker = sinon.stub();
+    modal._api = {
+      ...modal._api,
+      updateTracker,
+      listProjectsForOrg: sinon.stub().resolves(projects),
+    };
+    request.resetHistory();
+    request.callsFake(async () =>
+      json({
+        ...scope,
+        flows: ['Review'],
+        samples: [
+          { saved: false, proposed: true },
+          { saved: true, proposed: false },
+        ],
+      })
+    );
+    await checkScope(modal);
+    const body = JSON.parse(request.lastCall.args[1].body);
+    expect(body.tracker_id).to.equal('saved');
+    expect(body.rules[1].identifier).to.equal('41');
+    expect(body.samples[1].identifier).to.equal('42');
+    expect(JSON.stringify(body)).not.to.contain('temporary');
+    expect(JSON.stringify(body)).not.to.contain('example.com');
+    const text = modal.shadowRoot!.textContent!;
+    for (const value of [
+      'Excluded → Included',
+      'Included → Excluded',
+      'Refused',
+      'Cannot tell yet',
+      'Affected flows · Review',
+    ])
+      expect(text).to.contain(value);
+    expect(updateTracker.called).to.be.false;
+    request.callsFake(async () =>
+      json({
+        ...scope,
+        revision: 'changed',
+        samples: [
+          { saved: true, proposed: true },
+          { saved: true, proposed: false },
+        ],
+      })
+    );
+    await modal.handleSave();
+    expect(updateTracker.called).to.be.false;
+    expect(modal.shadowRoot!.textContent).to.contain('Access changed');
+  });
+
+  it('stops when the provider changes posting rights without removing a repository', async () => {
+    const modal = await selectedModal();
+    const project = {
+      id: '41',
+      name: 'API',
+      identifier: '41',
+      can_post_review: true,
+    };
+    Object.assign(modal, { projects: { owner: [project] } });
+    const addTracker = sinon.stub();
+    const list = sinon.stub().resolves([project]);
+    modal._api = { ...modal._api, addTracker, listProjectsForOrg: list };
+    request.callsFake(async () => json(scope));
+    await checkScope(modal);
+    list.resolves([{ ...project, can_post_review: false }]);
+    await modal.handleSave();
+    expect(addTracker.called).to.be.false;
+    expect(modal.shadowRoot!.textContent).to.contain(
+      'Repository access changed'
+    );
+  });
+
+  it('returns to the unmodified setup draft on cancel', async () => {
+    const caller =
+      '/console/flows/new?setup=reviews&draft=local&project=keep#setup';
+    history.replaceState(
+      {},
+      '',
+      root +
+        '?dialog=connect&project=other&returnTo=' +
+        encodeURIComponent(caller)
+    );
+    const go = sinon.stub(Router, 'go');
+    const page = await fixture<HTMLElement>(
+      html`<trackers-view></trackers-view>`
+    );
+    const modal = () =>
+      page.shadowRoot!.querySelector('add-tracker-modal') as AddTrackerModal;
+    await waitUntil(() => !!modal());
+    modal().closeModal(false);
+    expect(go.calledWith(caller)).to.be.true;
+  });
+
+  it('cancels a late scope check without storing a provider secret', async () => {
+    const modal = await selectedModal();
+    let finish!: (response: Response) => void;
+    request.callsFake((url: string) =>
+      String(url).endsWith('/preview')
+        ? new Promise<Response>((resolve) => (finish = resolve))
+        : Promise.resolve(json({}))
+    );
+    const list = sinon.stub();
+    modal._api = { ...modal._api, listProjectsForOrg: list };
+    modal.shadowRoot!.querySelector<HTMLElement>('[variant=primary]')!.click();
+    await waitUntil(() => !!finish);
+    modal.closeModal();
+    finish(json(scope));
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(modal.shadowRoot!.textContent).not.to.contain('What this allows');
+    expect(list.called).to.be.false;
+    expect(JSON.stringify(sessionStorage)).not.to.contain('temporary');
+  });
+
+  it('preserves unseen exclusions with future projects and compares only visible samples', async () => {
+    const modal = await selectedModal();
+    const excluded = {
+      scope_type: 'PROJECT',
+      rule_type: 'EXCLUDE',
+      identifier: 'previous',
+    };
+    Object.assign(modal, {
+      includeFutureProjects: true,
+      tracker: { id: 'saved', scope_rules: [excluded] },
+    });
+    request.callsFake(async () =>
+      json({ ...scope, saved_organizations: 1, saved_excludes: 1 })
+    );
+    await checkScope(modal);
+    const body = JSON.parse(
+      request.getCalls().find((c) => String(c.args[0]).endsWith('/preview'))!
+        .args[1].body
+    );
+    expect(body.rules).to.deep.include(excluded);
+    expect(
+      body.samples.map((p: { identifier: string }) => p.identifier)
+    ).to.deep.equal(['41']);
+    expect(modal.shadowRoot!.textContent).not.to.contain('previous');
+  });
+
+  it('returns a chosen project to review setup when none was requested', async () => {
+    const caller = '/console/flows/new?setup=reviews';
+    history.replaceState(
+      {},
+      '',
+      root + '?dialog=connect&returnTo=' + encodeURIComponent(caller)
+    );
+    const go = sinon.stub(Router, 'go');
+    const page = await fixture<HTMLElement>(
+      html`<trackers-view></trackers-view>`
+    );
+    const modal = () =>
+      page.shadowRoot!.querySelector('add-tracker-modal') as AddTrackerModal;
+    await waitUntil(() => !!modal());
+    const current = modal();
+    const complete = sinon.stub().resolves({ tracker_id: 'bound' });
+    current._api = { ...current._api, completeBitbucketReconnect: complete };
+    current.bitbucketConnectHandle = 'fixture';
+    current.bitbucketReconnectTrackerId = 'bound';
+    request.callsFake(async () =>
+      json({
+        items: ['first', 'chosen'].map((id) => ({
+          id,
+          name: id,
+          subscription: 'registered',
+        })),
+      })
+    );
+    await current.completeBitbucketConnect();
+    await current.updateComplete;
+    expect(current.shadowRoot!.textContent).not.to.contain('Use while waiting');
+    const select = current.shadowRoot!.querySelector('sl-select')!;
+    select.value = 'chosen';
+    select.dispatchEvent(new CustomEvent('sl-change'));
+    await current.updateComplete;
+    Array.from(current.shadowRoot!.querySelectorAll('sl-button'))
+      .find((b) => b.textContent!.includes('Use while waiting'))!
+      .click();
+    expect(go.calledWith(caller + '&trackerId=bound&project=chosen')).to.be
+      .true;
+  });
+
+  it('checks a changed managed workspace before saving the provider binding', async () => {
+    const modal = await selectedModal();
+    const bind = sinon.stub().resolves({
+      tracker_id: 'bound',
+      workspace: 'next',
+      state: 'connected',
+      capabilities: {},
+    });
+    const validate = sinon.stub().resolves({ success: true, orgs: [] });
+    modal._api = {
+      ...modal._api,
+      bindBitbucketRepository: bind,
+      validateTrackerToken: validate,
+    };
+    Object.assign(modal, {
+      step: 1,
+      trackerType: 'bitbucket',
+      trackerToken: 'unchanged',
+      tracker: {
+        id: 'bound',
+        auth_type: 'managed_oauth',
+        scope_rules: [],
+        connection_details: { workspace: 'prior' },
+      },
+      managedTrackerId: 'bound',
+      managedWorkspace: 'next',
+      bitbucketCloudOAuthEnabled: true,
+      projects: {},
+      orgs: [],
+    });
+    request.callsFake(async () =>
+      json({ ...scope, authorization: 'connected' })
+    );
+    await modal.updateComplete;
+    await checkScope(modal);
+    expect(modal.shadowRoot!.textContent).to.contain('Saved · prior');
+    expect(modal.shadowRoot!.textContent).to.match(
+      /Proposed ·\s+next \/ All repositories/
+    );
+    expect(bind.called || validate.called).to.be.false;
+    modal.shadowRoot!.querySelector<HTMLElement>('[variant=primary]')!.click();
+    await waitUntil(() => validate.called);
+    expect(bind.calledOnceWith('bound', { workspace: 'next' })).to.be.true;
+  });
+
+  it('checks a managed reconnect before redirect and withholds it after a changed grant', async () => {
+    const modal = await selectedModal();
+    const start = sinon.stub();
+    modal._api = { ...modal._api, startBitbucketReconnect: start };
+    Object.assign(modal, {
+      step: 1,
+      trackerType: 'bitbucket',
+      tracker: { id: 'bound', auth_type: 'managed_oauth', scope_rules: [] },
+      managedTrackerId: 'bound',
+      bitbucketCloudOAuthEnabled: true,
+      projects: {},
+      orgs: [],
+    });
+    const data = {
+      ...scope,
+      authorization: 'connected',
+      project: 'Platform / API',
+      flows: ['Review changes'],
+      saved_organizations: 1,
+      saved_excludes: 0,
+    };
+    request.callsFake(async () => json(data));
+    await modal.updateComplete;
+    modal
+      .shadowRoot!.querySelector<HTMLElement>('[name=bitbucket-reconnect]')!
+      .click();
+    await waitUntil(() => !!modal.shadowRoot!.querySelector('.scope-check'));
+    expect(start.called).to.be.false;
+    expect(modal.shadowRoot!.textContent).to.contain('Provider access unknown');
+    expect(modal.shadowRoot!.textContent).to.contain('Review changes');
+    request.callsFake(async () => json({ ...data, revision: 'rotated' }));
+    modal.shadowRoot!.querySelector<HTMLElement>('[variant=primary]')!.click();
+    await waitUntil(() =>
+      modal.shadowRoot!.textContent!.includes('Access changed')
+    );
+    expect(start.called).to.be.false;
+  });
 
   for (const kind of ['jira', 'bitbucket']) {
     it(
@@ -430,6 +929,14 @@ describe('Tracker work in the new console', () => {
     const addTracker = sinon.stub();
     modal._api = {
       ...modal._api,
+      listProjectsForOrg: sinon
+        .stub()
+        .resolves([{ id: '41', identifier: '41', name: 'API' }]),
+    };
+    request.callsFake(async () => json(scope));
+    await checkScope(modal);
+    modal._api = {
+      ...modal._api,
       addTracker,
       listProjectsForOrg: sinon.stub().resolves([]),
     };
@@ -449,18 +956,22 @@ describe('Tracker work in the new console', () => {
       addTracker,
       listProjectsForOrg: sinon.stub().resolves([project]),
     };
-    request.callsFake(async () =>
-      json({
-        items: [
-          {
-            ...project,
-            id: 'wrong',
-            identifier: '42',
-            state: 'registered',
-            subscription: 'registered',
-          },
-        ],
-      })
+    request.callsFake(async () => json(scope));
+    await checkScope(modal);
+    request.callsFake(async (url: string) =>
+      String(url).endsWith('/preview')
+        ? json(scope)
+        : json({
+            items: [
+              {
+                ...project,
+                id: 'wrong',
+                identifier: '42',
+                state: 'registered',
+                subscription: 'registered',
+              },
+            ],
+          })
     );
     await modal.handleSave();
     await modal.updateComplete;

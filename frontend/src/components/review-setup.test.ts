@@ -371,6 +371,46 @@ describe('Hosted review setup', () => {
     }
   });
 
+  for (const project of ['web', 'unavailable']) {
+    it(`returns to the exact tracker project (${project}) without consent`, async () => {
+      const before = location.href;
+      const key = 'review-setup:account:member';
+      try {
+        sessionStorage.setItem(
+          key,
+          JSON.stringify({
+            tracker: 'tracker',
+            projects: ['repo'],
+            model: 'model',
+            trigger: 'updates',
+            step: 2,
+            confirmed: true,
+          })
+        );
+        history.replaceState(
+          {},
+          '',
+          `/console/flows/new?setup=reviews&trackerId=tracker&project=${project}#setup`
+        );
+        const root = await setup();
+        const restored = JSON.parse(sessionStorage.getItem(key)!);
+        expect(restored.projects).to.deep.equal(
+          project === 'web' ? ['web'] : []
+        );
+        expect(restored.trigger).to.equal('updates');
+        expect(restored.confirmed).not.to.equal(true);
+        expect(location.search + location.hash).to.equal(
+          '?setup=reviews#setup'
+        );
+        if (project === 'unavailable')
+          expect(root.textContent).to.include('project is unavailable');
+        expect(enables).to.have.length(0);
+      } finally {
+        history.replaceState({}, '', before);
+      }
+    });
+  }
+
   it('hands off to Connect a tracker with a return to this setup', async () => {
     data.trackers = [];
     const root = await setup();

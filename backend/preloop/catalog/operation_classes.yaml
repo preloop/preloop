@@ -1726,6 +1726,10 @@
   resolve_reviewed_pair_api_v1_work_resolve_post
 - R GET /api/v1/work/trackers
   tracker_inventory_api_v1_work_trackers_get
+- R POST /api/v1/work/trackers/preset-preview
+  preview_tracker_preset_api_v1_work_trackers_preset_preview_post
+- R POST /api/v1/work/trackers/preview
+  preview_tracker_scope_api_v1_work_trackers_preview_post
 - P POST /api/v1/work/trackers/{tracker_id}/hooks/{project_id}
   check_project_hook_api_v1_work_trackers__tracker_id__hooks__project_id__post
 - R GET /api/v1/work/trackers/{tracker_id}/issues/{issue_id}
