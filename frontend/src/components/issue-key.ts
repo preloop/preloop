@@ -1,4 +1,5 @@
 import './effective-access-preview';
+import './what-this-allows';
 import { keyed } from 'lit/directives/keyed.js';
 import {
   LitElement,
@@ -363,6 +364,21 @@ export class IssueKey extends LitElement {
           (!agent || this.agent) &&
           hasPermission(session.permissions, 'manage_account')
             ? html`
+                ${keyed(
+                  [this.agent, this.setId].join(':'),
+                  html`<what-this-allows
+                    heading="Example calls"
+                    .allowCustom=${false}
+                    .subject=${{
+                      kind: agent ? 'agent' : 'member',
+                      id: agent
+                        ? this.agent
+                        : session.cache.scope.effectivePerson,
+                    }}
+                    .assign=${!!this.setId}
+                    .toolSetId=${this.setId}
+                  ></what-this-allows>`
+                )}
                 <details
                   @toggle=${(event: Event) => (this.sample = (event.target as HTMLDetailsElement).open)}
                 >
