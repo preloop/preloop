@@ -500,6 +500,83 @@ def create_command_history_session(
     )
 
 
+def operator_still_authorized(db: Session, record: models.AgentControlCommand) -> bool:
+    """Recheck a delayed operator command against the original consumer and actor."""
+    from fastapi import HTTPException
+
+    from preloop.models.crud import crud_managed_agent, crud_user
+    from preloop.plugins.account_hooks import VISIBLE_MANAGED_AGENT, filter_viewable
+    from preloop.services.member_scope import ensure_session_visible
+    from preloop.utils.permissions import user_holds_permission
+
+    account = record.consuming_account_id or record.account_id
+    if not record.created_by_user_id or not record.managed_agent_id:
+        return False
+    user = crud_user.get(db, id=record.created_by_user_id, account_id=str(account))
+    if (
+        user is None
+        or not user.is_active
+        or not user_holds_permission(db, user, "control_managed_agent")
+    ):
+        return False
+    agent = crud_managed_agent.get_visible_target(
+        db, account_id=account, agent_id=record.managed_agent_id
+    )
+    if (
+        agent is None
+        or agent.lifecycle_state != "active"
+        or not filter_viewable(db, user, VISIBLE_MANAGED_AGENT, [agent])
+    ):
+        return False
+    payload = record.envelope["payload"]
+    target = payload.get("target_session_id")
+    if target is None and payload.get("session_mode") == "current":
+        target = record.runtime_session_id
+    if target is None:
+        return True
+    session = crud_runtime_session.get_account_session(
+        db, account_id=str(account), runtime_session_id=target
+    )
+    if session is None or is_ended_subagent(session):
+        return False
+    try:
+        ensure_session_visible(db, user, target)
+    except HTTPException as exc:
+        if exc.status_code in {403, 404}:
+            return False
+        raise
+    if not session_matches_agent(session, agent):
+        return False
+    action = crud_agent_control_command.latest_session_action(
+        db, account_id=agent.account_id, agent_id=agent.id, session_id=session.id
+    )
+    if action is None or action.command_id == record.command_id:
+        return True
+    # A hand-back or takeover after admission invalidates a queued send.
+    return (
+        action.status == "acked"
+        and action.created_at <= record.created_at
+        and (
+            action.envelope.get("name") == "release"
+            or action.created_by_user_id == user.id
+        )
+    )
+
+
+def session_matches_agent(
+    session: models.RuntimeSession, agent: models.ManagedAgent
+) -> bool:
+    """Check durable source or principal ownership, independent of recent activity."""
+    return (
+        session.session_source_type == agent.session_source_type
+        and session.session_source_id == agent.session_source_id
+    ) or (
+        session.runtime_principal_type == agent.session_source_type
+        and str(session.runtime_principal_id).split(":", 1)[0]
+        == agent.session_source_id
+    )
+
+
 async def persist_and_deliver_command(
     db: Session,
     *,
@@ -512,6 +589,7 @@ async def persist_and_deliver_command(
     consuming_account_id: Optional[Union[UUID, str]] = None,
     history_session_id: Optional[Union[UUID, str]] = None,
     hold_until_idle: bool = False,
+    request_binding: dict[str, str] | None = None,
     bind_command: Callable[[str, UUID | str | None], None] | None = None,
 ) -> DispatchResult:
     """Persist one command then deliver it locally or via NATS.
@@ -525,6 +603,7 @@ async def persist_and_deliver_command(
         expires_at: Optional expiry; defaults to the configured TTL.
         require_delivery: When True, raise if neither local WS nor NATS
             accepted the envelope. When False, leave the row pending.
+        request_binding: Server-only identity for an operator retry.
         bind_command: Optional flow binding written in the command transaction.
         hold_until_idle: Persist the command as a queued prompt without
             sending it. It is released by :func:`held_prompt_is_releasable`
@@ -561,7 +640,10 @@ async def persist_and_deliver_command(
             runtime_session_id=history_session_id or envelope.runtime_session_id,
             consuming_account_id=consuming_account_id,
             command_id=envelope.message_id,
-            envelope=envelope.model_dump(mode="json"),
+            envelope={
+                **envelope.model_dump(mode="json"),
+                **({"_client_request": request_binding} if request_binding else {}),
+            },
             source=source,
             created_by_user_id=created_by_user_id,
             expires_at=command_expires_at,
@@ -657,6 +739,7 @@ async def dispatch_operator_message(
     consuming_account_id: Optional[Union[UUID, str]] = None,
     history_session_id: Optional[Union[UUID, str]] = None,
     hold_until_idle: bool = False,
+    request_binding: dict[str, str] | None = None,
     bind_command: Callable[[str, UUID | str | None], None] | None = None,
 ) -> DispatchResult:
     """Build, persist, and deliver one ``send_message`` command.
@@ -678,6 +761,7 @@ async def dispatch_operator_message(
         created_by_user_id: Optional operator user id.
         require_delivery: See :func:`persist_and_deliver_command`.
         expires_at: Optional command expiry.
+        request_binding: Server-only identity for an operator retry.
         bind_command: See :func:`persist_and_deliver_command`.
         hold_until_idle: Queue the prompt until the session's turn ends.
 
@@ -803,6 +887,7 @@ async def dispatch_operator_message(
         consuming_account_id=consuming_account_id,
         history_session_id=history_session_id,
         hold_until_idle=hold_until_idle,
+        request_binding=request_binding,
         bind_command=bind_command,
     )
 

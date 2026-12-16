@@ -543,7 +543,19 @@ def claim_pending_notes(
             return []
     claimed: List[Any] = []
     delivered: List[Any] = []
+    rejected = False
     for note in candidates:
+        if "_client_request" in (getattr(note, "envelope", None) or {}):
+            from preloop.services.agent_control_dispatch import (
+                operator_still_authorized,
+            )
+
+            if not operator_still_authorized(db, note):
+                if crud_agent_control_command.reject_hook_prompt(
+                    db, note=note, now=moment
+                ):
+                    rejected = True
+                continue
         # A private runner's managed hook acknowledges the note after writing
         # carrying output. A lost hook response remains recoverable.
         hook_receipt = (
@@ -586,7 +598,7 @@ def claim_pending_notes(
             delivery_event=event,
         )
         delivered.append(note)
-    if claimed:
+    if claimed or rejected:
         db.commit()
     if delivered:
         _emit_delivered_notes(
@@ -650,7 +662,9 @@ def _emit_delivered_notes(
                         "last_activity_at": delivered_at.isoformat(),
                         "activity_type": "agent_control_message",
                         "status": "delivered",
-                        "summary": (note.body or "")[:MAX_LIVE_NOTE_CHARS],
+                        "summary": ""
+                        if "_client_request" in (getattr(note, "envelope", None) or {})
+                        else (note.body or "")[:MAX_LIVE_NOTE_CHARS],
                         "metadata": {
                             "kind": "operator_note",
                             "note_id": note.command_id,

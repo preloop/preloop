@@ -44,6 +44,7 @@ import type {
   AccountManagedAgentListResponse,
   AgentControlCommandRequest,
   AgentControlCommandResponse,
+  AgentControlReceipt,
   OperatorNote,
   OperatorNoteCreateRequest,
   OperatorNoteList,
@@ -3366,6 +3367,32 @@ export async function replaceManagedAgentModelBindings(
   return response.json();
 }
 
+/** Read a sender-bound receipt. A missing record never triggers a write. */
+export async function getControlReceipt(
+  agentId: string,
+  sessionId: string,
+  requestId: string
+): Promise<AgentControlReceipt | null> {
+  const params = new URLSearchParams({ target_session_id: sessionId });
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/agents/${encodeURIComponent(agentId)}/control/receipts/${encodeURIComponent(requestId)}?${params}`,
+    { cache: 'no-store' }
+  );
+  if (!response.ok) throw new ControlRequestError(response.status);
+  return response.json();
+}
+
+/** Keep admission refusals distinct from an interrupted or ambiguous reply. */
+export class ControlRequestError extends Error {
+  constructor(
+    public readonly status: number,
+    message = 'Could not check delivery',
+    public readonly code?: string
+  ) {
+    super(message);
+  }
+}
+
 export async function getAgentControlCommandStatus(
   agentId: string,
   commandId: string
@@ -3465,7 +3492,11 @@ export async function sendAgentControlPrompt(
   });
   if (response.ok) return response.json().catch(() => ({}));
   const errorData = await response.json().catch(() => ({}));
-  throw new Error(extractErrorMessage(errorData, 'Failed to send the prompt'));
+  throw new ControlRequestError(
+    response.status,
+    extractErrorMessage(errorData, 'Failed to send the prompt'),
+    errorData?.detail?.code
+  );
 }
 
 /** Change the model or mode of a session (remote-control-api §3). */
@@ -3528,7 +3559,8 @@ export interface QueuedPrompt {
 /** Prompts queued for a session, in delivery order. */
 export async function getAgentControlQueue(
   agentId: string,
-  runtimeSessionId?: string | null
+  runtimeSessionId?: string | null,
+  strict = false
 ): Promise<QueuedPrompt[]> {
   const query = runtimeSessionId
     ? `?runtime_session_id=${encodeURIComponent(runtimeSessionId)}`
@@ -3536,22 +3568,26 @@ export async function getAgentControlQueue(
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/agents/${encodeURIComponent(agentId)}/control/queue${query}`
   );
+  if (!response.ok && strict) throw new ControlRequestError(response.status);
   if (!response.ok) return [];
   const data = (await response.json().catch(() => ({}))) as {
     items?: QueuedPrompt[];
   };
+  if (strict && !Array.isArray(data.items)) throw new Error('Missing queue');
   return Array.isArray(data.items) ? data.items : [];
 }
 
 /** Cancel a queued prompt that has not been delivered yet. */
 export async function cancelAgentControlQueued(
   agentId: string,
-  commandId: string
+  commandId: string,
+  strict = false
 ): Promise<void> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/agents/${encodeURIComponent(agentId)}/control/queue/${encodeURIComponent(commandId)}`,
     { method: 'DELETE' }
   );
+  if (!response.ok && strict) throw new ControlRequestError(response.status);
   if (!response.ok && response.status !== 404) {
     const errorData = await response.json().catch(() => ({}));
     throw new Error(
@@ -3720,11 +3756,13 @@ export async function sendAgentControlVoiceTranscript(
   }
 
   const errorData = await response.json().catch(() => ({}));
-  throw new Error(
+  throw new ControlRequestError(
+    response.status,
     extractErrorMessage(
       errorData,
       'Failed to send Agent Control voice transcript'
-    )
+    ),
+    errorData?.detail?.code
   );
 }
 
@@ -3732,6 +3770,7 @@ export async function sendAgentControlTakeover(
   agentId: string,
   payload: {
     target_session_id?: string | null;
+    client_request_id?: string;
     start_new_session?: boolean;
     spawn_worktree?: boolean;
   } = {},
@@ -3751,14 +3790,19 @@ export async function sendAgentControlTakeover(
     return response.json().catch(() => ({}));
   }
   const errorData = await response.json().catch(() => ({}));
-  throw new Error(
-    extractErrorMessage(errorData, 'Failed to take over this session')
+  throw new ControlRequestError(
+    response.status,
+    extractErrorMessage(errorData, 'Failed to take over this session'),
+    errorData?.detail?.code
   );
 }
 
 export async function sendAgentControlRelease(
   agentId: string,
-  payload: { target_session_id?: string | null } = {},
+  payload: {
+    target_session_id?: string | null;
+    client_request_id?: string;
+  } = {},
   signal?: AbortSignal
 ): Promise<AgentControlCommandResponse> {
   const response = await ownerConsentRequest(
@@ -3775,7 +3819,8 @@ export async function sendAgentControlRelease(
     return response.json().catch(() => ({}));
   }
   const errorData = await response.json().catch(() => ({}));
-  throw new Error(
+  throw new ControlRequestError(
+    response.status,
     extractErrorMessage(errorData, 'Failed to release this session')
   );
 }
@@ -7364,6 +7409,7 @@ export function stopRunnerSession(
 
 /** How a line typed on a runtime session is delivered (GET .../control). */
 export interface RuntimeSessionControl {
+  herdr?: boolean;
   /** Server-owned wording. Selection UI must not infer delivery from activity. */
   delivery_preview?: {
     state: 'delivered_now' | 'next_step' | 'resumes_session' | 'unavailable';
@@ -7405,7 +7451,8 @@ export async function getRuntimeSessionControl(
   );
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
-    throw new Error(
+    throw new ControlRequestError(
+      response.status,
       extractErrorMessage(errorData, 'Failed to read the session control mode')
     );
   }

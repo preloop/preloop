@@ -32959,6 +32959,62 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/agents/{agent_id}/control/receipts/{client_request_id}:
+    get:
+      tags:
+      - Agent Control
+      summary: Get Control Receipt
+      description: Reconcile a lost response without sending a prompt or claiming
+        control.
+      operationId: get_control_receipt_api_v1_agents__agent_id__control_receipts__client_request_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Agent Id
+      - name: client_request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Client Request Id
+      - name: target_session_id
+        in: query
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Target Session Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - $ref: '#/components/schemas/AgentControlReceipt'
+                - type: 'null'
+                title: Response Get Control Receipt Api V1 Agents  Agent Id  Control
+                  Receipts  Client Request Id  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/agents/{agent_id}/control/start-options:
     get:
       tags:
@@ -42517,6 +42573,10 @@ components:
           type: boolean
           title: Deduplicated
           default: false
+        receipt:
+          anyOf:
+          - $ref: '#/components/schemas/AgentControlReceipt'
+          - type: 'null'
       type: object
       required:
       - command_id
@@ -42681,6 +42741,43 @@ components:
       title: AgentControlEnvelope
       description: Typed envelope exchanged over the shared managed-agent control
         plane.
+    AgentControlReceipt:
+      properties:
+        command_id:
+          type: string
+          title: Command Id
+        target_session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Target Session Id
+        action:
+          type: string
+          enum:
+          - send_message
+          - request_takeover
+          - release
+          title: Action
+        state:
+          type: string
+          enum:
+          - pending
+          - queued
+          - confirmed
+          - failed
+          - cancelled
+          - expired
+          - uncertain
+          title: State
+      type: object
+      required:
+      - command_id
+      - target_session_id
+      - action
+      - state
+      title: AgentControlReceipt
+      description: Payload-free admission and delivery evidence for a single operator.
     AgentControlSendMessageRequest:
       properties:
         message:
@@ -42744,6 +42841,13 @@ components:
             format: uuid
           - type: 'null'
           title: Runtime Session Id
+        takeover_command_id:
+          anyOf:
+          - type: string
+            maxLength: 64
+            minLength: 1
+          - type: 'null'
+          title: Takeover Command Id
         client_request_id:
           anyOf:
           - type: string
@@ -42757,6 +42861,12 @@ components:
       description: Operator request for routing a prompt to an online managed agent.
     AgentControlSessionActionRequest:
       properties:
+        client_request_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Client Request Id
         target_session_id:
           anyOf:
           - type: string
@@ -42829,6 +42939,25 @@ components:
           type: string
           minLength: 1
           title: Transcript
+        takeover_command_id:
+          anyOf:
+          - type: string
+            maxLength: 64
+            minLength: 1
+          - type: 'null'
+          title: Takeover Command Id
+        client_request_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Client Request Id
+        attachment_ids:
+          items:
+            type: string
+          type: array
+          maxItems: 5
+          title: Attachment Ids
         metadata:
           additionalProperties: true
           type: object
@@ -80506,6 +80635,10 @@ components:
           title: Runtime Session Id
         delivery_preview:
           $ref: '#/components/schemas/DeliveryPreview'
+        herdr:
+          type: boolean
+          title: Herdr
+          default: false
         mode:
           type: string
           enum:
@@ -82614,6 +82747,10 @@ components:
         can_release:
           type: boolean
           title: Can Release
+          default: false
+        herdr:
+          type: boolean
+          title: Herdr
           default: false
         offline_reason:
           anyOf:

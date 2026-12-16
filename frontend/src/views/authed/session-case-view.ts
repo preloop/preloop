@@ -70,6 +70,8 @@ export const EMPTY_SESSION = 'This session has no recorded turns yet.';
 
 type Composer = HTMLElement & {
   release(): Promise<boolean>;
+  checkDelivery(): Promise<void>;
+  forgetClaim(): void;
   interrupt(): Promise<boolean>;
   focusInput(): void;
   lastControlError: string | null;
@@ -122,6 +124,8 @@ export function readOnlyReason(
     return 'No managed agent runs this session, so it is read-only.';
   if (row.state === 'ended')
     return 'This session has ended. Start a new session to continue.';
+  if (row.control.controller === 'other')
+    return 'Another person has control of this session.';
   if (row.control.delivery === 'blocked') {
     const code = row.control.offline_reason;
     const why = offlineReasonText(code);
@@ -272,7 +276,7 @@ export class SessionCaseView extends LitElement {
         bottom: env(keyboard-inset-height, 0px);
         background: var(--console-surface);
         border-top: var(--console-card-border);
-        padding-top: 8px;
+        padding-block: 8px;
         z-index: 1;
       }
       button.link {
@@ -368,6 +372,7 @@ export class SessionCaseView extends LitElement {
     this.stopReads();
     this.row = null;
     this.agent = null;
+    this.agentFor = '';
     this.loading = true;
     this.error = '';
     this.noAccess = false;
@@ -405,7 +410,10 @@ export class SessionCaseView extends LitElement {
       session.cache.scope.account,
       this.sessionId,
       (hint) => this.onHint(hint),
-      () => this.refresh()
+      () => {
+        this.refresh();
+        void this.composer?.checkDelivery();
+      }
     );
     void getFeatures()
       .then((features) => {
@@ -441,7 +449,7 @@ export class SessionCaseView extends LitElement {
     if (read.hit) this.apply(read.hit.value);
     read.refresh.then(
       (row) => {
-        if (generation !== this.generation) return;
+        if (generation !== this.generation || reads.signal.aborted) return;
         this.apply(row);
       },
       (error: unknown) => {
@@ -465,10 +473,16 @@ export class SessionCaseView extends LitElement {
       );
       return;
     }
+    if (this.row?.agent_id !== row.agent_id) {
+      this.agentFor = '';
+      this.agent = null;
+      this.claimed = this.sentHere = false;
+    }
     this.row = row;
     this.loading = false;
     this.error = '';
-    if (row.control.controller === 'you') this.claimed = false;
+    if (row.control.controller === 'you' || row.control.controller === 'other')
+      this.claimed = false;
     document.title = pageTitle(sessionDocumentTitle(row, row.agent_name, ''));
     void this.loadAgent(row);
   }
@@ -492,9 +506,16 @@ export class SessionCaseView extends LitElement {
         include: [],
         lightweight: true,
       });
-      if (generation === this.generation) this.agent = agent;
+      if (generation === this.generation && this.row?.agent_id === agent.id)
+        this.agent = agent;
     } catch {
-      if (generation === this.generation) this.agent = null;
+      if (
+        generation === this.generation &&
+        this.row?.agent_id === row.agent_id
+      ) {
+        this.agent = null;
+        this.agentFor = '';
+      }
     }
     void this.focusOnAdmission();
   }
@@ -529,6 +550,10 @@ export class SessionCaseView extends LitElement {
   }
 
   private onHint(hint: SessionHint): void {
+    if (hint.kind === 'release') {
+      this.claimed = this.sentHere = false;
+      this.composer?.forgetClaim();
+    }
     if (hint.kind === 'access') {
       this.refresh();
       return;
@@ -547,11 +572,9 @@ export class SessionCaseView extends LitElement {
   private onControlChanged = (event: Event): void => {
     const kind = (event as CustomEvent<{ kind: SessionHint['kind'] }>).detail
       .kind;
-    if (kind === 'release') this.claimed = false;
-    else {
-      this.claimed = true;
-      this.sentHere = true;
-    }
+    if (kind === 'release') this.claimed = this.sentHere = false;
+    if (kind === 'claim') this.claimed = true;
+    if (kind === 'send') this.sentHere = true;
     this.refresh();
     this.post(kind);
   };
@@ -560,12 +583,13 @@ export class SessionCaseView extends LitElement {
     if (!this.composer || this.releasing) return;
     this.releasing = true;
     this.controlError = '';
-    const ok = await this.composer.release();
+    const composer = this.composer;
+    const ok = await composer.release();
     this.releasing = false;
     // The talk-control-changed event already refreshed and broadcast.
-    if (!ok)
+    if (!ok && composer === this.composer)
       this.controlError =
-        this.composer.lastControlError || 'Release failed. Try again.';
+        composer.lastControlError || 'Release failed. Try again.';
   }
 
   private async stop(): Promise<void> {
@@ -607,7 +631,7 @@ export class SessionCaseView extends LitElement {
   private get holder(): boolean {
     if (!this.row || !this.agent || this.reason) return false;
     // A claim that succeeded before a failed send still shows Release.
-    return this.row.control.controller === 'you' || this.claimed;
+    return this.row.control.can_release || this.claimed;
   }
 
   private renderActions(): unknown {
@@ -730,7 +754,10 @@ export class SessionCaseView extends LitElement {
     const reason = this.reason;
     const live = this.query.mode === 'live';
     const showNotice =
-      !this.claimed && row?.control.controller !== 'you' && !this.sentHere;
+      !row?.control.herdr &&
+      !this.claimed &&
+      row?.control.controller !== 'you' &&
+      !this.sentHere;
     return html`<div class="reader" slot="reader">
       ${
         row?.runtime_session_id && live && !this.requestsOpen
@@ -788,6 +815,9 @@ export class SessionCaseView extends LitElement {
               <talk-composer
                 docked
                 .agent=${this.agent}
+                .herdr=${!!row.control.herdr}
+                .sessionMode=${row.control.mode}
+                .queuedCount=${row.control.queued_prompts}
                 .sessionId=${row.runtime_session_id}
                 .sessionSubject=${sessionTitle(row)}
                 .sessionEnded=${row.state === 'ended'}
@@ -796,6 +826,10 @@ export class SessionCaseView extends LitElement {
                   row.control.turn_state ?? ''
                 )}
                 sourceContext=${new URLSearchParams(location.search).get('source') || 'session-case'}
+                @talk-access-lost=${() => {
+                  this.post('access');
+                  this.loseAccess();
+                }}
                 @talk-control-changed=${this.onControlChanged}
               ></talk-composer>
               ${

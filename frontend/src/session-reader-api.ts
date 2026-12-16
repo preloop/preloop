@@ -20,6 +20,7 @@ export interface SessionViewFilters {
 }
 
 export interface SessionControl {
+  herdr?: boolean;
   version: string;
   delivery: 'send' | 'queue' | 'blocked';
   mode: string | null;
