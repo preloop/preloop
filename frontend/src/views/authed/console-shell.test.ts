@@ -13,6 +13,7 @@ import { resetPricingContentForTests } from '../../utils/pricing-content';
 // The pricing content is read once per page; each test is a fresh page.
 beforeEach(() => resetPricingContentForTests());
 
+const membership = { id: 'member', account_id: 'account' };
 const SIDEBAR_BREAKPOINT = 950;
 
 function createMatchMediaStub(matches: boolean) {
@@ -82,6 +83,7 @@ describe('ConsoleShell', () => {
         // permissions: null => RBAC inactive, so nav stays unrestricted in tests
         return new Response(
           JSON.stringify({
+            ...membership,
             username: 'test',
             email: 'test@example.com',
             email_verified: true,
@@ -188,7 +190,7 @@ describe('ConsoleShell', () => {
           features: { runner_sharing: true, runner_requirement_policy: true },
         });
       if (url.endsWith('/users/me'))
-        return Response.json({ permissions: null });
+        return Response.json({ ...membership, permissions: null });
       return Response.json([]);
     });
     try {
@@ -632,6 +634,7 @@ describe('ConsoleShell', () => {
           ? { features: { governance_review: enabled }, plugins: [] }
           : url.endsWith('/users/me')
             ? {
+                ...membership,
                 username: 'jane',
                 email: 'jane@example.com',
                 email_verified: true,
@@ -673,6 +676,7 @@ describe('ConsoleShell', () => {
         ? { features: { governance_review: true }, plugins: [] }
         : url.endsWith('/users/me')
           ? {
+              ...membership,
               username: 'jane',
               email: 'jane@example.com',
               email_verified: true,
@@ -728,10 +732,12 @@ describe('ConsoleShell', () => {
         (el as unknown as { _permissionsLoaded: boolean })._permissionsLoaded
     );
     await el.updateComplete;
-    // The profile failed: still nothing gated, and ungated links remain.
+    // A missing profile must not expose the frame or start a hidden page.
     expect(el.shadowRoot?.querySelector('a[href="/console/agents"]')).to.not
       .exist;
-    expect(el.shadowRoot?.querySelector('a[href="/console"]')).to.exist;
+    expect(el.shadowRoot?.querySelector('nav,slot,console-header')).not.to
+      .exist;
+    expect(el.shadowRoot?.querySelector('permission-denied')).to.exist;
   });
 
   it('has sidebar menu with Overview and Tools links', async () => {
@@ -826,6 +832,7 @@ describe('ConsoleShell', () => {
         if (url.endsWith('/api/v1/auth/users/me')) {
           return new Response(
             JSON.stringify({
+              ...membership,
               username: 'test',
               email: 'test@example.com',
               email_verified: true,
@@ -992,6 +999,8 @@ describe('ConsoleShell', () => {
   it('orders the top level as Overview, the product pages, Audit, Settings, Emergency', async () => {
     fetchStub.callsFake(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/auth/users/me'))
+        return Response.json({ ...membership, permissions: null });
       if (url.endsWith('/api/v1/features')) {
         return new Response(
           JSON.stringify({
@@ -1042,6 +1051,8 @@ describe('ConsoleShell', () => {
   it('orders the Audit group Approvals, Sessions, Delivery reports, All events, Artifacts, Records', async () => {
     fetchStub.callsFake(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/auth/users/me'))
+        return Response.json({ ...membership, permissions: null });
       if (url.endsWith('/api/v1/features')) {
         return new Response(
           JSON.stringify({ plugins: [], features: { audit_logs: true } }),
@@ -1146,6 +1157,7 @@ describe('ConsoleShell', () => {
       }
       const body = url.endsWith('/api/v1/auth/users/me')
         ? {
+            ...membership,
             username: 'test',
             email: 'test@example.com',
             email_verified: true,
@@ -1331,6 +1343,7 @@ describe('ConsoleShell', () => {
       if (url.endsWith('/api/v1/auth/users/me')) {
         return new Response(
           JSON.stringify({
+            ...membership,
             username: 'test',
             email: 'test@example.com',
             email_verified: true,
@@ -1376,6 +1389,7 @@ describe('ConsoleShell', () => {
       if (url.endsWith('/api/v1/auth/users/me')) {
         return new Response(
           JSON.stringify({
+            ...membership,
             username: 'test',
             email: 'test@example.com',
             email_verified: true,
@@ -1437,6 +1451,7 @@ describe('ConsoleShell', () => {
         if (url.endsWith('/api/v1/auth/users/me')) {
           return new Response(
             JSON.stringify({
+              ...membership,
               username: 'test',
               email: 'test@example.com',
               email_verified: true,
@@ -1538,6 +1553,7 @@ describe('ConsoleShell', () => {
       if (url.endsWith('/api/v1/auth/users/me')) {
         return new Response(
           JSON.stringify({
+            ...membership,
             username: 'test',
             email: 'test@example.com',
             email_verified: true,
@@ -1652,6 +1668,7 @@ describe('ConsoleShell', () => {
       if (url.endsWith('/api/v1/auth/users/me')) {
         return new Response(
           JSON.stringify({
+            ...membership,
             username: 'test',
             email: 'test@example.com',
             email_verified: true,
@@ -1746,6 +1763,7 @@ describe('ConsoleShell', () => {
         if (url.endsWith('/api/v1/auth/users/me')) {
           return new Response(
             JSON.stringify({
+              ...membership,
               username: 'test',
               email: 'test@example.com',
               email_verified: true,
@@ -2312,6 +2330,7 @@ describe('ConsoleShell', () => {
         if (url.endsWith('/api/v1/auth/users/me')) {
           return new Response(
             JSON.stringify({
+              ...membership,
               username: 'test',
               email: 'test@example.com',
               email_verified: true,
@@ -2530,6 +2549,7 @@ describe('ConsoleShell', () => {
         if (url.endsWith('/api/v1/auth/users/me')) {
           return new Response(
             JSON.stringify({
+              ...membership,
               username: 'test',
               email: 'test@example.com',
               email_verified: true,

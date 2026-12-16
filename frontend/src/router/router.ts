@@ -82,6 +82,8 @@ export interface Route {
 /** Element hooks a routed view may implement. */
 interface RoutedElement extends HTMLElement {
   location?: RouterLocation;
+  /** A parent may need to show its own error without connecting a hidden child. */
+  canRenderChildren?: () => boolean;
   onBeforeEnter?: (
     location: RouterLocation,
     commands: RouterCommands,
@@ -668,6 +670,7 @@ export class Router {
       }
       next.push(element);
       parent = element;
+      if (element.canRenderChildren?.() === false) break;
     }
 
     const rendered = deepestElement(next);
