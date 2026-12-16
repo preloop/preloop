@@ -117,6 +117,15 @@ describe('Flows shared list behind the personal switch', () => {
   for (const width of [360, 390, 820, 1280, 1440]) {
     it(`reserves the final slots on a delayed read at ${width}px`, async () => {
       await setViewport({ width, height: 800 });
+      // The list and the preset filter load independently. Exercise the order
+      // where rows paint first and the page status still tracks the presets.
+      let finishPresets!: (value: Response) => void;
+      const presets = new Promise<Response>((resolve) => {
+        finishPresets = resolve;
+      });
+      fetchStub
+        .withArgs(sinon.match(/\/flows\/presets\/summary$/))
+        .returns(presets);
       let finish!: (value: Response) => void;
       page = () =>
         new Promise((resolve) => {
@@ -170,9 +179,11 @@ describe('Flows shared list behind the personal switch', () => {
       await nextFrame();
       expect(geometry(list(view)!.shadowRoot!)).to.deep.equal(initial);
       expect(shape(view).busy).to.be.false;
-      expect(
-        view.shadowRoot!.querySelector('[data-console-status]')?.textContent
-      ).to.contain('ready');
+      const status = view.shadowRoot!.querySelector('[data-console-status]')!;
+      expect(status.textContent).to.equal('Loading updates.');
+      finishPresets(response([]));
+      await waitUntil(() => status.textContent !== 'Loading updates.');
+      expect(status.textContent).to.equal('Page ready.');
       expect(
         JSON.stringify(
           cache.peek({

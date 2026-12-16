@@ -284,8 +284,11 @@ def deliver_due(db: Session, now: datetime) -> bool:
     if any(status == "delivered" for status, _ in outcomes.values()):
         try:
             report = _weekly_report(db, row, draft)
-        except (ValueError, TypeError, KeyError):
-            logger.exception("Could not assemble weekly delivery report")
+        except (ValueError, TypeError, KeyError) as exc:
+            logger.error(
+                "Could not assemble weekly delivery report",
+                extra={"schedule_id": str(row.id), "error_type": type(exc).__name__},
+            )
             outcomes = {key: ("failed", "skipped") for key in outcomes}
     receipts = ledger.publish(
         db,
