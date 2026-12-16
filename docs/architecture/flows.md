@@ -304,6 +304,23 @@ One flow definition can drive an agent-harness × model evaluation grid without 
 *   **Observation:** `GET /api/v1/flows/batches/{batch_id}/executions` lists a batch (account-scoped, sorted by matrix index) with a rollup of status counts, tokens, tool calls, and estimated cost, so an eval matrix can be observed as a unit.
 *   **Response shape:** non-matrix triggers are wire-identical to before; matrix triggers return `batch_id` plus per-cell execution references.
 
+## Execution cost visibility
+
+The console API checks `view_cost` once per read, whether the run list covers
+one flow or the whole account. Readers without it still see run status, tool
+counts, retry links and `resume_of`. Cost, pricing time, token totals, token
+breakdowns and `resume_totals` are null. The partial-price flag stays false.
+The same permission covers flow statistics, groups, batch and tree rollups,
+case attempts, premium requests billed to a host seat, and review and repair
+estimates. A recorded zero remains zero for readers with access.
+
+Execution metrics, flow gateway usage summaries, review cost and sorting by
+cost or token volume require `view_cost` and return HTTP 403 without it.
+Stored and live gateway events omit structured usage for these readers.
+Stopped trees retain child outcomes, and resumed parents retain child results
+without the generated cost table. Live subscriptions check access when the
+connection authenticates.
+
 ## Execution lineage
 
 Executions expose `parent_execution_id`, `root_execution_id`, and
