@@ -1,3 +1,4 @@
+import { OUTCOME_CARDS } from '../utils/plan-catalogue';
 import type { NavEntry, NavEntryId } from './console-navigation';
 import { legacyConsolePath } from '../console-route-aliases';
 
@@ -36,6 +37,7 @@ export type Outcome = keyof typeof outcomes;
 
 /** The server projects existence over readable sources in one scoped read. */
 export interface NavigationMask {
+  outcomes?: readonly string[];
   scope: string;
   children: Partial<Record<NavEntryId, string[]>>;
   exists: Partial<Record<NavEntryId, boolean>>;
@@ -138,9 +140,12 @@ export function growNavigation(
     owner: null,
   };
   if (!mask || !saved.scope || mask.scope !== saved.scope) return result;
-  const selected = new Set<Revealable>(
-    current.outcomes?.flatMap((key) => outcomes[key])
-  );
+  const selected = new Set([
+    ...(current.outcomes?.flatMap((key) => outcomes[key]) ?? []),
+    ...OUTCOME_CARDS.filter((card) =>
+      mask.outcomes?.includes(card.choice)
+    ).flatMap((card) => card.reveals),
+  ]);
   for (const candidate of tree) {
     const entry = permitted(candidate, mask);
     if (!entry) continue;

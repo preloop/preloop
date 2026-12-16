@@ -144,17 +144,6 @@ export class ConsoleFlowGroups extends LitElement {
       .group .select-group {
         flex: none;
       }
-      /* Rows skip off-screen paint, which contains (clips) their paint; the
-         row with an open menu paints normally, above its neighbours. */
-      .member:has(.menu-list) {
-        content-visibility: visible;
-        position: relative;
-        z-index: 3;
-      }
-      /* Row menus open below their row; the card must not clip them. */
-      .card {
-        overflow: visible;
-      }
       .block:first-child .group {
         border-radius: var(--console-card-radius, var(--sl-border-radius-large))
           var(--console-card-radius, var(--sl-border-radius-large)) 0 0;
@@ -289,21 +278,19 @@ export class ConsoleFlowGroups extends LitElement {
       (cursor, limit, signal) => flowGroups(by, filters, cursor, limit, signal),
       () => this.requestUpdate()
     );
-    void this.groups.load();
+    const loaded = this.groups.load();
     this.readCount();
     if (this.open) this.openMembers(this.open, restoring?.pages ?? 1);
     if (restoring?.focus)
-      void this.groups
-        .load()
-        .then(() =>
-          this.updateComplete.then(() =>
-            this.renderRoot
-              .querySelector<HTMLElement>(
-                `[data-anchor="${CSS.escape(restoring.focus!)}"] a, [data-anchor="${CSS.escape(restoring.focus!)}"] button, a[data-anchor="${CSS.escape(restoring.focus!)}"], button[data-anchor="${CSS.escape(restoring.focus!)}"]`
-              )
-              ?.focus({ preventScroll: false })
-          )
-        );
+      void loaded.then(() =>
+        this.updateComplete.then(() =>
+          this.renderRoot
+            .querySelector<HTMLElement>(
+              `[data-anchor="${CSS.escape(restoring.focus!)}"] a, [data-anchor="${CSS.escape(restoring.focus!)}"] button, a[data-anchor="${CSS.escape(restoring.focus!)}"], button[data-anchor="${CSS.escape(restoring.focus!)}"]`
+            )
+            ?.focus({ preventScroll: false })
+        )
+      );
   }
 
   private readCount(): void {
@@ -467,9 +454,10 @@ export class ConsoleFlowGroups extends LitElement {
       enabled: some,
       run: (trigger) => this.openDialog(action, trigger),
     });
-    return this.retiredScope
-      ? [act('restore')]
-      : [act('pause'), act('resume'), act('retire')];
+    if (this.retiredScope) return [act('restore')];
+    const actions = [act('pause'), act('resume'), act('retire')];
+    if (this.filters.status?.includes('retired')) actions.push(act('restore'));
+    return actions;
   }
 
   private toggleGroup(group: FlowGroup): void {
@@ -792,7 +780,7 @@ export class ConsoleFlowGroups extends LitElement {
   }
 
   private get filtered(): boolean {
-    return Object.keys(this.filterSet).length > 0;
+    return Object.keys(this.filterSet).some((key) => key !== 'stats_since');
   }
 
   private renderBody(): unknown {

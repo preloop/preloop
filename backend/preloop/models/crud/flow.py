@@ -460,17 +460,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
         ``limit=None`` returns every matching row, for callers that must
         filter visibility before paging.
         """
-        if lookup == "trigger":
-            query = db.query(self.model).options(
-                load_only(
-                    self.model.id,
-                    self.model.trigger_event_source,
-                    self.model.trigger_event_types,
-                    self.model.schedule_config,
-                    raiseload=True,
-                )
-            )
-        elif lookup:
+        if lookup:
             # Load binding inputs together, without model joins or prompt bodies.
             fields = (
                 [
@@ -479,6 +469,12 @@ class CRUDFlow(CRUDBase[models.Flow]):
                     self.model.publication_mode,
                 ]
                 if lookup == "chat"
+                else [
+                    self.model.trigger_event_source,
+                    self.model.trigger_event_types,
+                    self.model.schedule_config,
+                ]
+                if lookup == "trigger"
                 else [
                     self.model.git_clone_config,
                     self.model.trigger_project_ids,
@@ -626,7 +622,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
 
         Args:
             db: Database session.
-            account_id: Account whose flows are listed (presets excluded).
+            account_id: Account whose flows and saved presets are listed.
 
         Returns:
             Flows ordered by name then id.
@@ -654,7 +650,6 @@ class CRUDFlow(CRUDBase[models.Flow]):
             )
             .filter(
                 self.model.account_id == account_id,
-                self.model.is_preset.is_(False),
                 self.model.builtin_agent.is_(False),
             )
             .order_by(func.lower(self.model.name), self.model.id)

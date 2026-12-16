@@ -50,6 +50,7 @@ export class BriefingView extends LitElement {
   @state() private planLoading = true;
   @state() private account = '';
   @state() private updatedAt?: number;
+  @state() private scopeLost = false;
   private abort = new AbortController();
   private cleanup: (() => void)[] = [];
 
@@ -67,6 +68,8 @@ export class BriefingView extends LitElement {
         margin: 0;
         font-size: var(--console-text-h1);
         font-weight: 600;
+      }
+      h1[tabindex='-1']:focus {
         outline: none;
       }
       .state {
@@ -94,8 +97,11 @@ export class BriefingView extends LitElement {
         flex-direction: column;
         gap: var(--sl-spacing-medium);
       }
+      .slot,
+      plan-step-dialogs {
+        min-height: 4.75rem;
+      }
       .slot {
-        height: 56px;
         background: var(--console-surface);
         border-radius: var(--sl-border-radius-large);
       }
@@ -129,6 +135,17 @@ export class BriefingView extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     this.abort = new AbortController();
+    const cache = currentConsoleSession()?.cache;
+    if (cache)
+      this.cleanup.push(
+        cache.onDispose(() => {
+          this.abort.abort();
+          this.scopeLost = true;
+          this.plan = undefined;
+          this.outcomes = undefined;
+          this.account = '';
+        })
+      );
     const changed = (): void => void this.readPlan();
     window.addEventListener(PLAN_CHANGED_EVENT, changed);
     this.cleanup.push(() =>
@@ -141,7 +158,8 @@ export class BriefingView extends LitElement {
     void getAccountDetails()
       .then((details: { organization_name?: string | null }) => {
         const name = details?.organization_name?.trim();
-        if (name && this.isConnected) this.account = name;
+        if (name && this.isConnected && !this.abort.signal.aborted)
+          this.account = name;
       })
       .catch(() => undefined);
   }
@@ -182,7 +200,9 @@ export class BriefingView extends LitElement {
       this.planLoading = false;
     }
     try {
-      this.plan = await refresh;
+      const plan = await refresh;
+      if (this.abort.signal.aborted) return;
+      this.plan = plan;
       this.planFailed = false;
       this.updatedAt = Date.now();
     } catch {
@@ -240,6 +260,10 @@ export class BriefingView extends LitElement {
   }
 
   render() {
+    if (this.scopeLost)
+      return html`<p role="status">
+        Your access changed. <a href="/console">Return to Home</a>
+      </p>`;
     const editor = this.outcomes?.can_edit ?? this.plan?.can_edit ?? false;
     return html`<div class="page">
       <h1 tabindex="-1">Home</h1>

@@ -23,6 +23,8 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export class PlanHandoff extends LitElement {
   @property({ attribute: false }) step?: PlanStep;
   @property({ type: Boolean }) open = false;
+  @property({ type: Boolean }) canInvite = false;
+  @property({ attribute: false }) invitation?: { id: string; email: string };
   @state() private query = '';
   @state() private people: PlanPerson[] = [];
   @state() private nextOffset: number | null = null;
@@ -92,6 +94,7 @@ export class PlanHandoff extends LitElement {
         border-radius: 4px;
       }
       .summary {
+        overflow-wrap: anywhere;
         margin-top: var(--sl-spacing-medium);
         padding: var(--sl-spacing-small) var(--sl-spacing-medium);
         background: var(--console-surface);
@@ -129,12 +132,17 @@ export class PlanHandoff extends LitElement {
   ];
 
   protected willUpdate(changed: Map<string, unknown>): void {
-    if (changed.has('open') && this.open) {
+    if (changed.has('open')) {
+      clearTimeout(this.timer);
+      this.search?.abort();
+      this.people = [];
+      this.nextOffset = null;
+      this.searching = false;
       this.query = '';
       this.chosen = undefined;
       this.error = '';
       this.active = -1;
-      void this.find('', 0);
+      if (this.open && !this.invitation) void this.find('', 0);
     }
   }
 
@@ -195,14 +203,20 @@ export class PlanHandoff extends LitElement {
 
   private async submit(): Promise<void> {
     const step = this.step;
-    if (!step || !this.chosen || this.saving) return;
+    const recipient =
+      this.invitation && this.canInvite
+        ? { invitation_id: this.invitation.id }
+        : this.chosen
+          ? { owner_id: this.chosen.id }
+          : null;
+    if (!this.open || !step || !recipient || this.saving) return;
     this.saving = true;
     this.error = '';
     try {
       const plan: ConsolePlan = await changeStep(step.key, {
         action: 'hand_off',
         revision: step.revision ?? 1,
-        owner_id: this.chosen.id,
+        ...recipient,
       });
       this.dispatchEvent(
         new CustomEvent('plan-saved', { detail: plan, bubbles: true })
@@ -246,7 +260,7 @@ export class PlanHandoff extends LitElement {
       return html`<p class="need" role="status">
         No match.
         ${
-          email
+          email && this.canInvite
             ? html`<button class="more" @click=${this.invite}>
                 Invite ${this.query.trim()} first
               </button>`
@@ -301,21 +315,29 @@ export class PlanHandoff extends LitElement {
                 <strong>${words.title}</strong> · ${words.need}
                 ${step.owner?.name ? html`<br />Current owner: ${step.owner.name}` : nothing}
               </p>
-              <label for="person">Person or email</label>
-              <input
-                id="person"
-                type="search"
-                role="combobox"
-                autocomplete="off"
-                aria-controls="people"
-                aria-expanded=${this.people.length && !this.chosen ? 'true' : 'false'}
-                aria-activedescendant=${this.active >= 0 ? `person-${this.active}` : ''}
-                .value=${this.query}
-                @input=${(e: Event) =>
-                  this.onInput((e.target as HTMLInputElement).value)}
-                @keydown=${this.onKey}
-              />
-              ${this.renderResults()}
+              ${
+                this.invitation
+                  ? html`<div class="summary" role="status">
+                      Invitation created for ${this.invitation.email}. Hand off
+                      this step when they accept. Cancelling leaves the
+                      invitation pending.
+                    </div>`
+                  : html`<label for="person">Person or email</label>
+                      <input
+                        id="person"
+                        type="search"
+                        role="combobox"
+                        autocomplete="off"
+                        aria-controls="people"
+                        aria-expanded=${this.people.length && !this.chosen ? 'true' : 'false'}
+                        aria-activedescendant=${this.active >= 0 ? `person-${this.active}` : ''}
+                        .value=${this.query}
+                        @input=${(e: Event) =>
+                          this.onInput((e.target as HTMLInputElement).value)}
+                        @keydown=${this.onKey}
+                      />
+                      ${this.renderResults()}`
+              }
               ${
                 who
                   ? html`<div class="summary" role="status">
@@ -335,7 +357,7 @@ export class PlanHandoff extends LitElement {
       <sl-button
         slot="footer"
         variant="primary"
-        ?disabled=${!this.chosen}
+        ?disabled=${!this.chosen && !(this.invitation && this.canInvite)}
         ?loading=${this.saving}
         @click=${this.submit}
         >${this.error === 'Could not deliver the assignment.' ? 'Retry' : 'Hand off'}</sl-button

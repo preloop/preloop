@@ -10,6 +10,7 @@ import {
   type ConsoleOutcomes,
   type OutcomeChoice,
 } from '../../console-plan-api';
+import { loadNavigation } from '../../utils/console-preferences';
 import { currentConsoleSession } from '../../console-session';
 import { enterConsolePage } from '../../console-transition';
 import { Router } from '../../router';
@@ -33,6 +34,7 @@ type SpeechRecognitionLike = {
   onerror: (() => void) | null;
   start(): void;
   stop(): void;
+  abort?(): void;
 };
 
 function speechRecognition(): (new () => SpeechRecognitionLike) | undefined {
@@ -63,6 +65,7 @@ export class StartView extends LitElement {
   @state() private words = '';
   @state() private listening = false;
   private recognition?: SpeechRecognitionLike;
+  @state() private scopeLost = false;
   private abort = new AbortController();
   private cleanup: (() => void)[] = [];
 
@@ -89,6 +92,8 @@ export class StartView extends LitElement {
         margin: 0;
         font-size: var(--console-text-h1);
         font-weight: 600;
+      }
+      h1[tabindex='-1']:focus {
         outline: none;
       }
       .state {
@@ -242,13 +247,25 @@ export class StartView extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     this.abort = new AbortController();
+    const cache = currentConsoleSession()?.cache;
+    if (cache)
+      this.cleanup.push(
+        cache.onDispose(() => {
+          this.abort.abort();
+          this.scopeLost = true;
+          this.stopListening();
+          this.words = '';
+          this.outcomes = undefined;
+          this.selected = new Set();
+        })
+      );
     void this.read();
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this.abort.abort();
-    this.recognition?.stop();
+    this.stopListening();
     for (const release of this.cleanup.splice(0)) release();
   }
 
@@ -263,7 +280,8 @@ export class StartView extends LitElement {
   private async read(): Promise<void> {
     this.readError = false;
     try {
-      this.outcomes = await fetchOutcomes(this.abort.signal);
+      const outcomes = await fetchOutcomes(this.abort.signal);
+      if (!this.abort.signal.aborted) this.outcomes = outcomes;
     } catch {
       if (!this.abort.signal.aborted) this.readError = true;
     }
@@ -294,7 +312,9 @@ export class StartView extends LitElement {
         this.outcomes?.revision,
         this.abort.signal
       );
+      if (this.abort.signal.aborted) return;
       this.outcomes = saved;
+      void loadNavigation().catch(() => undefined);
       announcePlanChange(currentConsoleSession()?.cache);
       const all = saved.choices.map((c) => c.choice);
       Router.go(continueTarget(all));
@@ -315,7 +335,7 @@ export class StartView extends LitElement {
     } catch {
       // Opening Home never depends on recording the dismissal.
     }
-    Router.go('/console');
+    if (!this.abort.signal.aborted) Router.go('/console');
   }
 
   private onWords(value: string): void {
@@ -328,6 +348,16 @@ export class StartView extends LitElement {
     this.selected = new Set([...this.selected, ...matches]);
   }
 
+  private stopListening(): void {
+    const active = this.recognition;
+    if (!active) return;
+    this.recognition = undefined;
+    this.listening = false;
+    active.onresult = active.onend = active.onerror = null;
+    if (active.abort) active.abort();
+    else active.stop();
+  }
+
   private listen(): void {
     const Recognition = speechRecognition();
     if (!Recognition) return;
@@ -335,6 +365,13 @@ export class StartView extends LitElement {
       this.recognition?.stop();
       return;
     }
+    if (
+      this.abort.signal.aborted ||
+      !window.confirm(
+        'Allow dictation? Your browser may send audio to its speech service. Review the transcript before continuing.'
+      )
+    )
+      return;
     const recognition = new Recognition();
     recognition.lang = navigator.language || 'en';
     recognition.interimResults = true;
@@ -349,7 +386,11 @@ export class StartView extends LitElement {
     };
     this.recognition = recognition;
     this.listening = true;
-    recognition.start();
+    try {
+      recognition.start();
+    } catch {
+      this.stopListening();
+    }
   }
 
   private renderCard(card: (typeof OUTCOME_CARDS)[number]): unknown {
@@ -420,6 +461,10 @@ export class StartView extends LitElement {
   }
 
   render() {
+    if (this.scopeLost)
+      return html`<p role="status">
+        Your access changed. <a href="/console">Return to Home</a>
+      </p>`;
     const denied = this.outcomes && !this.outcomes.can_edit;
     return html`<div class="page">
       <header>

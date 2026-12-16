@@ -3,6 +3,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import type { InboxRow } from '../console-inbox-item';
+import { confirmDialog } from './confirm-dialog';
 import { decideMCPFinding, type MCPFinding } from '../mcp-findings-api';
 import { hasPermission, type UserPermissions } from '../permissions';
 import consoleStyles from '../styles/console-styles.css?inline';
@@ -60,6 +61,7 @@ export function noticeSource(row: InboxRow): string {
 @customElement('inbox-notice')
 export class InboxNotice extends LitElement {
   @property({ attribute: false }) row!: InboxRow;
+  @property({ attribute: false }) finding?: MCPFinding;
   /** The caller's permissions, `null` when access control is off. */
   @property({ attribute: false }) permissions: UserPermissions = null;
 
@@ -431,6 +433,26 @@ export class InboxNotice extends LitElement {
     this.busy = true;
     this.error = '';
     try {
+      const approve = action === 'approve';
+      const confirmed = await confirmDialog({
+        title: approve
+          ? 'Approve inventory route?'
+          : 'Ignore finding for 7 days?',
+        message: approve
+          ? 'Only this account registry revision will be approved. Execution permissions, enrollment and OAuth access stay the same.'
+          : 'The evidence will stay recorded. The finding returns in 7 days unless resolved.',
+        confirmLabel: approve ? 'Approve inventory' : 'Ignore for 7 days',
+      });
+      if (
+        !confirmed ||
+        !this.isConnected ||
+        finding !== (this.finding ?? this.evidence.finding) ||
+        !hasPermission(
+          this.permissions,
+          approve ? 'approve_mcp_servers' : 'ignore_mcp_findings'
+        )
+      )
+        return;
       await decideMCPFinding(finding.id, action);
       this.saved =
         action === 'approve'
@@ -448,7 +470,8 @@ export class InboxNotice extends LitElement {
   }
 
   private renderMcp(): unknown {
-    const finding = this.evidence.finding as MCPFinding | undefined;
+    const finding =
+      this.finding ?? (this.evidence.finding as MCPFinding | undefined);
     if (!finding) return html`<p>${this.row.detail}</p>`;
     const open = finding.state === 'open' && !this.saved;
     return html`<p>${finding.limitation}</p>
@@ -492,6 +515,7 @@ export class InboxNotice extends LitElement {
   }
 
   render(): unknown {
+    if (this.finding) return this.renderMcp();
     if (!this.row) return nothing;
     switch (noticeSource(this.row)) {
       case 'assignments': {

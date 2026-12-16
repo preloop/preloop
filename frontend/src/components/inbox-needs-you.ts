@@ -34,6 +34,7 @@ export function needsYouLabel(shown: number, total: number): string {
 export class InboxNeedsYou extends LitElement {
   @state() private rows: InboxRow[] = [];
   @state() private total = 0;
+  @state() private partial = false;
   @state() private loaded = false;
   @state() private failed = false;
   private abort?: AbortController;
@@ -58,6 +59,7 @@ export class InboxNeedsYou extends LitElement {
     css`
       :host {
         display: block;
+        container-type: inline-size;
       }
       section {
         background: color-mix(
@@ -102,7 +104,31 @@ export class InboxNeedsYou extends LitElement {
       }
       .reserved article {
         display: grid;
-        gap: var(--sl-spacing-medium);
+        gap: var(--sl-spacing-small);
+        align-items: center;
+      }
+      /* Reserve the same space for the title, facts and controls on both
+         sides of the read. Longer evidence can still expand the row. */
+      @media (min-width: 768px) {
+        .reserved article,
+        article:has(inbox-decision) {
+          box-sizing: border-box;
+          min-height: 10rem;
+        }
+        @container (max-width:60rem) {
+          .reserved article,
+          article:has(inbox-decision) {
+            min-height: 11rem;
+          }
+        }
+        .reserved article span {
+          height: var(--sl-spacing-small);
+        }
+      }
+      @media (max-width: 767px) {
+        .reserved article {
+          gap: var(--sl-spacing-medium);
+        }
       }
       .reserved span {
         background: var(--sl-color-neutral-100);
@@ -155,12 +181,14 @@ export class InboxNeedsYou extends LitElement {
             .filter((row) => row.eligible)
             .slice(0, NEEDS_YOU_LIMIT),
           waiting: counts.waiting,
+          partial: !!counts.partial,
         };
       };
       const show = (value: Awaited<ReturnType<typeof read>>) => {
         if (controller.signal.aborted || cache?.disposed) return;
         this.rows = value.rows;
         this.total = value.waiting;
+        this.partial = value.partial;
         this.failed = false;
         this.loaded = true;
       };
@@ -213,7 +241,7 @@ export class InboxNeedsYou extends LitElement {
       </p>`;
     if (!this.loaded)
       return html`<section class="reserved" aria-busy="true">
-        <h2 data-skeleton-facts>Needs you</h2>
+        <header><h2 data-skeleton-facts>Needs you</h2></header>
         ${Array.from(
           { length: NEEDS_YOU_LIMIT },
           () =>
@@ -222,13 +250,19 @@ export class InboxNeedsYou extends LitElement {
             </article>`
         )}
       </section>`;
-    if (this.total === 0 || !this.rows.length) return nothing;
+    if (this.total === 0 || !this.rows.length)
+      return this.partial
+        ? html`<p>
+            Some sources reached their limit.
+            <a href="/console/inbox">Check Inbox</a>
+          </p>`
+        : nothing;
     return html`<section aria-labelledby="needs-you">
       <header>
         <h2 id="needs-you">Needs you</h2>
         <span>
           <span class="count"
-            >${needsYouLabel(this.rows.length, this.total)}</span
+            >${this.partial ? 'At least ' + this.total + ' waiting' : needsYouLabel(this.rows.length, this.total)}</span
           >
           · <a href="/console/inbox">View all</a>
         </span>

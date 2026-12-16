@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
+import pytest
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -81,6 +82,19 @@ def outlier(db: Session, user: models.User, fingerprint: str) -> None:
         )
     )
     db.flush()
+
+
+def test_truncated_notice_count_is_a_lower_bound(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A full final page is exact. A further authorized rule makes it partial."""
+    monkeypatch.setattr(notices, "SOURCE_LIMIT", 1)
+    hit(db_session, test_user, "one")
+    assert not crud.read_counts(db_session, test_user, EVERYTHING)["partial"]
+    hit(db_session, test_user, "two")
+    counts = crud.read_counts(db_session, test_user, EVERYTHING)
+    assert counts["partial"] and counts["waiting"] == 1
+    assert not crud.read_counts(db_session, test_user, crud.InboxAccess())["partial"]
 
 
 def test_policy_notice_uses_classic_id_and_fingerprint(

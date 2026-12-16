@@ -47,6 +47,21 @@ describe('console-shell frame flip on Home', () => {
     expect(render.calledOnce).to.equal(true);
   });
 
+  for (const [path, tag] of [
+    ['start', 'start-view'],
+    ['plan', 'rollout-plan'],
+  ]) {
+    it('returns to classic Home when leaving ' + path, () => {
+      const element = shell('/console/' + path, tag);
+      element._newFrame = true;
+      setNewConsoleForTest(false);
+      element._handlePreferencesChanged();
+      expect(
+        render.calledOnceWith('/console', { history: 'replace' })
+      ).to.equal(true);
+    });
+  }
+
   it('keeps an ordinary page mounted', () => {
     const element = shell('/console/flows', 'flows-view');
     setNewConsoleForTest(true);

@@ -160,6 +160,23 @@ describe('sidebar growth', () => {
     });
   }
 
+  it('reveals saved Start choices only within the authorized mask', () => {
+    const saved = {
+      ...mask,
+      outcomes: ['approve', 'automate'],
+      children: { ...mask.children, tools: [] },
+    };
+    expect(growNavigation(tree, saved, empty).additions).to.eql([
+      'agents',
+      'rules',
+      'flows',
+      'runs',
+    ]);
+    expect(
+      growNavigation(tree, saved, { ...empty, scope: 'other' }).visible
+    ).to.eql([]);
+  });
+
   it('unions unsorted outcomes, history, existence and visits in tree order', () => {
     const result = growNavigation(
       tree,

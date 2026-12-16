@@ -124,7 +124,14 @@ describe('console route aliases', () => {
       );
       // A frame-only leaf (new Home, Start, plan) yields to the old page
       // while the old frame is selected.
-      if (leafRoute.matchesSearch && !leafRoute.matchesSearch(params)) continue;
+      if (
+        ['briefing-view', 'start-view', 'rollout-plan'].includes(
+          leafRoute.component
+        )
+      ) {
+        expect(leafRoute.matchesSearch?.(params)).to.equal(false);
+        continue;
+      }
       const first = compiled.find(
         (entry) =>
           entry.pattern.test(probe) &&
@@ -134,6 +141,24 @@ describe('console route aliases', () => {
         leafRoute.component
       );
     }
+  });
+
+  it('routes each new Home leaf in the selected frame', async () => {
+    setNewConsoleForTest(true);
+    try {
+      for (const [path, tag] of [
+        ['', 'briefing-view'],
+        ['/start', 'start-view'],
+        ['/plan', 'rollout-plan'],
+      ]) {
+        await router.render('/console' + path);
+        expect(leaf().localName).to.equal(tag);
+      }
+    } finally {
+      setNewConsoleForTest(false);
+    }
+    await router.render('/console');
+    expect(leaf().localName).to.equal('dashboard-view');
   });
 
   it('keeps static children ahead of parameters', async () => {

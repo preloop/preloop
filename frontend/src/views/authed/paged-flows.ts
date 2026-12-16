@@ -1,3 +1,4 @@
+import type { FlowGroupBy } from '../../run-groups-api';
 import { flowTriggerSummary } from '../../utils/flow-trigger';
 import { focusFormTitle, type FormRequest } from '../../services/console-form';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
@@ -52,7 +53,7 @@ export interface FlowQuery {
 
 const anchors = new WeakMap<
   ConsoleReadCache,
-  { anchor: ListAnchor; query: FlowQuery }
+  { anchor?: ListAnchor; query: FlowQuery; since?: string }
 >();
 const initial: FlowQuery = {
   filters: { query: '', presets: [], statuses: [] },
@@ -96,6 +97,23 @@ function project(summary: FlowSummary): FlowListItem {
         }
       : undefined,
   });
+}
+
+export const GROUPING_KEY = 'preloop.console.flows.group';
+
+/** The person's last grouping on this device; ungrouped by default. */
+export function readGrouping(): FlowGroupBy | '' {
+  try {
+    const value = localStorage.getItem(GROUPING_KEY);
+    return value === 'preset' ||
+      value === 'tracker' ||
+      value === 'pool' ||
+      value === 'state'
+      ? value
+      : '';
+  } catch {
+    return '';
+  }
 }
 
 export function rangeStartDate(range: FlowRange): string {
@@ -203,7 +221,9 @@ export function warmFlowsList(session: FlowListSession): () => void {
   return warmOnIntent({
     cache: session.cache,
     allowed: () =>
-      session.enabled && hasPermission(session.permissions, 'view_flows'),
+      session.enabled &&
+      !readGrouping() &&
+      hasPermission(session.permissions, 'view_flows'),
     load: consoleRouteLoaders['flows-view'],
     query: { ...listQuery(initial), cursor: null },
     summary: (signal) => source(initial).page(null, CONSOLE_PAGE_SIZE, signal),
@@ -245,10 +265,21 @@ export class PagedFlows {
     return this.session.back ? anchors.get(this.cache)?.query : undefined;
   }
 
-  update(query: FlowQuery): void {
+  private grouped = false;
+  /** A grouped visit, including Back, has one cutoff for all pages and writes. */
+  groupSince?: string;
+
+  update(query: FlowQuery, grouped = false): void {
     if (!this.allowed || !this.connected) return;
     const key = JSON.stringify(listQuery(query));
-    if (key === this.key) return;
+    if (key === this.key && this.grouped === grouped) return;
+    if (!grouped) this.groupSince = undefined;
+    else if (!this.groupSince || this.query?.range !== query.range) {
+      const previous =
+        !this.key && this.session.back ? anchors.get(this.cache) : undefined;
+      this.groupSince = previous?.since ?? rangeStartDate(query.range);
+    }
+    this.grouped = grouped;
     this.key = key;
     this.query = query;
     const previous = this.pager;
@@ -264,12 +295,13 @@ export class PagedFlows {
       }
     );
     previous?.disconnect();
-    void this.pager.refresh();
+    if (!grouped) void this.pager.refresh();
   }
 
   invalidate(): void {
     this.cache.invalidate(...affected);
-    if (this.connected && this.allowed) void this.pager.refresh();
+    if (this.connected && this.allowed && !this.grouped)
+      void this.pager.refresh();
   }
 
   can(permission: string): boolean {
@@ -287,9 +319,9 @@ export class PagedFlows {
     return this.host.renderRoot.querySelector('flow-windowed-list');
   }
 
-  connect(query: FlowQuery, refreshActive: () => void): void {
+  connect(query: FlowQuery, refreshActive: () => void, grouped = false): void {
     if (!this.allowed) return;
-    this.update(query);
+    this.update(query, grouped);
     const unsubscribe = unifiedWebSocketManager.subscribe(
       'flow_executions',
       () => {
@@ -325,8 +357,12 @@ export class PagedFlows {
     if (!this.connected) return;
     this.connected = false;
     const anchor = this.list?.anchor();
-    if (anchor && this.allowed)
-      anchors.set(this.cache, { anchor, query: this.query });
+    if ((anchor || this.grouped) && this.allowed)
+      anchors.set(this.cache, {
+        anchor,
+        query: this.query,
+        since: this.groupSince,
+      });
     if (this.cache.disposed) anchors.delete(this.cache);
     this.pending.clear();
     this.subjects = new WeakMap();
@@ -411,7 +447,7 @@ export class PagedFlows {
           this.host.requestUpdate();
         }}
       >
-        ${enabled.map((row) => html`<sl-option value=${row.id}>${row.name} · ${flowTriggerSummary(row, {}).label}</sl-option>`)}
+        ${enabled.map((row) => html`<sl-option value=${row.id}>${row.name} · ${row.trigger_event_source === 'manual' ? 'Manual' : flowTriggerSummary(row, {}).label}</sl-option>`)}
       </sl-select>
       ${
         pager.pageFailed
@@ -506,7 +542,7 @@ export class PagedFlows {
         this.pending.delete(row.id);
         const current = this.pager.rows.find((item) => item.id === row.id);
         if (current) current.is_enabled = enabled;
-        if (this.connected) void this.pager.refresh();
+        if (this.connected && !this.grouped) void this.pager.refresh();
       },
       refused: (error, verified) => {
         if (verified === next) return;

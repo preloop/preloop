@@ -110,6 +110,19 @@ describe('Rollout plan', () => {
     invalidateApiCaches();
   });
 
+  it('shows the server invitation status when the invitation expires', async () => {
+    body!.team!.steps[1].invitation = {
+      id: 'invite',
+      email: 'invite@example.com',
+      status: 'expired',
+      expires_at: '2026-01-01T00:00:00Z',
+    };
+    const view = await mount();
+    expect(rows(view).querySelector('.pending')!.textContent).to.include(
+      'Invitation expired'
+    );
+  });
+
   it('lists six ordered needs with one owner and one button each', async () => {
     const view = await mount();
     const items = [...rows(view).querySelectorAll('.row')];

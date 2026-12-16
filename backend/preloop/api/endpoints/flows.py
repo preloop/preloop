@@ -2,7 +2,7 @@ import asyncio
 import secrets
 from hmac import compare_digest
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Annotated, Any, Dict, List, Literal, NoReturn, Optional, cast
 
 from fastapi import (
@@ -23,7 +23,6 @@ from preloop.plugins.account_hooks import AuthorizationContext
 
 from preloop.api.auth import get_current_active_user
 from preloop.api.auth.ci import get_current_actor
-from preloop.api.auth.permissions import has_permission
 from preloop.api.flow_preconditions import (
     CONDITIONAL_RESPONSES,
     IF_MATCH_DESCRIPTION,
@@ -57,6 +56,7 @@ from preloop.models.crud import (
 from preloop.models.crud.ci_principal import CiAuthorizationContext
 from preloop.models.crud.flow import CRUDFlow, FlowDeleteBlockers
 from preloop.models.crud.flow_list import FlowListQuery
+from preloop.services.console_groups import FlowStatus, flow_catalogue
 from preloop.models.crud.flow_execution import CRUDFlowExecution
 from preloop.models.crud.flow_execution_log import crud_flow_execution_log
 from preloop.models.db.session import get_db_session as get_db
@@ -1102,44 +1102,6 @@ def read_flow_choices(
     return [_flow_choice(row, purpose, current_user.account_id) for row in rows]
 
 
-def _trigger_labels(db: Session, user: User) -> dict[uuid.UUID, str]:
-    """Match the visible trigger wording, including humanized events and schedules."""
-    names = {}
-    if has_permission(user, "view_trackers", db):
-        names = {
-            str(t.id): str(t.name)
-            for t in crud.crud_tracker.get_for_account(
-                db, account_id=str(user.account_id)
-            )
-        }
-    labels = {}
-    for row in crud_flow.get_multi(
-        db,
-        account_id=str(user.account_id),
-        include_shared=True,
-        lookup="trigger",
-        limit=None,
-    ):
-        source = cast(str | None, row.trigger_event_source)
-        if source == "schedule":
-            schedule = flow_schedule_state(
-                source, cast(dict[str, Any] | None, row.schedule_config), False
-            )
-            label = schedule["description"] if schedule else "Schedule"
-        elif not source or source == "manual":
-            label = "Manual"
-        else:
-            events = ", ".join(
-                event.replace("_", " ").replace("-", " ").strip()
-                for event in cast(list[str] | None, row.trigger_event_types) or []
-                if event.lower() != source.lower()
-            )
-            name = "Webhook" if source == "webhook" else names.get(source)
-            label = " · ".join(filter(None, (name, events))) or "Tracker"
-        labels[row.id] = label
-    return labels
-
-
 @router.get("/flows/summary", response_model=List[FlowSummaryResponse])
 @require_permission("view_flows")
 def read_flow_summaries(
@@ -1159,7 +1121,7 @@ def read_flow_summaries(
         list[uuid.UUID | Literal["custom"]] | None, Query(alias="type")
     ] = None,
     statuses: Annotated[
-        list[Literal["enabled", "paused", "draft", "failing", "retired"]] | None,
+        list[FlowStatus] | None,
         Query(alias="status"),
     ] = None,
     sort: Annotated[
@@ -1187,31 +1149,11 @@ def read_flow_summaries(
     """
     if statuses and "retired" in statuses:
         include_retired = True
-    catalogue = None
-    if search.strip() or types or statuses or sort:
-        if stats_since is None:
-            stats_since = datetime.now(UTC) - timedelta(days=30)
-        triggers: dict[uuid.UUID, str] = {}
-        presets: dict[uuid.UUID, str] = {}
-        if search.strip() or any(key.lstrip("-") == "trigger" for key in sort or []):
-            triggers = _trigger_labels(db, current_user)
-        if search.strip():
-            presets = {
-                row.id: str(row.name)
-                for row in crud_flow.get_presets_for_account(
-                    db, account_id=current_user.account_id, summary=True
-                )
-            }
-        catalogue = FlowListQuery(
-            account_id=current_user.account_id,
-            since=stats_since,
-            search=search.strip(),
-            types=[str(value) for value in types or []],
-            statuses=list(statuses or []),
-            sort=sort or [],
-            triggers=triggers,
-            presets=presets,
-        )
+    catalogue = flow_catalogue(
+        db, current_user, search, types or [], statuses or [], stats_since, sort or []
+    )
+    if catalogue:
+        stats_since = catalogue.since
     rows = _page_viewable_flows(
         db,
         current_user,

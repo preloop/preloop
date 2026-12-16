@@ -203,6 +203,9 @@ export type FlowGroupBy = 'preset' | 'tracker' | 'pool' | 'state';
 export type FlowState = 'enabled' | 'paused' | 'retired';
 
 export interface FlowFilters {
+  type?: readonly string[];
+  status?: readonly string[];
+  stats_since?: string;
   search?: string;
   state?: FlowState;
   tracker_id?: string;

@@ -57,6 +57,7 @@ export class RolloutPlan extends LitElement {
   @state() private plan?: ConsolePlan;
   @state() private failed = false;
   @state() private loading = true;
+  @state() private scopeLost = false;
   private abort = new AbortController();
   private cleanup: (() => void)[] = [];
 
@@ -81,6 +82,8 @@ export class RolloutPlan extends LitElement {
         margin: 0;
         font-size: var(--console-text-h1);
         font-weight: 600;
+      }
+      h1[tabindex='-1']:focus {
         outline: none;
       }
       .state {
@@ -143,6 +146,15 @@ export class RolloutPlan extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     this.abort = new AbortController();
+    const cache = currentConsoleSession()?.cache;
+    if (cache)
+      this.cleanup.push(
+        cache.onDispose(() => {
+          this.abort.abort();
+          this.scopeLost = true;
+          this.plan = undefined;
+        })
+      );
     const changed = (): void => void this.read();
     window.addEventListener(PLAN_CHANGED_EVENT, changed);
     this.cleanup.push(() =>
@@ -175,7 +187,9 @@ export class RolloutPlan extends LitElement {
       this.loading = false;
     }
     try {
-      this.plan = await refresh;
+      const plan = await refresh;
+      if (this.abort.signal.aborted) return;
+      this.plan = plan;
       this.failed = false;
     } catch {
       // Keep what was read before; only say the check failed.
@@ -250,6 +264,10 @@ export class RolloutPlan extends LitElement {
   }
 
   render() {
+    if (this.scopeLost)
+      return html`<p role="status">
+        Your access changed. <a href="/console">Return to Home</a>
+      </p>`;
     const team = this.plan?.team;
     return html`<div class="page">
       <header>

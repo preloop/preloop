@@ -561,6 +561,70 @@ def test_flow_groups_one_membership_and_never_run(
     assert str(multi.id) in {m["id"] for m in members}
 
 
+def test_grouped_flow_catalogue_scope_and_selection(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """The same account, dates and predicates bound every group and frozen action."""
+    account_id = test_user.account_id
+    preset = _flow(db_session, account_id, "Template", trigger_event_source="manual")
+    preset.is_preset = True
+    first, excluded, stale = _scheduled_flows(db_session, account_id, 3)
+    first.source_preset_id = excluded.source_preset_id = stale.source_preset_id = (
+        preset.id
+    )
+    draft = _flow(db_session, account_id, "Unconfigured")
+    draft.trigger_event_source = None
+    other = _flow(db_session, account_id, "Other", trigger_event_source="manual")
+    for item in (first, excluded, other):
+        _runs(db_session, item, 1, status="FAILED")
+    _runs(db_session, stale, 1, status="FAILED", start=NOW - timedelta(days=10))
+    db_session.commit()
+    since = (NOW - timedelta(days=2)).isoformat()
+    filters = {"type": [str(preset.id)], "status": ["failing"], "stats_since": since}
+    for params, expected in [
+        ({}, 6),
+        ({"status": ["draft"]}, 1),
+        ({"status": ["scheduled"]}, 3),
+        ({"status": ["scheduled", "draft"]}, 4),
+        ({"type": ["custom"], "status": ["failing"], "stats_since": since}, 1),
+        ({"search": "Template"}, 4),
+        (filters, 2),
+    ]:
+        flat = client.get("/api/v1/flows/summary", params={**params, "limit": 0})
+        count = client.get("/api/v1/flows/count", params=params)
+        groups = client.get("/api/v1/flows/groups", params={**params, "by": "preset"})
+        assert count.json() == {"matched": expected, "total": 6}
+        assert int(flat.headers["X-Total-Count"]) == expected
+        assert sum(row["flows"] for row in groups.json()["items"]) == expected
+    assert groups.json()["items"][0]["detail"]
+    url = f"/api/v1/flows/groups/preset/{preset.id}/flows"
+    page = client.get(url, params={**filters, "limit": 1}).json()
+    last = client.get(url, params={**filters, "cursor": page["next_cursor"]}).json()
+    assert [r["id"] for r in page["items"] + last["items"]] == [
+        str(first.id),
+        str(excluded.id),
+    ]
+    scope = {
+        "type": "query",
+        "filters": filters,
+        "group": {"by": "preset", "key": str(preset.id)},
+    }
+    body = {
+        "kind": "flow",
+        "action": "pause",
+        "scope": scope,
+        "exclude_ids": [str(excluded.id)],
+    }
+    result = _preview(client, body)
+    assert [row["target_id"] for row in result["items_preview"]] == [str(first.id)]
+    assert _apply(client, result["id"]).json()["counts"]["applied"] == 1
+    db_session.expire_all()
+    assert not first.is_enabled
+    assert all(f.is_enabled for f in (excluded, stale, draft, other, preset))
+    scope["filters"] = {"unrecognized_filter": True}
+    assert client.post("/api/v1/work-selections/preview", json=body).status_code == 422
+
+
 # -- Runners ---------------------------------------------------------------
 
 

@@ -18,12 +18,15 @@ export interface MCPFinding {
   limitation: string;
 }
 
-export async function loadMCPFindings(): Promise<MCPFinding[]> {
+export async function loadMCPFindings(
+  signal?: AbortSignal
+): Promise<MCPFinding[]> {
   try {
     const features = await getFeatures();
-    if (features?.features?.mcp_findings !== true) return [];
+    if (signal?.aborted || features?.features?.mcp_findings !== true) return [];
     const response = await fetchWithAuth(REST_API_PREFIX + '/mcp-findings', {
       passive: true,
+      signal,
     });
     if (!response.ok) return [];
     const body = await response.json();

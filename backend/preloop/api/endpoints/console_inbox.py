@@ -50,6 +50,7 @@ class InboxCount(BaseModel):
     """Independent counts; ``waiting`` is what the badge and Home show."""
 
     waiting: int
+    partial: bool = False
     decided: int
     mine: int
     by_kind: dict[str, int]

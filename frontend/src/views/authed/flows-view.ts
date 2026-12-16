@@ -1,6 +1,13 @@
 import type SlDialog from '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
-import { PagedFlows, rangeStartDate, type FlowQuery } from './paged-flows';
+import {
+  GROUPING_KEY,
+  readGrouping,
+  PagedFlows,
+  rangeStartDate,
+  type FlowQuery,
+} from './paged-flows';
 import './flow-windowed-list';
+import '../../components/console-route-skeleton';
 import { FLOW_GROUP_RESOURCES, FLOW_GROUPINGS } from './grouped-flows';
 import './grouped-flows';
 import type {
@@ -283,7 +290,7 @@ export type FlowRange = 'day' | 'week' | 'month' | 'year';
  */
 export type FlowStatus = 'enabled' | 'paused' | 'draft' | 'retired';
 
-export type FlowStatusFilter = FlowStatus | 'failing';
+export type FlowStatusFilter = FlowStatus | 'failing' | 'scheduled';
 
 export type FlowListSortKey =
   | 'flow'
@@ -342,23 +349,6 @@ function flowActionResource(row: FlowListRow): FlowActionResource {
       row.source?.ci_only === true ||
       row.source?.git_clone_config?.publication_mode === 'read_only',
   };
-}
-
-const GROUPING_KEY = 'preloop.console.flows.group';
-
-/** The person's last grouping on this device; ungrouped by default. */
-function readGrouping(): FlowGroupBy | '' {
-  try {
-    const value = localStorage.getItem(GROUPING_KEY);
-    return value === 'preset' ||
-      value === 'tracker' ||
-      value === 'pool' ||
-      value === 'state'
-      ? value
-      : '';
-  } catch {
-    return '';
-  }
 }
 
 const FLOW_STATUS_LABELS: Record<FlowStatus, string> = {
@@ -744,11 +734,6 @@ export class FlowsView extends LitElement {
         }
         .group-filter {
           min-width: 11.5rem;
-        }
-        .grouped-note {
-          margin: 0 0 var(--sl-spacing-small);
-          font-size: var(--console-text-meta);
-          color: var(--console-meta-color);
         }
         /* The filter selects are named for a screen reader; the toolbar has
          no room to print the label. */
@@ -1205,7 +1190,7 @@ export class FlowsView extends LitElement {
         if (entry.contentRect.width) this.paneWidth = entry.contentRect.width;
       });
       this.observer.observe(this);
-      paged.connect(this.query, () => void this.loadInFlight());
+      paged.connect(this.query, () => void this.loadInFlight(), !!this.groupBy);
       if (paged.allowed) {
         void this.loadInFlight();
         if (paged.can('view_trackers')) void this.loadTrackerNames();
@@ -1920,7 +1905,7 @@ export class FlowsView extends LitElement {
         return;
       }
       const query = this.query;
-      this.paged.update(query);
+      this.paged.update(query, !!this.groupBy);
       const pager = this.paged.pager;
       this.flows = pager.rows;
       this.pageRows = this.rows;
@@ -2201,33 +2186,17 @@ export class FlowsView extends LitElement {
     this.consoleSession?.cache.invalidate(...FLOW_GROUP_RESOURCES);
   }
 
-  /** The grouped body reads the filters its endpoint understands. */
   private get groupedFilters(): GroupedFlowFilters {
-    const states = this.filters.statuses;
-    const state =
-      states.length === 1 &&
-      (states[0] === 'enabled' ||
-        states[0] === 'paused' ||
-        states[0] === 'retired')
-        ? states[0]
-        : undefined;
+    const { query, presets, statuses } = this.filters;
+    const one = statuses.length === 1 ? statuses[0] : undefined;
+    const state = one === 'paused' || one === 'retired' ? one : undefined;
     return {
-      search: this.filters.query.trim() || undefined,
+      search: query.trim() || undefined,
+      type: presets,
       state,
+      status: state ? undefined : statuses,
+      stats_since: this.paged?.groupSince,
     };
-  }
-
-  /** Filters the grouped body cannot apply, named so nothing hides silently. */
-  private get ungroupedOnlyFilters(): string[] {
-    const names: string[] = [];
-    if (this.filters.presets.length) names.push('type');
-    const states = this.filters.statuses;
-    if (
-      states.length > 1 ||
-      states.some((value) => value === 'draft' || value === 'failing')
-    )
-      names.push('status');
-    return names;
   }
 
   private setGrouping(value: FlowGroupBy | ''): void {
@@ -2497,7 +2466,6 @@ export class FlowsView extends LitElement {
     const headerIds = this.table.headers.map((header) => header.column.id);
     const detail = this.pageRows.find((row) => row.id === this.detailId);
     const grouped = this.groupBy !== '';
-    const ungroupedOnly = grouped ? this.ungroupedOnlyFilters : [];
     return html`<console-route-skeleton
         class="paged"
         .shape=${{ ...shape, columns: undefined, tools: undefined, filters: [] }}
@@ -2572,7 +2540,7 @@ export class FlowsView extends LitElement {
               : nothing
           }
         </div>
-        ${paged.notice()}
+        ${grouped ? nothing : paged.notice()}
         ${
           this.activeExecutions.length
             ? html`<div class="active-executions">
@@ -2585,34 +2553,27 @@ export class FlowsView extends LitElement {
         }
         ${
           grouped
-            ? html`${
-                  ungroupedOnly.length
-                    ? html`<p class="grouped-note" role="note">
-                        ${`Groups apply search and one state. The ${ungroupedOnly.join(' and ')} ${ungroupedOnly.length > 1 ? 'filters apply' : 'filter applies'} to the ungrouped list.`}
-                      </p>`
-                    : nothing
-                }
-                <console-flow-groups
-                  .session=${this.consoleSession}
-                  .by=${this.groupBy as FlowGroupBy}
-                  .filters=${this.groupedFilters}
-                  .triggerLabel=${(flow: FlowItem) =>
-                    flow.trigger_event_source === 'manual'
-                      ? 'Manual'
-                      : flowTriggerSummary(
-                          flow as unknown as Flow,
-                          this.trackerNames
-                        ).label}
-                  @flow-count=${(
-                    event: CustomEvent<ConsoleCount | undefined>
-                  ) => {
-                    this.groupCount = event.detail;
-                  }}
-                  @flows-changed=${() => this.paged?.invalidate()}
-                  @clear-filters=${() => {
-                    this.filters = { ...EMPTY_FLOW_FILTERS };
-                  }}
-                ></console-flow-groups>`
+            ? html`<console-flow-groups
+                .session=${this.consoleSession}
+                .by=${this.groupBy as FlowGroupBy}
+                .filters=${this.groupedFilters}
+                .triggerLabel=${(flow: FlowItem) =>
+                  flow.trigger_event_source === 'manual'
+                    ? 'Manual'
+                    : flowTriggerSummary(
+                        flow as unknown as Flow,
+                        this.trackerNames
+                      ).label}
+                @flow-count=${(
+                  event: CustomEvent<ConsoleCount | undefined>
+                ) => {
+                  this.groupCount = event.detail;
+                }}
+                @flows-changed=${() => this.paged?.invalidate()}
+                @clear-filters=${() => {
+                  this.filters = { ...EMPTY_FLOW_FILTERS };
+                }}
+              ></console-flow-groups>`
             : empty
               ? this.hasActiveFilters
                 ? html`<p>No matching flows.</p>
@@ -3128,7 +3089,8 @@ export class FlowsView extends LitElement {
         <sl-option value="draft">Draft</sl-option>
         ${
           this.paged
-            ? html`<sl-option value="retired">Retired</sl-option>`
+            ? html`<sl-option value="scheduled">Scheduled</sl-option
+                ><sl-option value="retired">Retired</sl-option>`
             : nothing
         }
         <!-- The count behind this is the page range, like the Failed

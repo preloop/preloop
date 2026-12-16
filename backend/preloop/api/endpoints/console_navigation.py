@@ -13,6 +13,7 @@ from preloop.api.endpoints.features import policies_console_enabled
 from preloop.models import models
 from preloop.models.crud import (
     console_navigation,
+    console_outcome,
     console_preference,
     console_search,
     tool_sets,
@@ -35,6 +36,7 @@ class ConsoleNavigation(BaseModel):
     children: dict[str, list[str]]
     exists: dict[str, bool]
     sections: list[str]
+    outcomes: list[str]
 
 
 def operator_id(
@@ -152,6 +154,9 @@ def read_navigation(
         children=children,
         exists=bits,
         sections=sections,
+        outcomes=[
+            row.choice for row in console_outcome.list_outcomes(db, user.account_id)
+        ],
     )
 
 

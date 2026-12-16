@@ -18,7 +18,7 @@ from sqlalchemy import (
     select,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Query
+from sqlalchemy.orm import Query, Session
 
 from preloop.models import models
 from preloop.models.crud.api_usage import exclude_replay_usage_condition
@@ -37,6 +37,14 @@ class FlowListQuery:
     sort: list[str]
     triggers: dict[UUID, str]
     presets: dict[UUID, str]
+
+    def matching_ids(self, db: Session) -> set[UUID]:
+        """Match grouped rows in the same catalogue scope before pagination."""
+        query = db.query(models.Flow.id).filter(
+            models.Flow.account_id == self.account_id,
+            models.Flow.builtin_agent.is_(False),
+        )
+        return {key for (key,) in self.apply(query, count=True)}
 
     def apply(self, query: Query, *, count: bool = False) -> Query:
         """Filter a scoped flow query and optionally order it by display values."""
@@ -98,6 +106,9 @@ class FlowListQuery:
             query = query.filter(
                 or_(
                     fields["status"].in_(self.statuses),
+                    flow.trigger_event_source == "schedule"
+                    if "scheduled" in self.statuses
+                    else false(),
                     fields["failed"] > 0 if "failing" in self.statuses else false(),
                 )
             )

@@ -378,13 +378,14 @@ def _first_decision(db: Session, account_id: UUID) -> Step:
     decided = _count(
         db, select(func.count(event.id)).where(event.account_id == account_id)
     )
-    deliveries = dict(
-        db.execute(
+    deliveries = {
+        state: count
+        for state, count in db.execute(
             select(delivery.state, func.count(delivery.id))
             .where(delivery.account_id == account_id)
             .group_by(delivery.state)
-        ).all()
-    )
+        )
+    }
     facts = {"decisions": decided, "delivery": deliveries}
     if decided:
         # A saved decision completes the rail; delivery is reported apart.

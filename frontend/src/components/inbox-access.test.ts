@@ -1,5 +1,7 @@
 import { expect, fixture, html } from '@open-wc/testing';
 import sinon from 'sinon';
+import { setViewport } from '@web/test-runner-commands';
+import { loadShoelaceTokens } from '../utils/test-shoelace-theme';
 import { invalidateApiCaches } from '../api';
 import type { InboxRow } from '../console-inbox-item';
 import type { InboxNeedsYou } from './inbox-needs-you';
@@ -64,6 +66,7 @@ describe('inbox-access', () => {
 
 describe('inbox-needs-you on Home', () => {
   let waiting: number;
+  let delay: Promise<void> | undefined;
   let items: InboxRow[];
 
   const approval = (i: number): InboxRow => ({
@@ -81,8 +84,10 @@ describe('inbox-needs-you on Home', () => {
   });
 
   beforeEach(() => {
+    delay = undefined;
     localStorage.setItem('accessToken', 'test-only');
     sinon.stub(window, 'fetch').callsFake(async (input) => {
+      await delay;
       const url = String(input);
       if (url.includes('/console/inbox/count'))
         return json({ waiting, decided: 0, mine: 0, by_kind: {} });
@@ -103,6 +108,26 @@ describe('inbox-needs-you on Home', () => {
     await el.updateComplete;
     return el;
   };
+
+  it('keeps the height of three compact decisions as they replace loading rows', async () => {
+    await setViewport({ width: 1440, height: 900 });
+    await loadShoelaceTokens();
+    waiting = 3;
+    items = [approval(1), approval(2), approval(3)];
+    let finish!: () => void;
+    delay = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you style="width: 1080px"></inbox-needs-you>`
+    );
+    const before = el.offsetHeight;
+    finish();
+    await el.load();
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelectorAll('inbox-decision')).to.have.length(3);
+    expect(el.offsetHeight).to.equal(before);
+  });
 
   it('renders nothing at zero', async () => {
     waiting = 0;

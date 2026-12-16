@@ -270,7 +270,8 @@ export class PlanRows extends LitElement {
             ${
               step.invitation
                 ? html`<span class="pending"
-                    >Invitation pending: ${step.invitation.email}</span
+                    >Invitation ${step.invitation.status} ·
+                    ${step.invitation.email}</span
                   >`
                 : nothing
             }
