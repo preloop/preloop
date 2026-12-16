@@ -5,7 +5,7 @@ import { pageTitle } from '../../utils/page-title';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
 import { invalidateApiCaches } from '../../api';
-import type { ConsoleMap, MapNode } from '../../console-map-api';
+import { mapName, type ConsoleMap, type MapNode } from '../../console-map-api';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import {
   connectionWords,
@@ -220,6 +220,35 @@ describe('Home > Map', () => {
     invalidateApiCaches();
     history.replaceState(null, '', '/');
   });
+
+  for (const mode of ['map', 'table']) {
+    it(`keeps generated and custom names distinct in the ${mode} and drawer`, async () => {
+      const name = 'Example CLI mcp_config';
+      const nodes = map.lanes[1].kinds[0].nodes;
+      nodes[0] = { ...nodes[0], name, name_is_default: true };
+      nodes[1] = { ...nodes[1], name, name_is_default: false };
+      const view = await mount('?kind=agent&view=' + mode);
+      const root = tableRoot(view) ?? view.shadowRoot!;
+      const [generated, custom] = Array.from(
+        root.querySelectorAll<HTMLElement>('[data-node]')
+      );
+      const label = 'Example CLI MCP configuration';
+      expect(generated.textContent).to.contain(label);
+      expect(generated.getAttribute('aria-label')).to.contain(label);
+      expect(custom.textContent).to.contain(name);
+      generated.click();
+      await waitUntil(() =>
+        view
+          .shadowRoot!.querySelector('map-node')
+          ?.shadowRoot?.querySelector('h2')
+      );
+      const drawer = view.shadowRoot!.querySelector('map-node')!;
+      expect(drawer.shadowRoot!.querySelector('h2')!.textContent).to.contain(
+        label
+      );
+      drawer.close();
+    });
+  }
 
   it('sets the branded tab title and explicitly targets Briefing', async () => {
     const root = (await mount()).shadowRoot!;
@@ -781,6 +810,37 @@ describe('Map helpers', () => {
     expect(text).to.contain('1 expected device has no report');
     expect(text).to.contain('1 discovered agent is not governed');
     expect(text).to.contain('coverage cannot be complete');
+  });
+
+  it('only expands a terminal MCP identifier in a generated agent name', () => {
+    const name = 'Example IDE mcp_config';
+    const generated = node('agent', 1, { name, name_is_default: true });
+    expect(mapName(generated)).to.equal('Example IDE MCP configuration');
+    for (const flag of [false, null, undefined]) {
+      expect(mapName({ ...generated, name_is_default: flag })).to.equal(name);
+    }
+    for (const literal of [
+      'my_mcp_config',
+      'mcp_config backup',
+      'Example on mcp_config',
+    ]) {
+      expect(mapName({ ...generated, name: literal })).to.equal(literal);
+    }
+    expect(mapName({ ...generated, kind: 'server' })).to.equal(name);
+    const discovery = node('discovered', 2, {
+      name: 'mcp_config',
+      name_is_default: true,
+    });
+    expect(mapName(discovery)).to.equal('MCP configuration');
+    expect(mapName({ ...discovery, name_is_default: false })).to.equal(
+      'mcp_config'
+    );
+    expect(mapName({ ...discovery, name: 'gemini_cli' })).to.equal(
+      'Gemini CLI'
+    );
+    expect(mapName({ ...discovery, name })).to.equal(
+      'Example IDE MCP configuration'
+    );
   });
 
   it('translates product identifiers while preserving literal device and connection names', () => {

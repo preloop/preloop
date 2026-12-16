@@ -81,6 +81,10 @@ export class FleetMapLauncher extends LitElement {
       :host {
         display: inline-flex;
       }
+      :host([activity]) [data-testid='fleet-map-open'] {
+        --sl-input-height-small: var(--home-control-height, 2rem);
+        --sl-button-font-size-small: var(--console-text-body);
+      }
       dialog {
         position: fixed;
         inset: 0;
@@ -98,6 +102,13 @@ export class FleetMapLauncher extends LitElement {
         z-index: 1000;
         bottom: var(--sl-spacing-medium);
         right: var(--sl-spacing-large);
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        dialog sl-button::part(base),
+        dialog fleet-map::part(fullscreen-toggle) {
+          min-height: 44px;
+          min-width: 44px;
+        }
       }
       .cover {
         position: fixed;
@@ -148,6 +159,27 @@ export class FleetMapLauncher extends LitElement {
       this.renderRoot.querySelector('dialog')?.showModal();
     }
     await this.load();
+  }
+
+  protected updated(): void {
+    if (!this.activity || !this.open) return;
+    const dialog = this.renderRoot.querySelector('dialog')!;
+    const close = dialog.querySelector<LitElement>('sl-button.close');
+    const map = dialog.querySelector('fleet-map');
+    const target = map ?? close;
+    if (!target) return;
+    // Loading, error and canvas replace each other's focused control. Leave
+    // a surviving control alone, including during live graph refreshes.
+    void target.updateComplete.then(() => {
+      if (
+        !dialog.open ||
+        !target.isConnected ||
+        dialog.querySelector(':focus-within')
+      )
+        return;
+      if (map) map.focusHeading();
+      else close?.focus();
+    });
   }
 
   /** Unmount the map and give focus back to the button. */
@@ -218,7 +250,9 @@ export class FleetMapLauncher extends LitElement {
           <sl-button size="small" @click=${() => void this.load()}
             >Retry</sl-button
           >
-          <sl-button size="small" @click=${() => this.close()}>Close</sl-button>
+          <sl-button class="close" size="small" @click=${() => this.close()}
+            >Close</sl-button
+          >
         </div>
       </div>`;
     if (!this.graph)
@@ -229,10 +263,13 @@ export class FleetMapLauncher extends LitElement {
       >
         <sl-spinner></sl-spinner>
         Mapping people, devices, agents and providers...
-        <sl-button size="small" @click=${() => this.close()}>Close</sl-button>
+        <sl-button class="close" size="small" @click=${() => this.close()}
+          >Close</sl-button
+        >
       </div>`;
     return html`<fleet-map
       fullscreen
+      .heading=${this.activity ? 'Work activity map' : ''}
       wheel-mode="pan"
       .graph=${this.graph}
       .activityWindow=${this.mapWindow}

@@ -127,6 +127,19 @@ describe('Node details drawer', () => {
     expect(el.shadowRoot!.activeElement?.localName).to.equal('h2');
   });
 
+  it('uses the generated label for both the visible and accessible neighbour name', async () => {
+    const data = details();
+    data.neighbours[0].name = 'Example IDE mcp_config';
+    data.neighbours[0].name_is_default = true;
+    answer = () => json(data);
+    const el = await mount();
+    const item = el.shadowRoot!.querySelector('.neighbours button')!;
+    expect(item.textContent).to.contain('Example IDE MCP configuration');
+    expect(item.getAttribute('aria-label')).to.contain(
+      'Example IDE MCP configuration'
+    );
+  });
+
   it('labels neighbours with relationship, sign-in and evidence', async () => {
     const el = await mount();
     const item = el.shadowRoot!.querySelector('.neighbours button')!;

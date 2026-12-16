@@ -96,6 +96,7 @@ class MapNode:
     detail: str
     sign_in: SignIn | None = None
     href: str | None = None
+    name_is_default: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -456,6 +457,7 @@ def project(db: Session, scope: MapScope, kind: Kind, rows: list[Any]) -> list[M
                     r.enrollment_hostname or r.agent_kind,
                     None,
                     f"/console/agents/{r.id}",
+                    name_is_default=r.name_is_default,
                 )
             )
     elif kind == "discovered":
@@ -470,6 +472,7 @@ def project(db: Session, scope: MapScope, kind: Kind, rows: list[Any]) -> list[M
                     r.hostname or "Not governed",
                     None,
                     "/console/agents?tab=discovered",
+                    name_is_default=not r.display_name,
                 )
             )
     elif kind == "rule":

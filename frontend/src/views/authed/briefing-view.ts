@@ -135,20 +135,58 @@ export class BriefingView extends LitElement {
         padding: 0 0 var(--sl-spacing-3x-large);
       }
       .head {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: var(--sl-spacing-small) var(--sl-spacing-medium);
+        --home-control-height: 2rem;
       }
+      .head,
       .head-actions {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: var(--sl-spacing-small) var(--sl-spacing-medium);
+        justify-content: flex-end;
+        gap: var(--sl-spacing-x-small);
+        min-width: 0;
+      }
+      .head-actions .start,
+      select.range {
+        display: inline-flex;
+        align-items: center;
+        box-sizing: border-box;
+        min-height: var(--home-control-height);
+        padding: 0 var(--sl-spacing-small);
+        font: inherit;
+        font-size: var(--console-text-body);
+        font-family: var(--sl-input-font-family);
+        font-weight: var(--sl-font-weight-semibold);
+        color: var(--sl-color-neutral-700);
+        background: var(--console-button-face);
+        border: 1px solid var(--console-button-border);
+        border-radius: var(--sl-input-border-radius-small);
+        cursor: pointer;
+      }
+      .head-actions .start {
+        line-height: calc(
+          var(--home-control-height) - 2 * var(--sl-input-border-width)
+        );
+      }
+      select.range {
+        padding-inline: var(--sl-spacing-x-small);
+      }
+      .head-actions .start:hover,
+      select.range:hover {
+        color: var(--sl-color-primary-700);
+        background: var(--console-button-face-hover);
+        border-color: var(--console-button-border-hover);
+        text-decoration: none;
+      }
+      @media (max-width: 640px) {
+        /* A hidden launcher takes no flex gap. An open map stays mounted. */
+        .head fleet-map-launcher {
+          display: contents;
+        }
       }
       h1 {
         margin: 0;
+        margin-inline-end: auto;
         font-size: var(--console-text-h1);
         font-weight: 600;
       }
@@ -176,14 +214,6 @@ export class BriefingView extends LitElement {
         color: var(--sl-color-neutral-1000);
         border-bottom-color: var(--sl-color-primary-600);
       }
-      button.start {
-        background: none;
-        border: 0;
-        font: inherit;
-        cursor: pointer;
-        color: var(--sl-color-primary-600);
-        min-height: var(--target, 44px);
-      }
       .stack {
         margin-top: var(--sl-spacing-large);
         display: flex;
@@ -205,11 +235,10 @@ export class BriefingView extends LitElement {
         .plan-placeholder {
           height: 88px;
         }
-        .head-actions {
-          gap: var(--sl-spacing-small);
+        .head {
+          --home-control-height: 44px;
         }
         nav.tabs a,
-        a.start,
         .empty a,
         .error button {
           box-sizing: border-box;
@@ -245,10 +274,6 @@ export class BriefingView extends LitElement {
         font: inherit;
         cursor: pointer;
       }
-      a.start {
-        color: var(--console-link-color);
-        font-size: var(--console-text-body);
-      }
       dashboard-view {
         display: block;
       }
@@ -274,21 +299,6 @@ export class BriefingView extends LitElement {
         :has(> briefing-sections:not([hidden]), > pinned-views:not([hidden]))
       ) {
         display: none;
-      }
-      select.range {
-        font: inherit;
-        font-size: var(--console-text-body);
-        color: inherit;
-        background: var(--sl-input-background-color, transparent);
-        border: 1px solid var(--sl-input-border-color, var(--console-hairline));
-        border-radius: var(--sl-border-radius-medium);
-        min-height: 2.25rem;
-        padding: 0 var(--sl-spacing-x-small);
-      }
-      @media (max-width: 767px) {
-        select.range {
-          min-height: 44px;
-        }
       }
       .empty {
         background: var(--console-surface);
@@ -613,6 +623,16 @@ export class BriefingView extends LitElement {
     return html`<div class="page">
       <div class="head">
         <h1 tabindex="-1">Home</h1>
+        ${
+          fleetMap
+            ? html`<fleet-map-launcher
+                activity
+                time-range=${{ '24h': 'last-24h', '7d': 'last-7', '30d': 'last-30', '1y': 'last-365' }[this.range]}
+                user-id=${fleetMap.userId}
+                ?instance-admin=${fleetMap.instanceAdmin}
+              ></fleet-map-launcher>`
+            : nothing
+        }
         <div class="head-actions">
           ${
             this.member && session?.enabled && !setupStep
@@ -623,16 +643,6 @@ export class BriefingView extends LitElement {
                 >
                   Connect an agent
                 </button>`
-              : nothing
-          }
-          ${
-            fleetMap
-              ? html`<fleet-map-launcher
-                  activity
-                  time-range=${fleetMap.timeRange}
-                  user-id=${fleetMap.userId}
-                  ?instance-admin=${fleetMap.instanceAdmin}
-                ></fleet-map-launcher>`
               : nothing
           }
           ${
