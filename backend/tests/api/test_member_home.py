@@ -161,3 +161,76 @@ def test_invited_editor_still_gets_personal_plan(
     body = client.get(PLAN).json()
     assert body["kind"] == "personal"
     assert [s["key"] for s in body["personal"]["steps"]] == ["connect"]
+
+
+def test_personal_preview_uses_live_member_set_and_connections(
+    client: TestClient,
+    db_session: Session,
+    member: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Missing sign-in is uncertain and no other account resource is exposed."""
+    from datetime import UTC, datetime
+
+    from preloop.models.crud import tool_sets
+    from preloop.services import multiuser
+
+    monkeypatch.setattr(multiuser, "access_control", lambda: object())
+    mine = provider(db_session, member.account_id, "Available")
+    hidden = provider(db_session, member.account_id, "Excluded")
+    for server in (mine, hidden):
+        server.auth_type = "bearer"
+        db_session.add(
+            models.MCPTool(
+                mcp_server_id=server.id,
+                name="list_tickets",
+                input_schema={},
+                discovered_at=datetime.now(UTC).isoformat(),
+            )
+        )
+    db_session.flush()
+    scope = tool_sets.save(
+        db_session,
+        member.account_id,
+        member.id,
+        None,
+        name="Service tools",
+        slug="service",
+        description="",
+        enabled=True,
+        include_builtins=False,
+        members={(mine.id, None)},
+    )
+    member.tool_set_id = scope.id
+    db_session.flush()
+    body = client.get(PLAN).json()["personal"]
+    assert body["sets"] == ["Service tools"]
+    assert body["role"]["label"] == "member"
+    assert hidden.name not in str(body)
+    assert len(body["samples"]) == 1
+    assert body["samples"][0]["outcome"] == "indeterminate"
+    assert body["steps"][1]["facts"]["auth_type"] == "bearer"
+    scope.enabled = False
+    db_session.flush()
+    body = client.get(PLAN).json()["personal"]
+    assert body["samples"] == []
+    assert [s["key"] for s in body["steps"]] == ["connect"]
+
+
+def test_more_than_fifty_sign_ins_keep_the_whole_count(
+    client: TestClient, db_session: Session, member: models.User
+) -> None:
+    """The final provider remains reachable and progress counts all providers."""
+    for i in range(51):
+        provider(db_session, member.account_id, f"Provider-{i:02}")
+    first = client.get(PLAN).json()["personal"]
+    last = client.get(PLAN, params={"provider_offset": 50}).json()["personal"]
+    assert len(first["steps"]) == 51
+    assert len(last["steps"]) == 2
+    assert (
+        first["progress"]
+        == last["progress"]
+        == {"total": 52, "verified": 0, "skipped": 0}
+    )
+    assert last["steps"][1]["facts"]["provider"] == "Provider-50"
+    assert not last["role"]["enforced"]

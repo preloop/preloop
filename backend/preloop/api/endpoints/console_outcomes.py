@@ -18,8 +18,10 @@ from preloop.api.endpoints.console_navigation import operator_id
 from preloop.models import models
 from preloop.models.crud import console_outcome as outcomes
 from preloop.models.crud import console_plan as plan_steps
+from preloop.models.crud import console_targets as targets
 from preloop.models.crud import user_guide_preference as guide
 from preloop.models.db.session import get_db_session
+from preloop.plugins.account_hooks import AuthorizationContext, authorize
 
 router = APIRouter()
 Choice = Literal["approve", "review", "govern", "automate", "team"]
@@ -78,7 +80,20 @@ def can_edit_outcomes(db: Session, user: models.User) -> bool:
     Returns:
         Whether the caller may change the account's outcomes and plan.
     """
-    return has_permission(user, EDIT_PERMISSION, db)
+    context = AuthorizationContext(db=db, user=user, account_id=user.account_id)
+    return (
+        has_permission(user, EDIT_PERMISSION, db)
+        and authorize(context, EDIT_PERMISSION).allowed
+    )
+
+
+def can_target(db: Session, user: models.User, choice: str) -> bool:
+    """Check both the membership and the account authorizer before lookup."""
+    permission = targets.TARGETS[choice][2]
+    context = AuthorizationContext(db=db, user=user, account_id=user.account_id)
+    return (
+        has_permission(user, permission, db) and authorize(context, permission).allowed
+    )
 
 
 def landing_for(
@@ -151,11 +166,27 @@ def merge_outcomes(
 ) -> ConsoleOutcomes:
     """Add choices idempotently. Writes no setup and grants nothing.
 
-    A stale ``revision`` is not refused: the merge is a union, so a second
-    editor's choices join the first editor's instead of replacing them.
+    Choices always merge. Replacing a resource requires the current revision
+    since two different resources cannot be merged into one target.
     """
     if not can_edit_outcomes(db, user):
         raise HTTPException(403, "Only an admin can change account setup.")
+    if payload.targets:
+        current = outcomes.lock_selection(db, user.account_id)
+        if payload.revision != outcomes.revision(current, user.account_id):
+            raise HTTPException(409, "Your plan changed. Review it again.")
+        chosen = {row.choice for row in current}
+        for choice, refs in payload.targets.items():
+            if (
+                choice not in targets.TARGETS
+                or choice not in chosen
+                or choice not in payload.choices
+            ):
+                raise HTTPException(422, "Choose an outcome first.")
+            if not can_target(db, user, choice):
+                raise HTTPException(403, "You cannot choose this resource.")
+            if targets.lookup(db, user, choice, refs) is None:
+                raise HTTPException(422, "This resource is unavailable.")
     try:
         rows = outcomes.merge(
             db,

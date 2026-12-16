@@ -1,7 +1,12 @@
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
-import type { OutcomeRail, PlanStep } from '../console-plan-api';
+import './plan-target';
+import {
+  PLAN_CHANGED_EVENT,
+  type OutcomeRail,
+  type PlanStep,
+} from '../console-plan-api';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../styles/reduced-motion';
 import {
@@ -52,6 +57,7 @@ export class OutcomeRailView extends LitElement {
   @property() scope = '';
   /** A title for the personal plan, which has no outcome. */
   @property() heading = '';
+  @property({ type: Boolean }) resume = false;
   @state() private closed = false;
   @state() private dismissed = false;
 
@@ -67,6 +73,7 @@ export class OutcomeRailView extends LitElement {
         border-radius: var(--sl-border-radius-large);
       }
       .head {
+        flex-wrap: wrap;
         display: flex;
         align-items: baseline;
         gap: var(--sl-spacing-medium);
@@ -109,6 +116,10 @@ export class OutcomeRailView extends LitElement {
       .step + .step {
         border-top: 1px solid var(--console-hairline);
       }
+      .step > div {
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
       .need,
       .evidence {
         font-size: var(--console-text-meta);
@@ -139,9 +150,13 @@ export class OutcomeRailView extends LitElement {
         text-decoration: none;
         white-space: nowrap;
       }
-      @media (max-width: 599px) {
-        .step {
-          grid-template-columns: minmax(0, 1fr);
+      @media (max-width: 767px) {
+        .head {
+          gap: var(--sl-spacing-small);
+        }
+        .head,
+        .body {
+          padding-inline: var(--sl-spacing-medium);
         }
         button.link,
         a {
@@ -154,12 +169,17 @@ export class OutcomeRailView extends LitElement {
   ];
 
   private get key(): string {
-    return `${this.scope}:${this.rail?.outcome ?? this.heading}`;
+    return `${this.scope}:${this.heading || this.rail?.outcome}:${this.rail?.target?.id ?? ''}`;
   }
 
   protected willUpdate(changed: Map<string, unknown>): void {
     if (changed.has('rail') || changed.has('scope')) {
-      this.closed = stored(OPEN_KEY).includes(this.key);
+      if (
+        changed.has('scope') ||
+        !changed.get('rail') ||
+        (changed.get('rail') as OutcomeRail).outcome !== this.rail?.outcome
+      )
+        this.closed = !this.resume && stored(OPEN_KEY).includes(this.key);
       this.dismissed = stored(DONE_KEY).includes(this.key);
     }
   }
@@ -178,20 +198,50 @@ export class OutcomeRailView extends LitElement {
   private renderStep(step: PlanStep, next?: PlanStep): unknown {
     const words = stepWords(step);
     const action = stepAction(step);
+    const personal = Boolean(this.heading);
     const right =
-      step === next && step.state !== 'waiting'
-        ? html`<a href=${action.href}>Continue</a>`
-        : step.state === 'done' && step.href
-          ? html`<a href=${action.href}>${action.label}</a>`
-          : html`<sl-icon
-              class="icon ${step.state}"
-              name=${STATE_ICON[step.state] ?? 'circle'}
-              label=${STATE_LABEL[step.state]}
-            ></sl-icon>`;
+      personal && step.state === 'done'
+        ? html`<sl-icon
+            class="icon done"
+            name="check-lg"
+            label="Connected"
+          ></sl-icon>`
+        : step.state === 'unknown'
+          ? step.facts.reason === 'error'
+            ? html`<button
+                class="link"
+                @click=${() => window.dispatchEvent(new CustomEvent(PLAN_CHANGED_EVENT))}
+              >
+                Retry
+              </button>`
+            : nothing
+          : personal && step.state === 'todo' && step.key.startsWith('sign_in:')
+            ? html`<button
+                class="link"
+                @click=${() => this.dispatchEvent(new CustomEvent('plan-sign-in', { detail: step, bubbles: true, composed: true }))}
+              >
+                Sign in
+              </button>`
+            : personal && step.state === 'todo'
+              ? html`<a href=${action.href}>Connect</a>`
+              : step === next && step.state !== 'waiting'
+                ? html`<a href=${action.href}>Continue</a>`
+                : (step.state === 'done' ||
+                      step.state === 'waiting' ||
+                      step.state === 'needs_you') &&
+                    step.href
+                  ? html`<a href=${action.href}>${action.label}</a>`
+                  : html`<sl-icon
+                      class="icon ${step.state}"
+                      name=${STATE_ICON[step.state] ?? 'circle'}
+                      label=${STATE_LABEL[step.state]}
+                    ></sl-icon>`;
     const evidence =
-      step.state === 'todo'
+      step.facts.reason === 'choose'
         ? words.need
-        : `${step.state === 'done' ? '' : STATE_LABEL[step.state] + ' · '}${step.evidence}`;
+        : step.state === 'todo'
+          ? step.evidence || words.need
+          : `${step.state === 'done' ? '' : STATE_LABEL[step.state] + ' · '}${step.evidence}`;
     return html`<div class="step">
       <div>
         <div>${words.title}</div>
@@ -207,14 +257,15 @@ export class OutcomeRailView extends LitElement {
     const title = this.heading || outcomeTitle(rail.outcome);
     const { verified, total } = rail.progress;
     const next = nextStep(rail.steps);
-    if (verified === total && total) {
+    if (verified === total && total && !this.resume) {
       if (this.dismissed) return nothing;
       const last = rail.steps[rail.steps.length - 1];
       return html`<section aria-label="Your plan">
         <div class="head">
           <h2>Your plan</h2>
           <span class="summary" role="status">${title} is verified.</span>
-          ${last?.href ? html`<a href=${last.href}>Open result</a>` : nothing}
+          ${rail.target ? html`<plan-target .rail=${rail}></plan-target>` : nothing}
+          ${last?.href && !this.heading ? html`<a href=${last.href}>Open result</a>` : nothing}
           <button class="link" @click=${this.dismiss}>Dismiss</button>
         </div>
       </section>`;
@@ -225,7 +276,9 @@ export class OutcomeRailView extends LitElement {
     return html`<section aria-label="Your plan">
       <div class="head">
         <h2>Your plan</h2>
-        <span class="summary">${this.closed ? summary : ''}</span>
+        <span class="summary"
+          >${this.closed ? summary : this.heading ? `${verified} of ${total} connected` : ''}</span
+        >
         <button
           class="link"
           aria-expanded=${this.closed ? 'false' : 'true'}
@@ -246,6 +299,7 @@ export class OutcomeRailView extends LitElement {
                         ${verified} of ${total} steps complete
                       </div>`
               }
+              ${rail.target ? html`<plan-target .rail=${rail}></plan-target>` : nothing}
               ${rail.steps.map((step) => this.renderStep(step, next))}
             </div>`
       }

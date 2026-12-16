@@ -178,6 +178,11 @@ export class UpstreamConnections extends LitElement {
   @property({ attribute: false }) summary?: MCPServer;
   @property({ attribute: false }) inventory?: MCPServer[];
   @property() serverId = '';
+  /** Home supplies one permitted provider, without loading the admin roster. */
+  @property({ attribute: false }) personal?: Pick<
+    Connection,
+    'server_id' | 'name' | 'auth_type' | 'state'
+  >;
   @property() principalId = '';
   @property() sourceKeyId = '';
   @property() kind: 'agent' | 'key' = 'agent';
@@ -199,37 +204,20 @@ export class UpstreamConnections extends LitElement {
   private read = 0;
   @state() private retired = false;
 
-  private readonly signInCurrent = watchPendingSignIns(
-    this,
-    () =>
-      !this.summary &&
-      (this.machines.some(
-        (a) => a.mode === 'service' && a.state === 'connecting'
-      ) ||
-        this.rows.some((row) =>
-          this.principalId
-            ? this.assigned[row.server_id]?.mode === 'service' &&
-              this.assigned[row.server_id]?.state === 'connecting'
-            : row.state === 'connecting' &&
-              !this.inventory?.some(
-                (server) =>
-                  server.id === row.server_id &&
-                  server.member_connection_state === 'connecting'
-              )
-        )),
-    async (signal) => {
-      if (!this.busy && !this.editing) await this.load(false, signal);
-    },
-    () => {
-      this.retired = true;
-      this.reset();
+  protected updated(changed: PropertyValues<this>) {
+    if (this.personal) {
+      if (changed.has('personal'))
+        this.rows = [
+          { ...this.personal, can_administer: false, assignments: [] },
+        ];
+      return;
     }
-  );
-
-  disconnectedCallback(): void {
-    window.removeEventListener('focus', this.refreshTarget);
-    super.disconnectedCallback();
-    this.reset();
+    if (
+      changed.has('serverId') ||
+      changed.has('principalId') ||
+      changed.has('kind')
+    )
+      void this.load();
   }
 
   connectedCallback(): void {
@@ -643,31 +631,12 @@ export class UpstreamConnections extends LitElement {
     this.error = '';
     try {
       await work();
-      if (!this.current(generation)) return;
-      this.closeEditor();
-      if (this.principalId)
-        showToast('Connection settings updated.', 'success');
-      await this.load();
-      if (this.current(generation) && !this.principalId) {
-        this.publishStates(previous);
-      }
-    } catch (error) {
-      if (this.current(generation)) {
-        if (error instanceof ConnectionReviewUnavailable) {
-          this.reviewBlocked = !!this.editing;
-          this.error =
-            'The assignment changed or review is unavailable. Refresh and check the connection in the updated console before saving again.';
-          return;
-        }
-        if (this.principalId) this.clearRows();
-        else this.closeEditor();
-        this.error =
-          error instanceof SignInInterrupted
-            ? 'The assignment was saved, but sign-in could not start. Refresh and check the assignment. If it is still disconnected, choose Sign in without replacing it.'
-            : this.principalId
-              ? 'Could not verify the connection. Refresh and check the current assignment before making another change.'
-              : 'Connection settings could not be saved or loaded. Refresh to check the current status.';
-      }
+      this.editing = '';
+      if (this.personal)
+        this.dispatchEvent(new CustomEvent('personal-connection-changed'));
+      else await this.load();
+    } catch (e) {
+      this.error = (e as Error).message;
     } finally {
       if (this.current(generation)) this.busy = false;
     }
@@ -1399,20 +1368,9 @@ export class UpstreamConnections extends LitElement {
   }
 
   render() {
-    if (this.retired) return nothing;
-    if (this.summary) return this.renderSummary(this.summary);
-    if (
-      !this.rows.length &&
-      !this.error &&
-      !(this.principalId && (this.admin || this.loading))
-    )
-      return nothing;
-    const id = new URLSearchParams(location.search).get('assign');
-    const waiting =
-      this.principalId &&
-      this.admin &&
-      id &&
-      !this.rows.some((r) => r.server_id === id);
+    if (!this.rows.length && !this.error) return nothing;
+    if (this.personal)
+      return html`${this.rows.map((row) => this.row(row))}${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
     return html`<section>
       <h2>${this.principalId ? 'Upstream connections' : 'Your connections'}</h2>
       ${this.principalId && id && this.assigned[id]?.principal_name ? html`<p>${this.assigned[id].principal_name}</p>` : nothing}

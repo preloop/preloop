@@ -13,9 +13,50 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud import crud_role, people_directory
+from preloop.plugins.account_hooks import AuthorizationContext, authorize
+from preloop.utils.permissions import members_have_full_access, user_holds_permission
 
 STEP_KEYS: tuple[str, ...] = models.PLAN_STEP_KEYS
 REASON_LIMIT = 1000
+STEP_PERMISSIONS = {
+    "team": "invite_users",
+    "agents": "manage_agents",
+    "review": "create_flows",
+    "presets": "create_flows",
+    "controls": "manage_policies",
+    "reports": "create_flows",
+}
+
+
+def eligible(db: Session, key: str, member: models.User) -> bool:
+    """An assignment cannot grant the permission needed to perform its work."""
+    return (
+        member.is_active
+        and key in STEP_PERMISSIONS
+        and user_holds_permission(db, member, STEP_PERMISSIONS[key])
+        and authorize(
+            AuthorizationContext(db=db, user=member, account_id=member.account_id),
+            STEP_PERMISSIONS[key],
+        ).allowed
+    )
+
+
+def _invited_role_fits(
+    db: Session, key: str, invitation: models.UserInvitation
+) -> bool:
+    """Check only roles from this invitation that are valid for its account."""
+    if members_have_full_access():
+        return True
+    ids = set(people_directory.parse_ids(invitation.role_ids))
+    roles = people_directory.role_names(db, invitation.account_id, ids)
+    return any(
+        any(
+            permission.name == STEP_PERMISSIONS[key]
+            for permission in crud_role.get_permissions(db, role_id=role_id)
+        )
+        for role_id in roles
+    )
 
 
 class StaleStepError(Exception):
@@ -153,9 +194,25 @@ def hand_off(
     """
     if (owner is None) == (invitation is None):
         raise InvalidStepChangeError("Choose one person or one invitation.")
-    row = _locked(db, user.account_id, key, revision)
+    try:
+        row = _locked(db, user.account_id, key, revision)
+    except StaleStepError as exc:
+        # A dropped PATCH response may be retried. Only the exact immediately
+        # preceding assignment by this editor is an idempotent replay.
+        current = exc.current
+        if (
+            invitation is not None
+            and invitation.is_valid
+            and current.revision == revision + 1
+            and current.assigned_by_id == user.id
+            and current.invitation_id == invitation.id
+            and current.history
+            and current.history[-1].get("action") == "invited"
+        ):
+            return current
+        raise
     if owner is not None:
-        if owner.account_id != user.account_id or not owner.is_active:
+        if owner.account_id != user.account_id or not eligible(db, key, owner):
             raise InvalidStepChangeError("Choose someone in this account.")
         if row.owner_id == owner.id and row.invitation_id is None:
             return row
@@ -169,6 +226,10 @@ def hand_off(
         assert invitation is not None
         if invitation.account_id != user.account_id or invitation.status != "pending":
             raise InvalidStepChangeError("This invitation is no longer pending.")
+        if invitation.invited_by != user.id or not _invited_role_fits(
+            db, key, invitation
+        ):
+            raise InvalidStepChangeError("This invitation cannot receive the step.")
         if row.invitation_id == invitation.id:
             return row
         row.invitation_id = invitation.id
@@ -262,14 +323,27 @@ def route_accepted_invitation(
     Returns:
         The steps that moved.
     """
-    if member.account_id != invitation.account_id:
+    if (
+        member.account_id != invitation.account_id
+        or invitation.status != models.UserInvitationStatus.ACCEPTED
+        or invitation.accepted_by != member.id
+        or not member.is_active
+    ):
         return []
     rows = db.scalars(
         select(models.ConsolePlanStep)
         .where(models.ConsolePlanStep.invitation_id == invitation.id)
         .with_for_update()
     ).all()
+    moved = []
     for row in rows:
+        if not eligible(db, row.step_key, member):
+            row.invitation_id = None
+            _record(
+                row, {"action": "insufficient_access", "invitation": str(invitation.id)}
+            )
+            continue
+        moved.append(row)
         row.owner_id = member.id
         row.invitation_id = None
         _record(
@@ -281,7 +355,7 @@ def route_accepted_invitation(
             },
         )
     db.flush()
-    return list(rows)
+    return moved
 
 
 def assigned_to(db: Session, user: models.User) -> list[models.ConsolePlanStep]:

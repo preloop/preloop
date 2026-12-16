@@ -255,7 +255,15 @@ session links keep their meaning in either frame.
 - Start saves choices through `PUT /api/v1/console/outcomes`. Home and
   Rollout plan share `GET /api/v1/console/plan`. A handoff to a new person
   requires a separate invitation and a revision-checked assignment to the
-  returned invitation ID. The owner changes on acceptance.
+  returned invitation ID. A tab can resume the confirmation using that ID
+  and step revision within its original membership and permission scope.
+  Acceptance checks the recipient again before changing ownership.
+- On Home, each setup rail can select an existing resource from
+  `GET /api/v1/console/plan/targets/{choice}`. The server filters and pages
+  choices, then rechecks the resource on save and on every read. Outcome
+  selections merge, while changing a target requires the current revision.
+  Personal Home uses the signed-in membership for its provider connections,
+  assigned tool sets and effective-access examples.
 - The Inbox, Home and navigation badge share the routed waiting count.
   `GET /api/v1/console/inbox/count` reports a partial result when a bounded
   source has more rows. Direct links to server findings also work on

@@ -6,11 +6,12 @@ import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/icon-button/icon-button.js';
 import '@shoelace-style/shoelace/dist/components/menu/menu.js';
 import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
-import type { PlanStep, TeamPlan } from '../console-plan-api';
+import type { OutcomeChoice, PlanStep, TeamPlan } from '../console-plan-api';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../styles/reduced-motion';
 import {
   nextStep,
+  outcomeTitle,
   STATE_LABEL,
   stepAction,
   stepWords,
@@ -104,6 +105,14 @@ const rowStyles = css`
   .action sl-button {
     width: 100%;
   }
+  .resume {
+    display: inline-flex;
+    align-items: center;
+    color: var(--console-link-color);
+    font-size: var(--console-text-meta);
+    overflow-wrap: anywhere;
+    margin-top: var(--sl-spacing-x-small);
+  }
   .optional {
     font-weight: 400;
     font-size: var(--console-text-meta);
@@ -126,7 +135,7 @@ const rowStyles = css`
       grid-row: 1 / span 2;
     }
   }
-  @media (max-width: 599px) {
+  @media (max-width: 767px) {
     .row {
       grid-template-columns: 28px minmax(0, 1fr) 32px;
       padding: var(--sl-spacing-medium);
@@ -181,6 +190,25 @@ export class PlanRows extends LitElement {
     return Boolean(wanted && !wanted.some((rail) => this.rails.includes(rail)));
   }
 
+  private resumeLinks(step: PlanStep): unknown {
+    if (!this.editor) return nothing;
+    const rows: Partial<Record<OutcomeChoice, string>> = {
+      approve: 'controls',
+      govern: 'agents',
+      review: 'review',
+      automate: 'presets',
+    };
+    return (this.rails as OutcomeChoice[])
+      .filter((choice) => rows[choice] === step.key)
+      .map(
+        (choice) => html`
+          <a class="resume" href=${'/console?outcome=' + choice}
+            >${outcomeTitle(choice)}</a
+          >
+        `
+      );
+  }
+
   private renderMark(step: PlanStep, index: number): unknown {
     if (step.state === 'done')
       return html`<span class="mark done" aria-hidden="true"
@@ -196,6 +224,7 @@ export class PlanRows extends LitElement {
       return html`<div class="evidence">
         <span class="state">Skipped</span> · ${step.skipped.reason}
         ${step.skipped.by ? html` · ${step.skipped.by}` : nothing}
+        ${step.skipped.at ? html` · <time datetime=${step.skipped.at}>${new Date(step.skipped.at).toLocaleString()}</time>` : nothing}
       </div>`;
     // Nothing measured yet: the need line already says it.
     if (step.state === 'todo' && step.evidence.trim() === need.trim())
@@ -211,7 +240,8 @@ export class PlanRows extends LitElement {
   }
 
   private renderAction(step: PlanStep): unknown {
-    if (step.state === 'skipped') return nothing;
+    if (step.state === 'skipped' || step.facts.reason === 'no_access')
+      return nothing;
     const { label, href } = stepAction(step);
     if (step.key === 'controls')
       return html`<sl-button
@@ -237,7 +267,7 @@ export class PlanRows extends LitElement {
           this.emit(value, step);
         }}
       >
-        <sl-menu-item value="plan-handoff">Hand off</sl-menu-item>
+        ${step.facts.can_search === false && step.facts.can_invite === false ? nothing : html`<sl-menu-item value="plan-handoff">Hand off</sl-menu-item>`}
         ${
           step.state === 'skipped'
             ? html`<sl-menu-item value="plan-restore">Restore</sl-menu-item>`
@@ -263,7 +293,7 @@ export class PlanRows extends LitElement {
               }
             </div>
             <div class="need">${words.need}</div>
-            ${this.renderEvidence(step, words.need)}
+            ${this.renderEvidence(step, words.need)} ${this.resumeLinks(step)}
           </div>
           <div class="owner">
             ${step.owner?.name ?? nothing}
@@ -316,7 +346,7 @@ export class PlanCard extends LitElement {
   @property({ type: Boolean }) editor = false;
   /** Key per account so a receipt dismissed elsewhere stays separate. */
   @property() scope = '';
-  @state() private open = remembered(OPEN_KEY) === 'team';
+  @state() private open = false;
   @state() private dismissed = false;
 
   static styles = [
@@ -377,7 +407,7 @@ export class PlanCard extends LitElement {
         display: block;
         border-top: 1px solid var(--console-hairline);
       }
-      @media (max-width: 599px) {
+      @media (max-width: 767px) {
         .links {
           width: 100%;
         }
@@ -397,12 +427,13 @@ export class PlanCard extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    this.open = remembered(OPEN_KEY + this.scope) === 'team';
     this.dismissed = remembered(this.receiptKey) === 'dismissed';
   }
 
   private toggle(): void {
     this.open = !this.open;
-    remember(OPEN_KEY, this.open ? 'team' : null);
+    remember(OPEN_KEY + this.scope, this.open ? 'team' : null);
   }
 
   private dismiss(): void {

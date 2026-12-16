@@ -189,6 +189,20 @@ def test_invitation_keeps_owner_until_accepted_once(
         console_plan.route_accepted_invitation(db_session, invite, test_viewer_user)
         == []
     )
+    assert console_plan.route_accepted_invitation(db_session, invite, newcomer) == []
+    replay = change(
+        client,
+        "controls",
+        action="hand_off",
+        revision=revision,
+        invitation_id=str(invite.id),
+    )
+    assert replay.status_code == 200
+    assert step(replay.json(), "controls")["revision"] == revision + 1
+    invite.status = "accepted"
+    invite.accepted_by = newcomer.id
+    db_session.flush()
+    assert console_plan.route_accepted_invitation(db_session, invite, test_user) == []
     moved = console_plan.route_accepted_invitation(db_session, invite, newcomer)
     assert [row.step_key for row in moved] == ["controls"]
     assert console_plan.route_accepted_invitation(db_session, invite, newcomer) == []
@@ -308,3 +322,71 @@ def test_people_search_pages_members(
     assert found["next_offset"] is None
     everyone = client.get(f"{PLAN}/people").json()["people"]
     assert str(test_viewer_user.id) not in {p["id"] for p in everyone}
+
+
+def test_invite_binding_rechecks_permission_and_account(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    test_viewer_user: models.User,
+    plan: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Never bind an invitation across accounts or after the inviter loses access."""
+    from preloop.api.endpoints import console_plan as endpoint
+
+    def invitation(user: models.User) -> models.UserInvitation:
+        row = models.UserInvitation(
+            account_id=user.account_id,
+            email="recipient@example.com",
+            invited_by=user.id,
+            token=uuid4().hex,
+            status="pending",
+            expires_at=datetime.now(UTC) + timedelta(days=1),
+        )
+        db_session.add(row)
+        db_session.flush()
+        return row
+
+    revision = step(plan, "agents")["revision"]
+    other = invitation(test_viewer_user)
+    mine = invitation(test_user)
+    db_session.commit()
+
+    def bind(row: models.UserInvitation) -> int:
+        return change(
+            client,
+            "agents",
+            action="hand_off",
+            revision=revision,
+            invitation_id=str(row.id),
+        ).status_code
+
+    assert bind(other) == 422
+    with monkeypatch.context() as gates:
+        gates.setattr(
+            endpoint.get_plugin_manager(),
+            "get_enabled_features",
+            lambda: {"features": {}},
+        )
+        body = step(client.get(PLAN).json(), "agents")
+        assert not body["facts"]["can_invite"] and not body["facts"]["can_search"]
+        assert client.get(f"{PLAN}/people").status_code == 403
+        assert bind(mine) == 403
+    with monkeypatch.context() as gates:
+        gates.setattr(console_plan, "members_have_full_access", lambda: False)
+        assert bind(mine) == 422
+    with monkeypatch.context() as gates:
+        gates.setattr(endpoint, "has_permission", lambda *_: False)
+        assert bind(mine) == 403
+        assert client.get("/api/v1/console/plan/people").status_code == 403
+    assert bind(mine) == 200
+    recipient = member(db_session, test_user.account_id)
+    mine.accepted_by = recipient.id
+    mine.status = "accepted"
+    db_session.flush()
+    monkeypatch.setattr(console_plan, "eligible", lambda *_: False)
+    assert console_plan.route_accepted_invitation(db_session, mine, recipient) == []
+    assert step(client.get("/api/v1/console/plan").json(), "agents")["owner"][
+        "id"
+    ] == str(test_user.id)

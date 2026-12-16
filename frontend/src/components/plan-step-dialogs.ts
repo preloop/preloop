@@ -3,19 +3,23 @@ import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/drawer/drawer.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
+import { fetchWithAuth } from '../api';
+import { REST_API_PREFIX } from '../api-path';
 import {
   announcePlanChange,
   changeStep,
   type ConsolePlan,
   type PlanStep,
+  type TargetOption,
 } from '../console-plan-api';
 import { hasPermission } from '../permissions';
 import { currentConsoleSession } from '../console-session';
 import consoleStyles from '../styles/console-styles.css?inline';
 import './plan-handoff';
+import './plan-target';
 import './plan-skip';
 
-type Open = 'handoff' | 'skip' | 'controls' | 'invite' | 'budget' | null;
+type Open = 'handoff' | 'skip' | 'controls' | 'invite' | null;
 
 const CONTROLS = [
   {
@@ -23,21 +27,21 @@ const CONTROLS = [
     title: 'Rules preset',
     need: 'Choose which tools may run, what is held and what is refused.',
     action: 'Choose rules',
-    href: '/console/rules',
+    permission: 'manage_policies',
   },
   {
     id: 'budget',
     title: 'Budget',
     need: 'A soft and hard limit on spend for the account.',
     action: 'Set a budget',
-    href: null,
+    permission: 'manage_budgets',
   },
   {
     id: 'check',
     title: 'Compliance check',
     need: 'Agents and extensions checked against what is approved.',
-    action: 'Open compliance',
-    href: '/console/settings/compliance',
+    action: 'Set up check',
+    permission: 'view_agents',
   },
 ] as const;
 
@@ -52,15 +56,21 @@ export class PlanStepDialogs extends LitElement {
   @state() private open: Open = null;
   @state() private step?: PlanStep;
   @state() private restoreError = '';
+  @state() private control?: (typeof CONTROLS)[number]['id'];
+  @state() private server?: TargetOption;
+  @state() private recovering = false;
+  private recover?: AbortController;
   private opener?: HTMLElement | null;
   private email = '';
-  private invitation?: { id: string; email: string };
+  private invitation?: { id: string; email: string; changed?: boolean };
   private release?: () => void;
 
   private get canInvite(): boolean {
     const session = currentConsoleSession();
     return (
-      !!session?.enabled && hasPermission(session.permissions, 'invite_users')
+      !!session?.enabled &&
+      this.step?.facts.can_invite !== false &&
+      hasPermission(session.permissions, 'invite_users')
     );
   }
 
@@ -69,6 +79,9 @@ export class PlanStepDialogs extends LitElement {
     css`
       :host {
         display: block;
+      }
+      sl-drawer {
+        --size: 44rem;
       }
       sl-drawer::part(panel) {
         max-width: 100vw;
@@ -98,7 +111,14 @@ export class PlanStepDialogs extends LitElement {
         color: var(--sl-color-danger-600);
         margin: var(--sl-spacing-small) 0;
       }
-      @media (max-width: 599px) {
+      @media (max-width: 767px) {
+        sl-drawer {
+          --size: 100vw;
+        }
+        .control sl-button::part(base) {
+          min-height: 44px;
+          align-items: center;
+        }
         .control {
           grid-template-columns: 24px minmax(0, 1fr);
         }
@@ -121,12 +141,21 @@ export class PlanStepDialogs extends LitElement {
 
   disconnectedCallback(): void {
     this.release?.();
-    this.close();
+    this.close(false);
     super.disconnectedCallback();
   }
 
   private onRow = (event: CustomEvent<PlanStep>): void => {
-    this.opener = (event.composedPath()[0] as HTMLElement) ?? null;
+    const source = event.composedPath()[0] as HTMLElement;
+    this.restoreError = '';
+    this.opener =
+      source.shadowRoot
+        ?.getElementById(event.detail.key)
+        ?.querySelector<HTMLElement>(
+          event.type === 'plan-controls'
+            ? '.action sl-button'
+            : '.menu sl-icon-button'
+        ) ?? source;
     this.step = event.detail;
     this.open =
       event.type === 'plan-handoff'
@@ -134,7 +163,83 @@ export class PlanStepDialogs extends LitElement {
         : event.type === 'plan-skip'
           ? 'skip'
           : 'controls';
+    if (this.open === 'handoff' && this.canInvite) void this.resumeInvitation();
   };
+
+  /** Only the opaque ID returned by People and the original revision survive reload. */
+  private get pendingKey(): string {
+    const scope = currentConsoleSession()?.cache.scope;
+    return scope && this.step
+      ? ['plan.invite', scope.scope, scope.accessRevision, this.step.key].join(
+          '.'
+        )
+      : '';
+  }
+
+  private rememberInvitation(id?: string): void {
+    const key = this.pendingKey;
+    if (!key) return;
+    try {
+      if (id)
+        sessionStorage.setItem(
+          key,
+          JSON.stringify({ id, revision: this.step?.revision })
+        );
+      else sessionStorage.removeItem(key);
+    } catch {
+      /* Memory-only when storage is disabled. */
+    }
+  }
+
+  private async resumeInvitation(): Promise<void> {
+    const step = this.step;
+    let pending;
+    try {
+      pending = JSON.parse(sessionStorage.getItem(this.pendingKey) ?? 'null');
+    } catch {
+      return;
+    }
+    if (!pending || !step || typeof pending.id !== 'string') return;
+    if (step.invitation?.id === pending.id) {
+      this.rememberInvitation();
+      return;
+    }
+    this.recovering = true;
+    const { signal } = (this.recover = new AbortController());
+    try {
+      const response = await fetchWithAuth(
+        REST_API_PREFIX + '/invitations/' + encodeURIComponent(pending.id),
+        { signal, cache: 'no-store' }
+      );
+      const result = response.ok ? await response.json() : undefined;
+      if (signal.aborted || this.step !== step) return;
+      if (
+        result?.id === pending.id &&
+        result.email &&
+        result.status === 'pending' &&
+        this.canInvite
+      ) {
+        this.invitation = {
+          id: result.id,
+          email: result.email,
+          changed: pending.revision !== step.revision,
+        };
+      } else {
+        this.restoreError =
+          'Could not confirm the pending invitation. Check People before inviting again.';
+        if (response.status === 404 || response.ok) this.rememberInvitation();
+        this.close(false);
+      }
+    } catch {
+      if (!signal.aborted) {
+        this.restoreError =
+          'Could not confirm the invitation. Reopen Hand off to retry.';
+        this.close(false);
+      }
+    } finally {
+      if (!signal.aborted) this.recovering = false;
+    }
+  }
 
   private onInvite = (
     event: CustomEvent<{ step: PlanStep; email: string }>
@@ -179,7 +284,12 @@ export class PlanStepDialogs extends LitElement {
     announcePlanChange(currentConsoleSession()?.cache);
   }
 
-  private close(): void {
+  private close(forget: boolean | Event = true): void {
+    this.recover?.abort();
+    this.recovering = false;
+    if (forget !== false && this.invitation) this.rememberInvitation();
+    this.control = undefined;
+    this.server = undefined;
     this.open = null;
     this.email = '';
     this.invitation = undefined;
@@ -187,6 +297,52 @@ export class PlanStepDialogs extends LitElement {
     const opener = this.opener;
     this.opener = null;
     requestAnimationFrame(() => opener?.focus?.());
+  }
+
+  private renderEditor(): unknown {
+    if (this.control === 'budget')
+      return html`<budget-policy-editor
+        @budget-policies-changed=${this.refresh}
+      ></budget-policy-editor>`;
+    if (this.control === 'check')
+      return html`<compliance-policy-settings
+        @compliance-settings-changed=${this.refresh}
+      ></compliance-policy-settings>`;
+    if (this.control !== 'rule') return nothing;
+    return html`<plan-target
+        pickOnly
+        .rail=${{
+          outcome: 'approve',
+          steps: [],
+          progress: { total: 0, verified: 0, skipped: 0 },
+          target: {
+            key: 'server_id',
+            label: 'Server',
+            revision: '',
+            ...this.server,
+          },
+        }}
+        @target-picked=${(event: CustomEvent<TargetOption>) => (this.server = event.detail)}
+      ></plan-target>
+      ${
+        this.server
+          ? html`<server-rule-suggestions
+              authoring
+              .serverId=${this.server.id}
+              .serverName=${this.server.name}
+              @suggestions-done=${() => {
+                this.control = undefined;
+                this.refresh();
+              }}
+            ></server-rule-suggestions>`
+          : html`<p class="need">
+              Choose a connected server to review its rules.
+            </p>`
+      }`;
+  }
+
+  private refresh(): void {
+    announcePlanChange(currentConsoleSession()?.cache);
   }
 
   private renderControls(): unknown {
@@ -201,42 +357,45 @@ export class PlanStepDialogs extends LitElement {
       }}
     >
       <p class="need">
-        Set all three here. Each shows its own evidence; none depends on
-        another.
+        Set each control here. Progress updates when there is evidence.
       </p>
       ${CONTROLS.map(
         (control) =>
           html`<div class="control">
-            <sl-icon
-              class=${have[control.id] ? 'ok' : ''}
-              name=${have[control.id] ? 'check-lg' : 'circle'}
-              aria-hidden="true"
-            ></sl-icon>
-            <div>
-              <div class="title">${control.title}</div>
-              <div class="need">${control.need}</div>
-              <div class="evidence">
-                ${
-                  have[control.id] === undefined
-                    ? 'Cannot tell yet.'
-                    : have[control.id]
-                      ? 'In place.'
-                      : 'Not in place yet.'
-                }
+              <sl-icon
+                class=${have[control.id] ? 'ok' : ''}
+                name=${have[control.id] ? 'check-lg' : 'circle'}
+                aria-hidden="true"
+              ></sl-icon>
+              <div>
+                <div class="title">${control.title}</div>
+                <div class="need">${control.need}</div>
+                <div class="evidence">
+                  ${
+                    have[control.id] === undefined
+                      ? 'Cannot tell yet.'
+                      : have[control.id]
+                        ? 'In place.'
+                        : 'Not in place yet.'
+                  }
+                </div>
               </div>
+              ${
+                hasPermission(
+                  currentConsoleSession()?.permissions,
+                  control.permission
+                )
+                  ? html`<sl-button
+                      size="small"
+                      aria-expanded=${this.control === control.id ? 'true' : 'false'}
+                      @click=${() => (this.control = this.control === control.id ? undefined : control.id)}
+                    >
+                      ${this.control === control.id ? 'Close' : control.action}
+                    </sl-button>`
+                  : html`<span class="need">Ask an admin</span>`
+              }
             </div>
-            ${
-              control.href
-                ? html`<sl-button size="small" href=${control.href}
-                    >${control.action}</sl-button
-                  >`
-                : html`<sl-button
-                    size="small"
-                    @click=${() => (this.open = 'budget')}
-                    >${control.action}</sl-button
-                  >`
-            }
-          </div>`
+            ${this.control === control.id ? this.renderEditor() : nothing}`
       )}
     </sl-drawer>`;
   }
@@ -248,13 +407,14 @@ export class PlanStepDialogs extends LitElement {
           ? html`<div class="error" role="alert">${this.restoreError}</div>`
           : nothing
       }
+      ${this.recovering ? html`<p role="status">Checking the invitation…</p>` : nothing}
       <plan-handoff
         .canInvite=${this.canInvite}
         .invitation=${this.invitation}
         @plan-stale=${() => announcePlanChange(currentConsoleSession()?.cache)}
         .step=${this.step}
-        ?open=${this.open === 'handoff'}
-        @plan-dialog-close=${this.close}
+        ?open=${this.open === 'handoff' && !this.recovering}
+        @plan-dialog-close=${(event: CustomEvent) => this.close(!event.detail?.preserve)}
         @plan-saved=${(e: CustomEvent<ConsolePlan>) => {
           this.saved(e.detail);
           this.close();
@@ -263,6 +423,7 @@ export class PlanStepDialogs extends LitElement {
       <plan-skip
         .step=${this.step}
         ?open=${this.open === 'skip'}
+        @plan-stale=${this.refresh}
         @plan-dialog-close=${this.close}
         @plan-saved=${(e: CustomEvent<ConsolePlan>) => {
           this.saved(e.detail);
@@ -271,28 +432,26 @@ export class PlanStepDialogs extends LitElement {
       ></plan-skip>
       ${this.renderControls()}
       ${
-        this.open === 'budget'
-          ? html`<budget-limits-dialog
-              open
-              billingEnabled
-              @budget-limits-hide=${() => {
-                this.open = 'controls';
-                announcePlanChange(currentConsoleSession()?.cache);
-              }}
-            ></budget-limits-dialog>`
-          : nothing
-      }
-      ${
         this.open === 'invite' && this.canInvite
           ? html`<invite-person
               open
               .initialEmail=${this.email}
+              .handoffPermission=${this.step?.facts.handoff_permission}
+              .handoffStep=${this.step?.key}
               @invite-person-sent=${(
                 event: CustomEvent<{ id: string; email: string }>
               ) => {
                 const { id, email } = event.detail;
-                if (this.open === 'invite' && id && email && this.canInvite)
+                if (
+                  this.open === 'invite' &&
+                  !this.invitation &&
+                  id &&
+                  email &&
+                  this.canInvite
+                ) {
                   this.invitation = { id, email };
+                  this.rememberInvitation(id);
+                }
               }}
               @invite-person-closed=${() => {
                 this.email = '';
@@ -304,7 +463,9 @@ export class PlanStepDialogs extends LitElement {
   }
 
   protected updated(): void {
-    if (this.open === 'budget') void import('./budget-limits-dialog');
+    if (this.control === 'budget') void import('./budget-policy-editor');
+    if (this.control === 'rule') void import('./server-rule-suggestions');
+    if (this.control === 'check') void import('./compliance-policy-settings');
     if (this.open === 'invite') void import('./invite-person');
   }
 }

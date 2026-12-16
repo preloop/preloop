@@ -108,6 +108,12 @@ export function invitationBody(input: {
 export class InvitePerson extends LitElement {
   @property({ type: Boolean, reflect: true }) open = false;
 
+  /** Undefined for a normal visit. Launchers never choose a role. */
+  @property({ attribute: false }) initialEmail?: string;
+  @property({ attribute: false }) handoffPermission?: string;
+  @property({ attribute: false }) handoffStep?: string;
+  @state() private uncertain = false;
+  @state() private roleChosen = false;
   @state() private step = 0;
   @state() private email = '';
   @state() private roleChoice: RoleChoice = 'member';
@@ -244,7 +250,9 @@ export class InvitePerson extends LitElement {
     this.loaded = true;
     this.loadError = '';
     try {
-      const features = await getFeatures().catch(() => null);
+      const features = this.handoffStep
+        ? await getFeatures()
+        : await getFeatures().catch(() => null);
       this.rolesEnforced = features?.features?.rbac === true;
       const [roles, teams, sets, workflows, choices] = await Promise.all([
         this.rolesEnforced ? getRoles() : Promise.resolve({ roles: [] }),
@@ -280,6 +288,7 @@ export class InvitePerson extends LitElement {
 
   private reset(): void {
     this.step = 0;
+    this.uncertain = false;
     this.email = '';
     this.roleChoice = 'member';
     this.workflowId = '';
@@ -329,6 +338,17 @@ export class InvitePerson extends LitElement {
       this.fieldError = 'This role is not available in this account.';
       return false;
     }
+    if (
+      this.rolesEnforced &&
+      this.handoffPermission &&
+      !permissionsOf(
+        this.roles.find((r) => r.name === ROLE_NAME[this.roleChoice])
+      ).has(this.handoffPermission)
+    ) {
+      this.fieldError =
+        'This person needs more access. Choose a role that can perform the step.';
+      return false;
+    }
     this.fieldError = '';
     return true;
   }
@@ -362,7 +382,8 @@ export class InvitePerson extends LitElement {
   }
 
   async send(): Promise<void> {
-    if (this.step !== 2 || this.sending || !this.preview?.fresh) return;
+    if (this.sending || this.sent || this.uncertain || !this.preview?.fresh)
+      return;
     this.sending = true;
     this.sendError = '';
     try {
@@ -382,6 +403,17 @@ export class InvitePerson extends LitElement {
         ),
       });
       const body = await response.json().catch(() => ({}));
+      if (
+        this.handoffStep &&
+        (response.status >= 500 ||
+          (response.ok &&
+            (!body.id || !body.email || body.status !== 'pending')))
+      ) {
+        this.uncertain = true;
+        this.sendError =
+          'Could not confirm the invitation. Check People before sending another.';
+        return;
+      }
       if (!response.ok) {
         this.sendError =
           typeof body.detail === 'string'
@@ -398,6 +430,10 @@ export class InvitePerson extends LitElement {
           composed: true,
         })
       );
+    } catch {
+      this.uncertain = !!this.handoffStep;
+      this.sendError =
+        'Could not confirm the invitation. Check People before sending another.';
     } finally {
       this.sending = false;
     }
@@ -617,6 +653,7 @@ export class InvitePerson extends LitElement {
             : 'Shared rules apply to every call.'
         }
       </p>
+      ${this.handoffStep ? html`<p>After sending, confirm Hand off to assign this step when the invitation is accepted.</p>` : nothing}
       <what-this-allows
         .subject=${{ kind: 'invitee', id: 'new' }}
         .invitee=${this.planned}
@@ -647,7 +684,7 @@ export class InvitePerson extends LitElement {
         Delivery is not access: their first call shows which sign-in they used.
       </p>
       ${
-        delivered
+        delivered || this.handoffStep
           ? nothing
           : html`<sl-button
               size="small"
@@ -662,7 +699,11 @@ export class InvitePerson extends LitElement {
   private renderFoot() {
     const back =
       this.step > 0 && this.step < 3
-        ? html`<sl-button @click=${() => (this.step -= 1)}>Back</sl-button>`
+        ? html`<sl-button
+            ?disabled=${this.sending || this.uncertain}
+            @click=${() => (this.step -= 1)}
+            >Back</sl-button
+          >`
         : html`<span></span>`;
     let primary;
     if (this.step < 2)
@@ -673,7 +714,7 @@ export class InvitePerson extends LitElement {
       primary = html`<sl-button
         variant="primary"
         ?loading=${this.sending}
-        ?disabled=${!this.preview?.fresh}
+        ?disabled=${this.uncertain || !this.preview?.fresh}
         @click=${this.send}
         >Send invite</sl-button
       >`;
