@@ -119,8 +119,8 @@ function ranked(query: string, rows: readonly FindResult[]): FindResult[] {
 }
 
 /**
- * Find's groups in their fixed order. An empty query lists the permitted
- * pages; actions appear once there are words to match.
+ * Exact object names lead, followed by pages, other objects and actions.
+ * An empty query lists only the permitted pages.
  */
 export function findGroups(
   query: string,
@@ -128,17 +128,34 @@ export function findGroups(
   actions: readonly FindResult[],
   objects: readonly FindResult[] = []
 ): FindGroup[] {
-  if (!normalizeFindText(query)) {
-    return [{ label: 'Pages', results: [...pages] }];
-  }
+  const q = normalizeFindText(query);
+  if (!q) return [{ label: 'Pages', results: [...pages] }];
+  const exact: FindResult[] = [];
   const groups = new Map<string, FindResult[]>();
-  for (const match of ranked(query, objects)) {
+  for (const match of ranked(q, objects)) {
+    const names = [match.label, ...(match.aliases ?? [])].map(
+      normalizeFindText
+    );
+    if (names.includes(q)) {
+      exact.push(match);
+      continue;
+    }
+    // A short abbreviation like SSO should start a word, including after
+    // punctuation. Keep broader substring matching for longer searches.
+    if (
+      /^[\p{L}\p{N}]{1,3}$/u.test(q) &&
+      !names.some((name) =>
+        name.split(/[^\p{L}\p{N}]+/u).some((word) => word.startsWith(q))
+      )
+    )
+      continue;
     const label = match.group ?? 'Agents';
     const rows = groups.get(label) ?? [];
     rows.push(match);
     groups.set(label, rows);
   }
   return [
+    { label: 'Exact matches', results: exact },
     { label: 'Pages', results: ranked(query, pages) },
     ...Array.from(groups, ([label, results]) => ({ label, results })),
     { label: 'Actions', results: ranked(query, actions) },
@@ -884,7 +901,8 @@ export class ConsoleFindDialog extends LitElement {
 
   @state() private _open = false;
   @state() private _query = '';
-  @state() private _active = 0;
+  // A chosen row follows its identity when exact matches arrive above it.
+  @state() private _chosen?: FindResult;
   @state() private _objects: FindResult[] = [];
   @state() private _searching = false;
   @state() private _searchFailed = false;
@@ -1099,7 +1117,7 @@ export class ConsoleFindDialog extends LitElement {
     this._open = false;
     this._query = '';
     this._objects = [];
-    this._active = 0;
+    this._chosen = undefined;
     this._searchFailed = false;
     if (this._dialog?.open) this._dialog.close();
     const target = this._returnFocus ?? this._trigger;
@@ -1121,6 +1139,7 @@ export class ConsoleFindDialog extends LitElement {
     document.removeEventListener('keydown', this._onShortcut);
     this._cancelSearch();
     this._objects = [];
+    this._chosen = undefined;
     this._query = '';
     super.disconnectedCallback();
   }
@@ -1144,7 +1163,7 @@ export class ConsoleFindDialog extends LitElement {
       this._cancelSearch();
       this._objects = [];
       this._query = '';
-      this._active = 0;
+      this._chosen = undefined;
       this._searchFailed = false;
     }
   }
@@ -1160,7 +1179,7 @@ export class ConsoleFindDialog extends LitElement {
 
   private _onInput(value: string): void {
     this._query = value;
-    this._active = 0;
+    this._chosen = undefined;
     this._searchFailed = false;
     this._cancelSearch();
     const q = normalizeFindText(value);
@@ -1194,13 +1213,11 @@ export class ConsoleFindDialog extends LitElement {
       const rows = await search(q, controller.signal);
       if (generation !== this._generation) return;
       cachePut(key, rows);
-      this._replaceObjects(rows);
+      this._objects = rows;
       this._searchFailed = false;
     } catch (error) {
       if (generation !== this._generation) return;
-      this._replaceObjects(
-        error instanceof PartialSearchError ? error.matches : []
-      );
+      this._objects = error instanceof PartialSearchError ? error.matches : [];
       clearFindCache();
       this._searchFailed = true;
     } finally {
@@ -1211,28 +1228,9 @@ export class ConsoleFindDialog extends LitElement {
     }
   }
 
-  private _replaceObjects(rows: FindResult[]): void {
-    const results = (): FindResult[] =>
-      this._flat(
-        findGroups(this._query, this.pages, this.actions, this._objects)
-      );
-    const selected = results()[this._active];
-    this._objects = rows;
-    this._active = Math.max(
-      0,
-      results().findIndex(
-        (row) => row.kind === selected?.kind && row.id === selected.id
-      )
-    );
-  }
-
   private _retry(): void {
     this._onInput(this._query);
     this._input?.focus();
-  }
-
-  private _flat(groups: FindGroup[]): FindResult[] {
-    return groups.flatMap((group) => group.results);
   }
 
   private _warm(result: FindResult): void {
@@ -1262,13 +1260,17 @@ export class ConsoleFindDialog extends LitElement {
     );
   }
 
-  private _onKeydown(event: KeyboardEvent, flat: FindResult[]): void {
+  private _onKeydown(
+    event: KeyboardEvent,
+    flat: FindResult[],
+    index: number
+  ): void {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       if (!flat.length) return;
       const step = event.key === 'ArrowDown' ? 1 : -1;
-      this._active = (this._active + step + flat.length) % flat.length;
-      this._warm(flat[this._active]);
+      this._chosen = flat[(index + step + flat.length) % flat.length];
+      this._warm(this._chosen);
       void this.updateComplete.then(() =>
         this.renderRoot
           .querySelector('[aria-selected=true]')
@@ -1276,7 +1278,7 @@ export class ConsoleFindDialog extends LitElement {
       );
     } else if (event.key === 'Enter') {
       event.preventDefault();
-      this._choose(flat[Math.min(this._active, flat.length - 1)]);
+      this._choose(flat[index]);
     } else if (event.key === 'Escape') {
       event.preventDefault();
       this.close();
@@ -1302,8 +1304,17 @@ export class ConsoleFindDialog extends LitElement {
     const groups = this._open
       ? findGroups(this._query, this.pages, this.actions, this._objects)
       : [];
-    const flat = this._flat(groups);
-    const active = flat[Math.min(this._active, flat.length - 1)];
+    const flat = groups.flatMap((group) => group.results);
+    const chosen = this._chosen;
+    const activeIndex = chosen
+      ? Math.max(
+          0,
+          flat.findIndex(
+            (row) => row.kind === chosen.kind && row.id === chosen.id
+          )
+        )
+      : 0;
+    const active = flat[activeIndex];
     const sessionId = active?.runtimeSessionId;
     const hasQuery = !!normalizeFindText(this._query);
     let index = 0;
@@ -1357,12 +1368,12 @@ export class ConsoleFindDialog extends LitElement {
                       aria-controls=${listId}
                       aria-autocomplete="list"
                       aria-activedescendant=${
-                        active ? optionId(flat.indexOf(active)) : ''
+                        active ? optionId(activeIndex) : ''
                       }
                       .value=${this._query}
                       @input=${(e: Event) =>
                         this._onInput((e.target as HTMLInputElement).value)}
-                      @keydown=${(e: KeyboardEvent) => this._onKeydown(e, flat)}
+                      @keydown=${(e: KeyboardEvent) => this._onKeydown(e, flat, activeIndex)}
                     />
                   </div>
                   <div id=${listId} role="listbox" aria-label="Results">
@@ -1386,7 +1397,7 @@ export class ConsoleFindDialog extends LitElement {
                               data-kind=${result.kind}
                               data-href=${result.href}
                               @pointerenter=${() => this._warm(result)}
-                              @mousemove=${() => (this._active = i)}
+                              @mousemove=${() => (this._chosen = result)}
                               @click=${() => this._choose(result)}
                             >
                               <sl-icon
@@ -1537,6 +1548,7 @@ export class ConsoleFindDialog extends LitElement {
 export class ConsoleAddMenu extends LitElement {
   @property({ attribute: false }) launch?: LaunchAction;
   @property({ attribute: false }) actions: AddAction[] = [];
+  @property({ type: Boolean }) pending = false;
   @state() private _open = false;
   @state() private _filter = '';
 
@@ -1700,13 +1712,15 @@ export class ConsoleAddMenu extends LitElement {
   }
 
   render() {
-    if (this.actions.length === 0) return nothing;
+    if (!this.pending && this.actions.length === 0) return nothing;
     const matches = this.actions.filter((a) =>
       a.label.toLocaleLowerCase().includes(this._filter)
     );
     return html`<button
         class="add"
         type="button"
+        ?disabled=${this.pending}
+        aria-busy=${this.pending ? 'true' : 'false'}
         aria-haspopup="menu"
         aria-expanded=${this._open ? 'true' : 'false'}
         @click=${() => (this._open ? this.close() : void this._show())}

@@ -54,7 +54,11 @@ import {
   type WorkDialogOptions,
 } from '../../components/work-selection';
 import '../../components/work-selection';
-import { enterConsolePage, pressConsoleLink } from '../../console-transition';
+import {
+  enterConsolePage,
+  focusConsoleHeading,
+  pressConsoleLink,
+} from '../../console-transition';
 import { hasPermission } from '../../permissions';
 import { Router } from '../../router';
 import {
@@ -576,9 +580,9 @@ export class ConsoleRunsPage extends LitElement {
           return;
         }
       }
-      this.renderRoot.querySelector<HTMLElement>('h1')?.focus({
-        preventScroll: true,
-      });
+      const heading = this.renderRoot.querySelector('h1');
+      if (heading && !this.shadowRoot?.activeElement)
+        focusConsoleHeading(heading);
     });
   }
 

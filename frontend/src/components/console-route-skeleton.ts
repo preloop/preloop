@@ -1,4 +1,8 @@
-import { navigateConsoleOutlet, pressConsoleLink } from '../console-transition';
+import {
+  focusConsoleHeading,
+  navigateConsoleOutlet,
+  pressConsoleLink,
+} from '../console-transition';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import type { LoadingRenderer } from '../router';
@@ -45,9 +49,8 @@ export class ConsoleRouteSkeleton extends LitElement {
   @property({ type: Boolean }) empty = false;
 
   focusHeading(): void {
-    this.renderRoot
-      .querySelector<HTMLElement>('h1')
-      ?.focus({ preventScroll: true });
+    const heading = this.renderRoot.querySelector('h1');
+    if (heading) focusConsoleHeading(heading);
   }
 
   render(): unknown {
@@ -223,11 +226,6 @@ export class ConsoleRouteSkeleton extends LitElement {
         margin: 0;
         font-size: var(--console-text-h1);
         line-height: 1.25;
-      }
-      /* Focus lands here only on navigation (never a tab stop), so screen
-         readers start at the title without a ring drawn over it. */
-      h1[tabindex='-1']:focus {
-        outline: none;
       }
       .state,
       .count {

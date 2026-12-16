@@ -19,6 +19,11 @@ import {
 } from '../../utils/console-preferences';
 import './console-shell';
 import { newFrameOffset, type ConsoleShell } from './console-shell';
+import {
+  inboxBreakdown,
+  pendingDecision,
+  refreshInboxCount,
+} from '../../console-inbox-item';
 import { currentConsoleSession } from '../../console-session';
 import { resetPricingContentForTests } from '../../utils/pricing-content';
 
@@ -383,6 +388,41 @@ describe('console frame in the shell', () => {
         '?preset_id=preset#draft'
       );
     }
+  });
+
+  for (const route of ['runs', 'sessions']) {
+    it(`focuses the ${route} title quietly on a direct list visit`, async () => {
+      await import('../../components/view-header');
+      choice = true;
+      history.replaceState({}, '', '/console/' + route);
+      const el = await mount();
+      const header = document.createElement('view-header');
+      header.headerText = route;
+      el.firstElementChild!.attachShadow({ mode: 'open' }).append(header);
+      await header.updateComplete;
+      const title = header.shadowRoot!.querySelector('h1')!;
+      await waitUntil(() => title.matches(':focus'));
+      expect(getComputedStyle(title).outlineStyle).to.equal('none');
+    });
+  }
+
+  it('keeps focus in a control used while the initial title was loading', async () => {
+    await import('../../components/view-header');
+    choice = true;
+    history.replaceState({}, '', '/console/sessions');
+    const el = await mount();
+    const root = el.firstElementChild!.attachShadow({ mode: 'open' });
+    const filter = document.createElement('input');
+    root.append(filter);
+    filter.focus();
+    const header = document.createElement('view-header');
+    header.headerText = 'Sessions';
+    root.append(header);
+    await header.updateComplete;
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+    );
+    expect(root.activeElement === filter).to.be.true;
   });
 
   it('pins the active Sessions list before changing a bare URL’s default', async () => {
@@ -931,6 +971,213 @@ describe('console frame in the shell', () => {
     );
     expect(count?.textContent?.trim()).to.equal('1250');
     expect(currentConsoleSession()?.waiting).to.equal(1249);
+  });
+
+  it('keeps the review summary in step with scoped advisories and retry', async () => {
+    choice = true;
+    let waiting = 8;
+    fetchStub
+      .withArgs(sinon.match(/inbox\/count$/))
+      .callsFake(async () =>
+        json({ scope: 'synthetic-scope', waiting, count: 0 })
+      );
+    fetchStub
+      .withArgs(sinon.match(/approval-requests\?/))
+      .onFirstCall()
+      .resolves(new Response('{}', { status: 503 }))
+      .onSecondCall()
+      .resolves(json([]));
+    const el = await mount();
+    const cache = currentConsoleSession()!.cache;
+    const header = el.shadowRoot!.querySelector('console-header')!.shadowRoot!;
+    const summary = (): string =>
+      header.querySelector('sl-dialog .no-items')?.textContent?.trim() ?? '';
+    await waitUntil(() => nav(el).waiting === 8);
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'i', altKey: true })
+    );
+    await waitUntil(() =>
+      header.querySelector('sl-dialog [role=alert] sl-button')
+    );
+    expect(summary()).to.equal('');
+    header
+      .querySelector<HTMLElement>('sl-dialog [role=alert] sl-button')!
+      .click();
+    await waitUntil(() => !!summary());
+    expect(summary()).to.equal(
+      'No approvals to decide. 8 other items waiting.'
+    );
+    expect(
+      header.querySelector('sl-dialog a[slot=footer]')?.getAttribute('href')
+    ).to.equal('/console/inbox');
+    expect(inboxBreakdown(cache)).to.eql({ decisions: 0, others: 8 });
+    const restore = pendingDecision();
+    expect(inboxBreakdown(cache)).to.be.undefined;
+    restore(true);
+    waiting = 1;
+    await refreshInboxCount();
+    await waitUntil(() => summary().includes('1 other item waiting.'));
+    waiting = 0;
+    await refreshInboxCount();
+    await waitUntil(() => summary() === 'No approvals to decide.');
+  });
+
+  it('never counts decisions beyond the preview limit as other items', async () => {
+    choice = true;
+    fetchStub
+      .withArgs(sinon.match(/inbox\/count$/))
+      .callsFake(async () =>
+        json({ scope: 'synthetic-scope', waiting: 13, count: 12 })
+      );
+    fetchStub.withArgs(sinon.match(/approval-requests\?/)).callsFake(async () =>
+      json(
+        Array.from({ length: 10 }, (_, i) => ({
+          id: String(i),
+          tool_name: 'Check',
+          requested_at: new Date().toISOString(),
+          status: 'pending',
+        }))
+      )
+    );
+    const el = await mount();
+    const header = el.shadowRoot!.querySelector('console-header')!.shadowRoot!;
+    await waitUntil(() => nav(el).waiting === 13);
+    header.querySelector<HTMLElement>('[aria-keyshortcuts="Alt+I"]')!.click();
+    await waitUntil(() => header.querySelector('sl-dialog .no-items'));
+    expect(header.querySelectorAll('sl-dialog .approval-item')).to.have.length(
+      10
+    );
+    expect(
+      header.querySelector('sl-dialog .no-items')!.textContent?.trim()
+    ).to.equal('12 approvals waiting in Inbox. 1 other item waiting.');
+  });
+
+  it('omits a split for partial, expired and inconsistent Inbox counts', async () => {
+    choice = true;
+    const counts = fetchStub.withArgs(sinon.match(/inbox\/count$/));
+    let extra: object = { partial: true };
+    counts.callsFake(async () =>
+      json({ scope: 'synthetic-scope', waiting: 4, count: 2, ...extra })
+    );
+    const el = await mount();
+    await waitUntil(() => nav(el).waiting === 4);
+    const cache = currentConsoleSession()!.cache;
+    expect(inboxBreakdown(cache)).to.be.undefined;
+    for (extra of [
+      { count: 5 },
+      { count: -1 },
+      { next_expiry: '2000-01-01T00:00:00Z' },
+    ]) {
+      await refreshInboxCount();
+      expect(inboxBreakdown(cache)).to.be.undefined;
+    }
+    extra = {};
+    await refreshInboxCount();
+    expect(inboxBreakdown(cache)).to.eql({ decisions: 2, others: 2 });
+    await setNewConsole(false);
+    expect(inboxBreakdown(cache)).to.be.undefined;
+  });
+
+  it('loads Add in parallel and waits for navigation before showing permitted forms', async () => {
+    choice = true;
+    window.history.replaceState({}, '', '/console/flows');
+    fetchStub.withArgs(sinon.match(/auth\/users\/me$/)).callsFake(async () =>
+      json({
+        id: 'member-1',
+        account_id: 'account-1',
+        permissions: ['view_flows', 'create_flows', 'create_ai_models'],
+      })
+    );
+    const catalogue = fetchStub.withArgs('/api/v1/actions');
+    catalogue.callsFake(async () =>
+      json({
+        version: 2,
+        visibility_revision: 'v1',
+        actions: [
+          {
+            id: 'flow.create',
+            title: 'New flow',
+            aliases: [],
+            phrases: [],
+            addable: true,
+          },
+          {
+            id: 'model.add',
+            title: 'Add a model',
+            aliases: ['model.create'],
+            phrases: [],
+            addable: true,
+          },
+        ],
+      })
+    );
+    let release!: (r: Response) => void;
+    fetchStub
+      .withArgs(sinon.match(/console\/navigation$/))
+      .returns(new Promise<Response>((resolve) => (release = resolve)));
+    const el = await mount();
+    const add = el.shadowRoot!.querySelector('console-add-menu')!;
+    await add.updateComplete;
+    const trigger =
+      add.shadowRoot!.querySelector<HTMLButtonElement>('button.add')!;
+    expect(catalogue.callCount).to.equal(1);
+    expect(trigger.disabled).to.be.true;
+    expect(trigger.getAttribute('aria-busy')).to.equal('true');
+    trigger.click();
+    expect(add.actions).to.be.empty;
+    expect(add.shadowRoot!.querySelectorAll('[role=menu]')).to.have.length(0);
+    const left = trigger.getBoundingClientRect().left;
+    release(consoleApi('/api/v1/console/navigation')!);
+    await waitUntil(() => nav(el).shadowRoot!.querySelector('.foot a'));
+    await waitUntil(() => !trigger.disabled);
+    expect(add.actions.map((action) => action.id)).to.eql(['flow.create']);
+    expect(catalogue.callCount).to.equal(1);
+    expect(trigger.getBoundingClientRect().left).to.equal(left);
+  });
+
+  it('withdraws pending Add when the navigation read fails', async () => {
+    choice = true;
+    const catalogue = fetchStub.withArgs('/api/v1/actions');
+    catalogue.callsFake(async () =>
+      json({
+        version: 2,
+        visibility_revision: 'v1',
+        actions: [
+          {
+            id: 'flow.create',
+            title: 'New flow',
+            aliases: [],
+            phrases: [],
+            addable: true,
+          },
+        ],
+      })
+    );
+    let release!: (r: Response) => void;
+    fetchStub
+      .withArgs(sinon.match(/console\/navigation$/))
+      .returns(new Promise<Response>((resolve) => (release = resolve)));
+    const el = await mount();
+    const add = el.shadowRoot!.querySelector('console-add-menu')!;
+    await waitUntil(() => add.pending);
+    release(new Response(null, { status: 503 }));
+    await waitUntil(() => !add.pending);
+    expect(add.actions).to.be.empty;
+    expect(add.shadowRoot!.querySelectorAll('button.add')).to.have.length(0);
+    expect(el.shadowRoot!.querySelector('console-find-dialog')!.actions).to.be
+      .empty;
+  });
+
+  it('keeps the account row at full height in a crowded phone drawer', async () => {
+    await setViewport({ width: 390, height: 844 });
+    choice = true;
+    showEverything = true;
+    const el = await mount();
+    el.shadowRoot!.querySelector<HTMLButtonElement>('.frame-menu')!.click();
+    const row = (): HTMLElement | null =>
+      nav(el).shadowRoot!.querySelector('[data-testid=drawer-account]');
+    await waitUntil(() => row());
+    expect(row()!.getBoundingClientRect().height).to.be.at.least(44);
   });
 
   it('shows an agent advisory even when no decision is waiting', async () => {

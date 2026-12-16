@@ -24,7 +24,7 @@ import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '../../components/logo-component';
 import '../../components/global-notice';
 import { PENDING_APPROVALS_EVENT } from '../../components/console-header';
-import { InboxCountEvent } from '../../console-inbox-item';
+import { InboxCountEvent, inboxBreakdown } from '../../console-inbox-item';
 import '../../components/approval-bypass-banner';
 import '../../components/kill-switch-banner';
 import '../../components/usage-nudge-banner';
@@ -63,7 +63,10 @@ import {
   setConsoleSession,
   settleConsoleSession,
 } from '../../console-session';
-import { enterConsolePage } from '../../console-transition';
+import {
+  enterConsolePage,
+  focusConsoleHeading,
+} from '../../console-transition';
 import '../../components/console-route-skeleton';
 import { decisionRoute, flowListSession, flowsRoute } from './flows-route';
 import { showToast } from '../../components/confirm-dialog';
@@ -246,6 +249,8 @@ export class ConsoleShell extends LitElement {
   @state() private _scope = '';
   @state() private _catalogue?: ActionCatalogue;
   private readonly _actions = new ActionCatalogueStore();
+  @state() private _actionCache?: ConsoleReadCache;
+  @state() private _loadingActions = false;
   private _findSessions?: SessionReads;
   private _form?: AbortController;
   private _unsubscribeLaunchers?: () => void;
@@ -833,6 +838,22 @@ export class ConsoleShell extends LitElement {
 
     window.addEventListener('auth-change', this._identityChanged);
     await this._resolveIdentity();
+    // A cold list visit has no previous route to trigger the usual handoff.
+    // Leave deep links and session readers in charge of their own focus.
+    const params = new URLSearchParams(location.search);
+    if (
+      this._newFrame &&
+      this._profile &&
+      !this._windowMode &&
+      !location.hash &&
+      !params.has('sessionId') &&
+      !params.has('view') &&
+      ['/console/runs', '/console/sessions'].includes(location.pathname)
+    ) {
+      this._initialListFocus = true;
+      this._pendingFocusPath = location.pathname;
+      void this._focusNewView();
+    }
   }
 
   private _identityChanged = (event: Event): void => {
@@ -937,14 +958,6 @@ export class ConsoleShell extends LitElement {
       !!profile && hasFleetPermission(profile, 'view_device_fleet');
     this._permissions = profile ? (profile.permissions ?? null) : [];
     this._isSuperuser = profile?.is_superuser === true;
-    this._scope = profile
-      ? JSON.stringify([
-          profile.id,
-          profile.account_id,
-          getConsolePreferences().scope,
-          this._permissions?.slice().sort(),
-        ])
-      : '';
   }
 
   private async _resolveIdentity(): Promise<void> {
@@ -1066,6 +1079,8 @@ export class ConsoleShell extends LitElement {
     this._form = undefined;
     this._findTarget = undefined;
     this._actions.clear();
+    this._actionCache = undefined;
+    this._loadingActions = false;
     this._catalogue = undefined;
     this._findSessions?.clear();
     this._findSessions = undefined;
@@ -1082,17 +1097,27 @@ export class ConsoleShell extends LitElement {
       this._windowMode ||
       !scope.account ||
       !scope.effectivePerson ||
-      !nav?.permission_revision ||
-      nav.scope !== getConsolePreferences().scope
+      (nav &&
+        (!nav.permission_revision ||
+          nav.scope !== getConsolePreferences().scope))
     ) {
       this._clearLaunchers();
       return;
     }
-    const key = JSON.stringify([scope, nav.permission_revision]);
-    if (key === this._scope) return;
-    this._clearLaunchers();
+    const key = nav ? JSON.stringify([scope, nav.permission_revision]) : '';
+    if (cache === this._actionCache && key === this._scope) return;
+    // Read the catalogue alongside navigation for this verified membership.
+    // The first mask can reuse that read. A new revision clears both.
+    if (cache !== this._actionCache || this._scope) {
+      this._clearLaunchers();
+      this._actionCache = cache;
+      this._unsubscribeLaunchers = cache.onDispose(this._clearLaunchers);
+      this._loadingActions = true;
+      void this._refreshActions();
+    }
+    if (!nav) return;
     this._scope = key;
-    this._unsubscribeLaunchers = cache.onDispose(this._clearLaunchers);
+    this._catalogue = this._actions.current;
     if (
       nav.children.sessions?.includes('sessions') &&
       this._navAccess().can(['view_runtime_sessions'])
@@ -1105,13 +1130,11 @@ export class ConsoleShell extends LitElement {
         accessRevision: nav.permission_revision,
       });
     }
-    void this._refreshActions();
   }
 
   private async _refreshActions(): Promise<ActionCatalogue | undefined> {
     const session = currentConsoleSession();
-    const nav = getNavigation();
-    if (!session?.enabled || !nav || !this._scope) return;
+    if (!session?.enabled || session.cache !== this._actionCache) return;
     const scope = session.cache.scope;
     const read = this._actions.read({
       newConsole: session.enabled,
@@ -1119,11 +1142,14 @@ export class ConsoleShell extends LitElement {
       effectivePerson: scope.effectivePerson,
       account: scope.account,
       scope: scope.scope,
-      accessRevision: nav.permission_revision,
+      accessRevision: scope.accessRevision,
     });
-    this._catalogue = read.cached?.catalogue;
+    if (this._scope) this._catalogue = read.cached?.catalogue;
     // A cached descriptor can be shown offline. Launch requires a fresh read.
     const snapshot = await read.refreshed.catch(() => undefined);
+    if (session.cache !== this._actionCache || session.cache.disposed) return;
+    this._loadingActions = false;
+    if (!this._scope) return;
     this._catalogue = this._actions.current;
     return snapshot?.catalogue;
   }
@@ -1283,10 +1309,14 @@ export class ConsoleShell extends LitElement {
 
   /** Entering the new frame or a new scope reads the permitted tree once. */
   private _loadNavigation(): void {
+    const cache = currentConsoleSession()?.cache;
     void loadNavigation()
       .catch(() => null)
       .then(() => {
-        if (this.isConnected) this._refreshSession();
+        if (!this.isConnected || cache !== currentConsoleSession()?.cache)
+          return;
+        if (!getNavigation()) this._clearLaunchers();
+        else this._refreshSession();
       });
   }
 
@@ -1745,6 +1775,7 @@ export class ConsoleShell extends LitElement {
   private _lastNavigationPath = window.location.pathname;
   private _findTarget?: string;
   private _pendingFocusPath: string | null = null;
+  private _initialListFocus = false;
 
   private _focusedHeading: HTMLElement | null = null;
   private _focusedPath = '';
@@ -1804,7 +1835,14 @@ export class ConsoleShell extends LitElement {
     const denied = this._deniedPermissionForPath(this._currentPath);
     const heading = find(denied ? this.renderRoot : this);
     if (!heading) return; // A loading view will emit heading-ready after it renders.
-    heading.focus({ preventScroll: true });
+    if (this._initialListFocus) {
+      this._initialListFocus = false;
+      if (!this._newFrame || document.activeElement !== document.body) {
+        this._pendingFocusPath = null;
+        return;
+      }
+    }
+    focusConsoleHeading(heading);
     this._focusedHeading = heading;
     this._focusedPath = this._pendingFocusPath;
     this._navigationAnnouncement = `${heading.textContent?.trim() || 'Page'} page.`;
@@ -1859,6 +1897,7 @@ export class ConsoleShell extends LitElement {
       return;
     }
     if (path !== this._lastNavigationPath || fromFind) {
+      this._initialListFocus = false;
       this._lastNavigationPath = path;
       this._pendingFocusPath = path;
       void this._focusNewView();
@@ -1886,6 +1925,7 @@ export class ConsoleShell extends LitElement {
   private _handlePendingApprovals = (event: Event) => {
     this._partialInbox = event instanceof InboxCountEvent && event.partial;
     this._pendingApprovalsCount = (event as CustomEvent<number>).detail ?? 0;
+    if (this._newFrame) this.requestUpdate();
   };
 
   private _normalizePath(path: string): string {
@@ -2104,6 +2144,9 @@ export class ConsoleShell extends LitElement {
   }
 
   render() {
+    const breakdown = this._newFrame
+      ? inboxBreakdown(currentConsoleSession()?.cache)
+      : undefined;
     if (!this._permissionsLoaded && !this._featuresLoaded)
       return html`<route-loading standalone aria-busy="true"></route-loading>`;
     // The plan choice replaces the console outright: no sidebar, no header,
@@ -2632,6 +2675,8 @@ export class ConsoleShell extends LitElement {
                     .countScope=${this._newFrame && currentConsoleSession()?.enabled ? getConsolePreferences().scope : ''}
                     .inboxScope=${this._newFrame && this._canAccess('/console/approvals') ? getConsolePreferences().scope : ''}
                     .inboxRevision=${this._newFrame ? this._scope : ''}
+                    .inboxAdvisories=${breakdown?.others}
+                    .inboxDecisions=${breakdown?.decisions}
                     .canViewRuns=${this._canAccess('/console/flows')}
                     .canDecide=${this._navAccess().can(['decide_approvals'])}
                     @inbox-count=${this._handleWaiting}
@@ -2859,6 +2904,12 @@ export class ConsoleShell extends LitElement {
       ></console-find-dialog>
       <console-add-menu
         slot="add"
+        .pending=${
+          !!this._actionCache &&
+          (!this._scope || this._loadingActions) &&
+          addActionsFor(access, navigationTree(access), navigationFoot(access))
+            .length > 0
+        }
         .actions=${actions}
         .launch=${this._launch}
         @refresh-actions=${this._refreshActions}

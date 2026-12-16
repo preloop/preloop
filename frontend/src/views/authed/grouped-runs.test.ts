@@ -1,3 +1,8 @@
+import {
+  trackInputModality,
+  resetInputModalityForTests,
+} from '../../utils/input-modality';
+import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import { sendKeys, setViewport } from '@web/test-runner-commands';
 import { defaultRunsState, runFilters } from './grouped-runs';
 import type { WorkSelectionRequest } from '../../run-groups-api';
@@ -120,6 +125,28 @@ describe('Runs grouped behind the personal switch', () => {
 
   const page = (view: FlowExecutionsView): HTMLElement | null =>
     view.shadowRoot!.querySelector('console-runs-page');
+
+  for (const keyboard of [false, true]) {
+    it(`announces the list heading with a ring only after keyboard navigation (${keyboard})`, async () => {
+      await loadShoelaceTokens();
+      trackInputModality();
+      try {
+        document.dispatchEvent(
+          keyboard
+            ? new KeyboardEvent('keydown', { key: 'Enter' })
+            : new PointerEvent('pointerdown')
+        );
+        const view = await mount(true);
+        const root = page(view)!.shadowRoot!;
+        await waitUntil(() => root.activeElement?.localName === 'h1');
+        expect(getComputedStyle(root.activeElement!).outlineStyle).to.equal(
+          keyboard ? 'solid' : 'none'
+        );
+      } finally {
+        resetInputModalityForTests();
+      }
+    });
+  }
 
   it('keeps the legacy list when the switch is off', async () => {
     const view = await mount(false);

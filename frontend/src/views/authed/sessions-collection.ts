@@ -13,6 +13,7 @@ import {
   type RunnerRecord,
   type RunnerSessionStarted,
 } from '../../api';
+import { focusConsoleHeading } from '../../console-transition';
 import { Router } from '../../router';
 import { randomUuid } from '../../utils/random-uuid';
 import { type ConsoleSession } from '../../console-session';
@@ -178,8 +179,9 @@ export class SessionsCollection extends LitElement {
       window.addEventListener('keydown', this.shortcut);
       this.load(!!back);
       void this.updateComplete.then(() => {
-        if (!this.anchor)
-          this.renderRoot.querySelector('h1')?.focus({ preventScroll: true });
+        const heading = this.renderRoot.querySelector('h1');
+        if (heading && !this.anchor && !this.shadowRoot?.activeElement)
+          focusConsoleHeading(heading);
       });
     }
   }
@@ -673,7 +675,6 @@ export class SessionsCollection extends LitElement {
         line-height: 1.25;
         font-weight: 600;
         margin: 0 0 8px;
-        outline: none;
       }
       .toolbar,
       .chips {

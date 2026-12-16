@@ -159,6 +159,54 @@ describe('plain-text matching', () => {
     expect(groups[2].results.map((r) => r.label)).to.eql(['New flow']);
   });
 
+  it('puts all exact object names ahead of pages and partial matches', () => {
+    const { pages, actions } = launchers(access());
+    const object = (label: string, group: string): FindResult => ({
+      kind: 'object',
+      id: group + label,
+      group,
+      label,
+      detail: group,
+      icon: 'robot',
+      href: '/console/flows/example',
+    });
+    const results = findGroups('  Ｆlow ', pages, actionResults(actions), [
+      object('Flow report', 'Sessions'),
+      object('Flow', 'Flows'),
+      object('Flow bot', 'Agents'),
+      object('FLOW', 'Agents'),
+    ]).flatMap((group) => group.results);
+    expect(results.slice(0, 2).map((row) => row.id)).to.have.members([
+      'FlowsFlow',
+      'AgentsFLOW',
+    ]);
+    expect(results.filter((row) => row.kind === 'object')).to.have.length(4);
+    expect(results[2].kind).to.equal('page');
+  });
+
+  it('does not match an acronym inside an unrelated name', () => {
+    const { pages } = launchers(access([...ALL_PERMISSIONS, 'manage_account']));
+    const matches = findGroups(
+      'sso',
+      pages,
+      [],
+      [
+        {
+          kind: 'object',
+          id: 'example',
+          group: 'Flows',
+          label: 'Lesson review',
+          detail: 'Flow',
+          icon: 'diagram-2',
+          href: '/console/flows/example',
+        },
+      ]
+    );
+    expect(
+      matches.flatMap((group) => group.results.map((row) => row.href))
+    ).to.eql(['/console/settings/account?tab=sso']);
+  });
+
   it('keeps duplicate names apart by id and drops exact duplicates', () => {
     const row = (id: string): FindResult => ({
       kind: 'object',
@@ -538,6 +586,34 @@ describe('console-find-dialog', () => {
     expect(el.isOpen).to.equal(false);
   });
 
+  for (const move of [false, true]) {
+    it(`opens the ${move ? 'chosen row' : 'exact name'} when server results arrive`, async () => {
+      const el = await render(async () => [
+        {
+          kind: 'object',
+          group: 'Flows',
+          label: 'Flow',
+          id: 'example',
+          detail: 'Flow',
+          icon: 'diagram-2',
+          href: '/console/flows/example',
+        },
+      ]);
+      await el.open();
+      await type(el, 'flow');
+      const target = move
+        ? options(el)[1].dataset.href
+        : '/console/flows/example';
+      if (move) key(el, 'ArrowDown');
+      await waitUntil(() =>
+        options(el).some((o) => o.dataset.kind === 'object')
+      );
+      expect(options(el)[0].dataset.kind).to.equal('object');
+      key(el, 'Enter');
+      expect(go.firstCall.args[0]).to.equal(target);
+    });
+  }
+
   it('opens an action as its existing form and never writes', async () => {
     const fetchSpy = sinon.spy(window, 'fetch');
     try {
@@ -671,6 +747,8 @@ describe('console-find-dialog', () => {
     ).to.contain('Searching');
     expect(root(el).textContent).not.to.contain('Pages above');
     await type(el, 'create flow');
+    expect(options(el).map((row) => row.dataset.kind)).to.eql(['action']);
+    key(el, 'ArrowDown');
     await waitUntil(() => options(el).length === 2);
     key(el, 'Enter');
     expect(launch.calledOnceWith('flow.create')).to.be.true;

@@ -2125,6 +2125,7 @@ def list_account_managed_agents(
     current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
     query: Optional[str] = Query(None, min_length=1),
+    name_only: bool = False,
     agent_kind: Optional[str] = Query(None),
     last_seen_after: Optional[datetime] = Query(None),
     status: str = Query("all", pattern="^(all|active|ended)$"),
@@ -2133,7 +2134,7 @@ def list_account_managed_agents(
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0),
 ):
-    """List enrolled external agents for the current account."""
+    """List enrolled agents. With name_only, rank exact display names first."""
     parsed_tags = None
     if tags:
         import json
@@ -2153,6 +2154,8 @@ def list_account_managed_agents(
         "owner_username": owner_username,
         "tags": parsed_tags,
     }
+    if name_only:
+        filters["name_only"] = True
     if get_authorizer() is None:
         # Nothing is hidden, so the database pages and counts directly.
         result = crud_managed_agent.list_for_account(
@@ -4434,6 +4437,7 @@ def search_account_runtime_session_identity(
     background_tasks: BackgroundTasks,
     query: Annotated[str, Body(embed=True, min_length=1, max_length=500)],
     current_user: UserModel = Depends(get_current_active_user),
+    name_only: bool = False,
     db: Session = Depends(get_db_session),
     session_source_type: Optional[str] = Query(None),
     status: str = Query("all", pattern="^(all|active|ended)$"),
@@ -4484,7 +4488,10 @@ def search_account_runtime_session_identity(
         ),
     ),
 ) -> AccountRuntimeSessionListResponse:
-    """Search session identity without placing the query in access-log URLs."""
+    """Search session identity without placing the query in access-log URLs.
+
+    With name_only, match titles alone and return exact titles first.
+    """
     if has_artifacts is not None and has_artifacts != "any":
         if has_artifacts not in ARTIFACT_KINDS:
             raise HTTPException(
@@ -4501,6 +4508,7 @@ def search_account_runtime_session_identity(
     listed = RuntimeSessionExplorerService(db).list_account_sessions(
         account=account,
         query=query,
+        sort="title_match" if name_only else "last_activity",
         session_source_type=session_source_type,
         status=status,
         start_date=start_date,

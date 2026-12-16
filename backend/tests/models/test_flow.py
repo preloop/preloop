@@ -1,6 +1,8 @@
+from collections.abc import Callable
+from uuid import uuid4
+
 import pytest
 from sqlalchemy.orm import Session
-from uuid import uuid4
 
 from preloop.models.models import Tracker
 from preloop.models.schemas.flow import FlowCreate, FlowUpdate
@@ -72,6 +74,77 @@ def test_get_flow(db_session: Session, create_account) -> None:
     assert retrieved_flow is not None
     assert retrieved_flow.id == created_flow.id
     assert retrieved_flow.name == flow_name
+
+
+def test_find_exact_flow_before_paging(
+    db_session: Session, create_account: Callable[[], Account]
+) -> None:
+    """An exact visible name beats older substrings before applying the limit."""
+    account = create_account()
+    other = create_account()
+    for owner, name in [(other, "Review")] + [
+        (account, f"Review {i}") for i in range(10)
+    ]:
+        crud_flow.create(
+            db=db_session,
+            account_id=owner.id,
+            flow_in=FlowCreate(
+                account_id=owner.id,
+                name=name,
+                trigger_event_source="manual",
+                trigger_event_types=["manual"],
+                prompt_template="Check",
+                agent_type="custom",
+                agent_config={},
+            ),
+        )
+    # Pick the last row even if creation timestamps tie in the test transaction.
+    last = crud_flow.get_multi(db_session, account_id=str(account.id))[-1]
+    crud_flow.update(
+        db_session,
+        db_obj=last,
+        flow_in=FlowUpdate(
+            name="REVIEW", trigger_event_source="manual", account_id=account.id
+        ),
+        account_id=account.id,
+    )
+    first = crud_flow.get_multi(
+        db_session, account_id=str(account.id), name_query="review", limit=8
+    )
+    rest = crud_flow.get_multi(
+        db_session, account_id=str(account.id), name_query="review", skip=8, limit=8
+    )
+    assert first[0].name == "REVIEW"
+    assert len({flow.id for flow in first + rest}) == 10
+    assert all(flow.account_id == account.id for flow in first + rest)
+
+
+def test_find_normalized_literal_flow_name(
+    db_session: Session, create_account: Callable[[], Account]
+) -> None:
+    """Collapsed spaces and compatibility forms keep wildcard characters literal."""
+    account = create_account()
+    for name in ("Ｂuild   10%_check", "Build 100 check"):
+        crud_flow.create(
+            db_session,
+            account_id=account.id,
+            flow_in=FlowCreate(
+                account_id=account.id,
+                name=name,
+                trigger_event_source="manual",
+                trigger_event_types=["manual"],
+                prompt_template="Check",
+                agent_type="custom",
+                agent_config={},
+            ),
+        )
+    query = "build 10%_check"
+    rows = crud_flow.get_multi(db_session, account_id=str(account.id), name_query=query)
+    assert [row.name for row in rows] == ["Ｂuild   10%_check"]
+    assert (
+        crud_flow.count_multi(db_session, account_id=str(account.id), name_query=query)
+        == 1
+    )
 
 
 def test_get_flows_by_account(

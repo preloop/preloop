@@ -1,3 +1,7 @@
+import {
+  trackInputModality,
+  resetInputModalityForTests,
+} from '../../utils/input-modality';
 import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
@@ -235,6 +239,28 @@ describe('Sessions collection', () => {
       expect(first.getAttribute('aria-rowindex')).to.equal('2');
       expect(requests.map((q) => q.limit)).to.deep.equal([50, 50]);
       expect(requests.filter((q) => q.count_only)).to.have.length(1);
+    });
+  }
+
+  for (const keyboard of [false, true]) {
+    it(`announces the list heading with a ring only after keyboard navigation (${keyboard})`, async () => {
+      await loadShoelaceTokens();
+      trackInputModality();
+      try {
+        document.dispatchEvent(
+          keyboard
+            ? new KeyboardEvent('keydown', { key: 'Enter' })
+            : new PointerEvent('pointerdown')
+        );
+        const view = await mount();
+        const root = view.shadowRoot!;
+        await waitUntil(() => root.activeElement?.localName === 'h1');
+        expect(getComputedStyle(root.activeElement!).outlineStyle).to.equal(
+          keyboard ? 'solid' : 'none'
+        );
+      } finally {
+        resetInputModalityForTests();
+      }
     });
   }
 

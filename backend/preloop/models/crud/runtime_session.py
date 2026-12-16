@@ -39,6 +39,7 @@ from .api_usage import (
     gateway_action_condition,
 )
 from .base import CRUDBase
+from .name_search import NameSearch
 
 ApiUsage = models.ApiUsage
 Flow = models.Flow
@@ -1494,7 +1495,16 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         elif status == "ended":
             session_query = session_query.filter(self.model.ended_at.isnot(None))
 
-        if query and not use_model_page:
+        # Find only shows session titles. Prompt or alias matches must not
+        # push a permitted title off the first page.
+        title = (
+            NameSearch(self.model.title, query)
+            if query and sort == "title_match"
+            else None
+        )
+        if title:
+            session_query = session_query.filter(title.matches)
+        elif query and not use_model_page:
             from preloop.models.crud.session_discovery import (
                 identity_match,
                 matching_opening_prompt_ids,
@@ -1533,11 +1543,14 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             "end_date": usage_end_date,
             "ai_model_id": ai_model_id,
         }
-        if sort == "started":
+        title_order = [title.exact_first] if title else []
+        if title or sort == "started":
             page_ids = [
                 row.id
                 for row in session_query.with_entities(self.model.id)
-                .order_by(self.model.started_at.desc(), self.model.id.desc())
+                .order_by(
+                    *title_order, self.model.started_at.desc(), self.model.id.desc()
+                )
                 .limit(limit)
                 .offset(offset)
                 .all()
@@ -1639,6 +1652,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             session_usage = aliased(ApiUsage, usage_links)
             order = {
                 "started": self.model.started_at,
+                "title_match": self.model.started_at,
                 "cost": func.coalesce(func.sum(session_usage.estimated_cost), 0),
                 "requests": func.count(session_usage.id),
             }.get(
@@ -1661,6 +1675,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                     parent_session_id_available=self._parent_session_id_available(db),
                 )
                 .order_by(
+                    *title_order,
                     order.desc(),
                     self.model.id.desc(),
                 )

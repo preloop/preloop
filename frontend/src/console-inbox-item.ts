@@ -220,11 +220,14 @@ export function readInboxCounts(
         throw new Error('Inbox count is unavailable for this account.');
       if (
         !q &&
+        range === '30d' &&
         scope === generation &&
         cache === boundCache &&
         currentConsoleSession()?.enabled
-      )
+      ) {
+        breakdownSource = counts;
         publish(counts.waiting, !!counts.partial);
+      }
       return counts;
     },
     signal
@@ -275,6 +278,7 @@ export class InboxCountEvent extends CustomEvent<number> {
 }
 
 let published: number | undefined;
+let breakdownSource: InboxCounts | undefined;
 let partial = false;
 let pendingDelta = 0;
 
@@ -286,6 +290,7 @@ function resetInboxCount(): void {
   release = undefined;
   const clear = published !== undefined;
   published = undefined;
+  breakdownSource = undefined;
   pendingDelta = 0;
   partial = false;
   if (clear) window.dispatchEvent(new InboxCountEvent(0, false));
@@ -327,6 +332,33 @@ export function inboxBadge(
     : undefined;
 }
 
+/** Only split a complete badge from the same unfiltered, scoped read. */
+export function inboxBreakdown(
+  cache: typeof boundCache
+): { decisions: number; others: number } | undefined {
+  const badge = inboxBadge(cache);
+  const counts = breakdownSource;
+  if (
+    !currentConsoleSession()?.enabled ||
+    !badge ||
+    badge.partial ||
+    pendingDelta ||
+    !counts?.scope ||
+    counts.waiting !== badge.waiting ||
+    (counts.next_expiry && !(Date.parse(counts.next_expiry) > Date.now()))
+  )
+    return;
+  const decisions = counts.count;
+  if (
+    decisions === undefined ||
+    !Number.isSafeInteger(decisions) ||
+    decisions < 0 ||
+    decisions > badge.waiting
+  )
+    return;
+  return { decisions, others: badge.waiting - decisions };
+}
+
 /** Re-read the routed waiting count and publish it to the badge. */
 export async function refreshInboxCount(): Promise<number | undefined> {
   const scope = bindCount();
@@ -356,6 +388,7 @@ export function pendingDecision(): (refused: boolean) => void {
     if (refused) {
       if (published !== undefined) publish(published);
     } else {
+      breakdownSource = undefined;
       boundCache?.invalidate(
         'console.inbox',
         'console.inbox.count',
