@@ -31,6 +31,7 @@ import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 import { EditPermissions } from '../../controllers/edit-permissions';
 import '../../components/hosted-allowance';
 import '../../components/spend-chart';
+import './spend-console';
 import {
   parseDigestLink,
   withoutDigestPeriod,
@@ -504,6 +505,21 @@ export class CostView extends AuthedElement {
           display: flex;
           flex-direction: column;
           gap: var(--sl-spacing-large);
+        }
+
+        .page.console-page-body {
+          gap: var(--sl-spacing-medium);
+        }
+
+        .console-breakdowns > summary {
+          cursor: pointer;
+          color: var(--console-meta-color);
+          font-size: var(--console-text-body);
+          padding: var(--sl-spacing-small) 0;
+        }
+
+        .console-breakdowns[open] > summary {
+          margin-bottom: var(--sl-spacing-medium);
         }
 
         .analytics-stack,
@@ -5038,154 +5054,199 @@ export class CostView extends AuthedElement {
     const hasAnswer = this.summary !== null;
     const updating = this.loading && hasAnswer;
     const showDetails = hasAnswer && !this.usingSnapshot;
+    const body = html`
+      ${this.activeAccountLabel ? html`<p class="active-account">Active account: ${this.activeAccountLabel}</p>` : nothing}
+      ${this.renderDigestNotice()}
+      <div class="toolbar">
+        <time-range-select
+          ariaLabel="Cost date range"
+          .value=${this.digestPeriod ? 'digest' : this.selectedRange}
+          .options=${this.digestPeriod ? [{ value: 'digest', label: this.custom ? 'Custom' : 'Digest period' }, ...DATE_RANGE_OPTIONS] : DATE_RANGE_OPTIONS}
+          @range-change=${this.handleRangeChange}
+        ></time-range-select>
+        ${this.requestedPeriod ? this.renderPicker() : nothing}
+        ${this.requestedPeriod ? customDates(this.investigate) : nothing}
+        <span class="range-window" title=${this.rangeWindowTitle()}
+          >${this.rangeWindowLabel()}</span
+        >
+        ${this.renderSpendSettings()} ${this.requestLink(this.scope)}
+        ${
+          Object.keys(this.scope).length
+            ? html`<div class="investigation">
+                Gateway request filters ·
+                ${Object.entries(this.scope)
+                  .map(([key, value]) => key + ' ' + value)
+                  .join(' · ')}
+                <sl-button
+                  size="small"
+                  @click=${() => {
+                    this.scope = {};
+                    replaceListFilters({
+                      agent: null,
+                      model: null,
+                      provider: null,
+                      flow: null,
+                    });
+                  }}
+                  >Clear filters</sl-button
+                >
+              </div>`
+            : nothing
+        }
+      </div>
+
+      ${
+        this.error
+          ? html`<sl-alert
+              variant="danger"
+              open
+              role="alert"
+              aria-live="assertive"
+              >${this.error}<sl-button @click=${() => void this.load()}
+                >Retry</sl-button
+              ></sl-alert
+            >`
+          : null
+      }
+      ${
+        hasAnswer || (this.loading && !this.error)
+          ? html`
+              <div
+                class="results ${updating ? 'is-updating' : ''}"
+                aria-busy=${updating ? 'true' : 'false'}
+              >
+                ${
+                  updating
+                    ? html`<div role="status" class="refresh-status">
+                        <sl-spinner></sl-spinner>
+                        <span
+                          >${
+                            this.usingSnapshot
+                              ? 'Showing saved totals while refreshing…'
+                              : 'Refreshing cost totals…'
+                          }</span
+                        >
+                      </div>`
+                    : nothing
+                }
+                ${
+                  hasAnswer
+                    ? html`${this.renderMetrics()}
+                      ${this.renderUnpricedNotice()}
+                      ${this.currentPeriod ? this.renderAccountingFindings() : nothing}`
+                    : html`<sl-card>
+                        <div
+                          class="loading-state"
+                          role="status"
+                          aria-live="polite"
+                          aria-busy="true"
+                        >
+                          <sl-spinner></sl-spinner>
+                          <span>Loading cost analytics…</span>
+                        </div>
+                      </sl-card>`
+                }
+                ${
+                  // One element for the whole load: it starts on the window
+                  // the page asked for and keeps it when the answer lands.
+                  (this.currentPeriod ?? this.requestedPeriod)
+                    ? html`<spend-chart
+                        .period=${this.currentPeriod ?? this.requestedPeriod}
+                        .investigate=${(period: DigestPeriod) => this.investigate(period, true)}
+                        .snapshotWindow=${this.snapshotWindow}
+                      ></spend-chart>`
+                    : nothing
+                }
+                ${
+                  showDetails
+                    ? html`
+                        ${['subscription', 'pricing', 'imported'].map(
+                          (section) =>
+                            this.sectionStates[section] &&
+                            this.sectionStates[section] !== 'ready'
+                              ? this.renderSectionState(section)
+                              : nothing
+                        )}
+                        ${this.renderSubscriptionUsage()}
+                        ${this.renderCatalogInfo()}
+                      `
+                    : nothing
+                }
+                ${
+                  showDetails || (this.loading && this.requestedPeriod)
+                    ? html`<div class="column-layout dashboard extra-wide">
+                        <div
+                          class="main-column ${this.mainExpanded ? 'expanded' : ''}"
+                        >
+                          ${this.renderBreakdown()}
+                          ${showDetails ? this.renderImportedUsage() : nothing}
+                        </div>
+                        ${
+                          showDetails
+                            ? html`<div class="side-column">
+                                <hosted-allowance compact></hosted-allowance>
+                                ${this.renderControls()}
+                              </div>`
+                            : nothing
+                        }
+                      </div>`
+                    : nothing
+                }
+              </div>
+            `
+          : nothing
+      }
+    `;
+    if (isNewConsole()) return this.renderConsoleSpend(body, params);
     return html`
       <div class="page">
         <view-header
           headerText="Spend"
           description="Estimated gateway spend by attribution. Imported GitHub Copilot and Claude Code usage is separate. Check reconciliation for billed amounts."
         ></view-header>
+        ${body} ${this.renderDialogs()}
+      </div>
+    `;
+  }
 
-        ${this.activeAccountLabel ? html`<p class="active-account">Active account: ${this.activeAccountLabel}</p>` : nothing}
-        ${this.renderDigestNotice()}
-        <div class="toolbar">
-          <time-range-select
-            ariaLabel="Cost date range"
-            .value=${this.digestPeriod ? 'digest' : this.selectedRange}
-            .options=${this.digestPeriod ? [{ value: 'digest', label: this.custom ? 'Custom' : 'Digest period' }, ...DATE_RANGE_OPTIONS] : DATE_RANGE_OPTIONS}
-            @range-change=${this.handleRangeChange}
-          ></time-range-select>
-          ${this.requestedPeriod ? this.renderPicker() : nothing}
-          ${this.requestedPeriod ? customDates(this.investigate) : nothing}
-          <span class="range-window" title=${this.rangeWindowTitle()}
-            >${this.rangeWindowLabel()}</span
+  /**
+   * The new console: the header with one primary action, the grouped Spend
+   * body, then today's breakdowns, pricing, imports and reconciliation under
+   * one disclosure, so every existing action stays reachable. Old `tab` and
+   * `panel` links open it directly.
+   */
+  private renderConsoleSpend(
+    body: ReturnType<typeof html>,
+    params: URLSearchParams
+  ) {
+    const deepLink =
+      params.has('tab') ||
+      (params.has('panel') && params.get('panel') !== 'budgets') ||
+      location.hash.startsWith('#panel-');
+    const canBudget = this.editPermissions.allows('manage_budgets');
+    return html`
+      <div class="page console-page-body">
+        <view-header headerText="Spend" description="Estimated spend in USD.">
+          <sl-button
+            slot="main-column"
+            variant="primary"
+            href=${consoleHref('/console/spend/budgets')}
+            ?disabled=${!canBudget}
+            title=${canBudget ? '' : 'Requires manage_budgets'}
+            >Set a budget</sl-button
           >
-          ${this.renderSpendSettings()} ${this.requestLink(this.scope)}
-          ${
-            Object.keys(this.scope).length
-              ? html`<div class="investigation">
-                  Gateway request filters ·
-                  ${Object.entries(this.scope)
-                    .map(([key, value]) => key + ' ' + value)
-                    .join(' · ')}
-                  <sl-button
-                    size="small"
-                    @click=${() => {
-                      this.scope = {};
-                      replaceListFilters({
-                        agent: null,
-                        model: null,
-                        provider: null,
-                        flow: null,
-                      });
-                    }}
-                    >Clear filters</sl-button
-                  >
-                </div>`
-              : nothing
-          }
-        </div>
-
-        ${
-          this.error
-            ? html`<sl-alert
-                variant="danger"
-                open
-                role="alert"
-                aria-live="assertive"
-                >${this.error}<sl-button @click=${() => void this.load()}
-                  >Retry</sl-button
-                ></sl-alert
-              >`
-            : null
-        }
-        ${
-          hasAnswer || (this.loading && !this.error)
-            ? html`
-                <div
-                  class="results ${updating ? 'is-updating' : ''}"
-                  aria-busy=${updating ? 'true' : 'false'}
-                >
-                  ${
-                    updating
-                      ? html`<div role="status" class="refresh-status">
-                          <sl-spinner></sl-spinner>
-                          <span
-                            >${
-                              this.usingSnapshot
-                                ? 'Showing saved totals while refreshing…'
-                                : 'Refreshing cost totals…'
-                            }</span
-                          >
-                        </div>`
-                      : nothing
-                  }
-                  ${
-                    hasAnswer
-                      ? html`${this.renderMetrics()}
-                        ${this.renderUnpricedNotice()}
-                        ${this.currentPeriod ? this.renderAccountingFindings() : nothing}`
-                      : html`<sl-card>
-                          <div
-                            class="loading-state"
-                            role="status"
-                            aria-live="polite"
-                            aria-busy="true"
-                          >
-                            <sl-spinner></sl-spinner>
-                            <span>Loading cost analytics…</span>
-                          </div>
-                        </sl-card>`
-                  }
-                  ${
-                    // One element for the whole load: it starts on the window
-                    // the page asked for and keeps it when the answer lands.
-                    (this.currentPeriod ?? this.requestedPeriod)
-                      ? html`<spend-chart
-                          .period=${this.currentPeriod ?? this.requestedPeriod}
-                          .investigate=${(period: DigestPeriod) => this.investigate(period, true)}
-                          .snapshotWindow=${this.snapshotWindow}
-                        ></spend-chart>`
-                      : nothing
-                  }
-                  ${
-                    showDetails
-                      ? html`
-                          ${['subscription', 'pricing', 'imported'].map(
-                            (section) =>
-                              this.sectionStates[section] &&
-                              this.sectionStates[section] !== 'ready'
-                                ? this.renderSectionState(section)
-                                : nothing
-                          )}
-                          ${this.renderSubscriptionUsage()}
-                          ${this.renderCatalogInfo()}
-                        `
-                      : nothing
-                  }
-                  ${
-                    showDetails || (this.loading && this.requestedPeriod)
-                      ? html`<div class="column-layout dashboard extra-wide">
-                          <div
-                            class="main-column ${this.mainExpanded ? 'expanded' : ''}"
-                          >
-                            ${this.renderBreakdown()}
-                            ${showDetails ? this.renderImportedUsage() : nothing}
-                          </div>
-                          ${
-                            showDetails
-                              ? html`<div class="side-column">
-                                  <hosted-allowance compact></hosted-allowance>
-                                  ${this.renderControls()}
-                                </div>`
-                              : nothing
-                          }
-                        </div>`
-                      : nothing
-                  }
-                </div>
-              `
-            : nothing
-        }
+        </view-header>
+        <spend-console .canManageBudgets=${canBudget}></spend-console>
+        <details
+          class="console-breakdowns"
+          id="panel-breakdowns"
+          ?open=${deepLink}
+        >
+          <summary>
+            More: breakdowns, pricing, imports and reconciliation
+          </summary>
+          ${body}
+        </details>
         ${this.renderDialogs()}
       </div>
     `;

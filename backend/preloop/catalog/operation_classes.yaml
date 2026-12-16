@@ -64,10 +64,16 @@
   update_gateway_identity_provider_api_v1_account_gateway_identity_providers__provider_id__patch
 - H POST /api/v1/account/gateway-identity-providers/{provider_id}/test
   test_gateway_identity_provider_api_v1_account_gateway_identity_providers__provider_id__test_post
+- R GET /api/v1/account/gateway-usage/coverage
+  get_account_gateway_coverage_api_v1_account_gateway_usage_coverage_get
 - R GET /api/v1/account/gateway-usage/export
   export_account_gateway_usage_api_v1_account_gateway_usage_export_get
 - R GET /api/v1/account/gateway-usage/rate-limits
   get_account_rate_limit_report_api_v1_account_gateway_usage_rate_limits_get
+- R GET /api/v1/account/gateway-usage/requests
+  list_account_gateway_requests_api_v1_account_gateway_usage_requests_get
+- R GET /api/v1/account/gateway-usage/requests/count
+  count_account_gateway_requests_api_v1_account_gateway_usage_requests_count_get
 - R GET /api/v1/account/gateway-usage/search
   search_account_gateway_usage_api_v1_account_gateway_usage_search_get
 - R GET /api/v1/account/gateway-usage/summary
@@ -754,6 +760,16 @@
   get_weekly_report_items_api_v1_cost_report_items_get
 - W POST /api/v1/cost/reprice
   reprice_account_gateway_usage_api_v1_cost_reprice_post
+- R GET /api/v1/cost/spend/attention
+  get_spend_attention_api_v1_cost_spend_attention_get
+- R GET /api/v1/cost/spend/groups
+  get_spend_groups_api_v1_cost_spend_groups_get
+- R GET /api/v1/cost/spend/groups/count
+  count_spend_groups_api_v1_cost_spend_groups_count_get
+- R GET /api/v1/cost/spend/series
+  get_spend_series_api_v1_cost_spend_series_get
+- R GET /api/v1/cost/spend/work
+  get_spend_work_api_v1_cost_spend_work_get
 - R GET /api/v1/cost/summary
   get_cost_summary_api_v1_cost_summary_get
 - R GET /api/v1/cost/timeseries
