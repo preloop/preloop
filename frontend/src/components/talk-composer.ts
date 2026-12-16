@@ -717,6 +717,18 @@ export class TalkComposer extends LitElement {
       min-height: var(--sl-input-height-medium);
       font-size: var(--sl-font-size-small);
     }
+    /* Reflow the draft during layout. Shoelace writes its measured height
+       inline from a resize observer, which can resize the observed field
+       again when a line wraps. Older browsers retain its auto sizing. */
+    @supports (field-sizing: content) {
+      :host([docked]) sl-textarea::part(textarea) {
+        field-sizing: content;
+        height: auto !important;
+      }
+      :host([docked]) sl-textarea::part(textarea-adjuster) {
+        display: none;
+      }
+    }
     .receipt {
       display: flex;
       align-items: center;

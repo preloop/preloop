@@ -297,6 +297,42 @@ describe('session-case-view', () => {
     }
   });
 
+  it('rewraps a live draft across widths without losing control or resizing in a loop', async () => {
+    summary = () =>
+      json(
+        row({
+          control: { ...row().control, controller: 'you', can_release: true },
+        })
+      );
+    const el = await mount();
+    await waitUntil(() => shadow(el, 'talk-composer'));
+    const dock = shadow(el, 'talk-composer')!;
+    await waitUntil(() => shadow(dock, 'sl-textarea'));
+    const draft = shadow(dock, 'sl-textarea')! as HTMLElement & {
+      value: string;
+    };
+    const message = 'Confirm the next step. '.repeat(8);
+    draft.value = message;
+    draft.dispatchEvent(new CustomEvent('sl-input'));
+    const field = shadow(draft, 'textarea')!;
+    const paint = () =>
+      new Promise<void>((done) => requestAnimationFrame(() => done()));
+    await paint();
+    await paint();
+    const wide = field.clientHeight;
+    for (const width of [390, 820, 1280, 1440]) {
+      await setViewport({ width, height: width === 390 ? 844 : 900 });
+      await paint();
+      await paint();
+      expect(field.clientHeight).to.be.at.least(field.scrollHeight);
+      if (width === 390) expect(field.clientHeight).to.be.greaterThan(wide);
+      if (width === 1280) expect(field.clientHeight).to.equal(wide);
+      expect(draft.value).to.equal(message);
+      expect(shadow(el, '[data-testid="case-release"]')).to.exist;
+    }
+    expect(released).to.equal(0);
+  });
+
   it('broadcasts an acknowledged release and keeps Release with Retry on failure', async () => {
     summary = () =>
       json(
