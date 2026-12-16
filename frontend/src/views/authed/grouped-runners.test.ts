@@ -1,3 +1,4 @@
+import type { WorkSelectionDialog } from '../../components/work-selection';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { invalidateApiCaches } from '../../api';
@@ -248,6 +249,31 @@ describe('Runners grouped behind the personal switch', () => {
       ].find((node) => node.textContent!.trim() === label),
     };
   };
+
+  it('invalidates the frozen review when selection changes and retries only failed ids', async () => {
+    const view = await mount(true);
+    const root = await ready(view);
+    await openBuilds(root);
+    root
+      .querySelector<HTMLInputElement>('.member.runner input[type=checkbox]')!
+      .click();
+    await waitUntil(() => button(root, 'Pause'));
+    const dialog = root.querySelector<WorkSelectionDialog>(
+      'work-selection-dialog'
+    )!;
+    const open = sinon.stub(dialog, 'open');
+    button(root, 'Pause')!.click();
+    const [review] = open.firstCall.args;
+    expect(review.isCurrent?.()).to.equal(true);
+    expect(review.retry(['failed-id'])).to.deep.equal({
+      kind: 'runner',
+      action: 'pause',
+      scope: { type: 'ids', ids: ['failed-id'] },
+      exclude_ids: [],
+    });
+    button(root, 'Clear')!.click();
+    expect(review.isCurrent?.()).to.equal(false);
+  });
 
   it('keeps the legacy table when the switch is off', async () => {
     const view = await mount(false);

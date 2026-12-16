@@ -392,6 +392,17 @@ export class ConsoleFlowGroups extends LitElement {
     };
   }
 
+  private trackScope(): () => boolean {
+    const cache = this.cache;
+    const key = this.key;
+    return () =>
+      this.isConnected &&
+      !cache.disposed &&
+      this.session?.cache === cache &&
+      this.can('edit_flows') &&
+      this.scopeKey === key;
+  }
+
   private openDialog(
     action: Exclude<WorkAction, 'stop'>,
     trigger: HTMLElement
@@ -411,7 +422,10 @@ export class ConsoleFlowGroups extends LitElement {
           : [...selection.excluded.values()],
       request: () => this.request(action, selection.mode),
     };
+    const currentScope = this.trackScope();
+    const currentRows = selection.track();
     const options: WorkDialogOptions = {
+      isCurrent: () => currentScope() && currentRows(),
       kind: 'flow',
       action,
       title: `${VERBS[action]} flows`,
@@ -599,7 +613,13 @@ export class ConsoleFlowGroups extends LitElement {
           },
         ],
         receipts: { applied: RECEIPTS.retire, blocked: 'Blocked' },
-        retry: () => request(),
+        isCurrent: this.trackScope(),
+        retry: (ids) => ({
+          kind: 'flow',
+          action: 'retire',
+          scope: { type: 'ids', ids },
+          exclude_ids: [],
+        }),
         done: (progress) => {
           if (progress.counts.applied) this.changed();
         },

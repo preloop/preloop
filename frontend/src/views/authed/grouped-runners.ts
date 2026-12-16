@@ -657,7 +657,21 @@ export class ConsoleRunnersPage extends RunnersView {
     };
     const [title, verb, sentence] = words[action];
     const selection = this.selection;
+    const cache = this.cache;
+    const by = this.view.by;
+    const currentRows = selection.track();
+    const filtersKey = JSON.stringify(runnerFilters(this.view));
     const options: WorkDialogOptions = {
+      stale: selection.filtersKey !== filtersKey,
+      isCurrent: () =>
+        this.isConnected &&
+        !cache.disposed &&
+        this.session.cache === cache &&
+        this.allowed &&
+        this.canExecute &&
+        currentRows() &&
+        this.view.by === by &&
+        JSON.stringify(runnerFilters(this.view)) === filtersKey,
       kind: 'runner',
       action,
       title,

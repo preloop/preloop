@@ -1,3 +1,4 @@
+import type { WorkSelectionDialog } from '../../components/work-selection';
 import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
@@ -177,6 +178,32 @@ describe('Grouped Flows and retirement on the new console', () => {
     cache.dispose();
     localStorage.clear();
     invalidateApiCaches();
+  });
+
+  it('invalidates the frozen review when selection changes and retries only failed ids', async () => {
+    localStorage.setItem('preloop.console.flows.group', 'preset');
+    const view = await mount();
+    await waitUntil(() =>
+      groups(view)?.shadowRoot?.querySelector('button.toggle')
+    );
+    const root = groupRoot(view);
+    button(root, 'Select 124').click();
+    await groups(view)!.updateComplete;
+    const dialog = root.querySelector<WorkSelectionDialog>(
+      'work-selection-dialog'
+    )!;
+    const open = sinon.stub(dialog, 'open');
+    button(root, 'Pause')!.click();
+    const [review] = open.firstCall.args;
+    expect(review.isCurrent?.()).to.equal(true);
+    expect(review.retry(['failed-id'])).to.deep.equal({
+      kind: 'flow',
+      action: 'pause',
+      scope: { type: 'ids', ids: ['failed-id'] },
+      exclude_ids: [],
+    });
+    button(root, 'Clear')!.click();
+    expect(review.isCurrent?.()).to.equal(false);
   });
 
   it('groups closed with server counts, remembers the choice, and returns to the full table', async () => {

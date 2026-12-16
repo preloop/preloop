@@ -18,7 +18,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from fastapi import HTTPException
+from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
 
 from preloop.models.crud import (
@@ -28,11 +28,12 @@ from preloop.models.crud import (
     crud_work_selection,
 )
 from preloop.models.crud.flow import CRUDFlow
-from preloop.models.crud.flow_execution import CRUDFlowExecution
+from preloop.models.crud.flow_execution import CRUDFlowExecution, STOPPABLE_RUN_STATES
 from preloop.services import console_groups
 from preloop.services.member_scope import own_work_user_id
 from preloop.utils.audit import log_config_change
-from preloop.utils.permissions import ensure_permission_in_oss
+from preloop.api.auth.permissions import has_permission
+from preloop.plugins.account_hooks import AuthorizationContext, authorize
 
 logger = logging.getLogger(__name__)
 crud_flow = CRUDFlow()
@@ -72,11 +73,12 @@ def holds_permission(db: Session, user: Any, permission: str) -> bool:
     Returns:
         True when held.
     """
-    try:
-        ensure_permission_in_oss(db, user, permission)
-    except HTTPException:
-        return False
-    return True
+    # The route decorator checked view_flows. The action can require a
+    # different role, and can be refused by the account authorizer.
+    context = AuthorizationContext(account_id=user.account_id, db=db, user=user)
+    return (
+        has_permission(user, permission, db) and authorize(context, permission).allowed
+    )
 
 
 def _now() -> datetime:
@@ -97,23 +99,37 @@ def selection_state(selection: Any) -> str:
 # -- Scope resolution ------------------------------------------------------
 
 
-def _query_ids(db: Session, user: Any, kind: str, scope: Any) -> List[Any]:
+class _RunSelectionFilters(BaseModel, extra="forbid"):
+    """Fail closed if a submitted Stop filter cannot be applied."""
+
+    search: str | None = None
+    flow_id: str | None = None
+    runner_id: str | None = None
+    tracker_id: str | None = None
+    status: list[str] | str | None = None
+    exact_status: str | None = None
+    cause: str | None = None
+    active_only: bool = False
+    include_skipped: bool = True
+    started_after: datetime | None = None
+    started_before: datetime | None = None
+
+
+def _query_ids(db: Session, user: Any, kind: str, scope: Any, limit: int) -> List[Any]:
     """Every target id a list filter (and optional group) matches."""
     filters = dict(scope.filters or {})
     group = scope.group
     if kind == "run":
+        try:
+            run = _RunSelectionFilters.model_validate(filters)
+        except ValidationError as exc:
+            raise ValueError("Invalid run filters") from exc
         run_filter = console_groups.build_run_filter(
             db,
             user,
             as_of=scope.as_of,
-            search=filters.get("search"),
-            flow_id=filters.get("flow_id"),
-            runner_id=filters.get("runner_id"),
-            tracker_id=filters.get("tracker_id"),
-            status=_as_list(filters.get("status")),
-            include_skipped=_as_bool(filters.get("include_skipped"), True),
-            started_after=_as_datetime(filters.get("started_after")),
-            started_before=_as_datetime(filters.get("started_before")),
+            status=[run.status] if isinstance(run.status, str) else run.status,
+            **run.model_dump(exclude={"status"}),
         )
         if group is not None:
             console_groups.check_run_dimension(group.by)
@@ -122,7 +138,7 @@ def _query_ids(db: Session, user: Any, kind: str, scope: Any) -> List[Any]:
             run_filter=run_filter,
             by=group.by if group else None,
             key=group.key if group else None,
-            limit=MAX_SELECTION_TARGETS + 1,
+            limit=limit,
         )
     if kind == "flow":
         entries, _ = console_groups.flow_entries(
@@ -158,12 +174,6 @@ def _query_ids(db: Session, user: Any, kind: str, scope: Any) -> List[Any]:
     return [row.id for row in runners]
 
 
-def _as_list(value: Any) -> Optional[List[str]]:
-    if value is None:
-        return None
-    return [str(item) for item in value] if isinstance(value, list) else [str(value)]
-
-
 def _as_bool(value: Any, default: bool) -> bool:
     if value is None:
         return default
@@ -185,9 +195,8 @@ def _as_datetime(value: Any) -> Optional[datetime]:
 # -- Preview ---------------------------------------------------------------
 
 
-def _run_items(
-    db: Session, user: Any, ids: List[Any], permitted: bool
-) -> List[Dict[str, Any]]:
+def _visible_run_targets(db: Session, user: Any, ids: List[Any]) -> dict[Any, Any]:
+    """Resolve the current visibility of a batch, including stored receipts."""
     rows = crud_flow_execution.selection_targets(
         db,
         account_id=user.account_id,
@@ -203,7 +212,13 @@ def _run_items(
         )
         visible_ids = {flow.id for flow in viewable}
         rows = [row for row in rows if row[2] in visible_ids]
-    by_id = {row[0]: row for row in rows}
+    return {row[0]: row for row in rows}
+
+
+def _run_items(
+    db: Session, user: Any, ids: List[Any], permitted: bool
+) -> List[Dict[str, Any]]:
+    by_id = _visible_run_targets(db, user, ids)
     items = []
     for target in ids:
         row = by_id.get(target)
@@ -215,6 +230,8 @@ def _run_items(
             outcome, reason = "blocked", "no_permission"
         elif str(status).upper() in TERMINAL:
             outcome, reason = "already", "not_running"
+        elif status not in STOPPABLE_RUN_STATES:
+            outcome, reason = "blocked", "not_running"
         else:
             outcome, reason = "eligible", None
         items.append(
@@ -381,14 +398,16 @@ def preview(db: Session, user: Any, request: Any) -> Any:
             422, f"{request.action} is not an action on {request.kind}s"
         )
     scope = request.scope
+    excluded = set(request.exclude_ids)
+    # Fetch one more than the maximum even if every exclusion matched.
+    limit = MAX_SELECTION_TARGETS + len(excluded) + 1
     try:
         if scope.type == "ids":
             ids = list(dict.fromkeys(scope.ids))
         else:
-            ids = list(dict.fromkeys(_query_ids(db, user, request.kind, scope)))
+            ids = list(dict.fromkeys(_query_ids(db, user, request.kind, scope, limit)))
     except ValueError as exc:
         raise SelectionError(422, str(exc)) from exc
-    excluded = set(request.exclude_ids)
     ids = [value for value in ids if value not in excluded]
     if len(ids) > MAX_SELECTION_TARGETS:
         raise SelectionError(
@@ -523,54 +542,67 @@ def _apply_runner(
     return "applied", None
 
 
-async def _stop_runs(
-    db: Session, user: Any, items: List[Any]
-) -> Dict[Any, Tuple[str, Optional[str]]]:
+async def _stop_runs(db: Session, user: Any, selection: Any, items: List[Any]) -> None:
     """Stop each still-running run through the single-execution stop path."""
-    from preloop.api.endpoints.flows import stop_execution_for_user
     from preloop.sync.services.event_bus import get_nats_client
 
     try:
         nats_client = await get_nats_client()
     except Exception:  # noqa: BLE001 - stop still writes the status without NATS
         nats_client = None
-    results: Dict[Any, Tuple[str, Optional[str]]] = {}
     for item in items:
-        execution = crud_flow_execution.get(
-            db=db, id=item.target_id, account_id=user.account_id
-        )
-        if execution is None:
-            results[item.id] = ("failed", "not_found")
-            continue
-        flow = crud_flow.get(db, id=str(execution.flow_id), account_id=user.account_id)
-        owner = own_work_user_id(db, user)
-        if (
-            flow is None
-            or (owner is not None and flow.created_by_user_id != owner)
-            or not console_groups.filter_viewable(
-                db, user, console_groups.VISIBLE_FLOW, [flow]
-            )
-        ):
-            results[item.id] = ("rejected", "no_permission")
-            continue
-        if str(execution.status).upper() in TERMINAL:
-            results[item.id] = ("already", "already_finished")
-            continue
         try:
-            reply = await stop_execution_for_user(
-                db, execution, user, nats_client=nats_client
-            )
-        except Exception:  # noqa: BLE001 - one failed stop must not end the batch
+            outcome, reason = await _stop_one(db, user, item, nats_client)
+        except Exception:
             logger.exception("Bulk stop failed for one execution")
             db.rollback()
-            results[item.id] = ("failed", "stop_failed")
-            continue
-        results[item.id] = (
-            ("applied", None)
-            if reply.get("status") == "stopped"
-            else ("already", "already_finished")
+            outcome, reason = "failed", "stop_failed"
+        # The single stop commits. Persist its receipt before the next
+        # command, so resuming after a disconnect skips completed work.
+        crud_work_selection.record_receipt(
+            db, item=item, outcome=outcome, reason=reason, at=_now()
         )
-    return results
+        _audit(db, user, selection, item, outcome, reason)
+        db.commit()
+
+
+async def _stop_one(
+    db: Session, user: Any, item: Any, nats_client: Any
+) -> tuple[str, str | None]:
+    """Recheck the current attempt, its visibility and permission before Stop."""
+    from preloop.api.endpoints.flows import stop_execution_for_user
+
+    if not holds_permission(db, user, "execute_flows"):
+        return "rejected", "no_permission"
+    execution = crud_flow_execution.get(
+        db=db, id=item.target_id, account_id=user.account_id, refresh=True
+    )
+    if execution is None:
+        return "failed", "not_found"
+    flow = crud_flow.get(db, id=str(execution.flow_id), account_id=user.account_id)
+    owner = own_work_user_id(db, user)
+    if (
+        flow is None
+        or flow.builtin_agent
+        or (owner is not None and flow.created_by_user_id != owner)
+        or not console_groups.filter_viewable(
+            db, user, console_groups.VISIBLE_FLOW, [flow]
+        )
+    ):
+        return "rejected", "no_permission"
+    if str(execution.status).upper() in TERMINAL:
+        return "already", "already_finished"
+    if (
+        str(execution.status) != item.revision
+        or str(execution.status) not in STOPPABLE_RUN_STATES
+    ):
+        return "changed", "revision_changed"
+    reply = await stop_execution_for_user(db, execution, user, nats_client=nats_client)
+    if reply.get("status") == "stopped":
+        return "applied", None
+    if reply.get("status") == "not_running":
+        return "already", "already_finished"
+    return "failed", "stop_failed"
 
 
 def apply(
@@ -614,6 +646,25 @@ def apply(
     elif selection_state(selection) == "expired":
         db.rollback()
         raise SelectionError(409, "expired")
+    # Stops and lifecycle operations may commit inside a batch, releasing
+    # row locks. Serialize same-key resumes across those commits.
+    with crud_flow_execution.runtime_lease(
+        db, key=f"work-selection:{selection.id}"
+    ) as acquired:
+        if not acquired:
+            db.rollback()
+            return selection
+        return _apply_pending(db, user, selection, idempotency_key, run_async)
+
+
+def _apply_pending(
+    db: Session,
+    user: Any,
+    selection: Any,
+    idempotency_key: str,
+    run_async: Callable[[Any], Any],
+) -> Any:
+    """Finish only unreceipted work while holding the selection lease."""
     selection = crud_work_selection.set_state(
         db, selection=selection, state="applying", idempotency_key=idempotency_key
     )
@@ -633,14 +684,15 @@ def apply(
         if not batch:
             break
         decisions: dict[Any, tuple[str, str | None]]
-        if not holds_permission(db, user, permission):
-            decisions = {item.id: ("rejected", "no_permission") for item in batch}
-        elif selection.kind == "run":
-            decisions = run_async(_stop_runs(db, user, batch))
+        if selection.kind == "run":
+            run_async(_stop_runs(db, user, selection, batch))
+            continue
         else:
             decisions = {}
             for item in batch:
-                if selection.kind == "flow":
+                if not holds_permission(db, user, permission):
+                    decisions[item.id] = ("rejected", "no_permission")
+                elif selection.kind == "flow":
                     decisions[item.id] = _apply_flow(db, user, selection, item)
                 else:
                     decisions[item.id] = _apply_runner(
@@ -686,6 +738,19 @@ def progress(db: Session, selection: Any) -> Dict[str, Any]:
     }
 
 
+def receipt_views(
+    db: Session, user: Any, kind: str, items: list[Any]
+) -> list[dict[str, Any]]:
+    """Preserve outcomes but redact names and subjects outside the current scope."""
+    views = [item_view(item) for item in items]
+    if kind == "run":
+        visible = _visible_run_targets(db, user, [item.target_id for item in items])
+        for view in views:
+            if view["target_id"] not in visible:
+                view.update(name=None, subject=None)
+    return views
+
+
 def item_view(item: Any) -> Dict[str, Any]:
     """An item's current outcome: the receipt after apply, else the preview."""
     return {
@@ -703,6 +768,7 @@ __all__ = [
     "holds_permission",
     "item_view",
     "preview",
+    "receipt_views",
     "progress",
     "selection_state",
 ]

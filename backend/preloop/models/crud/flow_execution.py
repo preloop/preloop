@@ -27,8 +27,8 @@ from sqlalchemy.engine import Connection, Row
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import Select
 from sqlalchemy.orm import (
-    Query,
     Session,
+    Query,
     contains_eager,
     defer,
     joinedload,
@@ -318,6 +318,21 @@ RUN_OUTCOME_ORDER = (
     "skipped",
 )
 RUN_GROUP_DIMENSIONS = ("flow", "outcome", "cause")
+# The single-run command also accepts work awaiting dispatch.
+STOPPABLE_RUN_STATES = ("PENDING", "INITIALIZING", "STARTING", "RUNNING")
+RUN_FILTER_STATES = frozenset(
+    {
+        *STOPPABLE_RUN_STATES,
+        "WAITING_FOR_HUMAN",
+        "SUCCEEDED",
+        "FAILED",
+        "TIMEOUT",
+        "TIMED_OUT",
+        "STOPPED",
+        "CANCELLED",
+        "SKIPPED",
+    }
+)
 
 
 def run_outcome_expression() -> ColumnElement[str]:
@@ -356,6 +371,9 @@ class RunGroupFilter:
         flow_id: A linked flow, intersected with the visible scope.
         runner_id: Only runs held or recorded on this runner.
         tracker_id: Only runs of flows triggered by this tracker.
+        exact_status: Legacy status within an outcome bucket.
+        active_only: Limit a Stop preview to live attempts.
+        cause: Stored failure category, including unknown.
         outcomes: Outcome buckets to keep; empty keeps all.
         include_skipped: Keep pre-check skips.
         started_after: Inclusive lower bound on ``start_time``.
@@ -371,6 +389,9 @@ class RunGroupFilter:
     runner_id: Any = None
     tracker_id: Optional[str] = None
     outcomes: Tuple[str, ...] = ()
+    exact_status: str | None = None
+    cause: str | None = None
+    active_only: bool = False
     include_skipped: bool = True
     started_after: Optional[datetime] = None
     started_before: Optional[datetime] = None
@@ -415,7 +436,22 @@ def _run_filter_clauses(run_filter: RunGroupFilter) -> List[ColumnElement[bool]]
         clauses.append(FlowExecution.start_time < run_filter.started_before)
     if run_filter.outcomes:
         clauses.append(run_outcome_expression().in_(run_filter.outcomes))
-    if not run_filter.include_skipped:
+    if run_filter.active_only:
+        clauses.append(FlowExecution.status.in_(STOPPABLE_RUN_STATES))
+    if run_filter.cause:
+        clauses.append(run_cause_expression() == run_filter.cause)
+    if run_filter.exact_status:
+        states = (
+            ("TIMEOUT", "TIMED_OUT")
+            if run_filter.exact_status in ("TIMEOUT", "TIMED_OUT")
+            else (run_filter.exact_status,)
+        )
+        clauses.append(FlowExecution.status.in_(states))
+    if (
+        not run_filter.include_skipped
+        and run_filter.exact_status != "SKIPPED"
+        and run_filter.outcomes != ("skipped",)
+    ):
         clauses.append(FlowExecution.status != "SKIPPED")
     if run_filter.flow_id is not None:
         clauses.append(FlowExecution.flow_id == run_filter.flow_id)
@@ -432,6 +468,145 @@ def _run_filter_clauses(run_filter: RunGroupFilter) -> List[ColumnElement[bool]]
     return clauses
 
 
+def _run_tool_count() -> Any:
+    """Match the parsed, streamed and activity totals used by the case."""
+    from preloop.services.execution_metrics import TOOL_CALL_LOG_TYPES
+
+    log = models.FlowExecutionLog
+    activity = models.RuntimeSessionActivity
+    parsed = FlowExecution.mcp_usage_logs
+    parsed_count = case(
+        (func.jsonb_typeof(parsed) == "array", func.jsonb_array_length(parsed)),
+        else_=0,
+    )
+    call_id = log.metadata_["call_id"].astext
+    duplicate = parsed.contains(
+        func.jsonb_build_array(func.jsonb_build_object("call_id", call_id))
+    )
+    streamed = (
+        select(
+            func.count(func.distinct(func.coalesce(call_id, cast(log.id, String))))
+            - func.count(func.distinct(case((duplicate, call_id))))
+        )
+        .where(
+            log.execution_id == FlowExecution.id, log.log_type.in_(TOOL_CALL_LOG_TYPES)
+        )
+        .correlate(FlowExecution)
+        .scalar_subquery()
+    )
+    recorded = (
+        select(func.count(activity.id))
+        .where(
+            activity.flow_execution_id == FlowExecution.id,
+            activity.activity_type == "tool_call",
+        )
+        .correlate(FlowExecution)
+        .scalar_subquery()
+    )
+    return func.greatest(
+        FlowExecution.tool_calls_count, parsed_count + streamed, recorded
+    )
+
+
+def _run_model_alias(account_id: Any) -> Any:
+    """Pick the leading serving alias, including usage attributed via a session."""
+    from preloop.models.crud.api_usage import exclude_customer_overhead_condition
+
+    usage = models.ApiUsage
+    session = models.RuntimeSession
+    source = (
+        select(session.id)
+        .where(
+            session.account_id == account_id,
+            session.session_source_type == "flow_execution",
+            session.session_source_id == cast(FlowExecution.id, String),
+        )
+        .correlate(FlowExecution)
+    )
+    alias = (
+        select(usage.model_alias)
+        .where(
+            or_(
+                usage.flow_execution_id == FlowExecution.id,
+                and_(
+                    usage.flow_execution_id.is_(None),
+                    usage.runtime_session_id.in_(source),
+                ),
+            ),
+            usage.action_type == "model_gateway",
+            usage.model_alias.isnot(None),
+            exclude_customer_overhead_condition(),
+        )
+        .group_by(usage.model_alias)
+        .order_by(func.count().desc(), usage.model_alias)
+        .limit(1)
+        .correlate(FlowExecution)
+        .scalar_subquery()
+    )
+    return func.coalesce(alias, FlowExecution.recorded_model_identifier)
+
+
+def _run_member_order(sort: str, run_filter: RunGroupFilter, subject: Any) -> list[Any]:
+    """Resolve a bounded list of signed column ids to stable SQL ordering."""
+    from preloop.models.crud.api_usage import exclude_replay_usage_condition
+
+    usage = models.ApiUsage
+    fields: dict[str, Any] = {
+        "started": FlowExecution.start_time,
+        "flow": Flow.name,
+        "subject": subject,
+        "status": FlowExecution.status,
+        "duration": case(
+            (FlowExecution.status == "SKIPPED", None),
+            else_=func.coalesce(FlowExecution.end_time, run_filter.as_of)
+            - FlowExecution.start_time,
+        ),
+    }
+    aggregates = {
+        "tokens": func.coalesce(
+            func.nullif(func.sum(usage.total_tokens), 0),
+            func.sum(usage.prompt_tokens) + func.sum(usage.completion_tokens),
+        ),
+        "tokens-in": func.sum(usage.prompt_tokens),
+        "tokens-out": func.sum(usage.completion_tokens),
+        "tokens-cached": func.sum(usage.cache_read_tokens),
+        "cost": case(
+            (func.count(usage.id) > 0, func.sum(usage.estimated_cost)),
+            else_=func.nullif(FlowExecution.estimated_cost, 0),
+        ),
+    }
+    order = []
+    used: set[str] = set()
+    for part in sort.split(","):
+        column = part.removeprefix("-")
+        if column in used:
+            raise ValueError("Duplicate run sort")
+        used.add(column)
+        if column == "model":
+            field = _run_model_alias(run_filter.account_id)
+        elif column == "tools":
+            field = _run_tool_count()
+        elif column in aggregates:
+            field = (
+                select(aggregates[column])
+                .where(
+                    usage.flow_execution_id == FlowExecution.id,
+                    usage.action_type == "model_gateway",
+                    exclude_replay_usage_condition(),
+                )
+                .correlate(FlowExecution)
+                .scalar_subquery()
+            )
+        elif column in fields:
+            field = fields[column]
+        else:
+            raise ValueError("Invalid run sort")
+        order.append(
+            (field.desc() if part.startswith("-") else field.asc()).nullslast()
+        )
+    return [*order, FlowExecution.id.desc()]
+
+
 @dataclass(frozen=True)
 class RunGroupRow:
     """One aggregated run group."""
@@ -442,12 +617,12 @@ class RunGroupRow:
     affected_flows: int
     estimated_cost: float
     priced_runs: int
-    latest_id: Optional[uuid.UUID]
-    latest_flow_id: Optional[uuid.UUID]
+    latest_id: uuid.UUID
+    latest_flow_id: uuid.UUID
     latest_flow_name: Optional[str]
     latest_subject: Optional[str]
     latest_subject_url: Optional[str]
-    latest_start_time: Optional[datetime]
+    latest_start_time: datetime
 
 
 class CRUDFlowExecution(CRUDBase[FlowExecution]):
@@ -696,7 +871,9 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         return query.first()
 
     @staticmethod
-    def _private_execution(db: Session, query: Any) -> Any:
+    def _private_execution(
+        db: Session, query: Query[FlowExecution]
+    ) -> Query[FlowExecution]:
         """Filter legacy execution reads using the authenticated subject only."""
         subject = db.info.get("artifact_reader")
         if not isinstance(subject, dict):
@@ -6491,7 +6668,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             .select_from(FlowExecution)
             .join(Flow, Flow.id == FlowExecution.flow_id)
             .where(*_run_filter_clauses(run_filter))
-            .subquery("runs")
+            .cte("runs")
         )
         aggregate = (
             select(
@@ -6601,8 +6778,10 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         key: str,
         after: Optional[Tuple[datetime, uuid.UUID]] = None,
         limit: int = 50,
+        sort: str = "-started",
+        offset: int = 0,
     ) -> List[FlowExecution]:
-        """One keyset page of a group's runs, newest first.
+        """One page of a group's runs. Default to the newest-first keyset.
 
         Args:
             db: Database session.
@@ -6611,6 +6790,8 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             key: Group key.
             after: ``(start_time, id)`` of the last row of the previous page.
             limit: Rows to return.
+            sort: Optional signed member column.
+            offset: Position in an explicitly sorted group.
 
         Returns:
             Executions with ``trigger_subject``/``trigger_subject_url``
@@ -6621,33 +6802,71 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             db, run_filter=run_filter, by=by, key=key
         ).options(
             load_only(
-                FlowExecution.id,
-                FlowExecution.flow_id,
-                FlowExecution.status,
-                FlowExecution.failure_category,
-                FlowExecution.start_time,
-                FlowExecution.end_time,
-                FlowExecution.estimated_cost,
-                FlowExecution.runner_id,
-                FlowExecution.agent_session_reference,
+                *(
+                    getattr(FlowExecution, name)
+                    for name in (
+                        "id",
+                        "flow_id",
+                        "status",
+                        "failure_category",
+                        "start_time",
+                        "end_time",
+                        "estimated_cost",
+                        "runner_id",
+                        "agent_session_reference",
+                        "ai_model_id",
+                        "agent_type",
+                        "recorded_model_identifier",
+                        "tool_calls_count",
+                        "total_tokens",
+                        "queued_reason",
+                        "routing_reason",
+                        "parked_at",
+                        "park_expires_at",
+                        "error_message",
+                    )
+                )
             ),
             contains_eager(FlowExecution.flow).load_only(
-                Flow.id, Flow.name, Flow.account_id, Flow.retired_at
+                *(
+                    getattr(Flow, name)
+                    for name in (
+                        "id",
+                        "name",
+                        "account_id",
+                        "retired_at",
+                        "publication_mode",
+                    )
+                )
             ),
             with_expression(FlowExecution.trigger_subject, subject["text"].astext),
             with_expression(FlowExecution.trigger_subject_url, subject["url"].astext),
+            with_expression(FlowExecution.trigger_subject_ci, subject["ci"].astext),
+            with_expression(
+                FlowExecution.trigger_subject_ci_url, subject["ci_url"].astext
+            ),
+            with_expression(
+                FlowExecution.resume_of,
+                FlowExecution.trigger_event_details["_resume"]["resume_root"].astext,
+            ),
+            self._park_resume_projection(),
+            *self._precheck_projection(),
         )
-        if after is not None:
-            from sqlalchemy import tuple_
+        if sort == "-started":
+            if after is not None:
+                from sqlalchemy import tuple_
 
-            query = query.filter(
-                tuple_(FlowExecution.start_time, FlowExecution.id) < tuple_(*after)
+                query = query.filter(
+                    tuple_(FlowExecution.start_time, FlowExecution.id)
+                    < tuple_(literal(after[0]), literal(after[1]))
+                )
+            return list(
+                query.order_by(
+                    FlowExecution.start_time.desc(), FlowExecution.id.desc()
+                ).limit(limit)
             )
-        return (
-            query.order_by(FlowExecution.start_time.desc(), FlowExecution.id.desc())
-            .limit(limit)
-            .all()
-        )
+        order = _run_member_order(sort, run_filter, subject["text"].astext)
+        return list(query.order_by(*order).offset(offset).limit(limit))
 
     def count_run_group_members(
         self, db: Session, *, run_filter: RunGroupFilter, by: str, key: str

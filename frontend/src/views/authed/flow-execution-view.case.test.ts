@@ -127,7 +127,11 @@ describe('FlowExecutionView in the new console', () => {
   let stubs: sinon.SinonStub[] = [];
   let retries = 0;
 
-  function stubFetch(exec: Record<string, unknown>, data: RunCase | number) {
+  function stubFetch(
+    exec: Record<string, unknown>,
+    data: RunCase | number,
+    gateway?: Promise<Response>
+  ): void {
     retries = 0;
     fetchStub = sinon
       .stub(window, 'fetch')
@@ -144,6 +148,7 @@ describe('FlowExecutionView in the new console', () => {
           retries++;
           return json({ id: 'exec-2' });
         }
+        if (gateway && url.includes('/gateway-events')) return gateway;
         if (url.includes('/logs') || url.includes('/gateway-events'))
           return json({ logs: [], events: [], source: 'database' });
         if (url.endsWith('/metrics'))
@@ -193,6 +198,23 @@ describe('FlowExecutionView in the new console', () => {
     history.replaceState(null, '', '/');
   });
 
+  it('keeps visible activity in place while the gateway read is pending', async () => {
+    let finish!: (response: Response) => void;
+    const gateway = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    stubFetch(execution(), runCase(), gateway);
+    const { view } = await mount();
+    const stream = view.shadowRoot!.querySelector('.timeline-stream')!;
+    expect(stream.getAttribute('aria-busy')).to.equal('true');
+    expect(stream.querySelector('.timeline-row')).to.exist;
+    expect(stream.querySelector('.panel-loading,sl-spinner')).not.to.exist;
+    const height = stream.getBoundingClientRect().height;
+    finish(json({ events: [], source: 'database' }));
+    await waitUntil(() => stream.getAttribute('aria-busy') === 'false');
+    expect(stream.getBoundingClientRect().height).to.equal(height);
+  });
+
   it('reads a failed run with one chip, the run chain and Fix and run again', async () => {
     stubFetch(execution(), runCase());
     const { view, frame } = await mount();
@@ -200,6 +222,9 @@ describe('FlowExecutionView in the new console', () => {
       'PR reviewer could not finish on #482 Add idempotency keys'
     );
     expect(frame.chip).to.not.equal('');
+    const stream = view.shadowRoot!.querySelector('.timeline-stream')!;
+    expect(parseFloat(getComputedStyle(stream).minHeight)).to.be.greaterThan(0);
+    expect(stream.querySelector('sl-spinner')).not.to.exist;
     expect(frame.chipTone).to.equal('bad');
     expect(frame.steps.map((step) => step.label)).to.deep.equal([
       'Triggered by',

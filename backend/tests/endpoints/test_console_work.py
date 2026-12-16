@@ -16,6 +16,7 @@ from preloop.models.crud import (
     crud_account,
     crud_flow,
     crud_flow_runner,
+    crud_flow_execution,
     crud_user,
     crud_work_selection,
 )
@@ -190,6 +191,13 @@ def test_run_partitions_sum_to_the_total(
         {"include_skipped": "false"},
         {"status": "failed"},
         {"search": "beta"},
+        {"cause": "timeout"},
+        {"status": "failed", "exact_status": "FAILED"},
+        {"exact_status": "SKIPPED", "include_skipped": "false"},
+        {
+            "started_after": (NOW - timedelta(days=1)).isoformat(),
+            "started_before": NOW.isoformat(),
+        },
     ):
         count = client.get("/api/v1/runs/count", params=params).json()
         for by in ("flow", "outcome", "cause"):
@@ -793,3 +801,255 @@ def test_runner_visibility_is_rechecked_before_apply(
     assert _apply(client, preview["id"]).json()["counts"]["rejected"] == 1
     db_session.refresh(runner)
     assert runner.retired_at is None
+
+
+def test_run_status_and_columns(client: TestClient, run_seed: dict[str, Any]) -> None:
+    """Raw states intersect broad outcomes and every grouped read."""
+    flow = str(run_seed["b"].id)
+    path = f"/api/v1/runs/groups/flow/{flow}"
+    filters = {"flow_id": flow, "status": "failed", "exact_status": "TIMEOUT"}
+    groups = _groups(client, "flow", **filters)
+    assert groups["items"][0]["runs"] == 2
+    assert client.get("/api/v1/runs/count", params=filters).json()["matched"] == 2
+    assert client.get(path + "/count", params=filters).json()["matched"] == 2
+    rows = client.get(path + "/runs", params=filters).json()["items"]
+    assert {row["status"] for row in rows} == {"TIMEOUT"}
+    assert {
+        "token_usage",
+        "model_alias",
+        "agent_type",
+        "tool_calls_count",
+        "runner",
+        "trigger_subject_ci",
+        "precheck_skip_count",
+        "resume_of",
+        "has_session",
+    } <= rows[0].keys()
+    assert client.get(path + "/runs", params={"exact_status": "bad"}).status_code == 422
+    for by in ("bad", "started,-started"):
+        assert client.get(path + "/runs", params={"sort": by}).status_code == 422
+    for by in (
+        "flow,-started",
+        "model,-tools",
+        "-tokens,tokens-cached,tokens-out",
+        "status,duration",
+    ):
+        result = client.get(path + "/runs", params={"sort": by})
+        assert result.status_code == 200 and len(result.json()["items"]) == 10
+    params = {"sort": "-cost,subject,-tokens-in", "limit": 1}
+    url = f"/api/v1/runs/groups/flow/{run_seed['a'].id}/runs"
+    first = client.get(url, params=params).json()
+    assert first["items"][0]["estimated_cost_usd"] == 0.5
+    second = client.get(url, params={**params, "cursor": first["next_cursor"]}).json()
+    assert first["items"][0]["id"] != second["items"][0]["id"]
+
+
+def test_active_group_stop_is_frozen_and_rechecks_each_attempt(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """An arrival, exclusion, state drift or revoked access cannot widen Stop."""
+    flow = _flow(db_session, test_user.account_id, "Review work")
+    ids = _runs(db_session, flow, 4, status="PENDING")
+    _runs(db_session, flow, 51)
+    _runs(db_session, flow, 1, status="WAITING_FOR_HUMAN")
+    db_session.commit()
+    body = {
+        "kind": "run",
+        "action": "stop",
+        "scope": {
+            "type": "query",
+            "filters": {"active_only": True, "exact_status": "PENDING"},
+            "group": {"by": "flow", "key": str(flow.id)},
+        },
+        "exclude_ids": [str(ids[3])],
+    }
+    preview = _preview(client, body)
+    assert preview["eligible_count"] == 3 and preview["already_count"] == 0
+    assert {i["target_id"] for i in preview["items_preview"]} == set(map(str, ids[:3]))
+    late = _runs(db_session, flow, 1, status="PENDING")[0]
+
+    def current(target: uuid.UUID) -> models.FlowExecution:
+        row = crud_flow_execution.get(db_session, id=target, refresh=True)
+        assert row is not None
+        return row
+
+    current(ids[1]).status = "RUNNING"
+    db_session.commit()
+    with patch(
+        "preloop.services.work_selection.holds_permission",
+        side_effect=[True, True, False],
+    ):
+        response = _apply(client, preview["id"])
+    assert response.status_code == 200
+    counts = response.json()["counts"]
+    assert counts["applied"] == counts["changed"] == counts["rejected"] == 1
+    assert _apply(client, preview["id"]).json() == response.json()
+    assert _apply(client, preview["id"], "other").status_code == 409
+    db_session.expire_all()
+    assert current(ids[0]).status == "STOPPED"
+    for target in [ids[2], ids[3], late]:
+        assert current(target).status == "PENDING"
+    receipts = client.get(
+        f"/api/v1/work-selections/{preview['id']}/items", params={"outcome": "rejected"}
+    ).json()
+    assert [i["target_id"] for i in receipts["items"]] == [str(ids[2])]
+
+
+def test_receipts_after_visibility_loss(
+    client: TestClient, run_seed: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Losing object access redacts frozen labels but preserves decisions."""
+    preview = _preview(
+        client,
+        {
+            "kind": "run",
+            "action": "stop",
+            "scope": {"type": "query", "filters": {"active_only": True}},
+        },
+    )
+    assert preview["eligible_count"] == 2
+    assert all(item["subject"] for item in preview["items_preview"])
+    monkeypatch.setattr(
+        "preloop.services.console_groups.get_authorizer", lambda: object()
+    )
+    monkeypatch.setattr(
+        "preloop.services.console_groups.filter_viewable", lambda *_: []
+    )
+    assert _apply(client, preview["id"]).json()["counts"]["rejected"] == 2
+    page = client.get(f"/api/v1/work-selections/{preview['id']}/items").json()
+    assert len(page["items"]) == 2
+    for item in page["items"]:
+        assert item["outcome"] == "rejected"
+        assert not item["name"] and not item["subject"]
+
+
+def test_run_selection_validation_and_permission(
+    client: TestClient, run_seed: dict[str, Any]
+) -> None:
+    """Malformed filters cannot broaden Stop. View does not imply execute."""
+    url = "/api/v1/work-selections/preview"
+    body = {"kind": "run", "action": "stop"}
+    for filters in [
+        {"flow": "invalid"},
+        {"flow_id": "invalid"},
+        {"active_only": "typo"},
+        {"search": ["invalid"]},
+        {"exact_status": ["FAILED"]},
+        {"status": "invalid"},
+    ]:
+        response = client.post(
+            url,
+            json={
+                **body,
+                "scope": {"type": "query", "filters": filters},
+            },
+        )
+        assert response.status_code == 422
+    with patch("preloop.services.work_selection.has_permission", return_value=False):
+        preview = _preview(
+            client,
+            {
+                **body,
+                "scope": {"type": "query", "filters": {"active_only": True}},
+            },
+        )
+        assert preview["eligible_count"] == 0 and preview["blocked_count"] == 2
+        path = "/api/v1/runs/groups/outcome/running/runs"
+        assert not client.get(path).json()["items"][0]["can_stop"]
+
+
+def test_stop_replays_after_partial_command_failure(
+    client: TestClient, run_seed: dict[str, Any]
+) -> None:
+    """Resume skips committed commands and failed receipts replay unchanged."""
+    preview = _preview(
+        client,
+        {
+            "kind": "run",
+            "action": "stop",
+            "scope": {"type": "query", "filters": {"active_only": True}},
+        },
+    )
+    selection_id = preview["id"]
+    from preloop.services import work_selection
+
+    stop = work_selection._stop_one
+    calls: list[str] = []
+
+    async def interrupted(
+        db: Session, user: Any, item: Any, bus: Any
+    ) -> tuple[str, str | None]:
+        calls.append(str(item.target_id))
+        if len(calls) == 1:
+            return await stop(db, user, item, bus)
+        raise ConnectionError("Command unavailable")
+
+    with patch.object(work_selection, "_stop_one", interrupted):
+        result = _apply(client, selection_id).json()
+        assert result["counts"]["applied"] == result["counts"]["failed"] == 1
+        assert _apply(client, selection_id).json() == result
+        assert len(set(calls)) == len(calls) == 2
+    failed = client.get(
+        f"/api/v1/work-selections/{selection_id}/items", params={"outcome": "failed"}
+    ).json()
+    assert [row["target_id"] for row in failed["items"]] == calls[1:]
+
+
+def test_stop_disconnect_resumes_unreceipted_targets_only(
+    client: TestClient, run_seed: dict[str, Any]
+) -> None:
+    """A lost connection between batches does not repeat completed commands."""
+    from preloop.services import work_selection
+
+    preview = _preview(
+        client,
+        {
+            "kind": "run",
+            "action": "stop",
+            "scope": {"type": "query", "filters": {"active_only": True}},
+        },
+    )
+    selection_id = preview["id"]
+    pending = crud_work_selection.pending_items
+    reads = 0
+
+    def disconnect(*args: Any, **kwargs: Any) -> Any:
+        nonlocal reads
+        reads += 1
+        if reads == 2:
+            raise ConnectionError("Disconnected between batches")
+        return pending(*args, **kwargs)
+
+    with patch.object(
+        work_selection, "_stop_one", wraps=work_selection._stop_one
+    ) as command:
+        with (
+            patch.object(work_selection, "APPLY_BATCH_SIZE", 1),
+            patch.object(crud_work_selection, "pending_items", disconnect),
+            pytest.raises(ConnectionError),
+        ):
+            _apply(client, selection_id)
+        partial = client.get(f"/api/v1/work-selections/{selection_id}").json()
+        assert partial["state"] == "applying" and partial["counts"]["applied"] == 1
+        assert _apply(client, selection_id, "other").status_code == 409
+        assert _apply(client, selection_id).json()["counts"]["applied"] == 2
+        assert command.await_count == 2
+
+
+def test_active_scope_limits_after_filtering_and_exclusions(
+    client: TestClient, run_seed: dict[str, Any]
+) -> None:
+    """Finished attempts on other pages cannot crowd out active work."""
+    body = {
+        "kind": "run",
+        "action": "stop",
+        "scope": {"type": "query", "filters": {"active_only": True}},
+    }
+    attempts = _preview(client, body)["items_preview"]
+    with patch("preloop.services.work_selection.MAX_SELECTION_TARGETS", 1):
+        assert (
+            client.post("/api/v1/work-selections/preview", json=body).status_code == 422
+        )
+        review = _preview(client, {**body, "exclude_ids": [attempts[0]["target_id"]]})
+    assert review["eligible_count"] == 1
+    assert review["items_preview"] == attempts[1:]

@@ -255,7 +255,16 @@ export const executionSubjectCss = `
 
 /** True for `http:`, `https:`, and root-relative URLs; false for everything else. */
 export function isSafeSubjectUrl(url: string): boolean {
-  return /^(https?:\/\/|\/(?!\/))/i.test(url.trim());
+  const value = url.trim();
+  if (/[\\\s]/.test(value)) return false;
+  if (/^\/(?!\/)/.test(value)) return true;
+  if (!/^https?:\/\/[^/]/i.test(value)) return false;
+  try {
+    const target = new URL(value);
+    return !target.username && !target.password && target.port !== '0';
+  } catch {
+    return false;
+  }
 }
 
 /**
