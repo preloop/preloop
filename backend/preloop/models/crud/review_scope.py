@@ -164,9 +164,10 @@ def flows_from_preset(
         Flows for visibility filtering.
     """
     flow = models.Flow
+    fields: tuple[Any, ...] = (flow.id, flow.account_id, flow.created_by_user_id)
     rows = (
         db.query(flow)
-        .options(load_only(flow.id, flow.account_id, flow.created_by_user_id))
+        .options(load_only(*fields))
         .filter(
             flow.account_id == account_id,
             flow.source_preset_id == preset_id,
