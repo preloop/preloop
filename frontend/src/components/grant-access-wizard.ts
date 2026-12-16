@@ -30,16 +30,7 @@ import {
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 
-/** Tag of the optional preview element published by #3198. */
-export const PREVIEW_TAG = 'effective-access-preview';
-
-/** Contract of the #3198 element; every property is set by this wizard. */
-export interface PreviewElement extends HTMLElement {
-  subject: { kind: 'member' | 'agent' | 'client'; id: string };
-  toolSetId: string;
-  toolId: string;
-  arguments: Record<string, unknown>;
-}
+import './effective-access-preview';
 
 type Step = 'who' | 'scope' | 'details' | 'plan' | 'result';
 
@@ -89,8 +80,6 @@ export class GrantAccessWizard extends LitElement {
   @state() private progress: GrantProgress = { done: [] };
   @state() private revoked = false;
   @state() private copied = false;
-  private previewKey = '';
-  private previewElement: PreviewElement | null = null;
   /** One-time secret: rendered once, never persisted or logged. */
   @state() private token = '';
 
@@ -726,7 +715,7 @@ export class GrantAccessWizard extends LitElement {
       </fieldset>`;
   }
 
-  /** Authoritative preview when #3198 is registered; explicit unknown otherwise. */
+  /** Show the proposed assignment only once both the caller and set exist. */
   private preview(): TemplateResult {
     const d = this.draft;
     if (d.newScope)
@@ -735,26 +724,17 @@ export class GrantAccessWizard extends LitElement {
         preview; check it with the effective preview after the tool set exists.
       </p>`;
     const id = d.path === 'person' ? d.memberId : d.agentId;
-    const available = !!globalThis.customElements?.get(PREVIEW_TAG);
-    if (!available || !id)
+    if (!id || !d.toolSetId)
       return html`<p class="meta" data-preview="unknown">
-        Effective access: unknown.
-        ${available ? 'The caller does not exist yet.' : 'The effective preview is not available here.'}
+        Effective access: unknown. The caller does not exist yet.
       </p>`;
-    const key = `${d.path}:${id}:${d.toolSetId}`;
-    if (this.previewKey !== key) {
-      this.previewKey = key;
-      this.previewElement = document.createElement(
-        PREVIEW_TAG
-      ) as PreviewElement;
-    }
-    const preview = this.previewElement!;
-    preview.subject = { kind: d.path === 'person' ? 'member' : 'agent', id };
-    preview.toolSetId = d.toolSetId;
-    preview.toolId = '';
-    preview.arguments = {};
     return html`<section aria-label="Effective access preview">
-      ${preview}
+      <effective-access-preview
+        collapsed
+        .subject=${{ kind: d.path === 'person' ? 'member' : 'agent', id }}
+        .toolSetId=${d.toolSetId}
+        .assign=${true}
+      ></effective-access-preview>
     </section>`;
   }
 

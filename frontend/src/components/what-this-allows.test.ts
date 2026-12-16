@@ -190,7 +190,7 @@ describe('what-this-allows', () => {
     expect(states.at(-1)).to.include({ loading: false, fresh: true });
   });
 
-  it('keeps the last result and asks for a fresh preview on error', async () => {
+  it('removes the previous allowance and asks for a fresh preview on error', async () => {
     localStorage.setItem('accessToken', 'test');
     const fetch = sinon.stub(window, 'fetch');
     fetch
@@ -212,8 +212,53 @@ describe('what-this-allows', () => {
     expect(root.querySelector('[role="alert"]')!.textContent).to.contain(
       'Could not load a reliable preview.'
     );
-    expect(root.querySelector('li[data-tool]')).to.not.equal(null);
+    expect(root.querySelector('li[data-tool]')).to.equal(null);
     expect(states.at(-1)!.fresh).to.equal(false);
+  });
+
+  it('uses the planned invitation for a custom call and clears it on a scope edit', async () => {
+    localStorage.setItem('accessToken', 'test');
+    const fetch = sinon.stub(window, 'fetch');
+    fetch.onFirstCall().resolves(
+      new Response(
+        JSON.stringify({
+          tools: [{ id: 'tool-1', name: 'read', detail: 'Example' }],
+          subjects: [],
+        })
+      )
+    );
+    fetch
+      .onSecondCall()
+      .resolves(new Response(JSON.stringify(preview({ scope: 'proposed' }))));
+    const plan = { tool_set_id: 'set-1', team_ids: ['team-1'] };
+    const host = await fixture<WhatThisAllows>(
+      html`<what-this-allows
+        .subject=${{ kind: 'invitee', id: 'new' }}
+        .invitee=${plan}
+        .samples=${[held]}
+      ></what-this-allows>`
+    );
+    const block = host.shadowRoot!.querySelector('effective-access-preview')!;
+    const root = block.shadowRoot!;
+    root.querySelector('sl-button')!.click();
+    await waitUntil(() => !!root.querySelector('select'));
+    expect(root.querySelector('[aria-label="Who"]')).to.equal(null);
+    const tool = root.querySelector('select')!;
+    tool.value = 'tool-1';
+    tool.dispatchEvent(new Event('change'));
+    root.querySelector('form')!.requestSubmit();
+    await waitUntil(() => !!root.querySelector('.result'));
+    expect(
+      JSON.parse(fetch.secondCall.args[1]!.body as string)
+    ).to.deep.include({
+      subject: { kind: 'invitee', id: 'new' },
+      invitee: plan,
+      tool_id: 'tool-1',
+    });
+    host.invitee = { no_tools: true };
+    await host.updateComplete;
+    await block.updateComplete;
+    expect(root.querySelector('.result')).to.equal(null);
   });
 
   it('ignores a stale response after the inputs change', async () => {

@@ -518,6 +518,8 @@ describe('Grant access wizard', () => {
       Record<string, unknown>;
     expect(preview.subject).to.deep.equal({ kind: 'member', id: 'u-1' });
     expect(preview.toolSetId).to.equal('set-1');
+    expect(preview.assign).to.equal(true);
+    expect(preview.collapsed).to.equal(true);
     expect(preview.toolId).to.equal('');
     expect(preview.arguments).to.deep.equal({});
   });

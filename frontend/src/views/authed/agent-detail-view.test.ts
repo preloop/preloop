@@ -2,6 +2,12 @@ import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 
 import './agent-detail-view.ts';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
+import {
+  setNewConsoleForTest,
+  resetConsolePreferencesForTest,
+} from '../../utils/console-preferences';
 import type { AgentDetailView } from './agent-detail-view';
 import { invalidateApiCaches } from '../../api';
 import { historyStateForNavigation } from '../../utils/in-app-history';
@@ -451,6 +457,48 @@ describe('AgentDetailView', () => {
     button.click();
     await element.updateComplete;
     expect(new URL(window.location.href).searchParams.get('tab')).to.equal(tab);
+  }
+
+  for (const admin of [true, false]) {
+    it(`opens the key's agent access link and gates the preview (admin ${admin})`, async () => {
+      setNewConsoleForTest(true);
+      setConsoleSession({
+        enabled: true,
+        permissions: admin ? ['manage_account'] : ['view_agents'],
+        cache: new ConsoleReadCache({
+          account: 'one',
+          scope: 'own',
+          person: 'one',
+          effectivePerson: 'one',
+          accessRevision: '1',
+        }),
+      });
+      try {
+        const element = document.createElement(
+          'agent-detail-view'
+        ) as AgentDetailView;
+        element.onBeforeEnter({
+          params: { agentId: 'agent-1' },
+          search: '?tab=access',
+        });
+        await fixture(element);
+        await waitUntil(() => element.shadowRoot!.querySelector('.tools-card'));
+        const block = element.shadowRoot!.querySelector(
+          'effective-access-preview'
+        );
+        expect(!!block).to.equal(admin);
+        if (admin) {
+          expect(block!.subject).to.deep.equal({
+            kind: 'agent',
+            id: 'agent-1',
+          });
+          expect(block!.collapsed).to.equal(true);
+        }
+      } finally {
+        setConsoleSession(null);
+        resetConsolePreferencesForTest();
+      }
+    });
   }
 
   it('honors a pinned session deep link and clears it when the next agent has no session parameter', async () => {

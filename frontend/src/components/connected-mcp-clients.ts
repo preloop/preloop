@@ -104,17 +104,20 @@ export class ConnectedMcpClients extends LitElement {
       }
     }
     section.preview {
-      margin-top: 1.5rem;
-    }
-    section.preview h3 {
-      margin: 0 0 0.25rem;
-      font-size: var(--console-text-card-title, 0.9375rem);
-      font-weight: 600;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem 1rem;
+      margin-block-end: 1rem;
     }
     section.preview p {
-      margin: 0 0 0.75rem;
+      flex: 1 1 16rem;
+      margin: 0;
       color: var(--console-meta-color);
       font-size: var(--console-text-meta, 0.8125rem);
+    }
+    section.preview effective-access-preview[open] {
+      flex-basis: 100%;
     }
   `;
 
@@ -122,12 +125,14 @@ export class ConnectedMcpClients extends LitElement {
     const preview = this.renderRoot.querySelector<EffectiveAccessPreview>(
       'effective-access-preview'
     );
-    preview?.chooseSubject({
+    if (!preview) return;
+    preview.collapsed = false;
+    preview.chooseSubject({
       kind: 'client',
       id: `${client.user_id}:${client.client_id}`,
     });
-    preview?.scrollIntoView({ block: 'nearest' });
-    preview?.focus();
+    preview.scrollIntoView({ block: 'nearest' });
+    preview.focus();
   }
 
   private renderInherited(client: ConnectedMcpClient) {
@@ -144,13 +149,15 @@ export class ConnectedMcpClients extends LitElement {
   private renderPreview() {
     // Tool sets load only for administrators; previews need the same rights.
     if (this.sets === null) return nothing;
-    return html`<section class="preview" aria-labelledby="preview-title">
-      <h3 id="preview-title">Preview effective access</h3>
+    return html`<section class="preview" aria-label="Test a call">
       <p>
-        See what the runtime would decide for a member, agent or client and one
-        tool. Nothing is called, saved or sent for approval.
+        Check what a person, agent or app may call before it happens. Nothing
+        runs and nothing is saved.
       </p>
-      <effective-access-preview tabindex="-1"></effective-access-preview>
+      <effective-access-preview
+        collapsed
+        tabindex="-1"
+      ></effective-access-preview>
     </section>`;
   }
 
@@ -210,6 +217,7 @@ export class ConnectedMcpClients extends LitElement {
 
   render() {
     return html`
+      ${this.newConsole && this.connections !== null ? this.renderPreview() : nothing}
       ${this.connectionError ? html`<p role="alert">${this.connectionError}</p>` : nothing}
       ${
         this.connections === null
@@ -266,7 +274,7 @@ export class ConnectedMcpClients extends LitElement {
                               : html`<sl-button
                                   size="small"
                                   @click=${() => this.previewClient(client)}
-                                  >Preview</sl-button
+                                  >Test a call</sl-button
                                 >`
                           }
                           <sl-button
@@ -284,7 +292,6 @@ export class ConnectedMcpClients extends LitElement {
               </table>`
             : html`<p>No signed-in clients.</p>`
       }
-      ${this.newConsole && this.connections !== null ? this.renderPreview() : nothing}
     `;
   }
 }

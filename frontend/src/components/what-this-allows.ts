@@ -14,7 +14,9 @@ import { fetchWithAuth } from '../api';
 import { REST_API_PREFIX } from '../api-path';
 import type { SetInput } from '../services/tool-sets';
 import consoleStyles from '../styles/console-styles.css?inline';
+import './effective-access-preview';
 import type {
+  PlannedAccess,
   EffectiveAccess,
   PreviewOutcome,
 } from './effective-access-preview';
@@ -29,12 +31,7 @@ export interface AllowsSubject {
   id: string;
 }
 
-/** Planned access of an invitee, as the invitation will carry it. */
-export interface PlannedAccess {
-  tool_set_id?: string | null;
-  no_tools?: boolean;
-  team_ids?: string[];
-}
+export type { PlannedAccess } from './effective-access-preview';
 
 export interface AccessPreview extends EffectiveAccess {
   signin?: { server_id: string; server_name: string; pending: boolean }[];
@@ -248,14 +245,7 @@ export class WhatThisAllows extends LitElement {
   @state() private error = '';
   @state() private denied = false;
   @state() private fresh = false;
-  @state() private testing = false;
-  @state() private tools: { id: string; name: string; detail: string }[] = [];
-  @state() private customTool = '';
-  @state() private customArgs = '{}';
-  @state() private customError = '';
-  @state() private custom: AccessSample | null = null;
   private request = 0;
-  private savedAt?: Date;
 
   static styles = [
     unsafeCSS(consoleStyles),
@@ -343,38 +333,11 @@ export class WhatThisAllows extends LitElement {
         flex-wrap: wrap;
         padding-block: var(--sl-spacing-small) 0;
       }
-      form {
-        display: grid;
-        gap: var(--sl-spacing-x-small);
-        padding-block: var(--sl-spacing-small);
-      }
-      label {
-        display: grid;
-        gap: var(--sl-spacing-3x-small);
-        color: var(--console-meta-color);
-        font-size: var(--console-text-meta);
-      }
-      select,
-      textarea {
-        font: inherit;
-        color: inherit;
-        background: var(--console-surface);
-        border: 1px solid var(--console-hairline);
-        border-radius: var(--sl-border-radius-medium);
-        padding: var(--sl-spacing-x-small);
-        min-height: 2.25rem;
-      }
-      textarea {
-        font-family: var(--console-font-mono);
-        min-height: 4rem;
-      }
       @media (max-width: 767px) {
         .row {
           flex-direction: column;
           gap: var(--sl-spacing-2x-small);
         }
-        select,
-        textarea,
         sl-button {
           min-height: 44px;
         }
@@ -415,7 +378,6 @@ export class WhatThisAllows extends LitElement {
     ]);
     if (key === this.inputKey) return;
     this.inputKey = key;
-    this.custom = null;
     void this.refresh();
   }
 
@@ -432,6 +394,8 @@ export class WhatThisAllows extends LitElement {
   /** Re-read the samples. Stale responses are ignored. */
   async refresh(): Promise<void> {
     const request = ++this.request;
+    this.loaded = [];
+    this.loading = false;
     this.fresh = false;
     this.error = '';
     this.denied = false;
@@ -456,7 +420,7 @@ export class WhatThisAllows extends LitElement {
         body: JSON.stringify(body),
       });
       if (request !== this.request) return;
-      if (response.status === 403) {
+      if (response.status === 401 || response.status === 403) {
         this.denied = true;
         this.loaded = [];
       } else if (!response.ok) {
@@ -465,13 +429,13 @@ export class WhatThisAllows extends LitElement {
           typeof detail?.detail === 'string' ? detail.detail : ''
         );
       } else {
-        this.loaded = (await response.json()).samples ?? [];
+        const data = await response.json();
+        if (request !== this.request) return;
+        this.loaded = data.samples ?? [];
         this.fresh = true;
-        this.savedAt = new Date();
       }
     } catch (error) {
       if (request !== this.request) return;
-      // Keep the last dated result; a fresh preview is required to continue.
       this.error =
         (error as Error).message || 'Could not load a reliable preview.';
     } finally {
@@ -495,64 +459,6 @@ export class WhatThisAllows extends LitElement {
         composed: true,
       })
     );
-  }
-
-  private async openTest(): Promise<void> {
-    this.testing = !this.testing;
-    if (!this.testing || this.tools.length) return;
-    try {
-      const response = await fetchWithAuth(`${API}/choices`);
-      if (!response.ok) throw new Error();
-      const choices = await response.json();
-      this.tools = choices.tools ?? [];
-      this.customTool = this.tools[0]?.id ?? '';
-    } catch {
-      this.customError = 'Could not load the tools you can test.';
-    }
-  }
-
-  private async runTest(event: Event): Promise<void> {
-    event.preventDefault();
-    const body = this.body();
-    if (!body || !this.customTool) return;
-    let args: unknown;
-    try {
-      args = JSON.parse(this.customArgs || '{}');
-      if (!args || typeof args !== 'object' || Array.isArray(args))
-        throw new Error();
-    } catch {
-      this.customError = 'Enter the arguments as a JSON object.';
-      return;
-    }
-    this.customError = '';
-    const request = this.request;
-    const response = await fetchWithAuth(`${API}/preview`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...body,
-        tool_id: this.customTool,
-        arguments: args,
-      }),
-    }).catch(() => null);
-    if (request !== this.request) return;
-    if (!response?.ok) {
-      const detail = await response?.json().catch(() => null);
-      this.customError =
-        typeof detail?.detail === 'string'
-          ? detail.detail
-          : 'Supply the missing arguments and try again.';
-      return;
-    }
-    const tool = this.tools.find((t) => t.id === this.customTool);
-    this.custom = {
-      tool_id: this.customTool,
-      tool_name: tool?.name ?? this.customTool,
-      server_name: tool?.detail ?? '',
-      reason: 'custom',
-      read_only: false,
-      preview: await response.json(),
-    };
   }
 
   private renderSample(
@@ -587,7 +493,7 @@ export class WhatThisAllows extends LitElement {
   }
 
   private renderRows() {
-    const all = this.custom ? [this.custom, ...this.loaded] : this.loaded;
+    const all = this.loaded;
     const now = all.filter((s) => !dependsOnSignIn(s));
     const later = all.filter(dependsOnSignIn);
     const servers = [
@@ -645,7 +551,7 @@ export class WhatThisAllows extends LitElement {
       return html`<div aria-busy="true" aria-label="Loading preview">
         ${[0, 1, 2].map(() => html`<div class="placeholder"></div>`)}
       </div>`;
-    if (!this.loaded.length && !this.custom && !this.error)
+    if (!this.loaded.length && !this.error)
       return html`<p class="empty">Choose a tool to try a sample call.</p>`;
     return this.renderRows();
   }
@@ -662,7 +568,6 @@ export class WhatThisAllows extends LitElement {
         this.error
           ? html`<p class="error" role="alert">
               Could not load a reliable preview.
-              ${this.savedAt ? `Showing the result from ${this.savedAt.toLocaleTimeString()}.` : ''}
               <sl-button size="small" @click=${() => this.refresh()}
                 >Retry</sl-button
               >
@@ -671,68 +576,18 @@ export class WhatThisAllows extends LitElement {
       }
       ${this.renderBody()}
       ${
-        this.allowCustom && !this.denied
+        this.allowCustom && this.subject && this.fresh && !this.denied
           ? html`<div class="actions">
-                <sl-button size="small" @click=${this.openTest}
-                  >${this.testing ? 'Close test' : 'Test a call'}</sl-button
-                >
-              </div>
-              ${
-                this.testing
-                  ? html`<form @submit=${this.runTest}>
-                      <label
-                        >Tool
-                        <select
-                          .value=${this.customTool}
-                          @change=${(e: Event) =>
-                            (this.customTool = (
-                              e.target as HTMLSelectElement
-                            ).value)}
-                        >
-                          ${this.tools.map(
-                            (t) =>
-                              html`<option value=${t.id}>
-                                ${t.detail ? `${t.name} (${t.detail})` : t.name}
-                              </option>`
-                          )}
-                        </select></label
-                      >
-                      <label
-                        >Arguments
-                        <textarea
-                          .value=${this.customArgs}
-                          @input=${(e: Event) =>
-                            (this.customArgs = (
-                              e.target as HTMLTextAreaElement
-                            ).value)}
-                        ></textarea>
-                      </label>
-                      <span class="scope"
-                        >No approval or provider call is made. Inputs stay on
-                        this page.</span
-                      >
-                      ${
-                        this.customError
-                          ? html`<span class="error" role="alert"
-                              >${this.customError}</span
-                            >`
-                          : nothing
-                      }
-                      <div class="actions">
-                        <sl-button size="small" type="submit">Test</sl-button>
-                        <sl-button
-                          size="small"
-                          variant="text"
-                          @click=${() => {
-                            this.custom = null;
-                            this.customArgs = '{}';
-                          }}
-                          >Reset sample</sl-button
-                        >
-                      </div>
-                    </form>`
-                  : nothing
-              }`
+              <effective-access-preview
+                collapsed
+                .subject=${this.subject}
+                .subjectName=${this.name}
+                .invitee=${this.invitee}
+                .toolSetId=${this.toolSetId}
+                .proposed=${this.proposed}
+                .assign=${this.assign}
+              ></effective-access-preview>
+            </div>`
           : nothing
       }
     </section>`;

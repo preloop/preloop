@@ -1,5 +1,9 @@
 import '../../components/builtin-agent-settings';
-import { consoleSessionReady } from '../../console-session';
+import '../../components/effective-access-preview';
+import {
+  consoleSessionReady,
+  currentConsoleSession,
+} from '../../console-session';
 import { isNewConsole } from '../../utils/console-preferences';
 import { consoleHref } from '../../console-route-aliases';
 import { confirmAgentOffboard } from '../../components/agent-offboard-dialog';
@@ -290,6 +294,7 @@ export class AgentDetailView extends LitElement {
   @state() private desktopEndpoints: DesktopEndpoint[] = [];
   @state() private canControlDesktop = false;
   /** `manage_agents`: may enable a desktop on the agent's host (#1566). */
+  @state() private primaryAdmin = false;
   @state() private canManageAgents = false;
   @state() private canViewApprovalReadiness = false;
 
@@ -861,7 +866,12 @@ export class AgentDetailView extends LitElement {
       location.search ?? window.location.search
     );
     this.selectedSessionId = params.get('session');
-    const requestedTab = params.get('tab');
+    const requestedTab =
+      isNewConsole() &&
+      nextAgentId !== 'preloop_agent' &&
+      params.get('tab') === 'access'
+        ? 'tools'
+        : params.get('tab');
     this.builtinTab = requestedTab || 'activity';
     if (this.selectedSessionId) this.activeTab = 'sessions';
     const validTabs = [
@@ -2189,6 +2199,7 @@ export class AgentDetailView extends LitElement {
     if (generation !== this.detailLoadGeneration) return;
     this.desktopEndpoints = endpoints;
     this.canControlDesktop = canTakeDesktopControl(profile);
+    this.primaryAdmin = !!(profile?.is_account_owner || profile?.is_superuser);
     this.canManageAgents =
       !!profile && hasPermission(profile.permissions, 'manage_agents');
     this.canViewApprovalReadiness =
@@ -4441,6 +4452,21 @@ export class AgentDetailView extends LitElement {
             ${
               this.activeTab === 'tools' && this.editorContextReady
                 ? html`
+                    ${
+                      isNewConsole() &&
+                      !this.agent.is_shared &&
+                      currentConsoleSession()?.enabled &&
+                      (this.primaryAdmin ||
+                        currentConsoleSession()?.permissions?.includes(
+                          'manage_account'
+                        ))
+                        ? html`<effective-access-preview
+                            collapsed
+                            .subject=${{ kind: 'agent', id: this.agent.id }}
+                            .subjectName=${this.agent.display_name}
+                          ></effective-access-preview>`
+                        : nothing
+                    }
                     <sl-card
                       class="tools-card"
                       style="width: 100%; overflow: auto; max-height: 800px; display: flex; flex-direction: column; border: none; box-shadow: 0 10px 32px rgba(19,27,46,0.03); border-radius: var(--sl-border-radius-large);"
