@@ -40,6 +40,9 @@ import { confirmDialog } from './confirm-dialog';
 import { type AgentChange, auditHref } from './agent-receipt';
 import './agent-approval';
 import './agent-plan';
+import './contribution-confirm';
+import './contribution-result';
+import type { Proposal } from './contribution-result';
 import './access-request-dialog';
 import './agent-dictation';
 import './agent-receipt';
@@ -92,6 +95,9 @@ export interface AgentEvents {
   holds: AgentHold[];
   plan?: { id: string; status: string; revision: string } | null;
   review_scope?: string | null;
+  can_propose?: boolean;
+  contribution_draft?: string | null;
+  contribution?: { id: string; status: string; revision: string } | null;
   changes: AgentChange[];
   revision: string;
 }
@@ -227,6 +233,12 @@ export class PreloopAgentActivity extends LitElement {
   @property({ attribute: false }) events: AgentEvents | null = null;
 
   @state() private own: AgentEvents | null = null;
+  @state() private proposing?: {
+    teams: boolean;
+    issue?: Proposal;
+    resume?: string;
+  };
+  private origin?: HTMLElement;
   @state() private error = '';
 
   private sync: SessionSync | null = null;
@@ -236,6 +248,29 @@ export class PreloopAgentActivity extends LitElement {
   static styles = css`
     :host {
       display: block;
+    }
+    .offer {
+      padding-block: var(--sl-spacing-small);
+      font-size: var(--console-text-meta);
+    }
+    .offer a,
+    summary {
+      display: flex;
+      align-items: center;
+      color: var(--console-link-color);
+      cursor: pointer;
+      text-decoration: none;
+      min-height: 44px;
+    }
+    summary {
+      display: list-item;
+      line-height: 44px;
+    }
+    .offer sl-button {
+      --sl-input-height-small: 44px;
+    }
+    .offer p {
+      margin: 0;
     }
     h3 {
       margin: 12px 0 0;
@@ -249,6 +284,80 @@ export class PreloopAgentActivity extends LitElement {
       font-size: var(--console-text-meta);
     }
   `;
+
+  private offer(events: AgentEvents): unknown {
+    const turn = last(events.messages);
+    if (!events.can_propose) return nothing;
+    if (events.contribution_draft && (!this.proposing || this.proposing.resume))
+      return html`<div class="offer">
+        <sl-button
+          size="small"
+          @click=${(event: Event) => {
+            this.origin = event.currentTarget as HTMLElement;
+            this.proposing = {
+              teams: false,
+              resume: events.contribution_draft || undefined,
+            };
+          }}
+          >Resume private draft</sl-button
+        >
+      </div>`;
+    if (
+      !turn?.answer ||
+      events.pending_turn ||
+      events.holds.some((h) => h.status === 'held') ||
+      (events.plan &&
+        ['preview', 'awaiting', 'applying'].includes(events.plan.status))
+    )
+      return nothing;
+    // The starter has a known product alternative. No model content is
+    // parsed for controls, destinations or words to publish.
+    const teams =
+      /\bteams\b/i.test(turn.text) &&
+      /\b(weekly|scheduled)\b/i.test(turn.text) &&
+      /\breports?\b/i.test(turn.text);
+    const launch = html`<sl-button
+      size="small"
+      data-testid="agent-propose"
+      @click=${(event: Event) => {
+        this.origin = event.currentTarget as HTMLElement;
+        this.proposing = { teams };
+      }}
+      >Propose it to Preloop</sl-button
+    >`;
+    if (teams && !events.contribution)
+      return html`<div class="offer">
+        <p class="meta">Weekly reports · Slack supported · Teams unavailable</p>
+        <a href="/console/reports/delivery">Review delivery reports</a>
+        ${launch}
+      </div>`;
+    return html`<details class="offer">
+      <summary>Missing a feature?</summary>
+      <p class="meta">
+        Check your settings and access first. Only propose a feature if Preloop
+        does not support the outcome.
+      </p>
+      ${launch}
+    </details>`;
+  }
+
+  get reviewingContribution(): boolean {
+    return !!this.proposing;
+  }
+
+  private finishProposal(): void {
+    this.proposing = undefined;
+    this.changed();
+    const origin = this.origin;
+    this.origin = undefined;
+    void this.updateComplete.then(() => {
+      if (origin?.isConnected) origin.focus();
+      else
+        this.renderRoot
+          .querySelector<HTMLElement>('.offer sl-button, summary')
+          ?.focus();
+    });
+  }
 
   private get hosted(): boolean {
     return this.events === null;
@@ -270,6 +379,7 @@ export class PreloopAgentActivity extends LitElement {
   }
 
   protected willUpdate(changed: PropertyValues<this>): void {
+    if (!this.snapshot?.can_propose) this.proposing = undefined;
     if (
       changed.has('conversationId') ||
       changed.has('account') ||
@@ -277,6 +387,7 @@ export class PreloopAgentActivity extends LitElement {
     ) {
       this.disconnect();
       this.own = null;
+      this.proposing = undefined;
       this.error = '';
       this.connect();
     }
@@ -361,7 +472,43 @@ export class PreloopAgentActivity extends LitElement {
     return html`<div
       @agent-decided=${this.changed}
       @agent-changed=${this.changed}
+      @review-issue=${(event: CustomEvent<Proposal>) => {
+        if (
+          events.can_propose &&
+          event.detail.conversation_id === events.conversation_id
+        ) {
+          this.origin = event
+            .composedPath()
+            .find(
+              (node) =>
+                node instanceof HTMLElement && node.localName === 'sl-button'
+            ) as HTMLElement;
+          this.proposing = { teams: false, issue: event.detail };
+        }
+      }}
     >
+      ${
+        events.contribution
+          ? html`<contribution-result
+              request=${events.contribution.id}
+              selected=${this.hosted ? new URLSearchParams(location.search).get('contribution') || '' : ''}
+              revision=${events.contribution.revision}
+              conversation=${events.conversation_id}
+            ></contribution-result>`
+          : nothing
+      }
+      ${this.offer(events)}
+      ${
+        events.can_propose && this.proposing
+          ? html`<contribution-confirm
+              conversation=${events.conversation_id}
+              ?teams=${this.proposing.teams}
+              .issue=${this.proposing.issue}
+              resume=${this.proposing.resume || ''}
+              @contribution-close=${this.finishProposal}
+            ></contribution-confirm>`
+          : nothing
+      }
       ${repeat(
         events.plan ? [events.plan] : [],
         (plan) =>
@@ -489,7 +636,7 @@ export class PreloopAgentPanel extends LitElement {
         color: var(--console-body-color, inherit);
         font-size: var(--console-text-body);
         line-height: 1.45;
-        transform: translateX(0);
+        transform: none;
       }
       aside[data-layout='overlay'] {
         box-shadow: var(--console-raised-shadow);
@@ -853,6 +1000,7 @@ export class PreloopAgentPanel extends LitElement {
       const next = await recordRead<AgentEvents>(eventsPath(id));
       if (generation !== this.generation || id !== this.conversationId) return;
       const grew =
+        next.contribution?.id !== this.events?.contribution?.id ||
         (next.messages.length ?? 0) !== (this.events?.messages.length ?? 0) ||
         last(next.messages)?.answer !== last(this.events?.messages)?.answer;
       this.events = mergeEvents(this.events, next);
@@ -1171,6 +1319,29 @@ export class PreloopAgentPanel extends LitElement {
         conversation-id=${events.conversation_id}
         person=${this.person}
         ?can-audit=${!!this.access?.can_audit}
+        @click=${(event: MouseEvent) => {
+          if (
+            event.button ||
+            event.metaKey ||
+            event.ctrlKey ||
+            event.shiftKey ||
+            event.altKey
+          )
+            return;
+          const path = event.composedPath();
+          const link = path.find((item) => item instanceof HTMLAnchorElement);
+          if (
+            link instanceof HTMLAnchorElement &&
+            link.origin === location.origin &&
+            path.some(
+              (item) =>
+                item instanceof HTMLElement &&
+                (item.localName === 'contribution-result' ||
+                  item.classList.contains('offer'))
+            )
+          )
+            this.close();
+        }}
         @agent-activity=${() =>
           void this.refresh().then(() =>
             this.sync?.post('send', this.events?.revision ?? '')
@@ -1350,7 +1521,10 @@ export class PreloopAgentPanel extends LitElement {
           if (
             event.key === 'Escape' &&
             !event.defaultPrevented &&
-            !this.requestingAccess
+            !this.requestingAccess &&
+            !this.renderRoot.querySelector<PreloopAgentActivity>(
+              'preloop-agent-activity'
+            )?.reviewingContribution
           ) {
             event.stopPropagation();
             this.close();

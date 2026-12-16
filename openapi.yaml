@@ -34519,6 +34519,353 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/contribution/drafts:
+    post:
+      tags:
+      - Preloop agent
+      summary: Propose Contribution
+      description: Review public text privately. Reserve nothing.
+      operationId: propose_contribution_api_v1_contribution_drafts_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Draft'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Propose Contribution Api V1 Contribution Drafts Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/contribution/drafts/{request_id}:
+    put:
+      tags:
+      - Preloop agent
+      summary: Edit Contribution
+      description: Require a fresh preview for any changed title, body, destination
+        or credit.
+      operationId: edit_contribution_api_v1_contribution_drafts__request_id__put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Edit'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Edit Contribution Api V1 Contribution Drafts  Request
+                  Id  Put
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/contribution/drafts/{request_id}/cancel:
+    post:
+      tags:
+      - Preloop agent
+      summary: Cancel Contribution
+      description: Discard private text and make the reviewed revision unusable.
+      operationId: cancel_contribution_api_v1_contribution_drafts__request_id__cancel_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContributionReview'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                title: Response Cancel Contribution Api V1 Contribution Drafts  Request
+                  Id  Cancel Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/contribution/drafts/{request_id}/confirm:
+    post:
+      tags:
+      - Preloop agent
+      summary: Confirm Contribution
+      description: Authorize only the single operation the person reviewed.
+      operationId: confirm_contribution_api_v1_contribution_drafts__request_id__confirm_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContributionReview'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Confirm Contribution Api V1 Contribution Drafts  Request
+                  Id  Confirm Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/contribution/{request_id}:
+    get:
+      tags:
+      - Preloop agent
+      summary: Read Contribution
+      description: Read the recorded receipt without contacting a publisher.
+      operationId: read_contribution_api_v1_contribution__request_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Read Contribution Api V1 Contribution  Request Id  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/contribution/{request_id}/check:
+    post:
+      tags:
+      - Preloop agent
+      summary: Check Contribution
+      description: Reconcile an accepted operation, never create another one.
+      operationId: check_contribution_api_v1_contribution__request_id__check_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Check Contribution Api V1 Contribution  Request Id  Check
+                  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/contribution/receipts:
+    post:
+      tags:
+      - Preloop agent
+      summary: Contribution Receipt
+      description: Authenticate private delivery evidence using a distinct installation
+        key.
+      operationId: contribution_receipt_api_v1_contribution_receipts_post
+      parameters:
+      - name: signature
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Signature
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Delivery'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: boolean
+                title: Response Contribution Receipt Api V1 Contribution Receipts
+                  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/agent/eligibility:
     get:
       tags:
@@ -67746,6 +68093,18 @@ components:
       - allowed_recovery_modes
       - warnings
       title: ContinuationPreview
+    ContributionReview:
+      properties:
+        revision:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          title: Revision
+      additionalProperties: false
+      type: object
+      required:
+      - revision
+      title: ContributionReview
+      description: One previously displayed server revision.
     ConversationDecision:
       properties:
         action:
@@ -69291,6 +69650,91 @@ components:
       - name
       title: DefaultPoolImpactFlow
       description: An enabled flow that names no pool and follows the account default.
+    Delivery:
+      properties:
+        request_id:
+          type: string
+          format: uuid
+          title: Request Id
+        revision:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          title: Revision
+        sequence:
+          type: integer
+          exclusiveMinimum: 0.0
+          title: Sequence
+        number:
+          type: integer
+          exclusiveMinimum: 0.0
+          title: Number
+        change:
+          anyOf:
+          - type: integer
+            exclusiveMinimum: 0.0
+          - type: 'null'
+          title: Change
+        state:
+          type: string
+          enum:
+          - opened
+          - closed
+          - declined
+          - merged
+          title: State
+        release:
+          anyOf:
+          - type: string
+            maxLength: 64
+            pattern: ^v?[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?$
+          - type: 'null'
+          title: Release
+        included_change:
+          anyOf:
+          - type: integer
+            exclusiveMinimum: 0.0
+          - type: 'null'
+          title: Included Change
+        rollout_account:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Rollout Account
+        deployed:
+          type: boolean
+          title: Deployed
+          default: false
+        enabled:
+          type: boolean
+          title: Enabled
+          default: false
+        installed:
+          anyOf:
+          - type: string
+            maxLength: 64
+            pattern: ^v?[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?$
+          - type: 'null'
+          title: Installed
+        rolled_back:
+          type: boolean
+          title: Rolled Back
+          default: false
+      additionalProperties: false
+      type: object
+      required:
+      - request_id
+      - revision
+      - sequence
+      - number
+      - state
+      title: Delivery
+      description: 'One full observation from the installation''s trusted reconciler.
+
+
+        The join to deployment proof stays private. Independent of delivery order,
+
+        only the latest authenticated observation can change effective availability.'
     DeliveryPreview:
       properties:
         state:
@@ -71509,6 +71953,47 @@ components:
       - retention_days
       title: DiscoverySaltResponse
       description: The per-account hash salt and current inventory collection settings.
+    Draft:
+      properties:
+        title:
+          type: string
+          maxLength: 180
+          minLength: 1
+          title: Title
+        description:
+          type: string
+          maxLength: 12000
+          minLength: 1
+          title: Description
+        credit:
+          type: boolean
+          title: Credit
+          default: false
+        kind:
+          type: string
+          enum:
+          - pull
+          - issue
+          title: Kind
+          default: pull
+        conversation_id:
+          type: string
+          format: uuid
+          title: Conversation Id
+        private_run:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Private Run
+      additionalProperties: false
+      type: object
+      required:
+      - title
+      - description
+      - conversation_id
+      title: Draft
+      description: A private draft tied to a conversation, with no imported transcript.
     DraftCall:
       properties:
         tool_id:
@@ -71671,6 +72156,41 @@ components:
       - rule_id
       title: DuplicateAccessRuleDetail
       description: Human-readable conflict with the ID of the matching active rule.
+    Edit:
+      properties:
+        revision:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          title: Revision
+        title:
+          type: string
+          maxLength: 180
+          minLength: 1
+          title: Title
+        description:
+          type: string
+          maxLength: 12000
+          minLength: 1
+          title: Description
+        credit:
+          type: boolean
+          title: Credit
+          default: false
+        kind:
+          type: string
+          enum:
+          - pull
+          - issue
+          title: Kind
+          default: pull
+      additionalProperties: false
+      type: object
+      required:
+      - revision
+      - title
+      - description
+      title: Edit
+      description: An edit invalidates every earlier preview.
     EffectivePublicationPolicy:
       properties:
         mode:
@@ -89391,6 +89911,23 @@ components:
             $ref: '#/components/schemas/PanelHold'
           type: array
           title: Holds
+        can_propose:
+          type: boolean
+          title: Can Propose
+          default: false
+        contribution_draft:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Contribution Draft
+        contribution:
+          anyOf:
+          - additionalProperties:
+              type: string
+            type: object
+          - type: 'null'
+          title: Contribution
         plan:
           anyOf:
           - additionalProperties:
