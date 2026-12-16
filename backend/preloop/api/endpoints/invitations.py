@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from typing import Annotated, Any, Optional
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import get_current_active_user, get_password_hash
@@ -65,24 +65,50 @@ public_router = APIRouter()  # Public endpoints (no auth required)
 STALE_SCOPE = "The access in this invitation changed; ask for a new invitation"
 
 
-def _not_pending(invitation: models.UserInvitation, action: str) -> HTTPException:
-    """Build the 409 for acting on an invitation that is no longer pending.
+ConflictDetail = Annotated[
+    bool,
+    Query(
+        description=(
+            "Answer a finished invitation with 409 and a structured detail "
+            "(code, status, accepted_user_id). Without it the endpoint keeps "
+            "its original 400 with a text detail."
+        ),
+    ),
+]
+
+
+def _not_pending(
+    invitation: models.UserInvitation, action: str, structured: bool = False
+) -> HTTPException:
+    """Build the refusal for acting on an invitation that is no longer pending.
+
+    Existing callers get the original 400 with a text detail that names the
+    status. Callers that opt in with ``conflict_detail=true`` get a 409 whose
+    detail also carries the member an accepted invitation created, so the
+    console can open that person.
 
     Args:
         invitation: The invitation in its current state.
         action: The refused action, such as ``cancel`` or ``resend``.
+        structured: Whether the caller asked for the structured conflict.
 
     Returns:
-        An exception whose detail names the status and, once accepted, the
-        member it created so the console can open that person.
+        The exception to raise.
     """
+    accepted = invitation.status == UserInvitationStatus.ACCEPTED
+    text = (
+        f"Cannot {action} an accepted invitation"
+        if accepted
+        else f"Cannot {action} invitation with status: {invitation.status}"
+    )
+    if not structured:
+        return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=text)
     detail: dict[str, Any] = {
         "code": "invitation_not_pending",
         "status": invitation.status,
-        "message": f"Cannot {action} invitation with status: {invitation.status}",
+        "message": text,
     }
-    if invitation.status == UserInvitationStatus.ACCEPTED:
-        detail["message"] = f"Cannot {action} an accepted invitation"
+    if accepted:
         detail["accepted_user_id"] = (
             str(invitation.accepted_by) if invitation.accepted_by else None
         )
@@ -553,6 +579,7 @@ def cancel_invitation(
     invitation_id: UUID,
     current_user: Annotated[User, Depends(get_current_active_user)],
     db: Session = Depends(get_db_session),
+    conflict_detail: ConflictDetail = False,
 ) -> None:
     """Cancel a pending invitation.
 
@@ -560,6 +587,7 @@ def cancel_invitation(
         invitation_id: Invitation ID to cancel
         current_user: Current authenticated user
         db: Database session
+        conflict_detail: Answer a finished invitation with the structured 409.
 
     Raises:
         HTTPException: If invitation not found, not in same account, or already accepted
@@ -587,7 +615,7 @@ def cancel_invitation(
         raise HTTPException(status_code=404, detail="Invitation not found")
     if locked.status != UserInvitationStatus.PENDING:
         db.rollback()
-        raise _not_pending(locked, "cancel")
+        raise _not_pending(locked, "cancel", conflict_detail)
 
     crud_user_invitation.cancel_locked(db, invitation=locked)
     db.commit()
@@ -605,6 +633,7 @@ def resend_invitation(
     invitation_id: UUID,
     current_user: Annotated[User, Depends(get_current_active_user)],
     db: Session = Depends(get_db_session),
+    conflict_detail: ConflictDetail = False,
 ) -> InvitationResendResult:
     """Resend an invitation email and report whether it reached the mail server.
 
@@ -612,6 +641,7 @@ def resend_invitation(
         invitation_id: Invitation ID to resend
         current_user: Current authenticated user
         db: Database session
+        conflict_detail: Answer a finished invitation with the structured 409.
 
     Returns:
         Whether the email reached the mail server, and why not.
@@ -636,7 +666,7 @@ def resend_invitation(
 
     # Resend never changes scope; it only re-delivers the same invitation.
     if invitation.status != UserInvitationStatus.PENDING:
-        raise _not_pending(invitation, "resend")
+        raise _not_pending(invitation, "resend", conflict_detail)
 
     # Check if invitation is expired
     if invitation.expires_at < datetime.now(timezone.utc):
@@ -923,7 +953,7 @@ def _redeem(
     if locked is None:
         raise HTTPException(status_code=404, detail="Invalid invitation token")
     if locked.status != UserInvitationStatus.PENDING:
-        raise _not_pending(locked, "accept")
+        raise _not_pending(locked, "accept", structured=True)
     if locked.expires_at <= datetime.now(timezone.utc):
         raise HTTPException(status_code=400, detail="This invitation has expired")
 

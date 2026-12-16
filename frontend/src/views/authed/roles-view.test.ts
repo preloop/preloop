@@ -71,18 +71,29 @@ function text(el: RolesView): string {
 
 describe('roles-view', () => {
   afterEach(() => {
+    history.replaceState({}, '', '/');
     sinon.restore();
     setConsoleSession(null);
     localStorage.removeItem('accessToken');
   });
 
-  it('states each label’s meaning and lists other roles separately', async () => {
+  it('lists every role of the account and explains the labels', async () => {
     localStorage.setItem('accessToken', 't');
     session(['view_users', 'assign_roles']);
     stub(true);
     const el = await fixture<RolesView>(html`<roles-view></roles-view>`);
-    await waitUntil(() => text(el).includes('tracker_manager'));
+    await waitUntil(() => text(el).includes('Tracker manager'));
     const all = text(el);
+    // Every stored role is a row, with the label it stands for.
+    for (const name of [
+      'Owner',
+      'Admin',
+      'Member (Executor)',
+      'Tracker manager',
+    ])
+      expect(all).to.contain(name);
+    const skeleton = el.shadowRoot!.querySelector('console-route-skeleton')!;
+    expect(skeleton.count).to.deep.equal({ matched: 4, total: 4 });
     expect(all).to.contain(
       'Manages people and rules. Billing depends on owner rights.'
     );
@@ -90,15 +101,32 @@ describe('roles-view', () => {
     expect(all).to.contain(
       'A Member who also decides on held calls routed to them.'
     );
-    expect(all).to.contain('Named workflow');
-    // The labelled roles are not repeated as custom ones.
-    const custom = el.shadowRoot!.querySelector('.card')!.textContent!;
-    expect(custom).to.contain('tracker_manager');
-    expect(custom).to.not.contain('executor');
+    expect(all).to.contain('named workflow');
+    expect(document.title).to.equal('Roles · Preloop');
+    const primary =
+      skeleton.shadowRoot!.querySelector<HTMLAnchorElement>('.primary')!;
+    expect(primary.textContent).to.equal('Assign role');
+    expect(primary.getAttribute('href')).to.not.contain('classic');
+  });
+
+  it('assigns a role in a dialog on the page', async () => {
+    localStorage.setItem('accessToken', 't');
+    session(['view_users', 'assign_roles']);
+    stub(true);
+    const el = await fixture<RolesView>(html`<roles-view></roles-view>`);
+    await waitUntil(() => text(el).includes('Tracker manager'));
     const skeleton = el.shadowRoot!.querySelector('console-route-skeleton')!;
-    expect(
-      skeleton.shadowRoot!.querySelector('.primary')!.textContent
-    ).to.equal('Assign role');
+    skeleton.shadowRoot!.querySelector<HTMLAnchorElement>('.primary')!.click();
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('role-assign-dialog')).to.exist;
+    expect(location.pathname).to.not.equal('/console/people');
+    expect(location.search).to.contain('dialog=assign');
+    el.shadowRoot!.querySelector('role-assign-dialog')!.dispatchEvent(
+      new CustomEvent('role-assign-close')
+    );
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('role-assign-dialog')).to.equal(null);
+    expect(location.search).to.not.contain('dialog');
   });
 
   it('never promises limited roles without role controls', async () => {
