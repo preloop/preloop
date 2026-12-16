@@ -2278,6 +2278,407 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/agents/discovery-progress:
+    get:
+      tags:
+      - Discovery
+      summary: Read Discovery Progress
+      description: Compare machine inventory and managed settings without inferring
+        use.
+      operationId: read_discovery_progress_api_v1_agents_discovery_progress_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: scope
+        in: query
+        required: false
+        schema:
+          enum:
+          - all
+          - expected
+          - unmatched
+          type: string
+          default: all
+          title: Scope
+      - name: fingerprint
+        in: query
+        required: false
+        schema:
+          type: array
+          items:
+            type: string
+            pattern: ^[0-9a-f]{64}$
+          maxItems: 500
+          title: Fingerprint
+      - name: since
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Since
+      - name: state
+        in: query
+        required: false
+        schema:
+          enum:
+          - current
+          - partial
+          - failed
+          - unsupported
+          - opted_out
+          - missing
+          - stale
+          - unverified
+          - ''
+          type: string
+          default: ''
+          title: State
+      - name: channel
+        in: query
+        required: false
+        schema:
+          enum:
+          - organization
+          - mdm
+          - managed_settings
+          - cli
+          - unknown
+          - ''
+          type: string
+          default: ''
+          title: Channel
+      - name: settings
+        in: query
+        required: false
+        schema:
+          enum:
+          - locked
+          - failed
+          - removed
+          - manual
+          - current
+          - missing
+          - stale
+          - unverified
+          - ''
+          type: string
+          default: ''
+          title: Settings
+      - name: governance
+        in: query
+        required: false
+        schema:
+          enum:
+          - governed
+          - discovered
+          - unassigned
+          - ''
+          type: string
+          default: ''
+          title: Governance
+      - name: query
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 128
+          default: ''
+          title: Query
+      - name: sort
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^-?(device|label|report|state|channel)$
+          default: device
+          title: Sort
+      - name: count
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 1024
+          - type: 'null'
+          title: Cursor
+      - name: installation_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Installation Id
+      - name: decision_key
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Decision Key
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Read Discovery Progress Api V1 Agents Discovery Progress
+                  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agents/discovery-devices/{fingerprint}/summary:
+    get:
+      tags:
+      - Discovery
+      summary: Discovery Device Summary
+      description: Resolve a visible fingerprint without exposing credential or file
+        metadata.
+      operationId: discovery_device_summary_api_v1_agents_discovery_devices__fingerprint__summary_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: fingerprint
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Fingerprint
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Discovery Device Summary Api V1 Agents Discovery Devices  Fingerprint  Summary
+                  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agents/{agent_id}/enrollments/{enrollment_id}/setup:
+    get:
+      tags:
+      - Discovery
+      summary: Pending Setup Preflight
+      description: Preview local writability or explicit manual paste before issuing
+        a key.
+      operationId: pending_setup_preflight_api_v1_agents__agent_id__enrollments__enrollment_id__setup_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Agent Id
+      - name: enrollment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Enrollment Id
+      - name: destination
+        in: query
+        required: false
+        schema:
+          enum:
+          - unknown
+          - read_only
+          - writable
+          - manual
+          - locked
+          type: string
+          default: unknown
+          title: Destination
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Pending Setup Preflight Api V1 Agents  Agent Id  Enrollments  Enrollment
+                  Id  Setup Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    post:
+      tags:
+      - Discovery
+      summary: Change Pending Key
+      description: Cancel or issue once. A lost reply requires another scoped preview.
+      operationId: change_pending_key_api_v1_agents__agent_id__enrollments__enrollment_id__setup_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Agent Id
+      - name: enrollment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Enrollment Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PendingKeyChange'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Change Pending Key Api V1 Agents  Agent Id  Enrollments  Enrollment
+                  Id  Setup Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agents/discovery-setup:
+    get:
+      tags:
+      - Discovery
+      summary: Discovery Setup
+      description: Preview discovery independently from local application enrollment.
+      operationId: discovery_setup_api_v1_agents_discovery_setup_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: source
+        in: query
+        required: true
+        schema:
+          enum:
+          - cli
+          - organization
+          - mdm
+          type: string
+          title: Source
+      - name: destination
+        in: query
+        required: false
+        schema:
+          enum:
+          - unknown
+          - read_only
+          - writable
+          - manual
+          - locked
+          type: string
+          default: unknown
+          title: Destination
+      - name: connection_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Connection Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Discovery Setup Api V1 Agents Discovery Setup Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/agents/discovery-rule:
     get:
       tags:
@@ -4681,6 +5082,16 @@ paths:
       description: Return every agent type seen or decided, evaluated against its
         policy.
       operationId: get_agent_inventory_api_v1_agents_agent_inventory_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: impact
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Impact
       responses:
         '200':
           description: Successful Response
@@ -4688,14 +5099,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AgentInventory'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
         '401':
           description: Invalid or expired credential
         '403':
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
-      security:
-      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/agents/agent-decisions:
     get:
@@ -57344,6 +57759,49 @@ components:
             format: uuid
           - type: 'null'
           title: Candidate Id
+        agent_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Agent Id
+        owner_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Owner Id
+        lifecycle_state:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Lifecycle State
+        follow_up:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Follow Up
+        complete_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Complete At
+        complete_version:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Complete Version
+        reporter:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reporter
+        verification:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Verification
         first_seen_at:
           anyOf:
           - type: string
@@ -90469,6 +90927,42 @@ components:
       - pathPattern
       title: PathSource
       description: Local path matcher, never a registrable marketplace.
+    PendingKeyChange:
+      properties:
+        action:
+          type: string
+          enum:
+          - issue
+          - replace
+          - cancel
+          title: Action
+        destination:
+          type: string
+          enum:
+          - unknown
+          - read_only
+          - writable
+          - manual
+          - locked
+          title: Destination
+        preview:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          title: Preview
+        credential_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Credential Id
+      additionalProperties: false
+      type: object
+      required:
+      - action
+      - destination
+      - preview
+      title: PendingKeyChange
+      description: Confirm one specific destination and the credential being replaced.
     PeopleResponse:
       properties:
         items:

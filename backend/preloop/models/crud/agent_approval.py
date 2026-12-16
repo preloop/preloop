@@ -130,8 +130,37 @@ class CRUDAgentApproval:
                 c.status != "ignored",
             )
         ).one()
+        from preloop.services.agent_policy import _policy_of, evaluate
+
         row = self.get(db, account_id=account_id, agent_kind=agent_kind)
+        policy = _policy_of(row)
+        impact = []
+        for version, installations, devices in db.execute(
+            select(
+                c.agent_version,
+                func.count(),
+                func.count(c.workstation_fingerprint.distinct()),
+            )
+            .where(
+                c.account_id == account_id,
+                c.agent_kind == agent_kind,
+                c.status != "ignored",
+            )
+            .group_by(c.agent_version)
+            .order_by(c.agent_version)
+        ):
+            verdict, reason = evaluate(policy, version)
+            impact.append(
+                dict(
+                    version=version,
+                    installations=installations,
+                    devices=devices,
+                    verdict=verdict,
+                    reason=reason,
+                )
+            )
         return dict(
+            impact=impact,
             agent_kind=agent_kind,
             total=total,
             device_count=count,
@@ -155,10 +184,13 @@ class CRUDAgentApproval:
         *,
         account_id: UUID,
         agent_kind: str,
+        viewer: models.User,
         cursor: UUID | None,
         limit: int,
     ) -> dict[str, Any]:
         """Read a bounded installation page with a tenant and type scoped anchor."""
+        if account_id != viewer.account_id:
+            raise ValueError("Check the latest devices")
         c = models.DiscoveredAgentCandidate
         query = select(c).where(
             c.account_id == account_id,
@@ -170,17 +202,31 @@ class CRUDAgentApproval:
                 raise ValueError("Check the latest devices")
             query = query.where(c.id > cursor)
         rows = list(db.scalars(query.order_by(c.id).limit(limit + 1)))
-        return dict(
-            next_cursor=rows[limit - 1].id if len(rows) > limit else None,
-            devices=[
+        from preloop.services.agent_policy import _policy_of, evaluate
+
+        from . import discovery_progress
+
+        decision = self.get(db, account_id=account_id, agent_kind=agent_kind)
+        evidence = discovery_progress.version_reports(
+            db, viewer, rows[:limit], {agent_kind: decision} if decision else {}
+        )
+        devices = []
+        for r in rows[:limit]:
+            verdict, reason = evaluate(_policy_of(decision), r.agent_version)
+            devices.append(
                 dict(
                     device=r.workstation_fingerprint,
                     version=r.agent_version,
                     source="discovery",
                     last_seen_at=_aware_utc(r.last_seen_at),
+                    verdict=verdict,
+                    reason=reason,
+                    **evidence[r.id],
                 )
-                for r in rows[:limit]
-            ],
+            )
+        return dict(
+            next_cursor=rows[limit - 1].id if len(rows) > limit else None,
+            devices=devices,
         )
 
     def set_state(
@@ -223,6 +269,10 @@ class CRUDAgentApproval:
         from . import discovery_review
         from .expected_device import crud_expected_device
 
+        if exact_version and (
+            approval_state != "approved" or min_version or blocked_versions
+        ):
+            raise ValueError("A pin cannot be combined with version ranges")
         crud_expected_device.lock_account(db, account_id=account_id)
         if expected_revision is not None or review_id or exact_version:
             if not decided_by_user_id or expected_revision is None:
@@ -307,8 +357,12 @@ class CRUDAgentApproval:
         """
         event, user = models.AgentDecisionEvent, models.User
         statement = (
-            select(event, user.username, user.full_name)
-            .outerjoin(user, user.id == event.decided_by_user_id)
+            select(event, user.username, user.full_name, user.id)
+            .outerjoin(
+                user,
+                (user.id == event.decided_by_user_id)
+                & (user.account_id == event.account_id),
+            )
             .where(event.account_id == account_id)
             .order_by(event.created_at.desc(), event.id.desc())
             .limit(max(1, min(limit, MAX_AGENT_DECISION_EVENTS)))
@@ -325,10 +379,10 @@ class CRUDAgentApproval:
                 "min_version": row.min_version,
                 "blocked_versions": row.blocked_versions or [],
                 "note": row.note,
-                "decided_by_user_id": row.decided_by_user_id,
+                "decided_by_user_id": actor_id,
                 "decided_by": full_name or username,
             }
-            for row, username, full_name in db.execute(statement).all()
+            for row, username, full_name, actor_id in db.execute(statement).all()
         ]
 
     def sightings(

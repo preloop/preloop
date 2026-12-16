@@ -24,6 +24,7 @@ from .extension_approval import (
     effective_state_sql,
     legacy_any_version_sql,
 )
+from .extension_receipt import runner_match, snapshot_match
 from .extension_review import _digest, matches
 
 
@@ -36,22 +37,6 @@ def _identity(m: Any) -> Any:
     """Generate an opaque stable row id independent of the displayed name."""
     return func.concat(m.agent_kind, "/", m.extension_kind, "/", m.extension_id).label(
         "id"
-    )
-
-
-def _state() -> Any:
-    """An empty exact approval cannot verify missing bytes in the console."""
-    d, a = models.DiscoveredExtension, models.ExtensionApproval
-    return case(
-        (
-            and_(
-                a.approval_state == "approved",
-                a.content_scope == "exact",
-                d.content_hash.is_(None),
-            ),
-            "content_unverified",
-        ),
-        else_=effective_state_sql(),
     )
 
 
@@ -91,7 +76,7 @@ def _inventory(
 ) -> Any:
     """Aggregate installations first, retaining the worst effective state."""
     d, a = models.DiscoveredExtension, models.ExtensionApproval
-    state = _state()
+    state = effective_state_sql(require_evidence=True)
     name = func.coalesce(func.nullif(d.details["name"].as_string(), ""), d.extension_id)
     filters = _install_filters(q, account)
     rows = (
@@ -455,7 +440,7 @@ def _installations(
             d.event,
             d.hook_count,
             d.id_hashed,
-            _state().label("effective_state"),
+            effective_state_sql(require_evidence=True).label("effective_state"),
             a.revision,
             a.decided_at,
             visible.scalar_subquery().label("direct"),
@@ -482,7 +467,9 @@ def _installations(
                 "delivery_at"
             ),
             delivery.policy_revision_hash,
-            receipt.source.label("receipt_source"),
+            case(
+                (runner_match(), "runner"), (receipt.source == "manual", "manual")
+            ).label("receipt_source"),
         )
         .select_from(d)
         .outerjoin(a, approval_join())
@@ -515,16 +502,7 @@ def _installations(
         )
         # Only the receipt that advanced the snapshot can identify its source.
         # An older writer's snapshot has no authenticated source.
-        .outerjoin(
-            receipt,
-            and_(
-                receipt.id == delivery.receipt_id,
-                receipt.account_id == delivery.account_id,
-                receipt.agent_kind == delivery.agent_kind,
-                receipt.workstation_fingerprint == delivery.workstation_fingerprint,
-                receipt.received_at == delivery.reported_at,
-            ),
-        )
+        .outerjoin(receipt, snapshot_match())
         .where(d.account_id == account, d.present, *_install_filters(q, account))
     )
     for column, value in zip(

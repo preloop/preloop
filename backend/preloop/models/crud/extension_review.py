@@ -42,12 +42,28 @@ def matches(model: Any, account_id: UUID, identity: ExtensionIdentity) -> Any:
     )
 
 
+def installation_digest(row: Any) -> str:
+    """Bind the reviewed installation independently of subsequent heartbeats."""
+    return _digest(
+        [
+            row.id,
+            row.workstation_fingerprint,
+            row.content_hash,
+            row.content_hash_status,
+            row.version,
+            row.scope,
+            row.source_kind,
+        ]
+    )
+
+
 def review(
     db: Session,
     account_id: UUID,
     identity: ExtensionIdentity,
     *,
     current: set[str] | None = None,
+    installation_digests: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Preflight the whole identity. Project file counts without reading text."""
     installation, load, delivery = (
@@ -86,6 +102,10 @@ def review(
         .where(matches(installation, account_id, identity), installation.present)
         .order_by(installation.id)
     ).all()
+    if installation_digests is not None:
+        installation_digests.update(
+            {str(row.id): installation_digest(row) for row in rows}
+        )
     devices = sorted({r.workstation_fingerprint for r in rows})
     loads = db.execute(
         select(
@@ -296,7 +316,8 @@ def apply_review(
             )
         ):
             raise PinConflictError("Check the content for this review")
-    scope = review(db, account_id, identity)
+    installations: dict[str, str] = {}
+    scope = review(db, account_id, identity, installation_digests=installations)
     if (
         scope["revision"] != decision.expected_revision
         or scope["evidence_revision"] != decision.evidence_revision
@@ -356,6 +377,7 @@ def apply_review(
     change.receipt = {
         "result": result.model_dump(mode="json"),
         "devices": scope["devices"],
+        "installations": installations,
         "evidence_revision": scope["evidence_revision"],
     }
     db.flush()

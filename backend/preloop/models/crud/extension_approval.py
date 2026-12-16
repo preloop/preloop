@@ -679,7 +679,13 @@ class PinConflictError(ValueError):
     """The hash is already pinned or the approval has no pin capacity left."""
 
 
-def effective_state(row: Any, approval: Any | None, pins: Iterable[Any] | None) -> str:
+def effective_state(
+    row: Any,
+    approval: Any | None,
+    pins: Iterable[Any] | None,
+    *,
+    require_evidence: bool = False,
+) -> str:
     """Derive the state a device row is in under its account decision.
 
     This is the single definition; ``effective_state_sql`` mirrors it for
@@ -689,6 +695,7 @@ def effective_state(row: Any, approval: Any | None, pins: Iterable[Any] | None) 
         row: Discovered extension (anything with ``content_hash``).
         approval: The matching approval, or None.
         pins: Pinned hashes, as strings or objects with ``content_hash``.
+        require_evidence: Mark missing bytes as unverified for exact reviews.
 
     Returns:
         ``unknown``, ``unapproved``, ``approved``, ``content_changed`` or
@@ -702,6 +709,8 @@ def effective_state(row: Any, approval: Any | None, pins: Iterable[Any] | None) 
     scope = getattr(approval, "content_scope", None)
     if scope == "any":
         return "approved"
+    if require_evidence and scope == "exact" and row.content_hash is None:
+        return "content_unverified"
     if not hashes:
         # An exact approval with nothing pinned approved no content yet: any
         # content a device reports since is new and needs review.
@@ -802,12 +811,15 @@ def legacy_any_version_sql() -> Any:
     )
 
 
-def effective_state_sql(preloop_managed: Any = None) -> Any:
+def effective_state_sql(
+    preloop_managed: Any = None, *, require_evidence: bool = False
+) -> Any:
     """SQL form of ``effective_state`` for an extension outer-joined to approval.
 
     Args:
         preloop_managed: The Preloop-hook test to apply; defaults to this row's
             ``preloop_managed_sql``. Counts pass one aggregated per identity.
+        require_evidence: Mark missing bytes as unverified for exact reviews.
     """
     if preloop_managed is None:
         preloop_managed = preloop_managed_sql()
@@ -817,21 +829,17 @@ def effective_state_sql(preloop_managed: Any = None) -> Any:
     pinned = exists().where(
         pin.approval_id == approval.id, pin.content_hash == extension.content_hash
     )
+    without_pins = approval.content_scope.is_distinct_from("exact")
+    if not require_evidence:
+        without_pins = without_pins | extension.content_hash.is_(None)
     return case(
         (approval.id.is_(None) & preloop_managed, literal("approved")),
         (approval.id.is_(None), literal("unknown")),
         (approval.approval_state != "approved", approval.approval_state),
         (approval.content_scope == "any", literal("approved")),
-        (
-            ~has_pins
-            & (
-                approval.content_scope.is_distinct_from("exact")
-                | extension.content_hash.is_(None)
-            ),
-            literal("approved"),
-        ),
-        (~has_pins, literal("content_changed")),
+        (~has_pins & without_pins, literal("approved")),
         (extension.content_hash.is_(None), literal("content_unverified")),
+        (~has_pins, literal("content_changed")),
         (pinned, literal("approved")),
         else_=literal("content_changed"),
     )

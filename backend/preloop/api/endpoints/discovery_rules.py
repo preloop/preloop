@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from preloop.api.auth.jwt import get_current_active_user
 from preloop.api.common import get_account_for_user
 from preloop.api.endpoints.console_navigation import operator_id
-from preloop.api.endpoints.extension_policy import _current_hashes, _policy
+from preloop.api.endpoints import extension_policy
 from preloop.models import models
 from preloop.models.crud import (
     console_preference,
@@ -102,6 +102,8 @@ def discovery_type(
     from preloop.models.crud import crud_agent_approval, discovery_review
 
     ensure_permission_in_oss(db, current_user, "view_agents")
+    if not discovery_rule.eligible(db, current_user, "view_agents"):
+        raise HTTPException(403, "Cannot read this inventory.")
     try:
         if count:
             return crud_agent_approval.type_scope(
@@ -121,6 +123,7 @@ def discovery_type(
             )
         return crud_agent_approval.type_page(
             db,
+            viewer=current_user,
             account_id=current_user.account_id,
             agent_kind=agent_kind,
             cursor=cursor,
@@ -138,12 +141,14 @@ def _device(
         db, user, "view_agents"
     ):
         raise HTTPException(403, "You cannot check this device.")
-    policy = _policy(db, account)
+    policy = extension_policy._policy(db, account)
     hashes = (
-        _current_hashes(db, account, policy)
+        extension_policy._current_hashes(db, account, policy)
         if policy.options.deliver_to_devices
         else {}
     )
+    from preloop.services.discovery_coverage import fleet_coverage
+
     try:
         return device_evidence.read(
             db,
@@ -152,7 +157,8 @@ def _device(
             hashes=hashes,
             revision=policy.revision,
             manage=discovery_rule.eligible(db, user),
-            roster=discovery_rule.can_view_roster(db, user),
+            roster=discovery_rule.can_view_roster(db, user)
+            and not fleet_coverage(db, user).unavailable,
         )
     except LookupError as exc:
         raise HTTPException(404, "Device not found") from exc

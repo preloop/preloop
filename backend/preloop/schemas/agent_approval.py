@@ -115,6 +115,14 @@ class AgentSighting(BaseModel):
     source: Literal["discovery", "runner"]
     onboarded: bool
     candidate_id: UUID | None = None
+    agent_id: UUID | None = None
+    owner_id: UUID | None = None
+    lifecycle_state: str | None = None
+    follow_up: str | None = None
+    complete_at: datetime | None = None
+    complete_version: str | None = None
+    reporter: str | None = None
+    verification: str | None = None
     first_seen_at: datetime | None = None
     last_seen_at: datetime | None = None
 
