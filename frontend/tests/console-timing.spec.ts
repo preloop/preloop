@@ -742,11 +742,14 @@ test('Sessions keeps page 50 ordered and restores the focused row on Back', asyn
     );
     // The rendered window can change between focus and Enter. Pin a row
     // on page 50 and activate the actual keyboard focus.
-    const target = await list.evaluate(
-      (el) =>
-        (el as import('../src/components/session-table').SessionTable)
-          .rows[2495].id
-    );
+    const { target, replay } = await list.evaluate((el) => {
+      const row = (el as import('../src/components/session-table').SessionTable)
+        .rows[2495];
+      return {
+        target: row.id,
+        replay: row.state === 'ended' && !!row.runtime_session_id,
+      };
+    });
     const link = list.locator(`tr[data-id="${target}"] .subject`);
     await link.focus();
     await expect(link).toBeFocused();
@@ -755,7 +758,14 @@ test('Sessions keeps page 50 ordered and restores the focused row on Back', asyn
     await page.keyboard.press('Enter');
     await expect(page).toHaveURL(new URL(href!, baseURL).href);
     await expect(
-      page.locator('session-case-view session-live-transcript')
+      page.locator('session-case-view [role=tab][aria-selected=true]')
+    ).toHaveText(replay ? 'Replay' : 'Live');
+    await expect(
+      page.locator(
+        replay
+          ? 'session-case-view preloop-session-observer'
+          : 'session-case-view session-live-transcript'
+      )
     ).toBeVisible();
     await page.goBack();
     await expect(list.locator('.subject:focus')).toHaveAttribute('href', href!);

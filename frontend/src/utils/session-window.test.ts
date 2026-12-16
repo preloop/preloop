@@ -1,6 +1,7 @@
 import { expect } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
+import { sessionCasePath } from './runtime-session-route';
 import {
   openSessionWindow,
   parseSessionCaseQuery,
@@ -76,11 +77,23 @@ describe('session window addresses', () => {
     expect(mode('?turn=../../x').turn).to.equal(null);
   });
 
+  it('leaves the default mode to the case, preserving explicit modes and positions', () => {
+    expect(sessionCasePath(ONE, '?q=words&searchRef=key')).to.equal(
+      '/console/sessions/' + ONE
+    );
+    expect(
+      sessionCasePath(ONE, '?mode=live&turn=t1&q=words', '#position')
+    ).to.equal('/console/sessions/' + ONE + '?mode=live&turn=t1#position');
+    expect(sessionCasePath(ONE, '?replay=optimize')).to.equal(
+      '/console/sessions/' + ONE + '?replay=optimize&mode=optimize'
+    );
+  });
+
   it('sends both old Talk addresses to Live with the composer focused', () => {
     expect(
       talkAliasTarget(
         '/console/agents/a1/talk',
-        `?session=${ONE}&window=1&source=agent-detail-view`,
+        `?session=${ONE}&window=1&source=agent-detail-view&q=words&searchRef=key`,
         '#t'
       )
     ).to.equal(

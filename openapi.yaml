@@ -9096,6 +9096,21 @@ paths:
           type: boolean
           default: false
           title: Include Related
+      - name: session_ids
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              type: string
+              format: uuid
+            minItems: 1
+            maxItems: 50
+          - type: 'null'
+          description: Limit to these runtime sessions
+          title: Session Ids
+        description: Limit to these runtime sessions
       - name: sort
         in: query
         required: false

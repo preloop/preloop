@@ -109,6 +109,7 @@ export class SessionLiveTranscript extends LitElement {
   /** Open around this turn instead of at the latest reply. */
   @property() turnId: string | null = null;
   @property() agentName = '';
+  @property({ type: Boolean }) ended = false;
   /** The case asks for Requests granularity; the transcript offers it. */
   @property({ type: Boolean }) requests = false;
 
@@ -291,6 +292,7 @@ export class SessionLiveTranscript extends LitElement {
       changed.has('turnId')
     )
       void this.load();
+    else if (changed.has('ended')) this.poll();
   }
 
   private get scroller(): HTMLElement | null {
@@ -407,6 +409,7 @@ export class SessionLiveTranscript extends LitElement {
   private poll(): void {
     this.stopPolling();
     if (
+      this.ended ||
       document.visibilityState !== 'visible' ||
       (!this.sessionId && !this.conversationId)
     )
@@ -606,9 +609,13 @@ export class SessionLiveTranscript extends LitElement {
     const count = this.total === 1 ? '1 turn' : this.total + ' turns';
     return html`<div class="bar" @keydown=${this.onKey}>
         <span class="grow">${this.loading ? '' : count}</span>
-        <span data-testid="follow-state"
-          >${this.following ? 'Following live' : 'Paused'}</span
-        >
+        ${
+          this.ended
+            ? nothing
+            : html`<span data-testid="follow-state"
+                >${this.following ? 'Following live' : 'Paused'}</span
+              >`
+        }
         ${
           this.nextBefore
             ? html`<button
@@ -621,15 +628,21 @@ export class SessionLiveTranscript extends LitElement {
               </button>`
             : nothing
         }
-        <button
-          type="button"
-          data-testid="follow-toggle"
-          aria-pressed=${String(!this.following)}
-          @click=${() =>
-            this.following ? (this.following = false) : this.jumpToLatest()}
-        >
-          ${this.following ? 'Pause follow' : 'Follow live'}
-        </button>
+        ${
+          this.ended
+            ? nothing
+            : html`<button
+                type="button"
+                data-testid="follow-toggle"
+                aria-pressed=${String(!this.following)}
+                @click=${() =>
+                  this.following
+                    ? (this.following = false)
+                    : this.jumpToLatest()}
+              >
+                ${this.following ? 'Pause follow' : 'Follow live'}
+              </button>`
+        }
         <slot name="tools"></slot>
       </div>
       ${

@@ -1135,6 +1135,9 @@ export class PreloopSessionObserver extends LitElement {
         border-bottom: 1px solid var(--console-hairline);
         padding: 0 0 var(--sl-spacing-small);
       }
+      .toolbar sl-button[hidden] {
+        display: none;
+      }
 
       .meta {
         color: var(--sl-color-neutral-600);
@@ -3823,7 +3826,9 @@ export class PreloopSessionObserver extends LitElement {
 
   private renderToolbar() {
     const session = this.activeSession;
-    const live = this.isSessionLive(session);
+    const live =
+      this.isSessionLive(session) &&
+      (!this.caseMode || this.enabledFeatures.liveFollow);
     const endAction = this.endSessionAction(session);
 
     // With no sessions there is nothing to follow, pause, replay, filter or
@@ -3831,6 +3836,7 @@ export class PreloopSessionObserver extends LitElement {
     // only that we are listening, and reveal the toolbar when the first
     // session arrives.
     if (this.observedSessions.length === 0) {
+      if (this.caseMode) return nothing;
       return html`
         <div class="toolbar toolbar-waiting">
           <span class="live-indicator pulsing" title="Realtime session updates">

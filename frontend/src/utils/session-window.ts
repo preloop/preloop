@@ -1,3 +1,6 @@
+import type { SessionRow } from '../session-reader-api';
+import type { RuntimeSessionSummary } from '../types';
+
 /**
  * Session case addresses, independent session windows and the hints that keep
  * every copy of one session in step.
@@ -10,6 +13,15 @@
  */
 
 export type SessionMode = 'live' | 'replay' | 'optimize';
+
+/** Standalone history has no live tail. Hosted-only threads have no Replay. */
+export function sessionEntryMode(
+  row: SessionRow | RuntimeSessionSummary
+): SessionMode {
+  if ('activity_status' in row)
+    return row.activity_status === 'ended' ? 'replay' : 'live';
+  return row.state === 'ended' && row.runtime_session_id ? 'replay' : 'live';
+}
 
 export const SESSION_MODES: readonly SessionMode[] = [
   'live',
@@ -141,6 +153,8 @@ export function talkAliasTarget(
   // rewrite only what the case reads, validated.
   const target = new URLSearchParams(params);
   target.delete('session');
+  target.delete('q');
+  target.delete('searchRef');
   target.delete('mode');
   target.delete('replay');
   if (target.get('window') !== '1') target.delete('window');

@@ -103,6 +103,17 @@ export class SessionCaseBlocks extends LitElement {
       section + section {
         margin-top: 12px;
       }
+      /* In the wide sidebar keep the links below the facts still as the
+         skeleton fills. Reserve a heading and two lines per short answer.
+         Longer evidence and decision lists can still grow naturally. */
+      @media (min-width: 1100px) {
+        section {
+          min-block-size: calc(3lh + 12px);
+        }
+        section[data-block='rules'] {
+          min-block-size: calc(2lh + 4px);
+        }
+      }
       h3 {
         margin: 0 0 4px;
         font-size: inherit;

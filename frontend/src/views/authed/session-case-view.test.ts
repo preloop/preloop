@@ -1,5 +1,5 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
-import { setViewport } from '@web/test-runner-commands';
+import { sendKeys, setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import { invalidateApiCaches } from '../../api';
 import { consoleRouteLoadingRenderer } from '../../console-loading';
@@ -592,6 +592,76 @@ describe('session-case-view', () => {
     expect(frame(el)!.noAccess).to.equal(NO_ACCESS);
     expect(shadow(el, 'preloop-session-observer')).to.equal(null);
     expect(document.title).to.contain(NO_ACCESS);
+  });
+
+  it('defaults ended sessions to Replay with days and known control facts only', async () => {
+    summary = () =>
+      json(
+        row({
+          state: 'ended',
+          duration_seconds: 5111760,
+          control: { ...row().control, controller: 'unknown' },
+        })
+      );
+    const el = await mount('?window=1');
+    expect(frame(el)!.tab).to.equal('replay');
+    expect(frame(el)!.facts).to.include('59 days');
+    expect(sessionFacts(row({ duration_seconds: 26 * 3600 }))).to.include(
+      '1d 2h'
+    );
+    expect(sessionFacts(row({ duration_seconds: 7 * 86400 }))).to.include(
+      '7 days'
+    );
+    expect(frame(el)!.facts).not.to.include('Control unknown');
+    expect(location.search).to.equal('?window=1&mode=replay');
+    expect(document.title).to.contain('api-fixes · Check refund retries');
+    expect(shadow(el, 'session-live-transcript')).to.equal(null);
+    el.onAfterEnter({ params: { sessionId: ID }, search: '?mode=watch' });
+    await el.updateComplete;
+    expect(frame(el)!.tab).to.equal('live');
+    el.onAfterEnter({ params: { sessionId: ID }, search: '' });
+    await el.updateComplete;
+    expect(frame(el)!.tab).to.equal('replay');
+  });
+
+  it('respects explicit Live on an ended session without offering follow', async () => {
+    summary = () => json(row({ state: 'ended' }));
+    extra = (url) =>
+      url.pathname.endsWith('/turns')
+        ? json({ items: [], total: 0, watermark: 0 })
+        : null;
+    const el = await mount(
+      '?mode=live&turn=example&q=words&searchRef=private#anchor'
+    );
+    expect(location.search + location.hash).to.equal(
+      '?mode=live&turn=example#anchor'
+    );
+    expect(frame(el)!.tab).to.equal('live');
+    const transcript = shadow(el, 'session-live-transcript')!;
+    expect((transcript as HTMLElement & { turnId: string }).turnId).to.equal(
+      'example'
+    );
+    expect(shadow(transcript, '[data-testid=follow-toggle]')).to.equal(null);
+    expect(transcript.shadowRoot!.textContent).not.to.contain('Following live');
+  });
+
+  it('keeps a disconnected session in Live', async () => {
+    summary = () =>
+      json(
+        row({
+          state: 'idle',
+          control: {
+            ...row().control,
+            delivery: 'blocked',
+            offline_reason: 'disconnected',
+          },
+        })
+      );
+    const el = await mount('');
+    expect(frame(el)!.tab).to.equal('live');
+    expect(shadow(el, '#read-only-reason')!.textContent).to.include(
+      'disconnected'
+    );
   });
 
   it('marks an empty session and names missing facts', async () => {
@@ -1316,6 +1386,50 @@ describe('session-case-view', () => {
       .to.exist;
   });
 
+  it('keeps the worker link still while the wide case facts arrive', async () => {
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => (finish = resolve));
+    (window.fetch as sinon.SinonStub)
+      .withArgs(sinon.match(/\/cases\/session\//))
+      .returns(pending);
+    const el = await mount();
+    const blocks = shadow(el, 'session-case-blocks')!;
+    const link = shadow(frame(el)!, 'a[href*="worker-results"]')!;
+    await waitUntil(() => !!shadow(blocks, '[data-skeleton-row]'));
+    const top = link.getBoundingClientRect().top;
+    finish(
+      json({
+        kind: 'session',
+        id: ID,
+        asked_by: {
+          person_hidden: true,
+          connection: 'Command line',
+          sign_in: 'Account',
+        },
+        rules: { total: 0, rows: [] },
+        result: { state: 'live', summary: 'Review in progress.' },
+        cost: {
+          visible: true,
+          metered: true,
+          estimated_cost: 0.02,
+          requests: 2,
+          currency: 'USD',
+          spend_href: '/console/spend',
+        },
+        record: {
+          retention_days: 90,
+          can_open: true,
+          events: [],
+          href: '/console/audit',
+        },
+      })
+    );
+    await waitUntil(
+      () => !!shadow(blocks, '[data-testid=session-record-link]')
+    );
+    expect(link.getBoundingClientRect().top).to.equal(top);
+  });
+
   it('keeps the transcript when the case blocks cannot load', async () => {
     const el = await mount();
     const blocks = shadow(el, 'session-case-blocks')!;
@@ -1324,6 +1438,32 @@ describe('session-case-view', () => {
     );
     expect(frame(el)!.noAccess).to.equal('');
   });
+
+  for (const width of [390, 640]) {
+    it(`centers More and returns focus there after New session at ${width}px`, async () => {
+      await setViewport({ width, height: 800 });
+      extra = (url) =>
+        url.pathname === '/api/v1/agents'
+          ? json({ items: [], total: 0 })
+          : null;
+      const el = await mount('?window=1&mode=live');
+      const more = shadow(el, '[data-testid=case-more]')!;
+      const base = shadow(more, '[part=base]')!.getBoundingClientRect();
+      const label = shadow(more, '[part=label]')!.getBoundingClientRect();
+      expect(base.height).to.be.at.least(44);
+      expect(label.y + label.height / 2).to.be.closeTo(
+        base.y + base.height / 2,
+        1
+      );
+      more.focus();
+      shadow(el, '[data-testid=case-new-session]')!.click();
+      const dialog = shadow(el, 'session-new-dialog')!;
+      await waitUntil(() => !!dialog.shadowRoot!.activeElement);
+      await sendKeys({ press: 'Escape' });
+      await waitUntil(() => el.shadowRoot!.activeElement === more);
+      expect(dialog.hasAttribute('open')).to.be.false;
+    });
+  }
 
   it('opens New session from More without sending or claiming', async () => {
     extra = (url) =>

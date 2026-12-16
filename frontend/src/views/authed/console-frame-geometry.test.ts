@@ -1527,6 +1527,124 @@ describe('console frame in the shell', () => {
     }
   });
 
+  it('finds pages and New session without searching the session history', async () => {
+    choice = true;
+    const names = fetchStub
+      .withArgs('/api/v1/console/search')
+      .callsFake(async () => json([]));
+    const el = await mount();
+    const find = el.shadowRoot!.querySelector('console-find-dialog')!;
+    await find.open();
+    const root = find.shadowRoot!;
+    const input = root.querySelector('input')!;
+    for (const [i, words] of ['rules', 'new session'].entries()) {
+      input.value = words;
+      input.dispatchEvent(new Event('input'));
+      await waitUntil(() => names.callCount === i + 1);
+      expect(
+        root.querySelector('[aria-selected=true]')?.textContent?.toLowerCase()
+      ).to.include(words);
+      expect(fetchStub.withArgs('/api/v1/sessions/query').called).to.be.false;
+      expect(location.href).not.to.include('new%20session');
+    }
+    const launch = sinon.stub().resolves();
+    find.launch = launch;
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    expect(launch.calledOnceWith('session.start')).to.be.true;
+  });
+
+  it('requires control for New session and rechecks access before opening it', async () => {
+    choice = true;
+    const el = await mount();
+    const find = el.shadowRoot!.querySelector('console-find-dialog')!;
+    await find.open();
+    const root = find.shadowRoot!;
+    const input = root.querySelector('input')!;
+    input.value = 'new session';
+    input.dispatchEvent(new Event('input'));
+    await find.updateComplete;
+    expect(root.querySelector('[data-kind=action]')).to.exist;
+    const navigate = sinon.stub(router, 'render').resolves();
+    try {
+      await find.launch!('session.start');
+      expect(navigate.calledOnceWith('/console/sessions?dialog=new-session')).to
+        .be.true;
+      fetchStub.withArgs('/api/v1/console/navigation').callsFake(async () =>
+        json({
+          scope: 'synthetic-scope',
+          permission_revision: 'p2',
+          children: { home: ['briefing'] },
+          exists: {},
+          sections: [],
+        })
+      );
+      await find.launch!('session.start');
+      expect(navigate.calledOnce).to.be.true;
+      await waitUntil(() => !find.sessionSearch);
+      expect(root.querySelector('.search-sessions')).to.equal(null);
+      expect(root.querySelector('[data-kind=action]')).to.equal(null);
+    } finally {
+      navigate.restore();
+    }
+  });
+
+  it('reopens New session in the mounted collection without rerunning its search', async () => {
+    choice = true;
+    await import('./runtime-sessions-view');
+    const { SessionsCollection } = await import('./sessions-collection');
+    const open = sinon
+      .stub(SessionsCollection.prototype, 'startSession')
+      .resolves();
+    const navigate = sinon.stub(router, 'render').resolves();
+    try {
+      history.replaceState({}, '', '/console/sessions?status=ended');
+      const reads = fetchStub
+        .withArgs('/api/v1/sessions/query')
+        .callsFake(async () =>
+          json({ items: [], total: 0, next_cursor: null })
+        );
+      const el = await fixture<ConsoleShell>(html`
+        <console-shell
+          ><runtime-sessions-view></runtime-sessions-view
+        ></console-shell>
+      `);
+      await waitUntil(() => reads.called);
+      const count = reads.callCount;
+      const find = el.shadowRoot!.querySelector('console-find-dialog')!;
+      await find.launch!('session.start');
+      await find.launch!('session.start');
+      expect(open.calledTwice).to.be.true;
+      expect(navigate.called).to.be.false;
+      expect(reads.callCount).to.equal(count);
+      expect(location.search).to.equal('?status=ended');
+    } finally {
+      open.restore();
+      navigate.restore();
+    }
+  });
+
+  it('offers session search without New session to a reader', async () => {
+    history.replaceState({}, '', '/console/sessions');
+    choice = true;
+    fetchStub.withArgs(sinon.match(/auth\/users\/me$/)).callsFake(async () =>
+      json({
+        id: 'member-1',
+        account_id: 'account-1',
+        permissions: ['view_runtime_sessions'],
+      })
+    );
+    const el = await mount();
+    const find = el.shadowRoot!.querySelector('console-find-dialog')!;
+    await find.open();
+    const root = find.shadowRoot!;
+    const input = root.querySelector('input')!;
+    input.value = 'new session';
+    input.dispatchEvent(new Event('input'));
+    await find.updateComplete;
+    expect(root.querySelector('.search-sessions')).to.exist;
+    expect(root.querySelector('[data-kind=action]')).to.equal(null);
+  });
+
   it('keeps equally named sessions distinct during a partial search failure', async () => {
     choice = true;
     fetchStub.withArgs('/api/v1/sessions/query').callsFake(async () =>
@@ -1551,6 +1669,8 @@ describe('console frame in the shell', () => {
     const input = root.querySelector('input')!;
     input.value = 'Same title';
     input.dispatchEvent(new Event('input'));
+    await find.updateComplete;
+    root.querySelector<HTMLButtonElement>('.search-sessions')!.click();
     await waitUntil(() =>
       root.querySelector('[data-testid=find-server-error]')
     );
@@ -1619,6 +1739,10 @@ describe('console frame in the shell', () => {
     const input = find.shadowRoot!.querySelector('input')!;
     input.value = 'build';
     input.dispatchEvent(new Event('input'));
+    await find.updateComplete;
+    find
+      .shadowRoot!.querySelector<HTMLButtonElement>('.search-sessions')!
+      .click();
     const links = () => [
       ...find.shadowRoot!.querySelectorAll<HTMLElement>('[data-kind="object"]'),
     ];
@@ -1656,6 +1780,10 @@ describe('console frame in the shell', () => {
     );
     input.value = 'builds';
     input.dispatchEvent(new Event('input'));
+    await find.updateComplete;
+    find
+      .shadowRoot!.querySelector<HTMLButtonElement>('.search-sessions')!
+      .click();
     await waitUntil(() => sessions.callCount === 2);
     const signal = sessions.lastCall.args[1].signal;
     fetchStub.withArgs('/api/v1/console/navigation').callsFake(async () =>

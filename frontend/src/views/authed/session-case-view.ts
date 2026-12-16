@@ -72,6 +72,7 @@ import {
   parseSessionCaseQuery,
   SESSION_NARROW_QUERY,
   sessionCaseHref,
+  sessionEntryMode,
   sessionCopyLink,
   SessionSync,
   type SessionCaseQuery,
@@ -181,7 +182,7 @@ export function controllerLabel(row: SessionRow): string {
     case 'local':
       return 'Local session';
     default:
-      return 'Control unknown';
+      return '';
   }
 }
 
@@ -234,7 +235,8 @@ export function sessionFacts(row: SessionRow): string[] {
       ? 'Cost not metered'
       : 'Est. $' + row.estimated_cost.toFixed(row.estimated_cost < 1 ? 4 : 2)
   );
-  facts.push(controllerLabel(row));
+  const controller = controllerLabel(row);
+  if (controller) facts.push(controller);
   return facts;
 }
 
@@ -295,6 +297,7 @@ export function hostedTalkPath(id: string, search: string): string | null {
 export class SessionCaseView extends LitElement {
   @state() private sessionId = '';
   @state() private query: SessionCaseQuery = parseSessionCaseQuery('');
+  private defaultMode = true;
   @state() private row: SessionRow | null = null;
   @state() private loading = true;
   @state() private error = '';
@@ -442,6 +445,9 @@ export class SessionCaseView extends LitElement {
         font-size: var(--console-text-meta);
       }
       @media (max-width: 767px), (pointer: coarse) {
+        .actions sl-button {
+          --sl-input-height-small: 44px;
+        }
         a.window-link,
         .actions sl-button::part(base) {
           min-height: 44px;
@@ -453,17 +459,30 @@ export class SessionCaseView extends LitElement {
     `,
   ];
 
+  private readEntry(search: string): void {
+    const params = new URLSearchParams(search);
+    this.query = parseSessionCaseQuery(search);
+    this.defaultMode =
+      !params.has('mode') &&
+      !params.has('replay') &&
+      !this.query.turn &&
+      !this.query.compose &&
+      !params.has('artifact') &&
+      !params.has('spawn_id');
+  }
+
   onAfterEnter(location: {
     params: { sessionId?: string };
     search?: string;
   }): void {
     const id = String(location.params.sessionId ?? '');
-    const search = location.search ?? window.location.search;
-    this.query = parseSessionCaseQuery(search);
+    this.readEntry(location.search ?? window.location.search);
     if (id !== this.sessionId) {
       this.sessionId = id;
       this.reset();
       if (this.ready) void this.start();
+    } else if (this.row && this.defaultMode) {
+      this.selectMode(sessionEntryMode(this.row));
     }
   }
 
@@ -472,7 +491,7 @@ export class SessionCaseView extends LitElement {
     if (!this.sessionId) {
       const match = /^\/console\/sessions\/([^/?#]+)/.exec(location.pathname);
       if (match) this.sessionId = decodeURIComponent(match[1]!);
-      this.query = parseSessionCaseQuery(location.search);
+      this.readEntry(location.search);
     }
     this.media = matchMedia(SESSION_NARROW_QUERY);
     this.narrow = this.media.matches;
@@ -542,6 +561,12 @@ export class SessionCaseView extends LitElement {
           legacySessionReader(this.sessionId, location.search, location.hash)
       );
       return;
+    }
+    const url = new URL(location.href);
+    if (url.searchParams.has('q') || url.searchParams.has('searchRef')) {
+      url.searchParams.delete('q');
+      url.searchParams.delete('searchRef');
+      history.replaceState(history.state, '', url);
     }
     this.sync?.close();
     this.forgetScope?.();
@@ -615,7 +640,8 @@ export class SessionCaseView extends LitElement {
           error instanceof SessionReadError
             ? error.status
             : (error as { status?: number } | null)?.status;
-        if (status === 403 || status === 404) this.loseAccess();
+        if (status === 401 || status === 403 || status === 404)
+          this.loseAccess();
         else this.error = UPDATES_STOPPED;
       }
     );
@@ -627,6 +653,9 @@ export class SessionCaseView extends LitElement {
       this.agent = null;
       this.claimed = this.sentHere = false;
     }
+    // Decide once on entry. Refreshes, disconnects and explicit handoffs
+    // must not move a reader away from the mode they selected.
+    if (!this.row && this.defaultMode) this.selectMode(sessionEntryMode(row));
     this.row = row;
     this.loading = false;
     this.error = '';
@@ -1144,6 +1173,7 @@ export class SessionCaseView extends LitElement {
     if (builtin) void import('../../components/preloop-agent-panel');
     return html`<session-live-transcript
         .conversationId=${row.conversation_id!}
+        .ended=${row.state === 'ended' || thread?.state === 'ended' || thread?.state === 'failed'}
         .turnId=${this.query.turn}
         .agentName=${row.agent_name || thread?.flow_name || 'Agent'}
       ></session-live-transcript>
@@ -1225,6 +1255,7 @@ export class SessionCaseView extends LitElement {
         row?.runtime_session_id && live && !this.query.requests
           ? html`<session-live-transcript
               .sessionId=${row.runtime_session_id}
+              .ended=${row.state === 'ended'}
               .turnId=${this.query.turn}
               .agentName=${row.agent_name ?? ''}
             >
@@ -1262,7 +1293,7 @@ export class SessionCaseView extends LitElement {
                 summaries: true,
                 optimization: this.optimize,
                 auditLinks: true,
-                liveFollow: true,
+                liveFollow: live && row.state !== 'ended',
                 endSession: true,
                 similarSessions: true,
                 liveDesktop: true,
@@ -1386,9 +1417,13 @@ export class SessionCaseView extends LitElement {
         }
       </work-case>
       ${
-        this.canStartSession
+        this.canStartSession && !this.noAccess
           ? html`<session-new-dialog
               .agentId=${row?.agent_id ?? ''}
+              @session-new-closed=${() =>
+                this.renderRoot
+                  .querySelector<HTMLElement>('[data-testid="case-more"]')
+                  ?.focus()}
               @session-started=${this.onSessionStarted}
             ></session-new-dialog>`
           : nothing

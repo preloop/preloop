@@ -557,9 +557,19 @@ def test_control_receipts_and_revoked_owner_scope(
         "preloop.services.session_reader.own_work_user_id", lambda db, user: user.id
     )
     assert client.post(QUERY, json={}).json()["total"] == 1
+    monkeypatch.setattr(
+        "preloop.api.endpoints.account.own_work_user_id", lambda db, user: user.id
+    )
+    facts_url = "/api/v1/runtime-sessions"
+    facts: dict[str, str | bool] = {"session_ids": target, "include_related": True}
+    assert client.get(facts_url, params=facts).json()["items"][0]["id"] == target
     agent.owner_user_id = None
     db_session.commit()
     assert client.post(QUERY, json={}).json()["total"] == 0
+    hidden = client.get(facts_url, params=facts).json()
+    assert (
+        hidden["total"] == 0 and not hidden["items"] and not hidden["related_sessions"]
+    )
     assert client.get(RESOLVE, params={"session_id": target}).status_code == 404
 
 
@@ -685,3 +695,71 @@ def test_find_session_names_only_before_limit(
     assert (
         client.post(QUERY, json={**params, "find_scope": "0" * 64}).status_code == 403
     )
+
+
+@pytest.mark.parametrize("consent", [False, True])
+def test_session_browsing_and_explicit_find_audit(
+    client: TestClient, db_session: Session, test_user: models.User, consent: bool
+) -> None:
+    """Browsing exact rows is read-only. Find records words only by opt-in."""
+    from preloop.models.crud import crud_account
+    from preloop.services.session_search_audit import QUERY_TEXT_OPT_IN_KEY, query_hash
+    from tests.endpoints.test_session_search_audit_api import _rows
+
+    account = crud_account.get(db_session, id=test_user.account_id)
+    assert account
+    account.meta_data = {QUERY_TEXT_OPT_IN_KEY: consent}
+    target = _session(db_session, test_user, prompt=None)
+    target.title = "Review release notes"
+    _session(db_session, test_user, prompt=None)
+    db_session.commit()
+    scope = client.get("/api/v1/console/navigation").json()["scope"]
+    url = "/api/v1/runtime-sessions"
+    assert client.post(QUERY, json={}).json()["total"] == 2
+    for related in (False, True):
+        response = client.get(
+            url,
+            params={"session_ids": [str(target.id)], "include_related": related},
+        )
+        assert response.status_code == 200
+        assert [row["id"] for row in response.json()["items"]] == [str(target.id)]
+    assert not client.get(url, params={"session_ids": str(uuid4())}).json()["items"]
+    assert (
+        client.get(url, params={"session_ids": [str(target.id)] * 51}).status_code
+        == 422
+    )
+    assert client.get(url, params={"session_ids": "words"}).status_code == 422
+    assert (
+        client.get(
+            url, params={"session_ids": str(target.id), "query": "notes"}
+        ).status_code
+        == 422
+    )
+    assert not _rows(db_session, test_user.account_id)
+
+    words = "review release notes"
+    result = client.post(
+        QUERY,
+        json={"find_scope": scope, "query": words, "include_snippet_text": False},
+    )
+    assert result.status_code == 200
+    assert result.json()["items"][0]["id"] == str(target.id)
+    (event,) = _rows(db_session, test_user.account_id)
+    assert event.user_id == test_user.id
+    assert event.details["query_hash"] == query_hash(words)
+    # Title-only Find always records a digest. Ranked content search applies
+    # the existing account-level opt-in for recording search words.
+    assert event.details["query_text_stored"] is False
+    assert words not in str(event.details)
+    ranked = client.post(url + "/find", json={"query": "release", "limit": 8})
+    assert ranked.status_code == 200
+    events = _rows(db_session, test_user.account_id)
+    assert len(events) == 2
+    (event,) = [
+        row for row in events if row.details["query_hash"] == query_hash("release")
+    ]
+    assert event.details["query_text_stored"] is consent
+    if consent:
+        assert event.details["query_text"] == "release"
+    else:
+        assert "query_text" not in event.details

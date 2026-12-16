@@ -3,7 +3,7 @@ import {
   resetInputModalityForTests,
 } from '../../utils/input-modality';
 import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
-import { setViewport } from '@web/test-runner-commands';
+import { sendKeys, setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import { invalidateApiCaches } from '../../api';
 import { ConsoleReadCache } from '../../console-read-cache';
@@ -148,6 +148,22 @@ describe('Sessions collection', () => {
         requests.push(body);
         return read(body, init!.signal!);
       }
+      if (url === '/api/v1/runtime-sessions')
+        return json({
+          items: [
+            {
+              id: 's-0',
+              terminal_location: {
+                workspace_id: 'zone',
+                workspace_label: 'Build tools',
+              },
+              note_count: 2,
+            },
+          ],
+          related_sessions: [
+            { id: 'related', title: 'Release notes', activity_status: 'ended' },
+          ],
+        });
       if (url.startsWith(saved)) return views(url, init?.method ?? 'GET', body);
       if (url === '/api/v1/runners')
         return json([
@@ -275,12 +291,20 @@ describe('Sessions collection', () => {
     const dialog = find(el, 'new-runner-session-dialog');
     await waitUntil(() => !!find(dialog, '.directory'));
     await nextFrame();
+    await waitUntil(
+      () => dialog.shadowRoot!.activeElement === find(dialog, '.runner')
+    );
     expect(dialog.hasAttribute('collection')).to.equal(true);
     expect(find(dialog, '.directory').textContent).to.contain(
       'Example workspace'
     );
     const workspace = find(dialog, '.workspace-kind');
     expect(workspace.scrollWidth).to.be.at.most(workspace.clientWidth + 1);
+    await sendKeys({ press: 'Escape' });
+    await waitUntil(
+      () => el.shadowRoot!.activeElement === button(el, 'New session')
+    );
+
     expect(
       (window.fetch as sinon.SinonStub)
         .getCalls()
@@ -430,6 +454,103 @@ describe('Sessions collection', () => {
     expect(!!button(el, 'New session')).to.equal(false);
     await dialogs(el).show('save');
     expect(find(dialogs(el), '[name=account]')).to.equal(null);
+  });
+
+  it('titles and canonicalizes the collection, consuming a Find launch once', async () => {
+    const previous = location.href;
+    try {
+      history.replaceState(
+        null,
+        '',
+        '/console/runtime-sessions?dialog=new-session&view=continue#section'
+      );
+      const el = await mount(location.search);
+      await waitUntil(() => !!find(el, 'new-runner-session-dialog'));
+      expect(document.title).to.match(/^Sessions( · .+)?$/);
+      expect(location.pathname + location.search + location.hash).to.equal(
+        '/console/sessions?view=continue#section'
+      );
+      expect(requests.some((q) => q.filters?.can_continue)).to.be.true;
+      expect(requests.every((q) => !q.query)).to.be.true;
+    } finally {
+      history.replaceState(null, '', previous);
+    }
+  });
+
+  it('discards delayed runner choices and facts after access loss', async () => {
+    const fetch = window.fetch as sinon.SinonStub;
+    const pending: Array<{
+      signal: AbortSignal;
+      finish: (reply: Response) => void;
+    }> = [];
+    fetch
+      .withArgs(sinon.match(/(runners|runtime-sessions)\?/))
+      .callsFake(
+        (_url: string, init: RequestInit) =>
+          new Promise<Response>((finish) =>
+            pending.push({ signal: init.signal!, finish })
+          )
+      );
+    const el = await mount();
+    await waitUntil(() => !!find(table(el), '.details'));
+    button(el, 'New session').click();
+    await dialogs(el).show('filters');
+    await waitUntil(() => pending.length === 2);
+    cache.dispose();
+    await el.updateComplete;
+    expect(pending.every((p) => p.signal.aborted)).to.be.true;
+    for (const read of pending)
+      read.finish(
+        json([{ id: 'stale', name: 'Late runner', status: 'online' }])
+      );
+    await nextFrame();
+    expect(find(el, 'new-runner-session-dialog')).to.equal(null);
+    expect(dialogs(el)).to.equal(null);
+    expect(el.shadowRoot!.textContent).not.to.contain('Late runner');
+  });
+
+  it('reads workspace choices and row facts without a session search', async () => {
+    const el = await mount();
+    await waitUntil(() => !!find(table(el), '.details'));
+    const d = dialogs(el);
+    await d.show('filters');
+    await waitUntil(() => !!find(d, '#workspaces option'));
+    expect(find(d, '#workspaces option').textContent).to.equal('Build tools');
+    await d.show('details', session());
+    await waitUntil(() => d.shadowRoot!.textContent!.includes('Release notes'));
+    expect(find(d, 'dl').textContent).to.contain('Build tools');
+    expect(find(d, 'a[href="/console/sessions/related?mode=replay"]')).to.exist;
+    const urls = (window.fetch as sinon.SinonStub)
+      .getCalls()
+      .map((c) => new URL(String(c.args[0]), location.origin));
+    expect(urls.some((u) => u.pathname.endsWith('/find'))).to.be.false;
+    expect(requests.every((q) => !q.query)).to.be.true;
+    const lookups = urls.filter((u) =>
+      u.pathname.endsWith('/runtime-sessions')
+    );
+    expect(lookups.map((u) => u.searchParams.getAll('session_ids'))).to.eql([
+      ['s-0'],
+      ['s-0'],
+    ]);
+    expect(lookups[1].searchParams.get('include_related')).to.equal('true');
+  });
+
+  it('opens ended rows and their own windows in Replay, keeping live turn links', async () => {
+    read = () =>
+      json(
+        page([{ ...session(8), excerpt: 'Selected text', match_id: 'turn-2' }])
+      );
+    const el = await mount();
+    await waitUntil(() => !!find(table(el), '.subject'));
+    expect(find(table(el), '.subject').getAttribute('href')).to.equal(
+      '/console/sessions/s-8?mode=replay'
+    );
+    expect(find(table(el), '.window').getAttribute('href')).to.equal(
+      '/console/sessions/s-8?window=1&mode=replay'
+    );
+    expect(find(table(el), '.excerpt a').getAttribute('href')).to.equal(
+      '/console/sessions/s-8?mode=live&turn=turn-2'
+    );
   });
 
   it('opens the state details by keyboard and keeps restricted costs and search words out of the link', async () => {
@@ -917,7 +1038,9 @@ describe('Sessions collection', () => {
       history.replaceState(
         null,
         '',
-        '?sessionId=thread-' + id + '&window=1&mode=live#position'
+        '?sessionId=thread-' +
+          id +
+          '&window=1&mode=live&q=words&searchRef=old#position'
       );
       setConsoleSession({ enabled: true, permissions: null, cache });
       document.body.appendChild(host);
