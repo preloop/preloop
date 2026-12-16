@@ -5,6 +5,7 @@ from uuid import UUID
 
 from sqlalchemy import (
     BigInteger,
+    CheckConstraint,
     DateTime,
     FetchedValue,
     ForeignKey,
@@ -58,6 +59,10 @@ class FlowConversationMessage(Base):
         UniqueConstraint("conversation_id", "turn", name="uq_conversation_turn"),
         UniqueConstraint(
             "conversation_id", "request_id", name="uq_conversation_request"
+        ),
+        CheckConstraint(
+            "input_source IN ('typed', 'voice')",
+            name="ck_flow_conversation_message_input_source",
         ),
     )
 

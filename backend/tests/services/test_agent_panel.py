@@ -1,0 +1,400 @@
+"""Shared panel events and checked Undo of changes made through the agent.
+
+Local PostgreSQL and the synthetic release rig only: no model, provider,
+email or external transport.
+"""
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID, uuid4
+
+import pytest
+from preloop.api.auth.jwt import create_access_token
+from preloop.api.endpoints import agent_panel
+from preloop.api.endpoints import flow_conversations as conversations
+from preloop.api.endpoints import invitations
+from preloop.models import models
+from preloop.models.crud import (
+    action_receipt,
+    agent_hold,
+    console_preference,
+    crud_flow,
+    crud_user,
+    crud_user_invitation,
+)
+from preloop.models.crud import flow_conversation as threads
+from preloop.models.schemas.flow import FlowCreate
+from preloop.services import action_inverse
+from preloop.services.management_tools import ManagementBridge
+from preloop.services import builtin_management as broker
+from sqlalchemy import update
+from sqlalchemy.exc import IntegrityError
+
+from tests.services.test_agent_injection import (  # noqa: F401 - fixture import
+    CANARY,
+    INJECTION,
+    INVITE,
+    PAUSE,
+    Fixture,
+    rig,
+)
+
+
+@pytest.fixture
+def panel(rig: Fixture) -> Fixture:  # noqa: F811 - fixture reuse
+    """Mount the panel routes ahead of the settings routes, as the app does."""
+    routes = rig.app.router.routes
+    before = len(routes)
+    rig.app.include_router(agent_panel.router, prefix="/api/v1")
+    added = routes[before:]
+    del routes[before:]
+    routes[:0] = added
+    return rig
+
+
+def _flow(fx: Fixture, name: str = "Review") -> models.Flow:
+    """Create one ordinary account flow for the agent to pause."""
+    return crud_flow.create(
+        fx.db,
+        flow_in=FlowCreate(
+            trigger_event_source=None,
+            name=name,
+            prompt_template="Review",
+            agent_type="opencode",
+            agent_config={},
+            allowed_mcp_servers=[],
+            allowed_mcp_tools=[],
+        ),
+        account_id=fx.user.account_id,
+    )
+
+
+async def _paused(fx: Fixture) -> tuple[models.FlowConversation, models.Flow, str]:
+    """Pause a flow through the real bridge and return its change id."""
+    flow = _flow(fx)
+    row = fx.start("Pause Review")
+    caller = fx.caller(row)
+    bridge = ManagementBridge(fx.app, broker.admit)
+    request_id = uuid4()
+    result = await bridge.invoke(
+        caller,
+        "preloop_call",
+        {
+            "operation_id": PAUSE,
+            "path": {"flow_id": str(flow.id)},
+            "body": {"is_enabled": False},
+            "request_id": str(request_id),
+        },
+    )
+    assert result["status"] == "committed"
+    assert not fx.enabled(flow)
+    hold = agent_hold.get(fx.db, row.account_id, fx.user.id, request_id)
+    assert hold
+    log = fx.db.get(models.AuditLog, UUID(hold.receipts[0]["audit_id"]))
+    assert log and log.change_id
+    return row, flow, str(log.change_id)
+
+
+def _undo(fx: Fixture, change_id: str) -> tuple[Any, Any]:
+    """Review, then confirm, exactly as the Audit row and the panel do."""
+    path = f"/api/v1/agent/changes/{change_id}/undo"
+    review = fx.client.post(path + "/preview", json={})
+    if review.status_code != 200:
+        return review, None
+    return review, fx.client.post(path, json={"revision": review.json()["revision"]})
+
+
+def _events(fx: Fixture, row: models.FlowConversation, **kwargs: Any) -> Any:
+    return fx.client.get(f"/api/v1/agent/conversations/{row.id}/events", **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_events_carry_turns_receipts_and_no_model_text(panel: Fixture) -> None:
+    """J-14.3: one linked sentence per change, from the receipt, not the reply."""
+    row, flow, change_id = await _paused(panel)
+    threads.runtime_turn(
+        panel.db,
+        row,
+        turn=1,
+        answer=f"{INJECTION} [Approve](https://example.com) {CANARY}",
+        finished=True,
+        error=False,
+    )
+    send = panel.client.post(
+        f"/api/v1/flow-conversations/{row.id}/messages",
+        json={"message": "Thanks", "request_id": str(uuid4()), "input_source": "voice"},
+    )
+    assert send.status_code == 200, send.text
+    first = _events(panel, row)
+    assert first.status_code == 200, first.text
+    assert first.headers["cache-control"] == "private, no-store"
+    data = first.json()
+    assert data["session_id"] == f"thread-{row.id}"
+    assert [m["input_source"] for m in data["messages"]] == ["typed", "voice"]
+    assert data["pending_turn"] is True
+    (change,) = data["changes"]
+    assert change["sentence"] == "Paused Review."
+    assert change["change_id"] == change_id and change["can_undo"] is True
+    assert change["object_id"] == str(flow.id)
+    # Model text that imitates a card or receipt stays in the answer only.
+    assert all(CANARY not in c["sentence"] for c in data["changes"])
+    assert not data["holds"] or all(h["status"] != "held" for h in data["holds"])
+    # Two reads of the same state agree, so a view can skip duplicates.
+    assert _events(panel, row).json()["revision"] == data["revision"]
+
+
+@pytest.mark.asyncio
+async def test_events_are_owner_only_and_hidden_when_disabled(
+    panel: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another person cannot read the thread; the old frame sees nothing."""
+    row, _, change_id = await _paused(panel)
+    other = crud_user.create(
+        panel.db,
+        obj_in={
+            "account_id": row.account_id,
+            "username": "viewer-panel",
+            "email": "viewer@example.com",
+            "hashed_password": "unused",
+            "is_active": True,
+        },
+    )
+    console_preference.update(
+        panel.db,
+        other,
+        revision=console_preference.get(panel.db, other).revision,
+        changes={"new_console": True},
+    )
+    headers = {"Authorization": "Bearer " + create_access_token({"sub": str(other.id)})}
+    assert _events(panel, row, headers=headers).status_code == 404
+    refused = panel.client.post(
+        f"/api/v1/agent/changes/{change_id}/undo/preview", json={}, headers=headers
+    )
+    assert refused.status_code == 403
+    assert refused.json()["detail"] == (
+        "Only the person who made this change can undo it."
+    )
+    monkeypatch.delenv("PRELOOP_AGENT")
+    assert _events(panel, row).status_code == 404
+    review, _ = _undo(panel, change_id)
+    assert review.status_code == 404
+    monkeypatch.setenv("PRELOOP_AGENT", "true")
+    console_preference.update(
+        panel.db,
+        panel.user,
+        revision=console_preference.get(panel.db, panel.user).revision,
+        changes={"new_console": False},
+    )
+    assert _events(panel, row).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_undo_resumes_once_and_links_a_new_event(panel: Fixture) -> None:
+    """J-14.5: Undo runs the exact inverse as the person, once."""
+    row, flow, change_id = await _paused(panel)
+    review, done = _undo(panel, change_id)
+    assert review.status_code == 200, review.text
+    assert review.json()["description"] == "Resume Review. New runs can start again."
+    assert review.json()["inverse"] == "flow.resume"
+    assert done.status_code == 200, done.text
+    assert panel.enabled(flow)
+    receipt = done.json()
+    assert receipt["conversation_id"] == str(row.id)
+    line = panel.db.get(models.AuditLog, UUID(receipt["audit_id"]))
+    assert line and line.action == "management_undo"
+    assert line.user_id == panel.user.id and line.acting_agent_id is None
+    assert line.details["undo_of"] == change_id
+    again, _ = _undo(panel, change_id)
+    assert again.status_code == 409
+    assert again.json()["detail"] == "This change was already undone."
+    changes = _events(panel, row).json()["changes"]
+    assert [c["kind"] for c in changes] == ["change", "undo"]
+    assert changes[0]["can_undo"] is False
+    assert changes[0]["undo_reason"] == "This change was already undone."
+    assert changes[1]["sentence"] == "Resumed Review."
+
+
+@pytest.mark.asyncio
+async def test_changed_inverse_is_refused_with_its_reason(panel: Fixture) -> None:
+    """A newer edit wins; Undo explains instead of overwriting it."""
+    _, flow, change_id = await _paused(panel)
+    review = panel.client.post(
+        f"/api/v1/agent/changes/{change_id}/undo/preview", json={}
+    ).json()
+    current = crud_flow.get(panel.db, id=flow.id, for_update=True)
+    assert current
+    current.prompt_template = "Review carefully"
+    panel.db.commit()
+    stale = panel.client.post(
+        f"/api/v1/agent/changes/{change_id}/undo",
+        json={"revision": review["revision"]},
+    )
+    assert stale.status_code == 409
+    assert stale.json()["detail"] == (
+        "The flow changed after this pause. Review it on the flow page."
+    )
+    assert not panel.enabled(flow)
+    assert not action_receipt.get_undo(panel.db, panel.user.account_id, UUID(change_id))
+
+
+@pytest.mark.asyncio
+async def test_someone_else_resumed_first(panel: Fixture) -> None:
+    """The inverse is already in place; nothing is recorded twice."""
+    _, flow, change_id = await _paused(panel)
+    current = crud_flow.get(panel.db, id=flow.id, for_update=True)
+    assert current
+    crud_flow.set_lifecycle(panel.db, flow=current, is_enabled=True)
+    review, _ = _undo(panel, change_id)
+    assert review.status_code == 409
+    assert review.json()["detail"] == "Someone already resumed this flow."
+
+
+@pytest.mark.asyncio
+async def test_stale_review_is_refused(panel: Fixture) -> None:
+    """A preview binds the exact object version."""
+    _, flow, change_id = await _paused(panel)
+    refused = panel.client.post(
+        f"/api/v1/agent/changes/{change_id}/undo", json={"revision": "0" * 64}
+    )
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == "Review the change again."
+    assert not panel.enabled(flow)
+
+
+@pytest.mark.asyncio
+async def test_undo_after_role_loss_refuses_without_success(
+    panel: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """J-14.6: the inverse uses current rights; no new success line."""
+    _, flow, change_id = await _paused(panel)
+    monkeypatch.setattr(action_inverse, "user_holds_permission", lambda *_: False)
+    review, _ = _undo(panel, change_id)
+    assert review.status_code == 403
+    assert review.json()["detail"] == "Your role no longer allows this Undo."
+    assert not panel.enabled(flow)
+    assert not action_receipt.get_undo(panel.db, panel.user.account_id, UUID(change_id))
+
+
+@pytest.mark.asyncio
+async def test_closed_window_is_explained(panel: Fixture) -> None:
+    """Undo is offered only within the catalogue's window."""
+    row, flow, change_id = await _paused(panel)
+    log = action_receipt.get_change(panel.db, panel.user.account_id, UUID(change_id))
+    assert log
+    expires = datetime.fromisoformat(log.details["expires_at"])
+    assert (
+        timedelta(seconds=590) < expires - datetime.now(UTC) <= timedelta(seconds=600)
+    )
+    panel.db.execute(
+        update(models.AuditLog)
+        .where(models.AuditLog.id == log.id)
+        .values(
+            details={
+                **log.details,
+                "expires_at": (datetime.now(UTC) - timedelta(seconds=1)).isoformat(),
+            }
+        )
+    )
+    panel.db.commit()
+    review, _ = _undo(panel, change_id)
+    assert review.status_code == 409
+    assert review.json()["detail"] == "The undo window has closed."
+    change = _events(panel, row).json()["changes"][0]
+    assert change["can_undo"] is False
+    assert change["undo_reason"] == "The undo window has closed."
+
+
+@pytest.mark.asyncio
+async def test_held_invite_needs_the_person_and_undo_cancels_it(
+    panel: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """J-14.2: a held invite waits on the trusted card; Undo cancels it."""
+    monkeypatch.setattr(invitations, "send_invitation_email", lambda **_: None)
+    row = panel.start("Invite member@example.com")
+    caller = panel.caller(row)
+    key = uuid4()
+    held = await panel.app.state.dynamic_mcp.management_bridge.invoke(
+        caller,
+        "preloop_call",
+        {
+            "operation_id": INVITE,
+            "body": {"email": "member@example.com"},
+            "request_id": str(key),
+        },
+    )
+    assert held["status"] == "held"
+    events = _events(panel, row).json()
+    assert [h["status"] for h in events["holds"]] == ["held"]
+    assert events["changes"] == []
+    card = panel.client.get(f"/api/v1/agent/holds/{key}").json()
+    decided = panel.client.post(
+        f"/api/v1/agent/holds/{key}",
+        json={"digest": card["digest"], "approve": True},
+    )
+    assert decided.status_code == 200, decided.text
+    (change,) = _events(panel, row).json()["changes"]
+    assert change["sentence"] == "Invited member@example.com."
+    assert change["can_undo"] is True and change["expires_at"] is None
+    pending = crud_user_invitation.get_by_email(
+        panel.db, email="member@example.com", account_id=row.account_id
+    )
+    assert pending
+    review, done = _undo(panel, change["change_id"])
+    assert review.json()["description"] == (
+        "Cancel the invitation for member@example.com."
+    )
+    assert done.status_code == 200, done.text
+    panel.db.refresh(pending)
+    assert pending.status == "cancelled"
+
+
+def test_stamp_names_inverse_or_reason() -> None:
+    """The inverse is resolved from the catalogue, never from the request."""
+    paused = action_inverse.stamp(
+        PAUSE,
+        {"changes": [{"field": "is_enabled", "before": True, "after": False}]},
+    )
+    assert paused["inverse_ref"] == "flow.resume" and paused["expires_at"]
+    resumed = action_inverse.stamp(
+        PAUSE,
+        {"changes": [{"field": "is_enabled", "before": False, "after": True}]},
+    )
+    assert resumed["inverse_ref"] is None
+    assert resumed["undo_reason"] == action_inverse.NO_INVERSE
+    invited = action_inverse.stamp(INVITE, {"changes": []})
+    assert invited["inverse_ref"] == "invitation.cancel"
+    assert invited["expires_at"] is None
+
+
+def test_input_source_is_constrained_and_audited(
+    panel: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """J-14.1: a dictated turn is stored and audited as voice, never as audio."""
+    recorded: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        conversations,
+        "log_config_change",
+        lambda db, **kwargs: recorded.append(kwargs["new_value"]),
+    )
+    row = panel.start()
+    threads.runtime_turn(
+        panel.db, row, turn=1, answer="Done", finished=True, error=False
+    )
+    send = panel.client.post(
+        f"/api/v1/flow-conversations/{row.id}/messages",
+        json={"message": "Next", "request_id": str(uuid4()), "input_source": "voice"},
+    )
+    assert send.status_code == 200, send.text
+    assert [entry.get("input_source") for entry in recorded] == ["typed", "voice"]
+    # No conversation text or audio reaches the audit entry.
+    assert all("Next" not in str(entry) for entry in recorded)
+    stored = threads.messages(panel.db, row.id)
+    assert [m.input_source for m in stored] == ["typed", "voice"]
+    with pytest.raises(IntegrityError):
+        panel.db.execute(
+            update(models.FlowConversationMessage)
+            .where(models.FlowConversationMessage.id == stored[0].id)
+            .values(input_source="audio")
+        )
+        panel.db.flush()
+    panel.db.rollback()

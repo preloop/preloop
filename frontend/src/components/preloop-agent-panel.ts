@@ -1,0 +1,1181 @@
+/**
+ * The Preloop agent panel and the activity it shares with the session window.
+ *
+ * One panel stays mounted across navigation in the new frame. It pushes the
+ * page at 1440 px and wider, overlays it from 768 px and takes the whole
+ * screen below that. Close keeps the thread; End is explicit. Drafts, the
+ * follow position and the mode stay in this view's memory only.
+ *
+ * Every copy of a conversation (this panel in any tab and its session
+ * window) reads one owner-checked snapshot from the server and merges it by
+ * message, request and receipt id. Only a scoped id and a revision travel
+ * between views, as a hint to read again. A pending turn locks Send in every
+ * view; when two views race, the server admits one and the other draft stays.
+ * Held calls and receipts are rendered from server records only.
+ */
+import { LitElement, css, html, nothing, type PropertyValues } from 'lit';
+import { customElement, property, query, state } from 'lit/decorators.js';
+
+import { getUserProfile } from '../api';
+import { consolePanelMotion } from '../console-transition';
+import { recordRead } from '../views/authed/record-list';
+import { formatUsd } from '../utils/money';
+import {
+  SESSION_NARROW_QUERY,
+  SessionSync,
+  openSessionWindow,
+  sessionCaseHref,
+} from '../utils/session-window';
+import { AgentDictation } from './agent-dictation';
+import { confirmDialog } from './confirm-dialog';
+import { type AgentChange, auditHref } from './agent-receipt';
+import './agent-approval';
+import './agent-dictation';
+import './agent-receipt';
+
+// ---------------------------------------------------------------------------
+// Server shapes
+
+export interface AgentAccess {
+  account: string;
+  available: boolean;
+  reason: string;
+  enabled: boolean;
+  can_manage: boolean;
+  can_models: boolean;
+  can_audit: boolean;
+  can_sessions?: boolean;
+  flow_id?: string;
+  model?: string;
+  daily_usd: number | string | null;
+  remaining_usd: number | string | null;
+}
+
+export interface AgentMessage {
+  id: string;
+  turn: number;
+  input_source: 'typed' | 'voice';
+  text: string;
+  answer: string;
+  status: string;
+}
+
+export interface AgentHold {
+  request_id: string;
+  status: 'held' | 'ready' | 'committed' | 'cancelled' | 'expired' | 'failed';
+  expires_at: string;
+  audit_ids: string[];
+}
+
+export interface AgentEvents {
+  conversation_id: string;
+  session_id: string;
+  state: string;
+  notice: string;
+  turns: number;
+  max_turns: number;
+  idle_deadline: string | null;
+  pending_turn: boolean;
+  messages: AgentMessage[];
+  holds: AgentHold[];
+  changes: AgentChange[];
+  revision: string;
+}
+
+export type InputSource = 'typed' | 'voice';
+
+/** Open the panel from anywhere, with an editable draft. Never sends. */
+export const ASK_EVENT = 'preloop-agent-ask';
+
+export interface AskDetail {
+  text?: string;
+  source?: InputSource;
+}
+
+export function askPreloopAgent(detail: AskDetail = {}): void {
+  window.dispatchEvent(new CustomEvent<AskDetail>(ASK_EVENT, { detail }));
+}
+
+/** Suggested outcomes fill the draft; the person still reviews and sends. */
+export const STARTERS: readonly string[] = [
+  'Invite a person to this account',
+  'Pause a flow',
+  'Show what is waiting for me',
+  'Send the weekly report to Microsoft Teams',
+];
+
+/** Why the agent cannot answer, in the words the person sees. */
+export function unavailableCopy(access: AgentAccess): {
+  title: string;
+  body: string;
+  action?: { label: string; href: string };
+} {
+  switch (access.reason) {
+    case 'no_model':
+      return {
+        title: 'Find or ask',
+        body: 'Add a model to describe an outcome in your own words.',
+        action: access.can_models
+          ? { label: 'Open Models', href: '/console/models' }
+          : undefined,
+      };
+    case 'account_off':
+      return {
+        title: 'The Preloop agent is off.',
+        body: access.can_manage
+          ? 'Turn it on in the agent settings with a model and a daily cap.'
+          : 'An account admin can turn it on. Find still works.',
+        action: access.can_manage
+          ? {
+              label: 'Agent settings',
+              href: '/console/agents/preloop_agent?tab=access',
+            }
+          : undefined,
+      };
+    case 'rollout':
+      return {
+        title: 'Your role cannot start this conversation.',
+        body: 'Ask an admin for access. Find still works.',
+      };
+    case 'emergency_stop':
+      return {
+        title: 'Emergency stop is on.',
+        body: 'Asks resume when an admin resumes this area.',
+      };
+    default:
+      return {
+        title: 'The Preloop agent is unavailable right now.',
+        body: 'Find still works. Try again later.',
+      };
+  }
+}
+
+/** Merge a snapshot into what is on screen, keeping ids stable. */
+export function mergeEvents(
+  current: AgentEvents | null,
+  next: AgentEvents
+): AgentEvents {
+  if (!current || current.conversation_id !== next.conversation_id) return next;
+  if (current.revision === next.revision) return current;
+  const byId = <T>(items: T[], key: (item: T) => string): T[] => {
+    const seen = new Set<string>();
+    return items.filter((item) => {
+      const id = key(item);
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+  };
+  return {
+    ...next,
+    messages: byId(next.messages, (m) => m.id).sort((a, b) => a.turn - b.turn),
+    holds: byId(next.holds, (h) => h.request_id),
+    changes: byId(next.changes, (c) => c.audit_id),
+  };
+}
+
+function last<T>(items: T[] | undefined): T | undefined {
+  return items?.length ? items[items.length - 1] : undefined;
+}
+
+function eventsPath(conversationId: string): string {
+  return (
+    '/agent/conversations/' + encodeURIComponent(conversationId) + '/events'
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Shared activity: held cards, receipts and the cross-view hints
+
+/**
+ * Held cards and change receipts of one conversation, kept in step with
+ * every other view of it. The panel and the hosted Talk window both mount it.
+ */
+@customElement('preloop-agent-activity')
+export class PreloopAgentActivity extends LitElement {
+  @property({ attribute: 'conversation-id' }) conversationId = '';
+  /** Account id for the hint channel. */
+  @property() account = '';
+  @property() person = '';
+  @property({ type: Boolean, attribute: 'can-audit' }) canAudit = false;
+  /** Snapshot supplied by a host that already reads it (the panel). */
+  @property({ attribute: false }) events: AgentEvents | null = null;
+
+  @state() private own: AgentEvents | null = null;
+  @state() private error = '';
+
+  private sync: SessionSync | null = null;
+  private timer: number | null = null;
+  private generation = 0;
+
+  static styles = css`
+    :host {
+      display: block;
+    }
+    h3 {
+      margin: 12px 0 0;
+      font-size: var(--console-text-eyebrow, 12px);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--console-meta-color);
+    }
+    .meta {
+      color: var(--console-meta-color);
+      font-size: var(--console-text-meta);
+    }
+  `;
+
+  private get hosted(): boolean {
+    return this.events === null;
+  }
+
+  private get snapshot(): AgentEvents | null {
+    return this.events ?? this.own;
+  }
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    this.connect();
+  }
+
+  disconnectedCallback(): void {
+    this.disconnect();
+    super.disconnectedCallback();
+  }
+
+  protected updated(changed: PropertyValues<this>): void {
+    if (changed.has('conversationId') || changed.has('account')) {
+      this.disconnect();
+      this.connect();
+    }
+  }
+
+  private connect(): void {
+    if (!this.conversationId || !this.hosted) return;
+    if (this.account)
+      this.sync = new SessionSync(
+        this.account,
+        'thread-' + this.conversationId,
+        (hint) => {
+          if (hint.revision !== this.own?.revision) void this.refresh();
+        },
+        () => void this.refresh()
+      );
+    void this.refresh();
+  }
+
+  private disconnect(): void {
+    this.sync?.close();
+    this.sync = null;
+    if (this.timer !== null) window.clearTimeout(this.timer);
+    this.timer = null;
+    this.generation++;
+  }
+
+  /** Read the snapshot again (hosted mode only). */
+  async refresh(): Promise<void> {
+    if (!this.conversationId || !this.hosted) return;
+    const generation = ++this.generation;
+    if (this.timer !== null) window.clearTimeout(this.timer);
+    try {
+      const next = await recordRead<AgentEvents>(
+        eventsPath(this.conversationId)
+      );
+      if (generation !== this.generation) return;
+      this.own = mergeEvents(this.own, next);
+      this.error = '';
+    } catch (error) {
+      if (generation !== this.generation) return;
+      const status = (error as { status?: number }).status;
+      if (status === 404 || status === 403) {
+        // Not a built-in thread, or access was lost: show nothing.
+        this.own = null;
+        this.disconnect();
+        return;
+      }
+      this.error = 'Could not load Preloop agent. Retrying.';
+    }
+    if (this.isConnected && generation === this.generation)
+      this.timer = window.setTimeout(
+        () => void this.refresh(),
+        this.own?.pending_turn ||
+          this.own?.holds.some((h) => h.status === 'held')
+          ? 2000
+          : 10000
+      );
+  }
+
+  private changed = (): void => {
+    this.dispatchEvent(
+      new CustomEvent('agent-activity', { bubbles: true, composed: true })
+    );
+    if (this.hosted) {
+      void this.refresh().then(() =>
+        this.sync?.post('send', this.own?.revision ?? '')
+      );
+    }
+  };
+
+  render() {
+    const events = this.snapshot;
+    if (!events)
+      return this.error
+        ? html`<p class="meta" role="status">${this.error}</p>`
+        : nothing;
+    const held = events.holds.filter((h) => h.status === 'held');
+    return html`<div
+      @agent-decided=${this.changed}
+      @agent-changed=${this.changed}
+    >
+      ${held.map(
+        (hold) =>
+          html`<agent-approval
+            request-id=${hold.request_id}
+            person=${this.person}
+          ></agent-approval>`
+      )}
+      ${
+        events.changes.length
+          ? html`<h3>Changes</h3>
+              ${events.changes.map(
+                (change) =>
+                  html`<agent-receipt
+                    .change=${change}
+                    ?can-audit=${this.canAudit}
+                  ></agent-receipt>`
+              )}`
+          : nothing
+      }
+      ${
+        this.error
+          ? html`<p class="meta" role="status">${this.error}</p>`
+          : nothing
+      }
+    </div>`;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The panel
+
+export type PanelLayout = 'push' | 'overlay' | 'full';
+
+export const PUSH_QUERY = '(min-width: 1440px)';
+export const PANEL_WIDTH = 420;
+
+export function panelLayout(): PanelLayout {
+  if (matchMedia(SESSION_NARROW_QUERY).matches) return 'full';
+  return matchMedia(PUSH_QUERY).matches ? 'push' : 'overlay';
+}
+
+@customElement('preloop-agent-panel')
+export class PreloopAgentPanel extends LitElement {
+  /** Account and identity; a change clears the thread and the draft. */
+  @property() scope = '';
+  /** Account id, for window names and hints. */
+  @property() account = '';
+
+  @state() open = false;
+  @state() access: AgentAccess | null = null;
+  @state() loadError = '';
+  @state() events: AgentEvents | null = null;
+  @state() conversationId = '';
+  @state() draft = '';
+  @state() source: InputSource = 'typed';
+  @state() sending = false;
+  @state() notice = '';
+  @state() layout: PanelLayout = 'overlay';
+  @state() private person = '';
+  @state() private following = true;
+  @state() private offline = !navigator.onLine;
+  /** Both the popup and a tab were blocked: offer the ordinary link. */
+  @state() private windowBlocked = false;
+
+  @query('textarea') private input?: HTMLTextAreaElement;
+  @query('agent-dictation') private dictation?: AgentDictation;
+  @query('.transcript') private transcript?: HTMLElement;
+
+  /** Stable per draft, so a retried Send is the same request. */
+  private requestId = '';
+  private requestText = '';
+  private sync: SessionSync | null = null;
+  private timer: number | null = null;
+  private generation = 0;
+  private returnFocus: HTMLElement | null = null;
+  private media: MediaQueryList[] = [];
+
+  static styles = [
+    consolePanelMotion,
+    css`
+      :host {
+        display: contents;
+      }
+      aside {
+        position: fixed;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        z-index: 40;
+        width: ${PANEL_WIDTH}px;
+        max-width: 100vw;
+        display: flex;
+        flex-direction: column;
+        background: var(--console-surface);
+        border-left: 1px solid var(--console-hairline);
+        color: var(--console-body-color, inherit);
+        font-size: var(--console-text-body);
+        line-height: 1.45;
+        transform: translateX(0);
+      }
+      aside[data-layout='overlay'] {
+        box-shadow: var(--console-raised-shadow);
+      }
+      aside[data-layout='full'] {
+        width: 100vw;
+        border-left: 0;
+      }
+      aside[hidden] {
+        display: none;
+      }
+      header {
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+        padding: 14px 16px;
+        border-bottom: 1px solid var(--console-hairline);
+      }
+      header .who {
+        flex: 1;
+        min-width: 0;
+      }
+      h2 {
+        margin: 0;
+        font-size: var(--console-text-card-title);
+      }
+      .meta {
+        margin: 2px 0 0;
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+        overflow-wrap: anywhere;
+      }
+      a,
+      .link {
+        color: var(--console-link-color);
+        background: none;
+        border: 0;
+        padding: 0;
+        font: inherit;
+        cursor: pointer;
+        text-decoration: none;
+      }
+      .icon {
+        min-width: 32px;
+        min-height: 32px;
+        background: none;
+        border: 1px solid var(--console-hairline);
+        border-radius: 4px;
+        color: inherit;
+        cursor: pointer;
+      }
+      .transcript {
+        flex: 1;
+        overflow-y: auto;
+        padding: 12px 16px;
+        overscroll-behavior: contain;
+      }
+      .starter {
+        display: block;
+        width: 100%;
+        text-align: left;
+        margin: 8px 0 0;
+        padding: 10px 12px;
+        background: var(--console-page);
+        border: 1px solid var(--console-hairline);
+        border-radius: 4px;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+      }
+      .starter:hover {
+        background: var(--console-hover-tint);
+      }
+      .turn {
+        padding: 10px 0;
+        border-bottom: 1px solid var(--console-hairline);
+      }
+      .eyebrow {
+        font-size: var(--console-text-eyebrow, 12px);
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--console-meta-color);
+      }
+      .words,
+      .answer {
+        margin: 4px 0 0;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      .pending {
+        color: var(--console-meta-color);
+      }
+      .jump {
+        position: sticky;
+        bottom: 0;
+        display: block;
+        margin: 8px auto 0;
+      }
+      footer {
+        padding: 12px 16px;
+        border-top: 1px solid var(--console-hairline);
+      }
+      textarea {
+        box-sizing: border-box;
+        width: 100%;
+        min-height: 64px;
+        resize: vertical;
+        font: inherit;
+        color: inherit;
+        background: var(--console-page);
+        border: 1px solid var(--console-hairline);
+        border-radius: 4px;
+        padding: 8px 10px;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-top: 8px;
+      }
+      .row .grow {
+        flex: 1;
+      }
+      .skeleton {
+        height: 14px;
+        margin: 10px 0;
+        border-radius: 4px;
+        background: var(--console-hover-tint);
+      }
+      .notice {
+        margin: 8px 0 0;
+        font-size: var(--console-text-meta);
+      }
+      @media (pointer: coarse) {
+        .icon,
+        .starter {
+          min-height: 44px;
+        }
+      }
+    `,
+  ];
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    window.addEventListener(ASK_EVENT, this.onAsk as EventListener);
+    window.addEventListener('online', this.onOnline);
+    window.addEventListener('offline', this.onOnline);
+    this.media = [matchMedia(SESSION_NARROW_QUERY), matchMedia(PUSH_QUERY)];
+    for (const media of this.media)
+      media.addEventListener('change', this.onLayout);
+    window.addEventListener('resize', this.onLayout);
+    this.layout = panelLayout();
+  }
+
+  disconnectedCallback(): void {
+    window.removeEventListener(ASK_EVENT, this.onAsk as EventListener);
+    window.removeEventListener('online', this.onOnline);
+    window.removeEventListener('offline', this.onOnline);
+    for (const media of this.media)
+      media.removeEventListener('change', this.onLayout);
+    window.removeEventListener('resize', this.onLayout);
+    this.stopFollowing();
+    this.setPush(false);
+    super.disconnectedCallback();
+  }
+
+  protected updated(changed: PropertyValues<this>): void {
+    // A new account or person never sees the previous thread or draft.
+    if (changed.has('scope') && changed.get('scope') !== undefined)
+      this.reset();
+    if (changed.has('open') || changed.has('layout'))
+      this.setPush(this.open && this.layout === 'push');
+  }
+
+  private onLayout = (): void => {
+    this.layout = panelLayout();
+  };
+
+  private onOnline = (): void => {
+    this.offline = !navigator.onLine;
+    if (!this.offline) void this.refresh();
+  };
+
+  private onAsk = (event: CustomEvent<AskDetail>): void => {
+    const detail = event.detail ?? {};
+    // A draft from Find replaces an empty draft, never a different one.
+    if (detail.text && (!this.draft.trim() || this.draft === detail.text)) {
+      this.setDraft(detail.text, detail.source ?? 'typed');
+    }
+    void this.show();
+  };
+
+  /** Open the panel, read access (cached first) and focus the field. */
+  async show(): Promise<void> {
+    if (!this.open) {
+      this.returnFocus = (document.activeElement as HTMLElement) ?? null;
+      this.open = true;
+    }
+    void this.loadAccess();
+    if (this.conversationId) this.follow();
+    await this.updateComplete;
+    this.input?.focus();
+  }
+
+  /** Close keeps the thread and the draft. */
+  close(): void {
+    this.open = false;
+    this.stopFollowing();
+    this.returnFocus?.focus?.();
+    this.returnFocus = null;
+  }
+
+  private reset(): void {
+    this.stopFollowing();
+    this.generation++;
+    this.access = null;
+    this.events = null;
+    this.conversationId = '';
+    this.draft = this.requestId = this.requestText = '';
+    this.source = 'typed';
+    this.notice = this.loadError = '';
+    this.open = false;
+  }
+
+  private setPush(on: boolean): void {
+    document.documentElement.style.setProperty(
+      '--console-agent-push',
+      on ? PANEL_WIDTH + 'px' : '0px'
+    );
+  }
+
+  private async loadAccess(): Promise<void> {
+    const generation = this.generation;
+    try {
+      const [access, profile] = await Promise.all([
+        recordRead<AgentAccess>('/agent/eligibility'),
+        this.person
+          ? Promise.resolve(null)
+          : getUserProfile().catch(() => null),
+      ]);
+      if (generation !== this.generation) return;
+      this.access = access;
+      this.loadError = '';
+      if (profile)
+        this.person =
+          (profile as { full_name?: string; username?: string }).full_name ||
+          (profile as { username?: string }).username ||
+          '';
+    } catch (error) {
+      if (generation !== this.generation) return;
+      const status = (error as { status?: number }).status;
+      this.loadError =
+        status === 403
+          ? 'Your role cannot start this conversation.'
+          : 'Could not load Preloop agent.';
+    }
+  }
+
+  // --- following one conversation -----------------------------------------
+
+  private follow(): void {
+    if (!this.conversationId) return;
+    if (!this.sync && this.account)
+      this.sync = new SessionSync(
+        this.account,
+        'thread-' + this.conversationId,
+        (hint) => {
+          if (hint.revision !== this.events?.revision) void this.refresh();
+        },
+        () => void this.refresh()
+      );
+    void this.refresh();
+  }
+
+  private stopFollowing(): void {
+    this.sync?.close();
+    this.sync = null;
+    if (this.timer !== null) window.clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  /** Read the snapshot; on a gap or reconnect this is the whole catch-up. */
+  async refresh(): Promise<void> {
+    const id = this.conversationId;
+    if (!id) return;
+    const generation = this.generation;
+    if (this.timer !== null) window.clearTimeout(this.timer);
+    this.timer = null;
+    try {
+      const next = await recordRead<AgentEvents>(eventsPath(id));
+      if (generation !== this.generation || id !== this.conversationId) return;
+      const grew =
+        (next.messages.length ?? 0) !== (this.events?.messages.length ?? 0) ||
+        last(next.messages)?.answer !== last(this.events?.messages)?.answer;
+      this.events = mergeEvents(this.events, next);
+      if (grew && this.following) void this.scrollToEnd();
+    } catch (error) {
+      if (generation !== this.generation) return;
+      const status = (error as { status?: number }).status;
+      if (status === 404 || status === 403) {
+        // Access lost or thread gone: clear it, keep the draft.
+        this.events = null;
+        this.conversationId = '';
+        this.stopFollowing();
+        this.notice = 'This conversation is no longer available.';
+        return;
+      }
+    }
+    if (this.open && generation === this.generation)
+      this.timer = window.setTimeout(
+        () => void this.refresh(),
+        this.events?.pending_turn ? 1500 : 8000
+      );
+  }
+
+  private async scrollToEnd(): Promise<void> {
+    await this.updateComplete;
+    const box = this.transcript;
+    if (box) box.scrollTop = box.scrollHeight;
+  }
+
+  private onScroll = (): void => {
+    const box = this.transcript;
+    if (!box) return;
+    this.following = box.scrollHeight - box.scrollTop - box.clientHeight < 24;
+  };
+
+  // --- composing and sending -------------------------------------------------
+
+  private setDraft(text: string, source: InputSource): void {
+    this.draft = text;
+    this.source = source;
+  }
+
+  private get blocked(): string {
+    const events = this.events;
+    if (this.offline) return 'You are offline. Your draft stays here.';
+    if (events?.pending_turn || this.sending) return 'Wait for this reply.';
+    if (events && events.turns >= events.max_turns)
+      return 'This conversation reached its limit. Start a new conversation.';
+    if (events && (events.state === 'ended' || events.state === 'failed'))
+      return 'This conversation has ended. Start a new conversation.';
+    return '';
+  }
+
+  async send(): Promise<void> {
+    const text = this.draft.trim();
+    const access = this.access;
+    if (!text || !access?.available || this.blocked) return;
+    if (text !== this.requestText || !this.requestId) {
+      this.requestId = crypto.randomUUID();
+      this.requestText = text;
+    }
+    const generation = this.generation;
+    this.sending = true;
+    this.notice = '';
+    const body = {
+      message: text,
+      request_id: this.requestId,
+      input_source: this.source,
+    };
+    try {
+      if (!this.conversationId) {
+        if (!access.flow_id) throw Object.assign(Error(), { status: 409 });
+        const started = await recordRead<{ id: string }>(
+          '/flows/' + encodeURIComponent(access.flow_id) + '/conversations',
+          undefined,
+          { ...body, origin: 'console' }
+        );
+        if (generation !== this.generation) return;
+        this.conversationId = started.id;
+      } else {
+        await recordRead(
+          '/flow-conversations/' +
+            encodeURIComponent(this.conversationId) +
+            '/messages',
+          undefined,
+          body
+        );
+        if (generation !== this.generation) return;
+      }
+      this.draft = this.requestId = this.requestText = '';
+      this.source = 'typed';
+      this.following = true;
+      this.follow();
+      await this.refresh();
+      this.sync?.post('send', this.events?.revision ?? '');
+    } catch (error) {
+      if (generation !== this.generation) return;
+      // A refused or raced draft stays, word for word.
+      const status = (error as { status?: number }).status;
+      const message = error instanceof Error ? error.message : '';
+      this.notice =
+        status === 403
+          ? message || 'Your role does not allow this.'
+          : status === 409
+            ? message || 'Wait for this reply.'
+            : status === 410
+              ? message || 'This conversation can no longer continue.'
+              : 'Could not verify yet. Check again.';
+      if (status === 409) void this.refresh();
+    } finally {
+      this.sending = false;
+    }
+  }
+
+  /** End is explicit and confirmed; the record stays under Sessions. */
+  async end(): Promise<void> {
+    const id = this.conversationId;
+    if (!id || this.sending) return;
+    const ok = await confirmDialog({
+      title: 'End conversation?',
+      message: 'You will need a new conversation to ask again.',
+      detail: 'Pending changes are cancelled. The record stays under Sessions.',
+      confirmLabel: 'End conversation',
+      variant: 'danger',
+    });
+    if (!ok || id !== this.conversationId) return;
+    try {
+      await recordRead(
+        '/flow-conversations/' + encodeURIComponent(id) + '/end',
+        undefined,
+        {}
+      );
+      await this.refresh();
+      this.sync?.post('release', this.events?.revision ?? '');
+    } catch (error) {
+      this.notice =
+        error instanceof Error && error.message
+          ? error.message
+          : 'Could not verify yet. Check again.';
+    }
+  }
+
+  private newConversation(): void {
+    this.stopFollowing();
+    this.events = null;
+    this.conversationId = '';
+    this.notice = '';
+    void this.updateComplete.then(() => this.input?.focus());
+  }
+
+  private onKeydown = (event: KeyboardEvent): void => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      void this.send();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      this.close();
+    }
+  };
+
+  private async dictate(): Promise<void> {
+    const words = await this.dictation?.open();
+    if (words) {
+      const draft = this.draft.trim();
+      this.setDraft(draft ? `${draft} ${words}` : words, 'voice');
+    }
+    await this.updateComplete;
+    this.input?.focus();
+  }
+
+  private openWindow = (event: MouseEvent): void => {
+    if (!this.conversationId || !this.account) return;
+    const outcome = openSessionWindow(
+      event,
+      this.account,
+      'thread-' + this.conversationId
+    );
+    if (outcome === 'link') {
+      // Popups and tabs are blocked: show the ordinary session link instead.
+      event.preventDefault();
+      this.windowBlocked = true;
+    }
+  };
+
+  // --- rendering ---------------------------------------------------------------
+
+  private renderHeader(): unknown {
+    const access = this.access;
+    const id = 'thread-' + this.conversationId;
+    // On a phone the session opens full screen in place, never in a popup.
+    const windowLink = !this.conversationId
+      ? nothing
+      : this.layout === 'full' || this.windowBlocked
+        ? html`<a href=${sessionCaseHref(id)} data-testid="agent-open-live"
+            >Open Live</a
+          >`
+        : html`<a
+            href=${sessionCaseHref(id, { popup: true })}
+            data-testid="agent-open-window"
+            @click=${this.openWindow}
+            >Open in window</a
+          >`;
+    return html`<header>
+      <div class="who">
+        <h2 id="agent-panel-title">Preloop agent</h2>
+        <p class="meta">
+          ${access?.account ? `${access.account} · ` : ''}Acts as
+          ${this.person || 'you'}, within your access.
+        </p>
+      </div>
+      ${windowLink}
+      <button
+        class="icon"
+        type="button"
+        aria-label="Close"
+        data-testid="agent-close"
+        @click=${() => this.close()}
+      >
+        ×
+      </button>
+    </header>`;
+  }
+
+  private renderUnavailable(access: AgentAccess): unknown {
+    const copy = unavailableCopy(access);
+    return html`<div class="transcript" data-testid="agent-unavailable">
+      <p><b>${copy.title}</b></p>
+      <p class="meta">${copy.body}</p>
+      ${
+        copy.action
+          ? html`<p><a href=${copy.action.href}>${copy.action.label}</a></p>`
+          : nothing
+      }
+      <p class="meta">
+        Use Find or ask to open pages and supported actions directly.
+      </p>
+    </div>`;
+  }
+
+  private renderTranscript(): unknown {
+    const events = this.events;
+    if (!events && this.conversationId)
+      return html`<div class="transcript" aria-busy="true">
+        <div class="skeleton" style="width:60%"></div>
+        <div class="skeleton" style="width:85%"></div>
+      </div>`;
+    if (!events)
+      return html`<div class="transcript" data-testid="agent-empty">
+        <p class="meta">
+          Describe the change you want. Review held calls here before anything
+          changes.
+        </p>
+        ${STARTERS.map(
+          (text) =>
+            html`<button
+              class="starter"
+              type="button"
+              @click=${() => {
+                this.setDraft(text, 'typed');
+                this.input?.focus();
+              }}
+            >
+              ${text}
+            </button>`
+        )}
+      </div>`;
+    return html`<div
+      class="transcript"
+      role="log"
+      aria-live="polite"
+      aria-relevant="additions"
+      @scroll=${this.onScroll}
+    >
+      ${events.messages.map(
+        (message) =>
+          html`<div class="turn" data-turn=${message.turn}>
+            <div class="eyebrow">
+              You${message.input_source === 'voice' ? ' · dictated' : ''}
+            </div>
+            <p class="words" .textContent=${message.text}></p>
+            ${
+              message.answer
+                ? html`<p
+                    class="answer"
+                    data-testid="agent-answer"
+                    .textContent=${message.answer}
+                  ></p>`
+                : message.status === 'pending'
+                  ? html`<p class="answer pending">Working…</p>`
+                  : nothing
+            }
+          </div>`
+      )}
+      <preloop-agent-activity
+        .events=${events}
+        conversation-id=${events.conversation_id}
+        person=${this.person}
+        ?can-audit=${!!this.access?.can_audit}
+        @agent-activity=${() =>
+          void this.refresh().then(() =>
+            this.sync?.post('send', this.events?.revision ?? '')
+          )}
+      ></preloop-agent-activity>
+      ${
+        events.notice && events.state !== 'working'
+          ? html`<p class="meta" role="status">${events.notice}</p>`
+          : nothing
+      }
+      ${
+        !this.following
+          ? html`<sl-button
+              class="jump"
+              size="small"
+              @click=${() => {
+                this.following = true;
+                void this.scrollToEnd();
+              }}
+              >Jump to latest</sl-button
+            >`
+          : nothing
+      }
+    </div>`;
+  }
+
+  private renderFooter(access: AgentAccess): unknown {
+    const events = this.events;
+    const blocked = this.blocked;
+    const ended =
+      !!events &&
+      (events.turns >= events.max_turns ||
+        events.state === 'ended' ||
+        events.state === 'failed');
+    const remaining =
+      access.remaining_usd === null ? null : Number(access.remaining_usd);
+    return html`<footer>
+      <textarea
+        aria-label="Ask the Preloop agent"
+        placeholder="Ask the Preloop agent"
+        .value=${this.draft}
+        ?disabled=${ended}
+        @input=${(e: Event) => {
+          this.draft = (e.target as HTMLTextAreaElement).value;
+          if (!this.draft) this.source = 'typed';
+        }}
+        @keydown=${this.onKeydown}
+      ></textarea>
+      ${
+        this.notice || blocked
+          ? html`<p class="notice" role="status" data-testid="agent-notice">
+              ${this.notice || blocked}
+            </p>`
+          : nothing
+      }
+      <div class="row">
+        <a class="grow" href="/console/agents/preloop_agent?tab=activity"
+          >Saved under Sessions</a
+        >
+        ${
+          ended
+            ? html`<sl-button
+                size="small"
+                @click=${() => this.newConversation()}
+                >New conversation</sl-button
+              >`
+            : nothing
+        }
+        ${
+          this.conversationId && !ended
+            ? html`<button
+                class="link"
+                type="button"
+                data-testid="agent-end"
+                @click=${() => void this.end()}
+              >
+                End
+              </button>`
+            : nothing
+        }
+        ${
+          AgentDictation.supported
+            ? html`<button
+                class="icon"
+                type="button"
+                aria-label="Dictate a request"
+                data-testid="agent-mic"
+                ?disabled=${ended}
+                @click=${() => void this.dictate()}
+              >
+                <sl-icon name="mic" aria-hidden="true"></sl-icon>
+              </button>`
+            : nothing
+        }
+        <sl-button
+          variant="primary"
+          size="small"
+          data-testid="agent-send"
+          ?disabled=${!this.draft.trim() || !!blocked || ended}
+          ?loading=${this.sending}
+          @click=${() => void this.send()}
+          >Send</sl-button
+        >
+      </div>
+      <p class="meta" data-testid="agent-footer">
+        ${[
+          access.model,
+          `${events?.turns ?? 0} ${events?.turns === 1 ? 'ask' : 'asks'}`,
+          remaining === null ? null : `${formatUsd(remaining)} left today`,
+        ]
+          .filter(Boolean)
+          .join(' · ')}
+      </p>
+    </footer>`;
+  }
+
+  render() {
+    const access = this.access;
+    let body: unknown;
+    if (this.loadError && !access)
+      body = html`<div class="transcript" role="alert">
+        <p>${this.loadError}</p>
+        <sl-button size="small" @click=${() => void this.loadAccess()}
+          >Retry</sl-button
+        >
+      </div>`;
+    else if (!access)
+      body = html`<div class="transcript" aria-busy="true">
+        <div class="skeleton" style="width:70%"></div>
+        <div class="skeleton"></div>
+        <div class="skeleton"></div>
+      </div>`;
+    else if (!access.available && !this.conversationId)
+      body = this.renderUnavailable(access);
+    else
+      body = html`${this.renderTranscript()}
+      ${access.available ? this.renderFooter(access) : this.renderUnavailable(access)}`;
+    return html`<aside
+        data-console-panel
+        data-layout=${this.layout}
+        role=${this.layout === 'push' ? 'complementary' : 'dialog'}
+        aria-modal=${this.layout === 'push' ? 'false' : 'true'}
+        aria-labelledby="agent-panel-title"
+        ?hidden=${!this.open}
+      >
+        ${this.open ? html`${this.renderHeader()}${body}` : nothing}
+      </aside>
+      <agent-dictation scope=${this.scope}></agent-dictation>`;
+  }
+}
+
+/** For the integrator's tests: the audit link a receipt uses. */
+export { auditHref };
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'preloop-agent-panel': PreloopAgentPanel;
+    'preloop-agent-activity': PreloopAgentActivity;
+  }
+  interface WindowEventMap {
+    [ASK_EVENT]: CustomEvent<AskDetail>;
+  }
+}

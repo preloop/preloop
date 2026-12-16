@@ -932,6 +932,7 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "briefing_snapshot",
         "work_08",
         "account_delete_scope_fks",
+        "message_source",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name

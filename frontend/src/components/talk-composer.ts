@@ -341,7 +341,14 @@ export class TalkComposer extends LitElement {
 
   /** Hosted conversations share the composer without Agent Control takeover. */
   @property({ attribute: false }) sendMessage:
-    ((text: string) => Promise<void>) | null = null;
+    ((text: string, source?: 'typed' | 'voice') => Promise<void>) | null = null;
+  /**
+   * A hosted conversation's own dictation: explains who may process audio,
+   * then resolves with reviewed words (or null). The words land in the field
+   * and are sent as voice only when the person presses Send.
+   */
+  @property({ attribute: false }) dictate:
+    (() => Promise<string | null>) | null = null;
   @property({ type: Boolean }) transportDisabled = false;
   @property({ type: String }) transportNotice = '';
   /**
@@ -1564,6 +1571,14 @@ export class TalkComposer extends LitElement {
       writeHistory(sessionId, [...history, text]);
   }
 
+  private async hostedDictation(): Promise<void> {
+    const words = await this.dictate?.();
+    if (!words) return;
+    const draft = this.message.trim();
+    this.setMessage(draft ? `${draft} ${words}` : words);
+    this.lastInputMode = 'voice_transcript';
+  }
+
   private setMessage(text: string): void {
     this.message = text;
     this.menuIndex = 0;
@@ -2151,8 +2166,12 @@ export class TalkComposer extends LitElement {
       this.controlError = null;
       this.requestUpdate();
       try {
-        await this.sendMessage(text);
+        await this.sendMessage(
+          text,
+          this.lastInputMode === 'voice_transcript' ? 'voice' : 'typed'
+        );
         this.setMessage('');
+        this.lastInputMode = 'text';
       } catch (error) {
         this.controlError =
           error instanceof Error
@@ -2750,7 +2769,9 @@ export class TalkComposer extends LitElement {
           @sl-input=${(event: Event) => {
             this.setMessage((event.target as HTMLTextAreaElement).value);
             this.historyCursor = null;
-            this.lastInputMode = 'text';
+            // A reviewed, edited transcript of a hosted conversation is
+            // still dictated; clearing the field starts a typed draft.
+            if (!this.sendMessage || !this.message) this.lastInputMode = 'text';
           }}
           @keydown=${(event: KeyboardEvent) => this.handleKeydown(event)}
         ></sl-textarea>
@@ -2773,6 +2794,19 @@ export class TalkComposer extends LitElement {
                   </sl-button>
                 </sl-tooltip>
               `
+            : nothing
+        }
+        ${
+          enabled && this.sendMessage && this.dictate
+            ? html`<sl-button
+                size="medium"
+                circle
+                aria-label="Dictate a request"
+                data-testid="composer-dictate"
+                @click=${() => void this.hostedDictation()}
+              >
+                <sl-icon name="mic"></sl-icon>
+              </sl-button>`
             : nothing
         }
         ${

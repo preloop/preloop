@@ -862,6 +862,8 @@ export class ConsoleFindDialog extends LitElement {
   @property() account = '';
   /** Account and identity; a change drops matches of the previous one. */
   @property() scope = '';
+  /** Offer Ask the Preloop agent; the panel explains when it cannot answer. */
+  @property({ type: Boolean }) ask = false;
 
   @state() private _open = false;
   @state() private _query = '';
@@ -905,6 +907,18 @@ export class ConsoleFindDialog extends LitElement {
       }
       .trigger .grow {
         flex: 1;
+      }
+      .item.ask {
+        margin-top: 4px;
+        border-top: 1px solid var(--console-hairline);
+        border-radius: 0;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+      }
+      .item.ask:hover,
+      .item.ask:focus-visible {
+        background: var(--console-hover-tint);
       }
       .kbd {
         padding: 1px 5px;
@@ -1221,6 +1235,16 @@ export class ConsoleFindDialog extends LitElement {
     }
   }
 
+  /** Hand the words to the panel as an editable draft. Never sends. */
+  private _ask(): void {
+    const text = this._query.trim();
+    this._returnFocus = null;
+    this.close();
+    window.dispatchEvent(
+      new CustomEvent('preloop-agent-ask', { detail: { text } })
+    );
+  }
+
   private _onKeydown(event: KeyboardEvent, flat: FindResult[]): void {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
@@ -1411,6 +1435,25 @@ export class ConsoleFindDialog extends LitElement {
                     !this._searching &&
                     !this._searchFailed
                       ? html`<p class="meta">No matches. Try a page name.</p>`
+                      : nothing
+                  }
+                  ${
+                    this.ask
+                      ? html`<button
+                          class="item ask"
+                          type="button"
+                          data-testid="find-ask"
+                          @click=${() => this._ask()}
+                        >
+                          <sl-icon name="stars" aria-hidden="true"></sl-icon>
+                          <span class="grow"
+                            ><span class="label">Ask the Preloop agent</span
+                            ><span class="meta"
+                              >${hasQuery ? `“${this._query.trim()}” · ` : ''}Review
+                              your words before sending.</span
+                            ></span
+                          >
+                        </button>`
                       : nothing
                   }
                   <div class="sr-only" role="status" aria-live="polite">
