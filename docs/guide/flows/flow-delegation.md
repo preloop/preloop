@@ -33,7 +33,7 @@ delegate at all.
 | --- | --- |
 | `flow` | Slug or name of the target, resolved inside the calling account |
 | `payload` | Trigger payload for the child, readable as `{{trigger_event.payload.<key>}}` |
-| `shared_artifact_ids` | Up to 16 screenshot or document UUIDs produced by this execution |
+| `shared_artifact_ids` | Up to 16 screenshot or document UUIDs from this execution or earlier executions in its park/resume chain |
 | `label` | Short label recorded on the child so siblings are distinguishable |
 | `timeout_seconds` | Window for the child, clamped to the caller's own remaining time |
 | `max_cost_usd` | Cost ceiling for the child and anything it delegates, clamped by the allowlist entry |

@@ -493,7 +493,11 @@ RUN_FLOW_TOOL: Dict[str, Any] = {
                 "type": "array",
                 "maxItems": 16,
                 "items": {"type": "string", "format": "uuid"},
-                "description": "Explicitly share current execution screenshots or documents with this direct child via get_artifact. No search access.",
+                "description": (
+                    "Share selected screenshots or documents from this execution "
+                    "or earlier executions in its park/resume chain with this "
+                    "direct child via get_artifact. No search access."
+                ),
             },
             "wait": {
                 "type": "boolean",

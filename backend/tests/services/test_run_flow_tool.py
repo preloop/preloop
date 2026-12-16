@@ -66,6 +66,8 @@ async def test_the_catalog_entry_and_the_callable_cannot_drift(mcp_server):
     assert tool is not None
     assert tool.description == entry["description"]
     assert tool.parameters == entry["schema"]
+    sharing = tool.parameters["properties"]["shared_artifact_ids"]
+    assert "park/resume" in sharing["description"]
     assert tool.parameters["additionalProperties"] is False
 
     parameters = {

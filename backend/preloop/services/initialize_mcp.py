@@ -1434,7 +1434,8 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                 when that is smaller and refused when the delegation tree
                 cannot afford it.
             shared_artifact_ids: Up to 16 screenshot or document UUIDs from this
-                execution to grant to this child for get_artifact only.
+                execution or earlier executions in its park/resume chain.
+                Grants this direct child get_artifact reads only.
             wait: Wait for this execution's children instead of returning
                 immediately.
             ctx: MCP context (injected by FastMCP).
