@@ -134,4 +134,33 @@ describe('Needs you and the Inbox badge', () => {
       el.shadowRoot!.querySelector('header a')!.getAttribute('href')
     ).to.equal('/console/inbox');
   });
+  it('routes unfinished setup to the compact agent notice alongside other work', async () => {
+    (window.fetch as sinon.SinonStub).callsFake(async (input) => {
+      if (String(input).includes('/inbox/count'))
+        return json({
+          waiting: 1,
+          decided: 0,
+          mine: 0,
+          by_kind: { failures: 1 },
+        });
+      return json({
+        items: [
+          {
+            ...row(1),
+            title: 'Resume setup',
+            evidence: { source: 'agent', agent_id: 'a1' },
+          },
+        ],
+        next_cursor: null,
+      });
+    });
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => label(el) === '1 waiting');
+    expect(
+      el.shadowRoot!.querySelectorAll('inbox-notice[compact]')
+    ).to.have.length(1);
+    expect(el.shadowRoot!.querySelectorAll('article')).to.have.length(1);
+  });
 });
