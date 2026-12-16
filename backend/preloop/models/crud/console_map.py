@@ -167,6 +167,7 @@ def _query(db: Session, scope: MapScope, kind: Kind) -> Any:
     """Base statement for one kind: account, member scope and live rows only."""
     account = scope.account_id
     subject = scope.subject
+    stmt: Any
     if kind == "person":
         m, p = models.User, models.Person
         stmt = (
@@ -563,6 +564,9 @@ def edges_for(
     model_ids = by_kind.get("model", [])
     flows = by_kind.get("flow", [])
     a = models.ManagedAgent
+    # Row values from several joins; ids are compared, never trusted as types.
+    agent_id: Any
+    server_id: Any
     if "configured" in evidence:
         if "person" in kinds and "agent" in kinds and (agents or people):
             for agent_id, owner in db.execute(
