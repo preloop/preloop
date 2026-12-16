@@ -48,10 +48,13 @@ export class ConsoleRouteSkeleton extends LitElement {
     return html`<section aria-busy=${this.busy && !this.retry}>
       <header>
         <div>
-          <h1 tabindex="-1">${heading || skeletonStroke()}</h1>
+          <h1 part="heading" tabindex="-1">${heading || skeletonStroke()}</h1>
           <div class="state">${state ?? skeletonStroke()}</div>
         </div>
-        ${action ? html`<a class="primary" href=${action.href}>${action.label}</a>` : nothing}
+        <div class="actions">
+          <slot name="actions"></slot>
+          ${action ? html`<a class="primary" href=${action.href}>${action.label}</a>` : nothing}
+        </div>
       </header>
       ${
         tabs?.length
@@ -69,12 +72,16 @@ export class ConsoleRouteSkeleton extends LitElement {
           : html`
               ${
                 !this.empty && (filters || columns || tools)
-                  ? html`<div class="toolbar">
+                  ? html`<div part="toolbar" class="toolbar">
                       <slot name="filters"
                         >${filters?.map((label) => html`<span class="placeholder" aria-hidden="true">${label}</span>`)}</slot
                       >
                       ${tools?.map((link) => html`<a class="tool" href=${link.href}>${link.label}</a>`)}
-                      <span class="count" role="status" data-skeleton-count
+                      <span
+                        part="count"
+                        class="count"
+                        role="status"
+                        data-skeleton-count
                         >${
                           this.count && (this.count.total || !this.busy)
                             ? this.count.matched === this.count.total
@@ -109,6 +116,7 @@ export class ConsoleRouteSkeleton extends LitElement {
         color: var(--console-body-color);
         --hit: 32px;
       }
+      .actions,
       header,
       nav,
       .toolbar {
@@ -116,6 +124,9 @@ export class ConsoleRouteSkeleton extends LitElement {
         align-items: center;
         gap: var(--sl-spacing-medium);
         flex-wrap: wrap;
+      }
+      .actions {
+        gap: var(--sl-spacing-small);
       }
       header {
         justify-content: space-between;

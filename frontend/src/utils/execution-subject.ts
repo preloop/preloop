@@ -271,8 +271,7 @@ export function renderSubjectLink(
 ): TemplateResult {
   const text = subject?.trim() || fallback;
   if (!url || !isSafeSubjectUrl(url))
-    return html`<span
-      class="execution-subject${subject ? '' : ' is-fallback'}"
+    return html`<span class="execution-subject${subject ? '' : ' is-fallback'}"
       ><span class="execution-subject-text" title=${text}>${text}</span></span
     >`;
   const external = !url.trim().startsWith('/');

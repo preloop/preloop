@@ -104,7 +104,20 @@ const perm =
 /** Fixed order on every surface. */
 const TREE: readonly EntrySpec[] = [
   { id: 'home', label: 'Home', icon: 'house', href: '/console' },
-  { id: 'inbox', label: 'Inbox', icon: 'inbox', href: '/console/inbox' },
+  {
+    id: 'inbox',
+    label: 'Inbox',
+    icon: 'inbox',
+    href: '/console/inbox',
+    links: [
+      { label: 'Attention', href: '/console/inbox', allowed: always },
+      {
+        label: 'Approvals',
+        href: '/console/inbox/approvals',
+        allowed: perm('view_approvals'),
+      },
+    ],
+  },
   {
     id: 'agents',
     label: 'Agents',
@@ -181,7 +194,7 @@ const TREE: readonly EntrySpec[] = [
   {
     id: 'rules',
     label: 'Rules',
-    icon: 'shield-check',
+    icon: 'shield',
     section: 'May use',
     href: '/console/rules',
     allowed: (a) =>
@@ -191,7 +204,7 @@ const TREE: readonly EntrySpec[] = [
   {
     id: 'flows',
     label: 'Flows',
-    icon: 'diagram-3',
+    icon: 'diagram-2',
     section: 'Work',
     links: [
       { label: 'Flows', href: '/console/flows', allowed: perm('view_flows') },
@@ -225,7 +238,7 @@ const TREE: readonly EntrySpec[] = [
   {
     id: 'runs',
     label: 'Runs',
-    icon: 'play-circle',
+    icon: 'play',
     section: 'Work',
     href: '/console/runs',
     allowed: perm('view_flows'),
@@ -233,7 +246,7 @@ const TREE: readonly EntrySpec[] = [
   {
     id: 'sessions',
     label: 'Sessions',
-    icon: 'chat-left-text',
+    icon: 'chat-square',
     section: 'Work',
     links: [
       {
@@ -256,7 +269,7 @@ const TREE: readonly EntrySpec[] = [
   {
     id: 'audit',
     label: 'Audit log',
-    icon: 'journal-text',
+    icon: 'file-text',
     section: 'Record',
     links: [
       {
@@ -293,7 +306,7 @@ const TREE: readonly EntrySpec[] = [
   {
     id: 'reports',
     label: 'Reports',
-    icon: 'file-earmark-text',
+    icon: 'list-ul',
     section: 'Record',
     links: [
       {
@@ -321,7 +334,7 @@ const FOOT: readonly EntrySpec[] = [
   {
     id: 'invite',
     label: 'Invite people',
-    icon: 'person-plus',
+    icon: 'plus-lg',
     href: '/console/people/invitations',
     allowed: (a) =>
       (a.feature('user_management') || a.feature('team_management')) &&
@@ -330,7 +343,7 @@ const FOOT: readonly EntrySpec[] = [
   {
     id: 'settings',
     label: 'Settings',
-    icon: 'gear',
+    icon: 'sliders2-vertical',
     // Account when allowed, otherwise the person's own settings.
     target: (a) =>
       a.can(['manage_account', 'view_billing'])
@@ -410,7 +423,7 @@ const FOOT: readonly EntrySpec[] = [
   {
     id: 'emergency',
     label: 'Emergency stop',
-    icon: 'exclamation-octagon',
+    icon: 'stop-circle',
     href: '/console/emergency',
     allowed: perm('manage_kill_switch'),
   },
@@ -594,6 +607,8 @@ export class ConsoleNavigation extends LitElement {
   @property({ type: Number }) waiting = 0;
   @property({ type: Boolean, reflect: true }) open = false;
   @property({ type: Boolean }) loading = false;
+  /** The account name, shown first in the phone and rail drawer. */
+  @property({ type: String }) account = '';
   /** Called on a link's focus or pointer intent (passive warming only). */
   @property({ attribute: false }) warm?: (href: string) => void;
 
@@ -644,12 +659,20 @@ export class ConsoleNavigation extends LitElement {
       }
       .logo {
         display: block;
-        height: 30px;
-        margin: 4px 18px 12px;
+        height: 24px;
+        margin: 8px 20px 14px;
         flex: none;
       }
       .compact {
         display: none;
+      }
+      .nav-item.account {
+        cursor: default;
+      }
+      .nav-item.account .label {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
       }
       nav {
         display: flex;
@@ -1129,7 +1152,18 @@ export class ConsoleNavigation extends LitElement {
                   <div class="skeleton"></div>
                   <div class="skeleton"></div>
                 </div>`
-            : html`${this._tree()} ${this._more()}
+            : html`${
+                popup && this.account
+                  ? html`<div
+                      class="nav-item account"
+                      data-testid="drawer-account"
+                    >
+                      <sl-icon name="building" aria-hidden="true"></sl-icon
+                      ><span class="label">${this.account}</span>
+                    </div>`
+                  : nothing
+              }
+              ${this._tree()} ${this._more()}
               ${this._loadFailed || this._saveFailed ? this._retry() : nothing}`
         }
       </nav>
@@ -1266,301 +1300,9 @@ export class ConsoleBottomBar extends LitElement {
   }
 }
 
-/**
- * Find or ask, phase 1 placeholder: a page lookup over the permitted tree.
- * The full Find (actions, ask, microphone) replaces it in a later change.
- */
-@customElement('console-find')
-export class ConsoleFind extends LitElement {
-  @property({ attribute: false }) pages: NavLink[] = [];
-  @state() private _query = '';
-
-  @query('input') private _input?: HTMLInputElement;
-
-  static styles = [
-    frameStyles,
-    css`
-      :host {
-        display: block;
-        min-width: 0;
-        width: min(36vw, 340px);
-        position: relative;
-      }
-      .lead {
-        position: absolute;
-        left: 10px;
-        top: 9px;
-        font-size: 15px;
-        color: var(--console-meta-color);
-        pointer-events: none;
-      }
-      .kbd {
-        position: absolute;
-        right: 8px;
-        top: 7px;
-        padding: 1px 5px;
-        border: 1px solid var(--console-hairline);
-        border-radius: 4px;
-        font-size: 11px;
-        color: var(--console-meta-color);
-        pointer-events: none;
-      }
-      input {
-        box-sizing: border-box;
-        width: 100%;
-        height: 34px;
-        padding: 0 52px 0 32px;
-        border-radius: 4px;
-        border: 1px solid var(--console-hairline);
-        background: var(--console-page);
-        color: inherit;
-        font: inherit;
-      }
-      ul {
-        position: absolute;
-        left: 0;
-        right: 0;
-        top: 38px;
-        z-index: 130;
-        margin: 0;
-        padding: 4px 0;
-        list-style: none;
-        background: var(--console-surface-raised, var(--console-surface));
-        border: 1px solid var(--console-hairline);
-        border-radius: 8px;
-        max-height: 60vh;
-        overflow: auto;
-      }
-      li a {
-        display: block;
-        padding: 6px 12px;
-        text-decoration: none;
-      }
-      li a:hover,
-      li a:focus-visible {
-        background: var(--console-hover-tint);
-      }
-      @media (max-width: 767px), (pointer: coarse) {
-        input {
-          height: 46px;
-        }
-        .lead {
-          top: 15px;
-        }
-        .kbd {
-          display: none;
-        }
-        li a {
-          min-height: 44px;
-          box-sizing: border-box;
-          display: flex;
-          align-items: center;
-        }
-      }
-    `,
-  ];
-
-  /** Move focus into the field (Cmd/Ctrl+K, the phone bar's Find). */
-  override focus(): void {
-    this._input?.focus();
-  }
-
-  private _matches(): NavLink[] {
-    const q = this._query.trim().toLowerCase();
-    if (!q) return [];
-    return this.pages
-      .filter((page) => page.label.toLowerCase().includes(q))
-      .slice(0, 8);
-  }
-
-  private _open(href: string): void {
-    this._query = '';
-    Router.go(href);
-  }
-
-  render() {
-    const matches = this._matches();
-    return html`<sl-icon
-        class="lead"
-        name="search"
-        aria-hidden="true"
-      ></sl-icon>
-      <span class="kbd" aria-hidden="true"
-        >${navigator.platform.includes('Mac') ? '⌘K' : 'Ctrl K'}</span
-      >
-      <input
-        type="search"
-        aria-label="Find or ask"
-        placeholder="Find or ask"
-        .value=${this._query}
-        @input=${(e: Event) =>
-          (this._query = (e.target as HTMLInputElement).value)}
-        @keydown=${(e: KeyboardEvent) => {
-          if (e.key === 'Escape') this._query = '';
-          if (e.key === 'Enter' && matches[0]) this._open(matches[0].href);
-        }}
-      />
-      ${
-        matches.length
-          ? html`<ul>
-              ${matches.map(
-                (page) =>
-                  html`<li>
-                    <a
-                      href=${page.href}
-                      @click=${(e: MouseEvent) => {
-                        e.preventDefault();
-                        this._open(page.href);
-                      }}
-                      >${page.label}</a
-                    >
-                  </li>`
-              )}
-            </ul>`
-          : nothing
-      }`;
-  }
-}
-
-/** Add, phase 1 placeholder: links to today's creation forms. */
-@customElement('console-add')
-export class ConsoleAdd extends LitElement {
-  @property({ attribute: false }) actions: NavLink[] = [];
-  @state() private _open = false;
-
-  static styles = [
-    frameStyles,
-    css`
-      :host {
-        position: relative;
-        display: inline-block;
-      }
-      .add {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        min-height: var(--frame-hit);
-        padding: 0 12px;
-        border-radius: 4px;
-        border: 1px solid var(--console-button-border, var(--console-hairline));
-        background: var(--console-button-face, transparent);
-      }
-      ul {
-        position: absolute;
-        right: 0;
-        top: calc(100% + 6px);
-        z-index: 130;
-        min-width: 200px;
-        margin: 0;
-        padding: 4px 0;
-        list-style: none;
-        background: var(--console-surface-raised, var(--console-surface));
-        border: 1px solid var(--console-hairline);
-        border-radius: 8px;
-      }
-      li a {
-        display: flex;
-        align-items: center;
-        min-height: 32px;
-        padding: 0 12px;
-        text-decoration: none;
-      }
-      li a:hover {
-        background: var(--console-hover-tint);
-      }
-      @media (max-width: 767px), (pointer: coarse) {
-        li a {
-          min-height: 44px;
-        }
-      }
-    `,
-  ];
-
-  render() {
-    if (this.actions.length === 0) return nothing;
-    return html`<button
-        class="add"
-        type="button"
-        aria-haspopup="true"
-        aria-expanded=${this._open ? 'true' : 'false'}
-        @click=${() => (this._open = !this._open)}
-        @keydown=${(e: KeyboardEvent) => {
-          if (e.key === 'Escape') this._open = false;
-        }}
-      >
-        <sl-icon name="plus-lg" aria-hidden="true"></sl-icon> Add
-      </button>
-      ${
-        this._open
-          ? html`<ul>
-              ${this.actions.map(
-                (action) =>
-                  html`<li>
-                    <a
-                      href=${action.href}
-                      @click=${(e: MouseEvent) => {
-                        e.preventDefault();
-                        this._open = false;
-                        Router.go(action.href);
-                      }}
-                      >${action.label}</a
-                    >
-                  </li>`
-              )}
-            </ul>`
-          : nothing
-      }`;
-  }
-}
-
-/** Add menu entries for the permitted tree (existing forms only). */
-export function addActions(tree: readonly NavEntry[]): NavLink[] {
-  const ids = new Set(tree.map((entry) => entry.id));
-  const actions: NavLink[] = [];
-  if (ids.has('agents'))
-    actions.push({ label: 'Agent', href: '/console/agents' });
-  if (
-    ids.has('flows') &&
-    tree
-      .find((e) => e.id === 'flows')
-      ?.links.some((link) => link.href === '/console/flows')
-  )
-    actions.push({ label: 'Flow', href: '/console/flows/new' });
-  if (ids.has('tools'))
-    actions.push({ label: 'Tool server', href: '/console/tools' });
-  if (ids.has('models'))
-    actions.push({ label: 'Model', href: '/console/models' });
-  return actions;
-}
-
-/** Every permitted destination by name, for Find. */
-export function findPages(
-  tree: readonly NavEntry[],
-  foot: readonly NavEntry[]
-): NavLink[] {
-  const pages = new Map<string, NavLink>();
-  for (const entry of [...tree, ...foot]) {
-    pages.set(entry.href, { label: entry.label, href: entry.href });
-    for (const link of entry.links) {
-      if (!pages.has(link.href)) {
-        pages.set(link.href, {
-          label:
-            link.label === entry.label
-              ? link.label
-              : `${entry.label} › ${link.label}`,
-          href: link.href,
-        });
-      }
-    }
-  }
-  return [...pages.values()];
-}
-
 declare global {
   interface HTMLElementTagNameMap {
     'console-navigation': ConsoleNavigation;
     'console-bottom-bar': ConsoleBottomBar;
-    'console-find': ConsoleFind;
-    'console-add': ConsoleAdd;
   }
 }

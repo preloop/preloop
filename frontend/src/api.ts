@@ -371,34 +371,20 @@ export function isTokenRefresh(event: Event): boolean {
   );
 }
 
-/** A renewal can retain a UI session only for the same recognized membership. */
-export function sameTokenMembership(
-  previous: string | null,
-  next: string | null
-): boolean {
-  return (
-    tokenSubject(previous) !== null &&
-    tokenSubject(next) !== null &&
-    getConsoleAuthIdentity(previous) === getConsoleAuthIdentity(next)
-  );
-}
-
-function notifyTokenChange(previous: string | null, next: string | null): void {
-  const refresh = sameTokenMembership(previous, next);
-  window.dispatchEvent(
-    new CustomEvent('auth-change', {
-      bubbles: true,
-      composed: true,
-      detail: refresh ? { reason: 'refresh' } : undefined,
-    })
-  );
-}
-
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (event) => {
-    // Notify the app when the accessToken is changed by another tab
-    if (event.key === 'accessToken' || event.key === null) {
-      notifyTokenChange(event.oldValue, event.newValue);
+    // Notify the app when the accessToken is changed by another tab. Another
+    // tab's refresh keeps the same subject; anything else is a new identity.
+    if (event.key === 'accessToken') {
+      const old = tokenSubject(event.oldValue);
+      const refresh = old !== null && old === tokenSubject(event.newValue);
+      window.dispatchEvent(
+        new CustomEvent('auth-change', {
+          bubbles: true,
+          composed: true,
+          detail: refresh ? { reason: 'refresh' } : undefined,
+        })
+      );
     }
   });
   window.addEventListener('auth-change', (event) => {
@@ -550,7 +536,15 @@ async function refreshToken(
       localStorage.setItem('refreshToken', data.refresh_token);
 
       if (typeof window !== 'undefined') {
-        notifyTokenChange(accessToken, data.access_token);
+        // Dispatch to current window. A refresh keeps the same person, so
+        // listeners may keep what they show (see isTokenRefresh).
+        window.dispatchEvent(
+          new CustomEvent('auth-change', {
+            bubbles: true,
+            composed: true,
+            detail: { reason: 'refresh' },
+          })
+        );
       }
 
       return { token: data.access_token, terminal: false };

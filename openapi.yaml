@@ -27543,15 +27543,54 @@ paths:
             format: date-time
           - type: 'null'
           title: Stats Since
-      - name: include_retired
+      - name: search
         in: query
         required: false
         schema:
-          type: boolean
-          description: Also list retired flows, which are left out by default.
-          default: false
-          title: Include Retired
-        description: Also list retired flows, which are left out by default.
+          type: string
+          default: ''
+          title: Search
+      - name: type
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              anyOf:
+              - type: string
+                format: uuid
+              - const: custom
+                type: string
+          - type: 'null'
+          title: Type
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              enum:
+              - enabled
+              - paused
+              - draft
+              - failing
+              type: string
+          - type: 'null'
+          title: Status
+      - name: sort
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              type: string
+              pattern: ^-?(flow|trigger|status|last_run|runs|failed|tokens|cost)$
+            maxItems: 8
+          - type: 'null'
+          title: Sort
       responses:
         '200':
           description: Successful Response

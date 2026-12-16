@@ -1,5 +1,5 @@
 /** One in-memory snapshot for the current authenticated console membership. */
-import { ApiError } from '../api';
+import { ApiError, isTokenRefresh } from '../api';
 import {
   fetchConsoleNavigation,
   fetchConsolePreferences,
@@ -406,7 +406,9 @@ export async function setNewConsole(on: boolean): Promise<boolean> {
   }
 }
 
-window.addEventListener('auth-change', () => {
+window.addEventListener('auth-change', (event) => {
+  // A token refresh is the same person: keep the frame and the snapshot.
+  if (isTokenRefresh(event)) return;
   reset();
   if (framesReady) void loadConsolePreferences();
 });

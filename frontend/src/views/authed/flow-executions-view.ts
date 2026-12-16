@@ -1780,7 +1780,9 @@ export class FlowExecutionsView extends AuthedElement {
 
   render() {
     if (this.grouped)
-      return html`<console-runs-page .session=${this.grouped}></console-runs-page>`;
+      return html`<console-runs-page
+        .session=${this.grouped}
+      ></console-runs-page>`;
     const showTable = !this.narrowViewport || this.mobileTableExpanded;
     return html`
       <view-header headerText="Flow executions" width="wide"></view-header>

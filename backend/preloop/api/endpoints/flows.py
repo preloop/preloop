@@ -24,7 +24,6 @@ from preloop.plugins.account_hooks import AuthorizationContext
 from preloop.api.auth import get_current_active_user
 from preloop.api.auth.ci import get_current_actor
 from preloop.api.auth.permissions import has_permission
-from preloop.api.webhook_payload import parse_webhook_payload
 from preloop.api.flow_preconditions import (
     CONDITIONAL_RESPONSES,
     IF_MATCH_DESCRIPTION,
@@ -917,21 +916,18 @@ def _page_viewable_flows(
         limit: Maximum number of flows to return.
         lightweight: Load only the summary columns.
         lookup: Load only selector inputs.
-        include_retired: Also list retired flows (left out by default).
+        catalogue: Optional interactive summary filters and order.
 
     Returns:
         The requested page of visible flows, in creation order by default.
     """
     projection: dict[str, Any] = {"lookup": lookup} if lookup else {}
-    projection["include_retired"] = include_retired
+    scope: dict[str, Any] = {"catalogue": catalogue} if catalogue else {}
     if get_authorizer() is None:
         # Nothing is hidden per row, so page and count in SQL.
         response.headers["X-Total-Count"] = str(
             crud_flow.count_multi(
-                db,
-                account_id=current_user.account_id,
-                include_shared=True,
-                include_retired=include_retired,
+                db, account_id=current_user.account_id, include_shared=True, **scope
             )
         )
         if limit == 0:
@@ -1194,12 +1190,6 @@ def read_flow_summaries(
     matching flows the caller can see. Use limit=0 for the independent count.
     Repeat sort for secondary keys and prefix a key with - for descending.
     """
-    usage_sort = any(key.removeprefix("-") in {"cost", "tokens"} for key in sort or [])
-    cost_visible = (include_stats or usage_sort) and can_view_execution_cost(
-        db, current_user
-    )
-    if usage_sort and not cost_visible:
-        raise HTTPException(403, "Cost access required")
     catalogue = None
     if search.strip() or types or statuses or sort:
         if stats_since is None:
@@ -1217,7 +1207,6 @@ def read_flow_summaries(
             }
         catalogue = FlowListQuery(
             account_id=current_user.account_id,
-            owner_user_id=own_work_user_id(db, current_user),
             since=stats_since,
             search=search.strip(),
             types=[str(value) for value in types or []],
@@ -1233,7 +1222,7 @@ def read_flow_summaries(
         skip=skip,
         limit=limit,
         lightweight=True,
-        include_retired=include_retired,
+        catalogue=catalogue,
     )
     if include_stats:
         # The list prints the window's spend and tokens, never the lifetime
