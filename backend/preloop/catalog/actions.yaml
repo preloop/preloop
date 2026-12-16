@@ -1946,3 +1946,152 @@ actions:
   status: existing
   operation_id: activate_kill_switch_api_v1_account_kill_switch_activate_post
   body_fields: [scopes, reason]
+
+- id: extension.review
+  title: Review an extension
+  phrases: [review discoveries, review an extension]
+  aliases: [discovery.open]
+  permission: view_agents
+  requires: [view_agents]
+  sources: [extensions, agents, devices, inbox]
+  inputs:
+    type: object
+    properties:
+      agent_kind: {type: string}
+      extension_kind: {type: string}
+      extension_id: {type: string}
+    required: [agent_kind, extension_kind, extension_id]
+    additionalProperties: false
+  preview:
+    sentence: Review {extension} across {devices} machines in {account}.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: GET /api/v1/agents/discovery-extensions/directory
+  status: existing
+  operation_id: extension_directory_page_api_v1_agents_discovery_extensions_directory_get
+  query_fields: [view, agent_kind, extension_kind, extension_id]
+
+- id: extension.decide
+  title: Save an extension decision
+  phrases: [approve an extension, deny an extension, pin content, reset a decision]
+  aliases: [extension.approve, extension.deny, extension.pin, extension.unpin, extension.reset]
+  permission: manage_agents
+  requires: [view_agents, manage_agents]
+  sources: [extensions, agents, devices, inbox]
+  inputs:
+    type: object
+    properties:
+      agent_kind: {type: string}
+      extension_kind: {type: string}
+      extension_id: {type: string}
+      approval_state: {enum: [approved, unapproved, unknown]}
+      content_scope: {enum: [exact, any]}
+      hashes: {type: array, items: {type: string}, uniqueItems: true, maxItems: 50}
+      remove_pin: {type: string}
+      keep_existing_pins: {type: boolean}
+      note: {type: string, maxLength: 512}
+      expected_revision: {type: integer, minimum: 0}
+      evidence_revision: {type: string}
+      idempotency_key: {type: string, format: uuid}
+    required: [agent_kind, extension_kind, extension_id, approval_state, hashes,
+      expected_revision, evidence_revision, idempotency_key]
+    additionalProperties: false
+  preview:
+    sentence: Apply {decision} to {extension} for {scope} across {account}.
+    what_this_allows: true
+  held_for_agent: true
+  addable: false
+  apply: PUT /api/v1/agents/extension-approvals/{agent_kind}/{extension_kind}/{extension_id}
+  status: existing
+  operation_id: set_approval_api_v1_agents_extension_approvals__agent_kind___extension_kind___extension_id__put
+  body_fields: [approval_state, content_scope, hashes, keep_existing_pins, remove_pin,
+    expected_revision, evidence_revision, idempotency_key, note]
+
+- id: content.read
+  title: Read extension content
+  phrases: [read extension content, compare versions]
+  aliases: [content.compare]
+  permission: manage_agents
+  requires: [view_agents, manage_agents]
+  sources: [extensions]
+  inputs:
+    type: object
+    properties:
+      extension_kind: {type: string}
+      content_hash: {type: string}
+      comparison_hash: {type: string}
+    required: [extension_kind, content_hash]
+    additionalProperties: false
+  preview:
+    sentence: Read {hashes} for {extension} and record this access in the audit log.
+    what_this_allows: false
+  held_for_agent: true
+  addable: false
+  apply: GET /api/v1/agents/extension-content/{extension_kind}/{content_hash}
+  status: existing
+  operation_id: read_content_api_v1_agents_extension_content__extension_kind___content_hash__get
+
+- id: extension.export
+  title: Export extension decisions
+  phrases: [export extension decisions]
+  permission: view_agents
+  requires: [view_agents]
+  sources: [extensions]
+  inputs:
+    type: object
+    properties: {}
+    required: []
+    additionalProperties: false
+  preview:
+    sentence: Export all decisions and pins for {account}, including removed extensions.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: GET /api/v1/agents/extension-approvals/export
+  status: existing
+  operation_id: export_approvals_api_v1_agents_extension_approvals_export_get
+
+- id: inventory.configure
+  title: Change inventory collection
+  phrases: [change extension inventory collection]
+  permission: manage_account
+  requires: [view_agents, manage_account]
+  sources: [extensions]
+  inputs:
+    type: object
+    properties:
+      collect_enabled: {type: boolean}
+    required: [collect_enabled]
+    additionalProperties: false
+  preview:
+    sentence: Turn inventory collection {state} for future reports in {account}.
+    what_this_allows: true
+  held_for_agent: true
+  addable: false
+  apply: PUT /api/v1/account/extension-inventory/settings
+  status: existing
+  operation_id: update_extension_inventory_settings_api_v1_account_extension_inventory_settings_put
+  body_fields: [collect_enabled]
+
+- id: content.configure
+  title: Change extension text collection
+  phrases: [change extension content collection]
+  permission: manage_policies
+  requires: [view_agents, manage_policies]
+  sources: [extensions]
+  inputs:
+    type: object
+    properties:
+      collect_enabled: {type: boolean}
+    required: [collect_enabled]
+    additionalProperties: false
+  preview:
+    sentence: Turn text collection {state} in {account}. {retention}
+    what_this_allows: true
+  held_for_agent: true
+  addable: false
+  apply: PUT /api/v1/account/extension-content/settings
+  status: existing
+  operation_id: update_content_settings_api_v1_account_extension_content_settings_put
+  body_fields: [collect_enabled]

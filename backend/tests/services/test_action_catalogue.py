@@ -17,8 +17,6 @@ import yaml
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
-from sqlalchemy.orm import Session
-
 from preloop.api.auth import get_current_active_user
 from preloop.api.endpoints import actions
 from preloop.services.action_catalogue import (
@@ -40,6 +38,7 @@ from preloop.services.action_dispatch import (
     validate_dialog,
 )
 from preloop.services.policy_simulation import PolicyEvaluationRequest
+from sqlalchemy.orm import Session
 
 
 @pytest.fixture(scope="module")
@@ -54,9 +53,9 @@ def test_complete_inventory(openapi: dict[str, Any]) -> None:
     """Check primary and related methods, operation ids and dialog schemas."""
     catalogue = definitions()
     assert catalogue.version == 2
-    assert len({a.id for a in catalogue.actions}) == 70
+    assert len({a.id for a in catalogue.actions}) == 80
     assert Counter(a.status for a in catalogue.actions) == {
-        "existing": 66,
+        "existing": 77,
         "plugin-client": 3,
         "new": 1,
     }
@@ -75,6 +74,31 @@ def test_complete_inventory(openapi: dict[str, Any]) -> None:
                 continue
             assert operation["operationId"] == binding.operation_id
             assert resolve_binding(binding, openapi) is not None, action.id
+
+
+def test_extension_review_aliases(openapi: dict[str, Any]) -> None:
+    """Only managers may open audited reads and reviewed decision actions."""
+    read = catalogue_for(openapi, access("view_agents"))
+    assert read.find("discovery.open") and read.find("extension.export")
+    assert not read.find("extension.approve") and not read.find("content.compare")
+    manage = catalogue_for(openapi, access("view_agents", "manage_agents"))
+    assert manage.find("content.compare")
+    assert manage.find("extension.pin") == manage.find("extension.decide")
+    assert not manage.find("content.configure")
+    assert not manage.find("inventory.configure")
+
+
+def test_schedule_requires_review_and_project_access(openapi: dict[str, Any]) -> None:
+    """Only publish the reviewed scheduling contract with all required rights."""
+    action = entry("report.schedule")
+    actor = access(*action.requires)
+    assert catalogue_for(openapi, actor).find(action.id)
+    assert not catalogue_for(openapi, access("edit_flows", "view_flows")).find(
+        action.id
+    )
+    fields = [name for name in action.body_fields if name != "review"]
+    incomplete = {"paths": installed(action, fields, action.operation_id or "")}
+    assert not catalogue_for(incomplete, actor).find(action.id)
 
 
 def test_endpoint_is_filtered_and_private(
