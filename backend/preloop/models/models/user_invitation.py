@@ -123,7 +123,12 @@ class UserInvitation(Base):
     # fail as stale.
     tool_set_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("tool_set.id", name="fk_user_invitation_tool_set"),
+        ForeignKey(
+            "tool_set.id",
+            name="fk_user_invitation_tool_set",
+            deferrable=True,
+            initially="IMMEDIATE",
+        ),
         nullable=True,
         index=True,
         comment="Reviewed tool set applied at acceptance",
