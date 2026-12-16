@@ -794,7 +794,10 @@ async def test_approval_notifications_dedupe_and_current_eligibility(
 
 
 @pytest.mark.asyncio
-async def test_actual_approval_vote_preserves_quorum_and_replay(fixture_db, real_app):
+async def test_actual_approval_vote_preserves_quorum_and_replay(
+    fixture_db: SimpleNamespace, real_app: FastAPI
+) -> None:
+    """Replay the chat command without duplicating a response or its evidence."""
     f = fixture_db
     workflow = models.ApprovalWorkflow(
         account_id=f.account.id,
@@ -828,9 +831,16 @@ async def test_actual_approval_vote_preserves_quorum_and_replay(fixture_db, real
     f.db.expire_all()
     f.db.refresh(request)
     assert request.status == "pending"
+    assert request.responses is not None
     assert len(request.responses) == 1 and request.responses[0]["user_id"] == str(
         f.user.id
     )
+    assert (
+        request.decision_evidence and request.decision_evidence["status"] == "pending"
+    )
+    [vote] = request.decision_evidence["votes"]
+    assert vote["actor_id"] == str(f.user.id)
+    assert vote["decision"] == "approved" and vote["channel"] == "slack"
 
 
 @pytest.mark.asyncio
