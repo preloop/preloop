@@ -1,3 +1,7 @@
+import {
+  isNewConsole,
+  subscribeConsolePreferences,
+} from '../utils/console-preferences';
 import { REST_API_PREFIX } from '../api-path';
 import { randomUuid } from '../utils/random-uuid';
 import { LitElement, css, html, nothing } from 'lit';
@@ -129,8 +133,11 @@ export class SupportAssistant extends LitElement {
     void this.record('activation');
   };
 
+  private releaseFrame?: () => void;
+
   connectedCallback(): void {
     super.connectedCallback();
+    this.releaseFrame = subscribeConsolePreferences(() => this.requestUpdate());
     window.addEventListener('preloop-open-support', this.openHelp);
     window.addEventListener('auth-change', this.resetIdentity);
     window.addEventListener('preloop-support-conversion', this.conversion);
@@ -163,6 +170,7 @@ export class SupportAssistant extends LitElement {
   }
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.releaseFrame?.();
     this.generation++;
     clearTimeout(this.pollTimer);
     clearInterval(this.promptTimer);
@@ -391,6 +399,13 @@ export class SupportAssistant extends LitElement {
       if (generation === this.generation) this.busy = false;
     }
   }
+  protected willUpdate(): void {
+    this.toggleAttribute(
+      'above-navigation',
+      this.currentPage() === 'help' && isNewConsole()
+    );
+  }
+
   render() {
     if (!this.config) return nothing;
     return html`<div class="launcher">
@@ -505,6 +520,12 @@ export class SupportAssistant extends LitElement {
       right: 1rem;
       bottom: 1rem;
       z-index: 1000;
+    }
+    @media (max-width: 767px) {
+      :host([above-navigation]) {
+        transition: none;
+        bottom: calc(1rem + 60px + env(safe-area-inset-bottom));
+      }
     }
     .launcher {
       display: flex;

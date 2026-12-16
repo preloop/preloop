@@ -4,7 +4,17 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Select, String, cast, func, literal, select, union_all, update
+from sqlalchemy import (
+    Select,
+    String,
+    cast,
+    func,
+    literal,
+    select,
+    tuple_,
+    union_all,
+    update,
+)
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -12,11 +22,11 @@ from preloop.models.models.flow_runner import INVENTORY_ONLY_SOURCE
 from preloop.models.models.person import normalize_email
 
 
-def observed_seats(
-    db: Session, connection: models.ClaudeOrgConnection, email: str | None = None
-) -> list[dict[str, Any]]:
-    """Page the newest seats, or look up a single address before inviting it."""
-    device, subject, user = models.ClaudeOrgDevice, models.GatewaySubject, models.User
+def _observed(
+    connection: models.ClaudeOrgConnection, email: str | None = None
+) -> Select[Any]:
+    """Group device and routed reports under the existing connection boundary."""
+    device, subject = models.ClaudeOrgDevice, models.GatewaySubject
     observed = union_all(
         select(
             func.lower(device.seat_email).label("email"),
@@ -42,33 +52,66 @@ def observed_seats(
             subject.external_subject.startswith("claude:"),
         ),
     ).subquery()
+    # A connection-specific stable key avoids putting a seat email in a URL.
+    identity = func.coalesce(observed.c.email, cast(observed.c.id, String))
+    key = func.encode(
+        func.sha256(
+            func.convert_to(func.concat(str(connection.id), ":", identity), "UTF8")
+        ),
+        "hex",
+    )
+    query = select(
+        observed.c.email,
+        key.label("id"),
+        func.min(observed.c.first_seen_at).label("first_seen_at"),
+        func.max(observed.c.last_seen_at).label("last_seen_at"),
+        func.bool_or(observed.c.verified).label("verified"),
+        func.bool_or(~observed.c.verified).label("has_claimed_devices"),
+    ).group_by(observed.c.email, identity)
+    if email is not None:
+        query = query.where(observed.c.email == normalize_email(email))
+    return query
+
+
+def observed_seats(
+    db: Session,
+    connection: models.ClaudeOrgConnection,
+    email: str | None = None,
+    *,
+    cursor: str | None = None,
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    """Page the newest seats, or look up a single address before inviting it."""
+    groups = _observed(connection, email).cte("observed_groups")
+    user = models.User
     member = (
         select(user.id)
         .where(
             user.account_id == connection.account_id,
             user.is_active.is_(True),
-            func.lower(user.email) == observed.c.email,
+            func.lower(user.email) == groups.c.email,
         )
         .order_by((user.membership_kind == "direct").desc(), user.id)
         .limit(1)
         .scalar_subquery()
     )
-    query = select(
-        observed.c.email,
-        member.label("linked_user_id"),
-        func.min(observed.c.first_seen_at).label("first_seen_at"),
-        func.max(observed.c.last_seen_at).label("last_seen_at"),
-        func.bool_or(observed.c.verified).label("verified"),
-        func.bool_or(~observed.c.verified).label("has_claimed_devices"),
-    ).group_by(
-        observed.c.email, func.coalesce(observed.c.email, cast(observed.c.id, String))
-    )
-    if email is not None:
-        query = query.where(observed.c.email == normalize_email(email))
+    keys = (groups.c.last_seen_at, groups.c.id)
+    query = select(groups, member.label("linked_user_id"))
+    if cursor:
+        boundary = select(*keys).where(groups.c.id == cursor).correlate(None)
+        query = query.where(tuple_(*keys) < boundary.scalar_subquery())
     rows = db.execute(
-        query.order_by(func.max(observed.c.last_seen_at).desc()).limit(200)
+        query.order_by(*(column.desc() for column in keys)).limit(limit)
     ).mappings()
     return [dict(row) for row in rows]
+
+
+def observed_count(db: Session, connection: models.ClaudeOrgConnection) -> int:
+    """Count the same groups without reading individual members or seat data."""
+    groups = _observed(connection).with_only_columns(
+        literal(1), maintain_column_froms=True
+    )
+    return db.scalar(select(func.count()).select_from(groups.subquery())) or 0
 
 
 def enrolled_seats(db: Session, account_id: UUID) -> list[dict[str, Any]]:

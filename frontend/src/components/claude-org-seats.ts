@@ -1,3 +1,5 @@
+import type { ConsolePager } from '../console-paging';
+import { settingsRows } from '../views/authed/settings/settings-list';
 import { consoleHref } from '../console-route-aliases';
 import { roleGuide, roleStyles } from './role-picker';
 import { orderedRoles, roleTitle } from '../utils/role-label';
@@ -33,6 +35,9 @@ import consoleStyles from '../styles/console-styles.css?inline';
 export class ClaudeOrgSeats extends LitElement {
   @property({ attribute: false }) connection!: ClaudeOrgConnection;
   @property({ attribute: false }) seats: ClaudeOrgSeat[] | null = null;
+  @property({ attribute: false, hasChanged: () => true }) pager?: ConsolePager<
+    ClaudeOrgSeat & { id: string }
+  >;
   @property() loadError = '';
   @state() private pending: { id: string; email: string }[] = [];
   @state() private roles: Role[] = [];
@@ -53,7 +58,10 @@ export class ClaudeOrgSeats extends LitElement {
       void this.loadRoles(this.connection.id);
     }
     if (
-      (changed.has('seats') && this.seats !== null) ||
+      (this.pager &&
+        changed.get('pager') !== this.pager &&
+        changed.has('pager')) ||
+      (!this.pager && changed.has('seats') && this.seats !== null) ||
       (changed.has('loadError') && this.loadError)
     ) {
       void this.loadPending(this.connection.id);
@@ -61,13 +69,22 @@ export class ClaudeOrgSeats extends LitElement {
   }
 
   private async loadPending(id: string) {
+    if (!this.isConnected || this.connection.id !== id) return;
     const request = ++this.pendingRequest;
     try {
       const rows = await claudeOrgApi.pendingSeatInvitations(id);
-      if (this.connection.id === id && request === this.pendingRequest)
+      if (
+        this.isConnected &&
+        this.connection.id === id &&
+        request === this.pendingRequest
+      )
         this.pending = rows;
     } catch (error) {
-      if (this.connection.id === id && request === this.pendingRequest)
+      if (
+        this.isConnected &&
+        this.connection.id === id &&
+        request === this.pendingRequest
+      )
         this.error = this.errorText(error);
     }
   }
@@ -108,6 +125,7 @@ export class ClaudeOrgSeats extends LitElement {
   private save(change: ClaudeOrgConnectionUpdate) {
     return this.change(async (id) => {
       const connection = await claudeOrgApi.update(id, change);
+      if (!this.isConnected || id !== this.connection.id) return '';
       this.dispatchEvent(
         new CustomEvent('connection-updated', { detail: connection })
       );
@@ -223,48 +241,65 @@ export class ClaudeOrgSeats extends LitElement {
       ${
         this.loadError
           ? nothing
-          : this.seats === null
-            ? html`<p role="status">Loading seats…</p>`
-            : this.seats.length === 0
-              ? html`<p class="meta" data-testid="no-seats">
-                  Seats appear after a plugin claim or a routed request.
-                </p>`
-              : html`<div class="table-wrap">
-                  <table class="styled-table" data-testid="seats">
-                    <thead>
-                      <tr>
-                        <th scope="col">Seat</th>
-                        <th scope="col">Preloop member</th>
-                        <th scope="col">Identity</th>
-                        <th scope="col">First seen</th>
-                        <th scope="col">Last seen</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      ${this.seats.map(
-                        (seat) =>
-                          html`<tr>
-                            <td>${seat.email ?? 'Email not reported'}</td>
-                            <td>${this.memberCell(seat)}</td>
-                            <td>
-                              ${
-                                seat.identity_state === 'claimed'
-                                  ? html`<sl-badge variant="warning"
-                                      >Claimed</sl-badge
-                                    >`
-                                  : html`<sl-badge variant="neutral"
-                                      >Verified</sl-badge
-                                    >`
-                              }
-                              ${seat.identity_state === 'verified' && seat.has_claimed_devices ? html` <sl-badge variant="warning">Claimed devices</sl-badge>` : nothing}
-                            </td>
-                            <td>${this.lastSeen(seat.first_seen_at)}</td>
-                            <td>${this.lastSeen(seat.last_seen_at)}</td>
-                          </tr>`
-                      )}
-                    </tbody>
-                  </table>
-                </div>`
+          : this.pager
+            ? settingsRows(
+                this.pager,
+                'observed seats',
+                'Seats appear after a plugin claim or a routed request.',
+                (seat) =>
+                  html` <div class="entry" tabindex="-1" data-row-focus>
+                    <strong>${seat.email ?? 'Email not reported'}</strong>
+                    <span>${this.memberCell(seat)}</span>
+                    <small
+                      >${seat.identity_state === 'claimed' ? 'Claimed' : 'Verified'}
+                      ${seat.identity_state === 'verified' && seat.has_claimed_devices ? ' · Claimed devices' : nothing}
+                      · First seen ${this.lastSeen(seat.first_seen_at)} · Last
+                      seen ${this.lastSeen(seat.last_seen_at)}</small
+                    >
+                  </div>`
+              )
+            : this.seats === null
+              ? html`<p role="status">Loading seats…</p>`
+              : this.seats.length === 0
+                ? html`<p class="meta" data-testid="no-seats">
+                    Seats appear after a plugin claim or a routed request.
+                  </p>`
+                : html`<div class="table-wrap">
+                    <table class="styled-table" data-testid="seats">
+                      <thead>
+                        <tr>
+                          <th scope="col">Seat</th>
+                          <th scope="col">Preloop member</th>
+                          <th scope="col">Identity</th>
+                          <th scope="col">First seen</th>
+                          <th scope="col">Last seen</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        ${this.seats.map(
+                          (seat) =>
+                            html`<tr>
+                              <td>${seat.email ?? 'Email not reported'}</td>
+                              <td>${this.memberCell(seat)}</td>
+                              <td>
+                                ${
+                                  seat.identity_state === 'claimed'
+                                    ? html`<sl-badge variant="warning"
+                                        >Claimed</sl-badge
+                                      >`
+                                    : html`<sl-badge variant="neutral"
+                                        >Verified</sl-badge
+                                      >`
+                                }
+                                ${seat.identity_state === 'verified' && seat.has_claimed_devices ? html` <sl-badge variant="warning">Claimed devices</sl-badge>` : nothing}
+                              </td>
+                              <td>${this.lastSeen(seat.first_seen_at)}</td>
+                              <td>${this.lastSeen(seat.last_seen_at)}</td>
+                            </tr>`
+                        )}
+                      </tbody>
+                    </table>
+                  </div>`
       }
       ${
         this.pending.length
