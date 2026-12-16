@@ -2089,7 +2089,8 @@ export class InboxView extends LitElement {
               html`<div class="more">
                 <sl-button
                   size="small"
-                  ?loading=${pager.loading}
+                  ?disabled=${pager.loading && !pager.loadingMore}
+                  ?loading=${pager.loadingMore}
                   @click=${() => this.moveWindow(1)}
                   >Show ${CONSOLE_PAGE_SIZE} more</sl-button
                 >

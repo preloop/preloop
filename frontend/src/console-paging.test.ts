@@ -45,7 +45,10 @@ describe('ConsolePager', () => {
     expect(pager.count).to.equal(undefined);
     counted({ matched: 2, total: 30 });
     await waitUntil(() => !!pager.count);
-    await Promise.all([pager.loadMore(), pager.loadMore()]);
+    const append = Promise.all([pager.loadMore(), pager.loadMore()]);
+    expect(pager.loadingMore).to.be.true;
+    await append;
+    expect(pager.loadingMore).to.be.false;
     expect(page.args.map((args) => args.slice(0, 2))).to.deep.equal([
       [null, 50],
       ['opaque', 50],
@@ -58,6 +61,8 @@ describe('ConsolePager', () => {
       () => {}
     );
     const refresh = back.refresh();
+    expect(back.loading).to.be.true;
+    expect(back.loadingMore).to.be.false;
     expect(back.rows).to.deep.equal([{ id: 'a' }, { id: 'b' }]);
     expect(back.count?.total).to.equal(30);
     await refresh;
@@ -90,7 +95,9 @@ describe('ConsolePager', () => {
     await pager.loadMore();
     pager.disconnect();
     const back = create();
-    await back.refresh(true);
+    const revalidate = back.refresh(true);
+    expect(back.loadingMore).to.be.false;
+    await revalidate;
     expect(back.rows.map((row) => row.id)).to.deep.equal(['a', 'b']);
     expect(back.pageFailed).to.be.true;
     await back.retry();
