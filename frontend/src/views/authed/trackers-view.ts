@@ -1,3 +1,14 @@
+import {
+  callerPath,
+  can,
+  invalidateWork,
+  workRequest,
+} from './tracker-work-data';
+import './tracker-work';
+import {
+  consoleSessionReady,
+  currentConsoleSession,
+} from '../../console-session';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { LitElement, css, html, unsafeCSS } from 'lit';
 import { customElement, state, query } from 'lit/decorators.js';
@@ -92,12 +103,29 @@ export class TrackersView extends LitElement {
     </details>`;
   }
 
-  connectedCallback() {
+  private entry = '';
+  onAfterEnter(): void {
+    if (!this.workEnabled || this.entry === location.href) return;
+    this.isAddingTracker = false;
+    this.editingTracker = null;
+    this._handleUrlAction();
+    this._handleGitHubCallback();
+    this._handleBitbucketCallback();
+    this._handleJiraCallback();
+    void this.openConnection();
+  }
+  @state() private workEnabled = currentConsoleSession()?.enabled;
+  async connectedCallback() {
     super.connectedCallback();
     this._handleUrlAction();
     this._handleGitHubCallback();
     this._handleBitbucketCallback();
     this._handleJiraCallback();
+    this.workEnabled =
+      currentConsoleSession()?.enabled ??
+      (await consoleSessionReady())?.enabled ??
+      false;
+    if (this.workEnabled && this.isConnected) void this.openConnection();
   }
 
   /**
@@ -213,6 +241,12 @@ export class TrackersView extends LitElement {
   }
 
   private _openAddTrackerForm() {
+    if (this.workEnabled) {
+      const url = new URL(location.href);
+      url.searchParams.set('dialog', 'connect');
+      history.replaceState(history.state, '', url);
+      this.entry = location.href;
+    }
     this.isAddingTracker = true;
     this.editingTracker = null;
   }
@@ -326,7 +360,152 @@ export class TrackersView extends LitElement {
     this.bitbucketError = null;
   }
 
+  private returnTo = '';
+  @state() private requestedProject = '';
+  private async openConnection(): Promise<void> {
+    const entry = (this.entry = location.href);
+    const params = new URLSearchParams(location.search);
+    this.returnTo = callerPath(params.get('returnTo'));
+    this.requestedProject = params.get('project') || '';
+    const callback =
+      this.githubInstallationId ||
+      this.bitbucketConnectHandle ||
+      this.jiraConnectHandle ||
+      this.githubError ||
+      this.bitbucketError ||
+      this.jiraError;
+    if (callback) {
+      const key = this.draftKey();
+      const raw = sessionStorage.getItem(key);
+      sessionStorage.removeItem(key);
+      sessionStorage.removeItem('github_oauth_redirect_back');
+      if (raw) {
+        try {
+          const draft = JSON.parse(raw);
+          if (draft.expires > Date.now()) {
+            this.returnTo = callerPath(draft.path);
+            this.requestedProject = draft.project || '';
+          }
+        } catch {
+          this.returnTo = '';
+        }
+      }
+    }
+    const edit = params.get('edit');
+    if (edit && can('edit_trackers')) {
+      try {
+        const tracker = await workRequest<Tracker>(
+          '/trackers/' + encodeURIComponent(edit)
+        );
+        if (
+          !this.isConnected ||
+          entry !== this.entry ||
+          !currentConsoleSession()?.enabled
+        )
+          return;
+        const { jira_manual_webhook: _manual, ...connection } =
+          tracker as Tracker & { jira_manual_webhook?: unknown };
+        this.editingTracker = connection;
+      } catch {
+        this.githubError = 'We could not verify this connection.';
+      }
+    } else if (params.get('dialog') === 'connect') this.isAddingTracker = true;
+  }
+  private draftKey(): string {
+    const scope = currentConsoleSession()?.cache.scope;
+    return 'tracker-return:' + JSON.stringify(scope);
+  }
+  private rememberCaller(): void {
+    // Only the route, repository identity and expiry survive the provider round trip.
+    sessionStorage.setItem(
+      this.draftKey(),
+      JSON.stringify({
+        path: this.returnTo,
+        project: this.requestedProject,
+        expires: Date.now() + 900000,
+      })
+    );
+  }
+  private closeConnection(event: CustomEvent): void {
+    const detail = event.detail ?? {};
+    sessionStorage.removeItem(this.draftKey());
+    const url = new URL(this.returnTo || location.href, location.origin);
+    if (!this.returnTo) {
+      url.searchParams.delete('dialog');
+      url.searchParams.delete('edit');
+    }
+    if (detail.success) {
+      const cache = currentConsoleSession()?.cache;
+      if (cache) invalidateWork(cache);
+      if (detail.trackerId && this.returnTo) {
+        url.searchParams.set('trackerId', detail.trackerId);
+        if (detail.project) url.searchParams.set('project', detail.project);
+      }
+    }
+    this.isAddingTracker = false;
+    this.editingTracker = null;
+    this.githubInstallationId =
+      this.bitbucketConnectHandle =
+      this.jiraConnectHandle =
+        null;
+    if (this.returnTo) {
+      Router.go(url.pathname + url.search + url.hash);
+      return;
+    }
+    history.replaceState(history.state, '', url);
+    this.entry = location.href;
+    this._openUnlockReviewIfPending();
+    const page = this.shadowRoot?.querySelector('tracker-work');
+    page?.dispatchEvent(new Event('connection-closed'));
+    page?.shadowRoot?.querySelector<HTMLElement>('#connect')?.focus();
+  }
+  private workPage(): unknown {
+    const open = this.isAddingTracker || !!this.editingTracker;
+    const allowed = can(
+      this.editingTracker ||
+        this.bitbucketReconnectTrackerId ||
+        this.jiraReconnectTrackerId
+        ? 'edit_trackers'
+        : 'create_trackers'
+    );
+    return html`<tracker-work
+        page="trackers"
+        @connect=${this._openAddTrackerForm}
+      ></tracker-work>
+      ${this.githubError || this.bitbucketError || this.jiraError ? html`<p role="alert">We could not verify this connection. ${this.bitbucketError || this.jiraError || 'Check the sign-in and try again.'}</p>` : ''}
+      ${
+        open && allowed
+          ? html`<add-tracker-modal
+              guided
+              .tracker=${this.editingTracker}
+              .requestedProject=${this.requestedProject}
+              .githubInstallationId=${this.githubInstallationId}
+              .githubTargetLogin=${this.githubTargetLogin}
+              .bitbucketConnectHandle=${this.bitbucketConnectHandle}
+              .bitbucketReconnectTrackerId=${this.bitbucketReconnectTrackerId}
+              .jiraConnectHandle=${this.jiraConnectHandle}
+              .jiraReconnectTrackerId=${this.jiraReconnectTrackerId}
+              @tracker-consent=${this.rememberCaller}
+              @tracker-added=${(e: CustomEvent) => this._stashUnlockedTools(e.detail)}
+              @close-modal=${this.closeConnection}
+            ></add-tracker-modal>`
+          : open
+            ? html`<p role="alert">
+                You cannot register trackers or inspect these projects. Ask an
+                admin for access.
+              </p>`
+            : ''
+      }
+      <unlocked-tools-review-dialog
+        .open=${this.showUnlockReview}
+        .toolNames=${this.unlockReviewToolNames}
+        @close=${this._closeUnlockReview}
+      ></unlocked-tools-review-dialog>`;
+  }
+
   render() {
+    if (this.workEnabled === undefined) return html`<h1>Trackers</h1>`;
+    if (this.workEnabled) return this.workPage();
     return html`
       <view-header
         headerText="Trackers"

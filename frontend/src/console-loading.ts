@@ -5,17 +5,65 @@
  * public page keeps today's route-loading.
  */
 import { routeLoadingRenderer } from './components/route-loading';
-import { consoleLoadingRenderer } from './components/console-route-skeleton';
+import {
+  consoleLoadingRenderer,
+  type ConsoleRouteShape,
+} from './components/console-route-skeleton';
 import { legacyConsolePath } from './console-route-aliases';
 import { currentConsoleSession } from './console-session';
 import { Router, type LoadingRenderer, type LoadingSlot } from './router';
 import { flowsRoute } from './views/authed/flows-route';
 
+export function trackerRoute(path: string): ConsoleRouteShape | undefined {
+  const match =
+    /^\/console\/(trackers|issues)(?:\/([^/]+)(?:\/issues\/[^/]+)?)?$/.exec(
+      path
+    );
+  if (!match) return;
+  if (match[1] === 'issues') {
+    const base = '/console/flows/trackers/issues';
+    const tabs = [
+      { label: 'Similar issues', href: base },
+      { label: 'Compliance', href: base + '/compliance' },
+      { label: 'Dependencies', href: base + '/dependencies' },
+    ];
+    return {
+      heading:
+        match[2] === 'compliance'
+          ? 'Issue compliance'
+          : match[2] === 'dependencies'
+            ? 'Issue dependencies'
+            : 'Similar issues',
+      tabs,
+      columns: [{ label: 'Issue' }, { label: 'State' }],
+    };
+  }
+  if (!match[2])
+    return {
+      heading: 'Trackers',
+      columns: ['Connection', 'Hooks', 'Projects', 'Last sync'].map(
+        (label) => ({ label })
+      ),
+    };
+  if (path.includes('/issues/')) return { heading: 'Issue' };
+  return {
+    heading: 'Tracker',
+    columns: [{ label: 'Projects' }, { label: 'Hooks' }],
+  };
+}
+
 function opted(slot: LoadingSlot): LoadingRenderer | null {
   const session = currentConsoleSession();
   const path = slot.pathname;
   if (!session?.enabled || !path || slot.atOutlet) return null;
-  if (legacyConsolePath(path) !== '/console/flows') return null;
+  const legacy = legacyConsolePath(path);
+  const tracker = trackerRoute(legacy);
+  if (tracker)
+    return consoleLoadingRenderer(
+      () => tracker,
+      () => Router.go(path)
+    );
+  if (legacy !== '/console/flows') return null;
   return consoleLoadingRenderer(
     () => flowsRoute({ permissions: session.permissions }),
     () => Router.go(path)

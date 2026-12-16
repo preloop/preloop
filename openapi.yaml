@@ -9861,6 +9861,10 @@ paths:
                     type: array
                   - type: 'null'
                   title: Scope Rules
+                repository_hooks:
+                  type: boolean
+                  title: Repository Hooks
+                  default: false
               type: object
               required:
               - name
@@ -10124,6 +10128,210 @@ paths:
           description: Credential verification unavailable
       security:
       - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/work/trackers:
+    get:
+      tags:
+      - Trackers
+      summary: Tracker Inventory
+      description: Read the scoped list or its count without credential-bearing fields.
+      operationId: tracker_inventory_api_v1_work_trackers_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: tracker_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tracker Id
+      - name: projects
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Projects
+      - name: preferred
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Preferred
+      - name: provider
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Provider
+      - name: search
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Search
+      - name: state
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: State
+      - name: since
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Since
+      - name: sort
+        in: query
+        required: false
+        schema:
+          type: string
+          default: name
+          title: Sort
+      - name: count
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Tracker Inventory Api V1 Work Trackers Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/work/trackers/{tracker_id}/hooks/{project_id}:
+    post:
+      tags:
+      - Trackers
+      summary: Check Project Hook
+      description: Reconcile a single visible target. Registration never proves delivery.
+      operationId: check_project_hook_api_v1_work_trackers__tracker_id__hooks__project_id__post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: tracker_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Tracker Id
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Project Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                title: Response Check Project Hook Api V1 Work Trackers  Tracker Id  Hooks  Project
+                  Id  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/work/installations/{installation_id}/projects:
+    get:
+      tags:
+      - Trackers
+      summary: Installation Projects
+      description: Preview repositories for the selected, account-bound GitHub installation.
+      operationId: installation_projects_api_v1_work_installations__installation_id__projects_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: installation_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Installation Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ProjectIdentifier'
+                title: Response Installation Projects Api V1 Work Installations  Installation
+                  Id  Projects Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
       x-restricted-ci: deny
   /api/v1/trackers/{tracker_id}/bitbucket-dc/webhook:
     get:
@@ -19553,6 +19761,333 @@ paths:
                   type: integer
                 type: object
                 title: Response Get Issue Count Api V1 Issues Count Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/work/issues:
+    get:
+      tags:
+      - Issues
+      summary: Issue Inventory
+      description: List visible issue summaries without starting checks.
+      operationId: issue_inventory_api_v1_work_issues_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: kind
+        in: query
+        required: false
+        schema:
+          enum:
+          - issues
+          - similar
+          - dependencies
+          - compliance
+          type: string
+          default: issues
+          title: Kind
+      - name: tracker_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tracker Id
+      - name: project_id
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^[a-fA-F0-9,-]*$
+          default: ''
+          title: Project Id
+      - name: search
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Search
+      - name: state
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: State
+      - name: prompt
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Prompt
+      - name: resolution
+        in: query
+        required: false
+        schema:
+          enum:
+          - unresolved
+          - resolved
+          - all
+          type: string
+          default: unresolved
+          title: Resolution
+      - name: score
+        in: query
+        required: false
+        schema:
+          type: number
+          maximum: 1
+          minimum: 0
+          default: 0
+          title: Score
+      - name: sort
+        in: query
+        required: false
+        schema:
+          type: string
+          default: -updated
+          title: Sort
+      - name: count
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Issue Inventory Api V1 Work Issues Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/work/trackers/{tracker_id}/issues/{issue_id}:
+    get:
+      tags:
+      - Issues
+      summary: Issue Detail
+      description: Validate joint membership before exposing activity or related issues.
+      operationId: issue_detail_api_v1_work_trackers__tracker_id__issues__issue_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: tracker_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Tracker Id
+      - name: issue_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Issue Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Issue Detail Api V1 Work Trackers  Tracker Id  Issues  Issue
+                  Id  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/work/link:
+    post:
+      tags:
+      - Issues
+      summary: Commit Reviewed Link
+      description: One response per pair lets a batch retry only missing links.
+      operationId: commit_reviewed_link_api_v1_work_link_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewedLink'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  type: string
+                type: object
+                title: Response Commit Reviewed Link Api V1 Work Link Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/work/requirements:
+    get:
+      tags:
+      - Issues
+      summary: Requirements
+      description: List requirements for stored scores even when checks are unavailable.
+      operationId: requirements_api_v1_work_requirements_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/CompliancePromptMetadata'
+                type: array
+                title: Response Requirements Api V1 Work Requirements Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/work/compliance/{issue_id}:
+    patch:
+      tags:
+      - Issues
+      summary: Apply Wording
+      description: Invalidate evidence only after reading back the requested wording.
+      operationId: apply_wording_api_v1_work_compliance__issue_id__patch
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: issue_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Issue Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewedWording'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                title: Response Apply Wording Api V1 Work Compliance  Issue Id  Patch
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/work/resolve:
+    post:
+      tags:
+      - Issues
+      summary: Resolve Reviewed Pair
+      description: Check both sides and the stored pair before any external write.
+      operationId: resolve_reviewed_pair_api_v1_work_resolve_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewedResolution'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Resolve Reviewed Pair Api V1 Work Resolve Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
         '401':
           description: Invalid or expired credential
         '403':
@@ -50930,6 +51465,23 @@ components:
       - query
       title: CommentSearchResults
       description: Response model for comment search results.
+    CompliancePromptMetadata:
+      properties:
+        id:
+          type: string
+          title: Id
+        name:
+          type: string
+          title: Name
+        short_name:
+          type: string
+          title: Short Name
+      type: object
+      required:
+      - id
+      - name
+      - short_name
+      title: CompliancePromptMetadata
     ConditionAction:
       type: string
       enum:
@@ -73077,6 +73629,20 @@ components:
       description: Latest dated observation of a distinct work item, push or session.
     ProjectIdentifier:
       properties:
+        readable:
+          type: boolean
+          title: Readable
+          default: true
+        can_register_hook:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Can Register Hook
+        can_post_review:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Can Post Review
         key:
           anyOf:
           - type: string
@@ -75968,6 +76534,110 @@ components:
       - effective_requests
       title: ReviewTimings
       description: Recorded durations in seconds; absent observations remain null.
+    ReviewedLink:
+      properties:
+        source:
+          type: string
+          format: uuid
+          title: Source
+        target:
+          type: string
+          format: uuid
+          title: Target
+        source_revision:
+          type: string
+          format: date-time
+          title: Source Revision
+        target_revision:
+          type: string
+          format: date-time
+          title: Target Revision
+      type: object
+      required:
+      - source
+      - target
+      - source_revision
+      - target_revision
+      title: ReviewedLink
+      description: The selected direction and versions shown in the confirmation.
+    ReviewedResolution:
+      properties:
+        pair_id:
+          type: string
+          format: uuid
+          title: Pair Id
+        first:
+          $ref: '#/components/schemas/ReviewedText'
+        second:
+          $ref: '#/components/schemas/ReviewedText'
+        action:
+          type: string
+          enum:
+          - dismiss
+          - merge
+          - close
+          - deconflict
+          title: Action
+        survivor:
+          type: string
+          format: uuid
+          title: Survivor
+      type: object
+      required:
+      - pair_id
+      - first
+      - second
+      - action
+      - survivor
+      title: ReviewedResolution
+      description: Keep direction explicit even if the pair was displayed in reverse.
+    ReviewedText:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        revision:
+          type: string
+          format: date-time
+          title: Revision
+        title:
+          type: string
+          maxLength: 255
+          minLength: 1
+          title: Title
+        description:
+          type: string
+          title: Description
+      type: object
+      required:
+      - id
+      - revision
+      - title
+      - description
+      title: ReviewedText
+      description: Issue identity and version shown at confirmation.
+    ReviewedWording:
+      properties:
+        revision:
+          type: string
+          format: date-time
+          title: Revision
+        title:
+          type: string
+          maxLength: 255
+          minLength: 1
+          title: Title
+        description:
+          type: string
+          title: Description
+      type: object
+      required:
+      - revision
+      - title
+      - description
+      title: ReviewedWording
+      description: An explicitly reviewed edit, bound to the text it replaces.
     ReviewerAttempt:
       properties:
         id:

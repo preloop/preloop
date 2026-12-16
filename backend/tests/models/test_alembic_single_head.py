@@ -907,4 +907,6 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert invitation_exact_scope.down_revision == reader_revisions.revision
     work_07 = script.get_revision("work_07")
     assert work_07.down_revision == invitation_exact_scope.revision
-    assert script.get_heads() == [work_07.revision]
+    work_28 = script.get_revision("work_28")
+    assert work_28.down_revision == work_07.revision
+    assert script.get_heads() == [work_28.revision]
