@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import Text, cast, func, or_, select, tuple_
+from sqlalchemy import Text, cast, func, literal, or_, select, tuple_
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -476,7 +476,8 @@ def inbox(
                 return []
             if fixed == after[:2]:
                 q = q.where(
-                    tuple_(r.opened_at, ident) > tuple_(_from_epoch(after[2]), after[3])
+                    tuple_(r.opened_at, ident)
+                    > tuple_(literal(_from_epoch(after[2])), literal(after[3]))
                 )
         q = q.order_by(r.opened_at, r.id)
     else:

@@ -1223,3 +1223,132 @@ def test_missing_hook_claim_requires_the_original_receipt(
         assert claim_missing_hook(*args, target, revision) is None
         row = inventory(scope)["items"][0]
         assert row.state == "pending" and not row.checked_at and not row.delivered_at
+
+
+def test_changed_second_page_and_lost_response(
+    scope: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reject an equal-size substitution and never replay an unanswered attempt."""
+    from preloop.api.endpoints import trackers
+
+    projects = [scope.project]
+    for number in range(50, 62):
+        projects.append(
+            scope.create(
+                models.Project,
+                name=f"repo-{number}",
+                slug=f"example/repo-{number}",
+                identifier=str(number),
+                organization_id=scope.org.id,
+            )
+        )
+    ids = sorted(project.id for project in projects)
+    tracker = scope.tracker.id
+    record_subscription(scope.db, tracker, ids[-1], "registered")
+    attempts: list[UUID] = []
+
+    def check(db: Session, user: Any, tracker_id: UUID, project: models.Project) -> str:
+        """Lose the last reply after the provider has received the request."""
+        attempts.append(project.id)
+        if project.id == ids[-1]:
+            raise TimeoutError
+        record_subscription(db, tracker_id, project.id, "registered")
+        return "registered"
+
+    def post(token: str) -> dict[str, Any]:
+        """Submit one confirmed page."""
+        result: dict[str, Any] = trackers.check_missing_hooks(
+            tracker,
+            trackers.MissingHookCheck(continuation=token),
+            db=scope.db,
+            current_user=scope.user,
+        )
+        return result
+
+    monkeypatch.setattr(trackers, "_check_hook", check)
+    first = post(hook_preview(scope)["continuation"])
+    assert first["remaining"] == 2 and attempts == ids[:10]
+    record_subscription(scope.db, tracker, ids[10], "registered")
+    record_subscription(scope.db, tracker, ids[-1], "pending")
+    fresh = hook_preview(scope)
+    assert fresh["matched"] == 2
+    with pytest.raises(HTTPException) as changed:
+        post(first["continuation"])
+    assert changed.value.status_code == 409 and attempts == ids[:10]
+
+    result = post(fresh["continuation"])
+    assert result["failed"] and result["continuation"] is None
+    assert result["outcomes"] == {"registered": 1} and result["remaining"] == 1
+    with pytest.raises(HTTPException) as replay:
+        post(fresh["continuation"])
+    assert replay.value.status_code == 409
+    assert attempts == ids[:10] + ids[-2:]
+    assert hook_preview(scope)["matched"] == 1
+
+
+def test_concurrent_hook_claims(db_engine: Engine) -> None:
+    """Race two connections on both a missing receipt and a pending revision."""
+    from preloop.models.crud.tracker_hook_receipt import (
+        claim_missing_hook,
+        missing_hook_projects,
+    )
+
+    with Session(db_engine) as db:
+        account = crud.crud_account.create(
+            db, obj_in={"organization_name": "Example"}
+        ).id
+    try:
+        with Session(db_engine) as db:
+            tracker = crud.crud_tracker.create(
+                db,
+                obj_in={
+                    "name": "Example",
+                    "account_id": account,
+                    "tracker_type": "github",
+                },
+            )
+            tracker_id = tracker.id
+            revision = tracker.last_updated
+            org = CRUDBase(models.Organization).create(
+                db,
+                obj_in={
+                    "tracker_id": tracker_id,
+                    "identifier": "example",
+                    "name": "Example",
+                },
+            )
+            CRUDBase(models.TrackerScopeRule).create(
+                db,
+                obj_in={
+                    "tracker_id": tracker_id,
+                    "scope_type": "ORGANIZATION",
+                    "rule_type": "INCLUDE",
+                    "identifier": org.identifier,
+                },
+            )
+            CRUDBase(models.Project).create(
+                db,
+                obj_in={
+                    "name": "api",
+                    "slug": "example/api",
+                    "identifier": "41",
+                    "organization_id": org.id,
+                },
+            )
+            db.commit()
+        ready = Barrier(2)
+
+        def claim(_: int) -> bool:
+            """Read the same revision before allowing either writer to commit."""
+            with Session(db_engine) as db:
+                args = (db, account, tracker_id)
+                (target,) = missing_hook_projects(*args, after=None)
+                ready.wait(timeout=10)
+                return claim_missing_hook(*args, target, revision) is not None
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for _ in range(2):
+                assert sorted(pool.map(claim, range(2))) == [False, True]
+    finally:
+        with Session(db_engine) as db:
+            crud.crud_account.delete(db, id=account)
