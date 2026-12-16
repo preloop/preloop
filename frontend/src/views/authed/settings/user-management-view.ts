@@ -4,6 +4,7 @@ import {
   type FormRequest,
 } from '../../../services/console-form';
 import { consoleHref } from '../../../console-route-aliases';
+import { normalizePath } from '../../../router';
 import '../../../components/preloop-invite-dialog';
 import './invitation-management-view';
 import type { InvitationManagementView } from './invitation-management-view';
@@ -20,6 +21,8 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import {
   getUsers,
+  getUserProfile,
+  hasPermission,
   createUser,
   updateUser,
   deactivateUser,
@@ -322,6 +325,16 @@ export class UserManagementView extends LitElement {
 
   async connectedCallback() {
     super.connectedCallback();
+    if (this.rolesLink) {
+      // The shell can hide a denied outlet while its child is connected.
+      const profile = await getUserProfile().catch(() => null);
+      if (!this.isConnected) return;
+      if (!profile || !hasPermission(profile.permissions, 'view_users')) {
+        this.featureEnabled = false;
+        this.isLoading = false;
+        return;
+      }
+    }
     try {
       const featuresResponse = await getFeatures();
       if (!featuresResponse.features?.['user_management']) {
@@ -345,10 +358,14 @@ export class UserManagementView extends LitElement {
       this.fetchUsers(),
       this.advancedRolesEnabled ? this.fetchRoles() : Promise.resolve(),
     ]);
-    if (this.isConnected && this.advancedRolesEnabled && isNewConsole()) {
-      const id = new URLSearchParams(location.search).get('roleFor');
-      const target = this.users.find((user) => user.id === id);
-      if (target) await this.openRoleModal(target);
+    // The existing disclosure follows the entire members table.
+    if (this.rolesLink && this.advancedRolesEnabled) {
+      await this.updateComplete;
+      this.renderRoot
+        .querySelector('details.people-options[open]')
+        ?.scrollIntoView({
+          block: 'nearest',
+        });
     }
   }
 
@@ -928,10 +945,11 @@ export class UserManagementView extends LitElement {
       </sl-card>
       ${this.rolesLink ? rolesDisclosure : nothing}
       ${
-        this.editPermissions.allows('view_users')
-          ? html`<invitation-management-view
-              .directory=${{ users: this.users, roles: this.roles }}
-            ></invitation-management-view>`
+        this.advancedRolesEnabled
+          ? html`<details class="people-options" ?open=${this.rolesLink}>
+              <summary>Roles and permissions</summary>
+              ${renderRoles(this.roles)}
+            </details>`
           : nothing
       }
       ${this.rolesLink ? nothing : rolesDisclosure}

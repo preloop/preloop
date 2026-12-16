@@ -21,6 +21,7 @@ from preloop.models.crud import (
     action_plan,
     action_receipt,
     agent_hold,
+    contribution,
     flow_conversation,
     tool_sets,
 )
@@ -86,6 +87,9 @@ class PanelEvents(BaseModel):
     pending_turn: bool
     messages: list[PanelMessage]
     holds: list[PanelHold]
+    can_propose: bool = False
+    contribution_draft: UUID | None = None
+    contribution: dict[str, str] | None = None
     plan: dict[str, str] | None = None
     review_scope: str | None = None
     changes: list[PanelChange]
@@ -257,7 +261,19 @@ def conversation_events(
             ]
         )
     changes = _changes(db, current_user, thread)
+    proposal = contribution.latest(db, thread) if state["available"] else None
     snapshot = PanelEvents(
+        can_propose=state["available"],
+        contribution_draft=contribution.saved(db, thread)
+        if state["available"]
+        else None,
+        contribution=dict(
+            id=str(proposal.id),
+            status=proposal.status,
+            revision=str(proposal.updated_at),
+        )
+        if proposal
+        else None,
         conversation_id=thread.id,
         session_id=f"thread-{thread.id}",
         state=thread.state,

@@ -1,5 +1,19 @@
 # Reviewed core operations. Keep method, template and operation ID together.
 # R read, W ordinary write, P protected, H human only.
+- H POST /api/v1/contribution/drafts
+  propose_contribution_api_v1_contribution_drafts_post
+- H PUT /api/v1/contribution/drafts/{request_id}
+  edit_contribution_api_v1_contribution_drafts__request_id__put
+- H POST /api/v1/contribution/drafts/{request_id}/cancel
+  cancel_contribution_api_v1_contribution_drafts__request_id__cancel_post
+- H POST /api/v1/contribution/drafts/{request_id}/confirm
+  confirm_contribution_api_v1_contribution_drafts__request_id__confirm_post
+- H GET /api/v1/contribution/{request_id}
+  read_contribution_api_v1_contribution__request_id__get
+- H POST /api/v1/contribution/{request_id}/check
+  check_contribution_api_v1_contribution__request_id__check_post
+- H POST /api/v1/contribution/receipts
+  contribution_receipt_api_v1_contribution_receipts_post
 - H GET /api/v1/agent/holds/{request_id}
   read_agent_hold_api_v1_agent_holds__request_id__get
 - H POST /api/v1/agent/holds/{request_id}
