@@ -6190,6 +6190,14 @@ def dismiss_preset_update(
                 "the webhook."
             )
         },
+        400: {
+            "description": (
+                "Body is not valid JSON, including invalid UTF-8 or nesting "
+                "too deep to parse. An empty body is accepted as {}. No "
+                "execution is created. Also returned when the flow is "
+                "disabled or is not a webhook trigger."
+            )
+        },
         422: {
             "description": (
                 "Payload does not match the flow's trigger_config; no "

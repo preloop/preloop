@@ -30,3 +30,12 @@ def test_a_malformed_body_is_a_400_not_an_empty_run(body):
     with pytest.raises(HTTPException) as exc:
         parse_webhook_payload(body)
     assert exc.value.status_code == 400
+
+
+def test_deeply_nested_json_is_a_400():
+    """json.loads raises RecursionError, not ValueError, past the stack limit."""
+    body = b"[" * 2000 + b"]" * 2000
+    with pytest.raises(HTTPException) as exc:
+        parse_webhook_payload(body)
+    assert exc.value.status_code == 400
+    assert exc.value.detail == "Webhook body is not valid JSON"
