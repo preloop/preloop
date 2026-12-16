@@ -12,11 +12,12 @@ import {
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import {
   resetConsolePreferencesForTest,
+  setConsoleFramesAvailable,
   setNewConsoleForTest,
+  takeInitialViews,
 } from '../../utils/console-preferences';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import type { InboxView } from './inbox-view';
-import { setConsoleFramesAvailable } from '../../utils/console-preferences';
 import { readPins } from '../../console-pins';
 import './inbox-view';
 import './attention-view';
@@ -1105,6 +1106,86 @@ describe('Inbox, the routed queue', () => {
       root(view).querySelector('pin-view')?.shadowRoot?.querySelector('button')
     ).not.to.exist;
   });
+
+  for (const [width, pane] of [
+    [390, 358],
+    [820, 724],
+    [1280, 984],
+    [1440, 1144],
+  ]) {
+    it(`keeps Inbox filters in place while revalidating Pin view at ${width}px`, async () => {
+      await setViewport({ width, height: 900 });
+      const cache = new ConsoleReadCache({
+        scope: 'one',
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        accessRevision: '1',
+      });
+      setConsoleSession({ enabled: true, permissions: [], cache });
+      const prefs = {
+        scope: 'one',
+        pin_scope: 'personal',
+        new_console: true,
+        pins: [],
+        revision: 'r'.repeat(64),
+        revealed: [],
+        sections: {},
+      };
+      let release!: (response: Response) => void;
+      const pending = new Promise<Response>((resolve) => {
+        release = resolve;
+      });
+      try {
+        fetchStub
+          .withArgs(sinon.match(/console\/me$/))
+          .onFirstCall()
+          .resolves(json(prefs))
+          .onSecondCall()
+          .returns(pending);
+        await setConsoleFramesAvailable(true);
+        takeInitialViews();
+        const view = await mount('/console/inbox/approvals');
+        view.style.width = pane + 'px';
+        await ready(view);
+        // Compare the fill after the page's entrance has finished moving.
+        await Promise.all(
+          root(view)
+            .querySelector('.page')!
+            .getAnimations()
+            .map((animation) => animation.finished)
+        );
+        await nextFrame();
+        const pin = root(view).querySelector('pin-view')!;
+        expect(pin.hidden).to.be.true;
+        const positions = () =>
+          [
+            'input[type=search]',
+            width < 768 ? '.filter-toggle' : 'sl-select',
+            '.count',
+            '.list',
+          ].map((selector) => {
+            const { x, y, width } = root(view)
+              .querySelector(selector)!
+              .getBoundingClientRect();
+            expect(width).to.be.greaterThan(0);
+            return [x, y, width];
+          });
+        const before = positions();
+        release(json(prefs));
+        await waitUntil(() => pin.shadowRoot?.querySelector('button'));
+        await nextFrame();
+        expect(positions()).to.deep.equal(before);
+        expect(pin.getBoundingClientRect().right).to.be.at.most(
+          view.getBoundingClientRect().right
+        );
+      } finally {
+        release(json(prefs));
+        cache.dispose();
+        setConsoleSession(null);
+      }
+    });
+  }
 
   it('pins the filtered view to the person and toggles to Unpin view', async () => {
     const cache = new ConsoleReadCache({
