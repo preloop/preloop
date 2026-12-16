@@ -15,6 +15,10 @@ import { ConsoleStatus } from '../../controllers/console-status';
 import { tableScrollStyles } from '../../styles/table-scroll';
 import { formatUsd, formatUsdExact } from '../../utils/money';
 import { css, html, nothing, unsafeCSS } from 'lit';
+import {
+  unifiedInboxChosen,
+  unifiedInboxKnownOff,
+} from '../../console-inbox-item';
 import { customElement, state } from 'lit/decorators.js';
 import { isNewConsole } from '../../utils/console-preferences';
 import { repeat } from 'lit/directives/repeat.js';
@@ -731,8 +735,28 @@ export class AttentionView extends AuthedElement {
     ],
   ];
 
+  /** True once the new console hands this address to the unified Inbox. */
+  @state() private unified = false;
+  @state() private choosing = false;
+
   connectedCallback(): void {
     super.connectedCallback();
+    if (unifiedInboxKnownOff()) {
+      this.startLegacy();
+      return;
+    }
+    // Cold load in the new frame: wait for the frame before any read.
+    this.choosing = true;
+    void unifiedInboxChosen().then(async (unified) => {
+      if (!this.isConnected) return;
+      if (unified) await import('./inbox-view');
+      this.choosing = false;
+      this.unified = unified;
+      if (!unified) this.startLegacy();
+    });
+  }
+
+  private startLegacy(): void {
     // Permissions recover independently when an older analytics wave is held.
     void this.loadPermissions();
     void this.fetchAll();
@@ -2738,6 +2762,13 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
   }
 
   render() {
+    if (this.unified) {
+      // The unified Inbox owns the page's padding and width.
+      this.style.padding = '0';
+      this.style.maxWidth = 'none';
+      return html`<inbox-view></inbox-view>`;
+    }
+    if (this.choosing) return nothing;
     const { items, dismissed, needsYou } = this.derived;
     const grouped = groupAttentionItems(items);
     const session = currentConsoleSession();

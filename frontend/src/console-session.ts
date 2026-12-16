@@ -52,6 +52,11 @@ export function settleConsoleSession(): void {
   resolving = settle = null;
 }
 
+/** True while the shell is still resolving identity and the frame choice. */
+export function consoleSessionResolving(): boolean {
+  return resolving !== null;
+}
+
 /**
  * Resolves once the shell knows the person's choice. A leaf attached on a
  * cold page load awaits this before choosing its list; outside a shell it

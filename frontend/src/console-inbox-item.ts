@@ -1,3 +1,12 @@
+import { fetchWithAuth } from './api';
+import { REST_API_PREFIX } from './api-path';
+import type { Route } from './router';
+import { isNewConsole } from './utils/console-preferences';
+import { isReportLink } from './weekly-report-routes';
+import {
+  consoleSessionReady,
+  consoleSessionResolving,
+} from './console-session';
 import type { ConsoleScope } from './console-read-cache';
 import { sameScope } from './console-read-cache';
 import type { CursorSource } from './console-paging';
@@ -43,5 +52,288 @@ export function canDecide(
     item.sortKey[3] === item.id &&
     item.evidence != null &&
     item.decisionRevision.length > 0
+  );
+}
+
+// ---------------------------------------------------------------------------
+// The routed queue as the console Inbox, Home and the badge read it.
+// ---------------------------------------------------------------------------
+
+export type InboxState = 'waiting' | 'decided';
+export type InboxRange = '24h' | '7d' | '30d' | '1y';
+export const INBOX_RANGES: readonly InboxRange[] = ['24h', '7d', '30d', '1y'];
+
+/** Kinds in the order of the kind filter, with their words on screen. */
+export const INBOX_KINDS: ReadonlyArray<readonly [InboxKind, string]> = [
+  ['approvals', 'Approvals'],
+  ['questions', 'Questions'],
+  ['access', 'Access requests'],
+  ['discoveries', 'New discoveries'],
+  ['failures', 'Failures'],
+  ['limits', 'Limits and prices'],
+  ['assignments', 'Assignments'],
+];
+
+/** One row as `GET /console/inbox` projects it for the caller. */
+export interface InboxRow {
+  id: string;
+  kind: InboxKind;
+  priority: number;
+  deadline: string | null;
+  requested_at: string | null;
+  decided_at: string | null;
+  revision: string;
+  eligible: boolean;
+  title: string;
+  detail: string;
+  evidence: Record<string, unknown>;
+  case_id: string | null;
+  fingerprint: string | null;
+  state: InboxState;
+}
+
+export interface InboxCounts {
+  waiting: number;
+  decided: number;
+  mine: number;
+  by_kind: Partial<Record<InboxKind, number>>;
+}
+
+export interface DismissedRow extends InboxRow {
+  reason: 'expected' | 'snoozed' | 'fixed';
+  snooze_until: string | null;
+  dismissed_by_user_id: string | null;
+  dismissed_at: string | null;
+}
+
+/** Filters live in the URL so a link, Back and a pinned view restore them. */
+export interface InboxFilters {
+  state: InboxState;
+  kind: InboxKind | null;
+  q: string;
+  range: InboxRange;
+}
+
+const INBOX = REST_API_PREFIX + '/console/inbox';
+const KIND_KEYS = new Set<string>(INBOX_KINDS.map(([kind]) => kind));
+
+/** Read filters from a location. The approvals paths imply their kind. */
+export function inboxFilters(pathname: string, search: string): InboxFilters {
+  const params = new URLSearchParams(search);
+  const kind = params.get('kind');
+  const range = params.get('range') as InboxRange | null;
+  const approvalsPath = /\/console\/(inbox\/)?approvals\/?$/.test(pathname);
+  return {
+    state: params.get('state') === 'decided' ? 'decided' : 'waiting',
+    kind:
+      kind && KIND_KEYS.has(kind)
+        ? (kind as InboxKind)
+        : approvalsPath
+          ? 'approvals'
+          : null,
+    q: (params.get('q') ?? '').slice(0, 200),
+    range: range && INBOX_RANGES.includes(range) ? range : '30d',
+  };
+}
+
+/** The canonical address of a filtered Inbox. Defaults are omitted. */
+export function inboxHref(filters: Partial<InboxFilters>): string {
+  const params = new URLSearchParams();
+  if (filters.state === 'decided') params.set('state', 'decided');
+  if (filters.kind && filters.kind !== 'approvals')
+    params.set('kind', filters.kind);
+  if (filters.q) params.set('q', filters.q);
+  if (filters.range && filters.range !== '30d')
+    params.set('range', filters.range);
+  const path =
+    filters.kind === 'approvals'
+      ? '/console/inbox/approvals'
+      : '/console/inbox';
+  const query = params.toString();
+  return query ? `${path}?${query}` : path;
+}
+
+function query(
+  filters: Partial<InboxFilters>,
+  extra: Record<string, string> = {}
+): string {
+  const params = new URLSearchParams(extra);
+  if (filters.state) params.set('state', filters.state);
+  if (filters.kind) params.set('kind', filters.kind);
+  if (filters.q) params.set('q', filters.q);
+  if (filters.range) params.set('range', filters.range);
+  return params.toString();
+}
+
+async function readJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const response = await fetchWithAuth(url, { signal, passive: true });
+  if (!response.ok)
+    throw Object.assign(new Error('Could not load the Inbox.'), {
+      status: response.status,
+    });
+  return (await response.json()) as T;
+}
+
+/** One page of routed rows in tab order. */
+export function readInboxPage(
+  filters: Partial<InboxFilters>,
+  cursor: string | null,
+  limit: number,
+  signal?: AbortSignal
+): Promise<{ items: InboxRow[]; next_cursor: string | null }> {
+  const extra: Record<string, string> = { limit: String(limit) };
+  if (cursor) extra.cursor = cursor;
+  return readJson(`${INBOX}?${query(filters, extra)}`, signal);
+}
+
+/** Waiting and decided counts, independent of paging. */
+export function readInboxCounts(
+  filters: Partial<Pick<InboxFilters, 'q' | 'range'>> = {},
+  signal?: AbortSignal
+): Promise<InboxCounts> {
+  const params = query({ q: filters.q, range: filters.range });
+  return readJson(`${INBOX}/count${params ? '?' + params : ''}`, signal);
+}
+
+/** Advisory rows hidden by a dismissal that still matches their evidence. */
+export async function readDismissed(
+  signal?: AbortSignal
+): Promise<DismissedRow[]> {
+  return (
+    await readJson<{ items: DismissedRow[] }>(`${INBOX}/dismissed`, signal)
+  ).items;
+}
+
+/** The matched count for a filter, from the independent count read. */
+export function matchedCount(
+  counts: InboxCounts,
+  filters: InboxFilters
+): number {
+  if (filters.state === 'decided') return counts.decided;
+  if (filters.kind) return counts.by_kind[filters.kind] ?? 0;
+  return counts.waiting + counts.mine;
+}
+
+// ---------------------------------------------------------------------------
+// One waiting count for the Inbox, Home and the navigation badge.
+// ---------------------------------------------------------------------------
+
+/** Same event name the old frame's header uses for its approvals badge. */
+export const INBOX_COUNT_EVENT = 'preloop-pending-approvals';
+/** Fired after any decision so every view of the queue re-reads together. */
+export const INBOX_CHANGED_EVENT = 'preloop-inbox-changed';
+
+let published: number | undefined;
+let reading: Promise<number | undefined> | undefined;
+let pendingDelta = 0;
+
+function publish(count: number): void {
+  published = count;
+  window.dispatchEvent(
+    new CustomEvent<number>(INBOX_COUNT_EVENT, {
+      detail: Math.max(0, count + pendingDelta),
+    })
+  );
+}
+
+/** The last waiting count published to the badge, if any. */
+export function inboxWaiting(): number | undefined {
+  return published === undefined
+    ? undefined
+    : Math.max(0, published + pendingDelta);
+}
+
+/** Re-read the routed waiting count and publish it to the badge. */
+export function refreshInboxCount(): Promise<number | undefined> {
+  reading ??= readInboxCounts()
+    .then((counts) => {
+      publish(counts.waiting);
+      return counts.waiting;
+    })
+    .catch(() => undefined)
+    .finally(() => {
+      reading = undefined;
+    });
+  return reading;
+}
+
+/**
+ * Lower the badge and Home at once while a decision is in flight. Call the
+ * returned function to settle: with `refused` the count is restored.
+ */
+export function pendingDecision(): (refused: boolean) => void {
+  pendingDelta -= 1;
+  if (published !== undefined) publish(published);
+  let settled = false;
+  return (refused) => {
+    if (settled) return;
+    settled = true;
+    pendingDelta += 1;
+    if (refused) {
+      if (published !== undefined) publish(published);
+    } else {
+      window.dispatchEvent(new CustomEvent(INBOX_CHANGED_EVENT));
+      void refreshInboxCount();
+    }
+  };
+}
+
+export function resetInboxCountForTest(): void {
+  published = undefined;
+  reading = undefined;
+  pendingDelta = 0;
+}
+
+// ---------------------------------------------------------------------------
+// Routes: the new frame mounts the unified Inbox on every Inbox address.
+// ---------------------------------------------------------------------------
+
+/** Inbox addresses, relative to `/console`. Old aliases keep working. */
+export const INBOX_PATHS = [
+  'inbox',
+  'inbox/approvals',
+  'attention',
+  'approvals',
+];
+
+/**
+ * Routes placed ahead of the aliases. They match only with the new console
+ * on, so the old frame keeps attention-view and approvals-view unchanged.
+ */
+export function inboxRoutes(): Route[] {
+  return INBOX_PATHS.map((path) => ({
+    path,
+    component: 'inbox-view',
+    // `classic=1` keeps the full lists of today reachable from the new frame.
+    matchesSearch: (params: URLSearchParams) =>
+      isNewConsole() && params.get('classic') !== '1' && !isReportLink(params),
+  }));
+}
+
+/**
+ * Whether a legacy Inbox leaf should hand over to the unified Inbox.
+ *
+ * On a cold load the router attaches attention-view or approvals-view before
+ * the shell knows the person's frame. Those leaves call this, like the Flows
+ * list does: `undefined` means the answer is already known to be "keep the
+ * legacy page" (no shell is resolving and the old frame is on), so the old
+ * frame starts exactly as before, without waiting a tick.
+ */
+export function unifiedInboxKnownOff(search = window.location.search): boolean {
+  return (
+    new URLSearchParams(search).get('classic') === '1' ||
+    (!consoleSessionResolving() && !isNewConsole())
+  );
+}
+
+/** Wait for the frame, then say whether the unified Inbox replaces the page. */
+export async function unifiedInboxChosen(
+  search = window.location.search
+): Promise<boolean> {
+  if (unifiedInboxKnownOff(search)) return false;
+  const session = await consoleSessionReady();
+  return (
+    Boolean(session?.enabled) &&
+    new URLSearchParams(search).get('classic') !== '1'
   );
 }
