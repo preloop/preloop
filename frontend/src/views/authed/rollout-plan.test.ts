@@ -157,6 +157,19 @@ describe('Rollout plan', () => {
     expect(primaryAction(skippedReport).label).to.equal('Go Home');
   });
 
+  it('does not repeat the need as evidence before anything is measured', async () => {
+    const rowsBody = steps({ team: 'done' });
+    rowsBody[1].state = 'todo';
+    rowsBody[1].evidence = 'A Claude organization or the CLI on each machine.';
+    body = plan(rowsBody);
+    const view = await mount();
+    const agents = rows(view).querySelectorAll('.row')[1];
+    expect(agents.querySelector('.need')!.textContent).to.contain(
+      'A Claude organization'
+    );
+    expect(agents.querySelector('.evidence')).to.equal(null);
+  });
+
   it('shows exactly one primary action', async () => {
     const view = await mount();
     expect(
