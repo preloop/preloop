@@ -1,3 +1,25 @@
+import { currentConsoleSession } from '../../../console-session';
+import { subscribeConsolePreferences } from '../../../utils/console-preferences';
+import { hasPermission } from '../../../permissions';
+import { keyed } from 'lit/directives/keyed.js';
+import { modelStyles } from '../../../styles/model-console';
+import { modelAccess } from '../../../components/model-access';
+import { ceilToMinute, normalizeTimeRangeKey } from '../../../utils/time-range';
+import { replaceListFilters } from '../../../utils/list-filter-url';
+import { sessionTitle } from '../../../utils/session-title';
+import { sessionHref, openSessionWindow } from '../../../utils/session-window';
+import { formatCurrencyAmountExact } from '../../../utils/money';
+import {
+  invalidateModels,
+  readModel,
+  readPrice,
+  priceQuery,
+  returnToCase,
+} from '../model-data';
+import { ModelActivity } from '../model-activity';
+import '../model-history';
+import '../../../components/console-windowed-list';
+import '@shoelace-style/shoelace/dist/components/divider/divider.js';
 import { isNewConsole } from '../../../utils/console-preferences';
 import { consoleHref, legacyConsolePath } from '../../../console-route-aliases';
 import {
@@ -782,12 +804,727 @@ export class AIModelDetailView extends LitElement {
         }
       }
     `,
+    modelStyles,
+    css`
+      .new-model .panel {
+        padding: var(--sl-spacing-medium) var(--sl-spacing-large);
+      }
+      .new-model a {
+        color: var(--console-link-color);
+      }
+      .new-model .model-tabs a {
+        color: var(--console-meta-color);
+      }
+      .new-model .model-tabs a[aria-current] {
+        color: inherit;
+      }
+      .new-model .line a {
+        display: inline-flex;
+        align-items: center;
+        min-height: var(--target);
+        flex-shrink: 0;
+        max-width: 60%;
+      }
+      .new-model console-windowed-list {
+        --console-list-height: 26rem;
+      }
+      .new-model .price-form-grid {
+        grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr));
+      }
+      .new-model sl-input {
+        min-width: 0;
+      }
+      .new-model sl-card {
+        width: 100%;
+      }
+    `,
   ];
+  private renderModelDialogs() {
+    return html`
+      <add-ai-model-modal
+        ?model-only=${this.redesigned}
+        ?open=${this.isEditModalOpen}
+        .model=${this.model}
+        @model-updated=${this.handleModelUpdated}
+        @close-modal=${this.closeEditModal}
+      ></add-ai-model-modal>
+      <sl-dialog
+        label="Delete model"
+        .open=${this.isDeleteConfirmOpen}
+        @sl-hide=${() => (this.isDeleteConfirmOpen = false)}
+      >
+        Are you sure you want to delete the model "${this.model?.name}"?
+        ${this.renderDeleteConsumers()}
+        <sl-button
+          slot="footer"
+          @click=${() => (this.isDeleteConfirmOpen = false)}
+          >Cancel</sl-button
+        >
+        <sl-tooltip
+          slot="footer"
+          content=${!this.editPermissions.allows('delete_ai_models') ? 'Requires delete_ai_models' : ''}
+          ><sl-button
+            ?disabled=${!this.editPermissions.allows('delete_ai_models')}
+            variant="danger"
+            @click=${this.confirmDelete}
+            >${this.deleteRefusal ? 'Delete anyway' : 'Delete'}</sl-button
+          ></sl-tooltip
+        >
+      </sl-dialog>
+    `;
+  }
+  private renderMetadata() {
+    return this.model
+      ? html`<div class="metadata-stack">
+          <div class="model-metadata">
+            <span><strong>Name:</strong> ${this.model.name}</span>
+            <span>
+              <strong>Identifier:</strong>
+              <code>${this.model.model_identifier}</code>
+            </span>
+            <span>
+              <strong>Updated:</strong>
+              ${
+                // "Unknown" on a model that was never edited
+                // reads as a lookup that failed.
+                this.model.updated_at
+                  ? this.formatDateTime(this.model.updated_at)
+                  : 'Never'
+              }
+            </span>
+          </div>
+          <div class="model-metadata">
+            <span>
+              <strong>Gateway:</strong>
+              ${
+                this.model.model_kind === 'llm'
+                  ? this.gatewayEnabled
+                    ? 'Enabled'
+                    : 'Disabled'
+                  : 'Not used for audio fallback'
+              }
+            </span>
+            ${
+              this.gatewayModelAlias
+                ? html`
+                    <span>
+                      <strong>Gateway alias:</strong>
+                      <code>${this.gatewayModelAlias}</code>
+                    </span>
+                  `
+                : ''
+            }
+            <span>
+              <strong>Upstream credentials:</strong>
+              ${this.model.has_api_key ? 'Configured' : 'Missing'}
+            </span>
+            ${this.renderCredentialLifetime()}
+            ${
+              this.managedAgentDisplayName
+                ? html`
+                    <span>
+                      <strong>Managed agent:</strong>
+                      ${
+                        this.managedAgentId
+                          ? html`
+                              <a
+                                class="session-link"
+                                href=${`/console/agents/${encodeURIComponent(this.managedAgentId)}`}
+                              >
+                                ${this.managedAgentDisplayName}
+                              </a>
+                            `
+                          : this.managedAgentDisplayName
+                      }
+                    </span>
+                  `
+                : ''
+            }
+            ${
+              this.managedAgentRuntimePrincipalId
+                ? html`
+                    <span>
+                      <strong>Runtime principal:</strong>
+                      <code>${this.managedAgentRuntimePrincipalId}</code>
+                    </span>
+                  `
+                : ''
+            }
+          </div>
+          ${this.renderModelRoute()}
+        </div> `
+      : nothing;
+  }
+
+  protected willUpdate(): void {
+    this.toggleAttribute('data-model-console', this.redesigned);
+  }
+
+  private get redesigned(): boolean {
+    return !!currentConsoleSession()?.enabled && isNewConsole();
+  }
+  private allowed(permission: string): boolean {
+    const session = currentConsoleSession();
+    return !!session && hasPermission(session.permissions, permission);
+  }
+  @state() private tab = 'pricing';
+  @state() private priceIssue = '';
+  @state() private ownerReview?: boolean;
+  @state() private cachedTitle = '';
+  @state() private denied = false;
+  private activity?: ModelActivity;
+  private requests?: ModelActivity;
+  private controller?: AbortController;
+  private release?: () => void;
+  private unsubscribePreferences?: () => void;
+  private historyVersion = 0;
+  private resetDetail(): void {
+    ++this.loadGeneration;
+    this.controller?.abort();
+    this.controller = undefined;
+    this.release?.();
+    this.activity?.disconnect();
+    this.requests?.disconnect();
+    this.activity = this.requests = undefined;
+    this.model =
+      this.summary =
+      this.pricing =
+      this.interactions =
+      this.sessions =
+        null;
+    this.ownerFlowUse = this.usedBy = null;
+    this.cachedTitle =
+      this.priceIssue =
+      this.interactionQuery =
+      this.validationResponse =
+        '';
+    this.pricingNotice =
+      this.pricingError =
+      this.repriceSince =
+      this.validationError =
+        null;
+    this.priceOverridesEnabled = false;
+    this.deleteRefusal = null;
+    this.ownerReview = undefined;
+    this.isDeleteConfirmOpen =
+      this.isEditModalOpen =
+      this.pricingEditOpen =
+      this.overrideRemoveOpen =
+        false;
+    this.resetPriceDraft();
+    this.dismissals = [];
+  }
+  private readRoute(search: string): void {
+    const params = new URLSearchParams(search);
+    const tab = params.get('tab');
+    this.tab =
+      !params.has('pricing') && (tab === 'activity' || tab === 'usage')
+        ? tab
+        : 'pricing';
+    this.selectedRange =
+      normalizeTimeRangeKey(params.get('range')) || 'last-30';
+    this.pendingPricingEdit = params.get('pricing') === 'edit';
+  }
+  private showActivity(): void {
+    this.requests?.disconnect();
+    this.activity?.disconnect();
+    this.activity = this.requests = undefined;
+    const cache = currentConsoleSession()?.cache;
+    if (!cache || this.tab !== 'activity') return;
+    const { startDate, endDate } = resolveTimeRange(
+      this.selectedRange,
+      ceilToMinute()
+    );
+    const dates = {
+      startDate: startDate ?? undefined,
+      endDate: endDate ?? undefined,
+    };
+    const list = (sessions: boolean) =>
+      new ModelActivity(
+        cache,
+        this.modelId,
+        sessions,
+        this.selectedRange,
+        dates,
+        sessions ? '' : this.interactionQuery.trim(),
+        () => this.requestUpdate()
+      );
+    if (this.allowed('view_runtime_sessions')) this.activity = list(true);
+    if (this.allowed('view_others_work')) this.requests = list(false);
+  }
+
+  private invalidate(): void {
+    const session = currentConsoleSession();
+    if (session?.enabled) invalidateModels(session.cache);
+  }
+
+  /** Cache only the title, prices and aggregate usage. Credentials stay on the page. */
+  private async loadDetail(): Promise<void> {
+    const cache = currentConsoleSession()?.cache;
+    if (!cache || !this.allowed('view_ai_models')) {
+      this.denied = true;
+      return;
+    }
+    const id = this.modelId;
+    if (this.model?.id !== id) this.resetDetail();
+    const generation = ++this.loadGeneration;
+    const current = () => generation === this.loadGeneration && !cache.disposed;
+    this.controller?.abort();
+    this.controller = new AbortController();
+    const signal = this.controller.signal;
+    this.release?.();
+    this.release = cache.onDispose(() => {
+      this.resetDetail();
+      this.denied = true;
+    });
+    this.lastLoadStartedAt = Date.now();
+    this.denied = false;
+    this.error = null;
+    this.priceIssue = '';
+    this.sessionsError = this.interactionsError = null;
+    this.summaryLoading = this.loading = true;
+    const path = '/' + encodeURIComponent(id);
+    const { startDate, endDate } = resolveTimeRange(
+      this.selectedRange,
+      ceilToMinute()
+    );
+    const dates = {
+      startDate: startDate ?? undefined,
+      endDate: endDate ?? undefined,
+    };
+    const params = new URLSearchParams({ include_reviews: 'true' });
+    if (dates.startDate) params.set('start_date', dates.startDate);
+    if (dates.endDate) params.set('end_date', dates.endDate);
+    const title = cache.read(
+      { resource: 'model.title', filters: { id } },
+      async (s) => {
+        const model = await readModel<AIModel>(path, s);
+        if (current()) this.model = model;
+        return model.name;
+      },
+      signal
+    );
+    this.cachedTitle = title.hit?.value || '';
+    const price = cache.read(priceQuery(id), (s) => readPrice(id, s), signal);
+    if (price.hit) this.pricing = price.hit.value;
+    const summary = cache.read(
+      { resource: 'model.usage', filters: { id }, range: this.selectedRange },
+      async (s) => {
+        const value = await readModel<AIModelGatewayUsageSummaryResponse>(
+          path + '/summary?' + params,
+          s
+        );
+        return { ...value, usage_by_session: [] };
+      },
+      signal
+    );
+    this.summary = summary.hit?.value ?? null;
+    const capabilities = getFeatures()
+      .then(
+        (f) =>
+          (f.features as Record<string, unknown>)?.model_price_overrides ===
+          true
+      )
+      .catch(() => false);
+    const ready = title.refresh
+      .then(async (name) => {
+        if (!current()) return;
+        this.cachedTitle = name;
+        if (!this.model) {
+          const fresh = await readModel<AIModel>(path, signal);
+          if (!current()) return;
+          this.model = fresh;
+        }
+        if (!current()) return;
+        this.loading = false;
+        this.showActivity();
+        void this.loadUsedBy(id);
+        void this.loadOwnerFlowUse(id);
+      })
+      .catch(() => {
+        if (current()) {
+          this.error = 'Could not load this model.';
+          this.loading = false;
+        }
+      });
+    const rates = price.refresh
+      .then((p) => {
+        if (current()) this.pricing = p;
+      })
+      .catch(() => {
+        if (current())
+          this.priceIssue =
+            'Could not load this model’s price.' +
+            (price.hit
+              ? ' Showing the result from ' +
+                this.formatDateTime(new Date(price.hit.savedAt).toISOString()) +
+                '.'
+              : '');
+      });
+    void Promise.all([ready, rates, capabilities]).then(([, , enabled]) => {
+      if (!current()) return;
+      this.priceOverridesEnabled = enabled;
+      if (
+        this.pendingPricingEdit &&
+        !this.pricingEditOpen &&
+        this.pricing &&
+        !this.priceIssue &&
+        this.canEditPrice
+      ) {
+        this.pendingPricingEdit = false;
+        this.openPriceEditor();
+      }
+    });
+    const usage = summary.refresh
+      .then((s) => {
+        if (current()) this.summary = s;
+      })
+      .catch(() => {
+        if (current())
+          this.error =
+            'Could not load usage.' +
+            (summary.hit
+              ? ' Showing the result from ' +
+                this.formatDateTime(
+                  new Date(summary.hit.savedAt).toISOString()
+                ) +
+                '.'
+              : '');
+      })
+      .finally(() => {
+        if (current()) this.summaryLoading = false;
+      });
+    const dismissals = getAttentionDismissals()
+      .catch(() => DISMISSALS_UNSUPPORTED)
+      .then((d) => {
+        if (!current()) return;
+        this.dismissalsSupported = d !== DISMISSALS_UNSUPPORTED;
+        this.dismissals = d === DISMISSALS_UNSUPPORTED ? [] : d;
+      });
+    this.interactions = null;
+    this.sessions = null;
+    if (this.allowed('view_others_work'))
+      void getAIModelGatewayUsageSearch(id, { ...dates, limit: 3 })
+        .then((r) => {
+          if (current()) this.interactions = r;
+        })
+        .catch(() => {
+          if (current())
+            this.interactionsError = 'Recent requests unavailable.';
+        });
+    if (this.allowed('view_runtime_sessions'))
+      void getAIModelRuntimeSessions(id, { ...dates, limit: 10, status: 'all' })
+        .then((r) => {
+          if (current()) this.sessions = r;
+        })
+        .catch(() => {
+          if (current()) this.sessionsError = 'Recent sessions unavailable.';
+        });
+    await Promise.all([usage, dismissals, ready, rates]);
+    if (current() && this.model) await this.loadFailuresSinceMarker();
+  }
+
+  private tabLink(tab: string): string {
+    const url = new URL(location.href);
+    url.searchParams.set('tab', tab);
+    url.searchParams.delete('pricing');
+    url.searchParams.set('range', this.selectedRange);
+    return url.pathname + url.search;
+  }
+
+  private renderRates() {
+    const p = this.pricing;
+    const source = p ? PRICING_SOURCE_LABEL[p.source] : '';
+    const rate = (
+      label: string,
+      value: number | null | undefined,
+      unit = 'per 1M tokens'
+    ) =>
+      html`<div class="line">
+        <div>
+          ${label}
+          <div class="muted">
+            ${p?.currency || 'USD'} ${unit} ·
+            ${value == null ? 'No price' : source}
+          </div>
+        </div>
+        ${!p && !this.priceIssue ? html`<span class="sketch"></span>` : value == null ? 'Unknown' : formatCurrencyAmountExact(value, p?.currency)}
+      </div>`;
+    return html`<section class="sheet">
+      <h2>
+        Pricing
+        ${this.canEditPrice && p?.fetch_supported ? html`<sl-button variant="text" size="small" ?loading=${this.pricingFetching} ?disabled=${this.pricingSaving} @click=${this.fetchProviderPrice}>Fetch from provider</sl-button>` : nothing}
+      </h2>
+      ${this.priceIssue ? html`<div class="line" role="alert">${this.priceIssue}<sl-button size="small" @click=${() => this.loadData()}>Retry</sl-button></div>` : nothing}
+      ${this.pricingNotice ? html`<div class="line" role="status">${this.pricingNotice}</div>` : nothing}
+      ${this.pricingError ? html`<div class="line error" role="alert">${this.pricingError}</div>` : nothing}
+      ${this.pricingEditOpen && this.canEditPrice ? html`<div class="line"><div>Review ${p?.currency} prices. Changes start at local midnight on the selected date. Past estimates stay as recorded.${this.renderPriceForm()}</div></div>` : nothing}
+      ${rate('Input', p?.price.input_per_1m)}
+      ${rate('Output', p?.price.output_per_1m)}
+      ${rate('Cached input', p?.price.cached_input_per_1m)}
+      ${p?.price.blended_per_1m != null ? rate('Blended', p.price.blended_per_1m) : nothing}
+      ${rate('Per request', p?.price.request_price, 'for each request')}
+      ${
+        p
+          ? html`<div class="line">
+              <div class="muted">
+                ${this.pricingProvenance()}
+                ${!this.canEditPrice && !this.loading ? (this.priceOverridesEnabled ? 'You cannot edit the price here. An account admin can review your access.' : 'This account does not have price overrides.') : !p.fetch_supported ? 'This provider does not publish a supported price list.' : nothing}
+              </div>
+              ${this.canEditPrice && p.override_id ? html`<sl-button size="small" @click=${() => (this.overrideRemoveOpen = true)}>Remove override</sl-button>` : nothing}
+            </div>`
+          : nothing
+      }
+      ${
+        this.canEditPrice && this.allowed('manage_budgets') && this.repriceSince
+          ? keyed(
+              this.historyVersion,
+              html`<div class="line">
+                <model-price-history
+                  .since=${this.repriceSince}
+                  @history-updated=${() => {
+                    this.invalidate();
+                    void this.loadData();
+                  }}
+                ></model-price-history>
+              </div>`
+            )
+          : nothing
+      }
+    </section>`;
+  }
+  private renderDetail() {
+    const m = this.model,
+      s = this.summary;
+    const back = this.returnLink();
+    const label = this.pricing ? PRICING_SOURCE_LABEL[this.pricing.source] : '';
+    const state = s?.failed_requests
+      ? 'Attention'
+      : s?.successful_requests
+        ? 'Healthy'
+        : 'Unverified';
+    const review = s?.cost_per_review;
+    const check = new URLSearchParams(location.search).has('check');
+    const budget =
+      '/console/spend/budgets?subject_type=ai_model&subject_id=' +
+      encodeURIComponent(this.modelId);
+    if (this.denied)
+      return html`<p role="alert">
+        You cannot view this model here. <a href="/console/models">Models</a>
+      </p>`;
+    return html`<div class="new-model">
+      <view-header
+        .headerText=${m?.name || this.cachedTitle || 'Model'}
+        .description=${[state, label, m?.updated_at ? 'Updated ' + this.formatDate(m.updated_at) : ''].filter(Boolean).join(' · ')}
+      >
+        <a slot="top" href=${back.href}>${back.label}</a>
+        <div slot="main-column" class="tools">
+          ${
+            m && !m.is_built_in
+              ? html`<sl-dropdown
+                  ><sl-button size="small" slot="trigger" caret>More</sl-button>
+                  <sl-menu>
+                    ${this.allowed('edit_ai_models') && !m.read_only ? html`<sl-menu-item @click=${this.openEditModal}>Edit model</sl-menu-item>` : nothing}
+                    <sl-menu-item @click=${() => this.loadData()}
+                      >Refresh</sl-menu-item
+                    >
+                    ${this.allowed('delete_ai_models') && !m.read_only ? html`<sl-divider></sl-divider><sl-menu-item variant="danger" @click=${this.openDeleteConfirm}>Delete model</sl-menu-item>` : nothing}
+                  </sl-menu></sl-dropdown
+                >`
+              : nothing
+          }
+          ${
+            this.canEditPrice && this.pricing
+              ? html`<sl-button
+                  size="small"
+                  variant="primary"
+                  ?disabled=${this.pricingEditOpen || !!this.priceIssue}
+                  @click=${this.openPriceEditor}
+                  >Edit price</sl-button
+                >`
+              : html`<sl-button
+                  size="small"
+                  variant="primary"
+                  href=${this.tabLink('usage')}
+                  >View usage</sl-button
+                >`
+          }
+        </div>
+      </view-header>
+      <nav class="model-tabs" aria-label="Model sections">
+        ${['Pricing', 'Usage', 'Activity'].map((t) => html`<a href=${this.tabLink(t.toLowerCase())} aria-current=${this.tab === t.toLowerCase() ? 'page' : nothing}>${t}</a>`)}
+      </nav>
+      <nav class="neighbours">
+        <a href="/console/models/providers">Providers</a>
+        ${this.allowed('view_agents') ? html`<a href="/console/agents">Agents</a>` : nothing}
+        ${this.allowed('view_flows') ? html`<a href="/console/flows">Flows</a>` : nothing}
+        ${this.allowed('view_cost') ? html`<a href=${'/console/spend?range=' + this.selectedRange}>Spend</a>` : nothing}
+        ${this.allowed('manage_budgets') ? html`<a href=${budget + '&dialog=set'}>Set a budget</a>` : nothing}
+      </nav>
+      ${this.error ? html`<p role="alert">${this.error} <sl-button size="small" @click=${() => this.loadData()}>Retry</sl-button></p>` : nothing}
+      ${
+        this.tab !== 'pricing'
+          ? html`<div class="bar">
+              <time-range-select
+                ariaLabel="Model usage range"
+                .value=${this.selectedRange}
+                .options=${[...DATE_RANGE_OPTIONS, { value: 'last-90', label: '90d' }]}
+                @range-change=${this.handleRangeChange}
+              ></time-range-select>
+              <span class="muted">${this.rangeWindowLabel()}</span>
+            </div>`
+          : nothing
+      }
+      ${
+        this.tab === 'activity'
+          ? html`${this.activity?.render() ?? 'Session details unavailable.'}
+            ${this.requests ? html`<sl-input label="Search captured requests" clearable .value=${this.interactionQuery} @sl-input=${this.handleInteractionQueryChange} @sl-clear=${this.handleInteractionQueryChange}></sl-input>${this.requests.render()}` : html`<p>Captured requests require access to account work.</p>`}`
+          : this.tab === 'usage'
+            ? html`<section class="sheet">
+                  <h2>Usage</h2>
+                  <div class="line">
+                    <div>
+                      Estimated cost per review
+                      <div class="muted">
+                        ${s?.review_runs == null ? 'Review totals unavailable' : s.review_runs + (s.review_runs === 1 ? ' review run' : ' review runs') + ' in this period'}
+                      </div>
+                    </div>
+                    ${review == null ? 'Unknown' : formatUsdExact(review)}
+                  </div>
+                  ${s?.unpriced_requests ? html`<div class="line">${formatCount(s.unpriced_requests)} unpriced requests excluded from estimates.</div>` : nothing}
+                  <div class="panel">${this.renderSummarySection()}</div>
+                </section>
+                ${this.renderUsedBy()}
+                <section class="sheet">
+                  <h2>Budgets</h2>
+                  <div class="panel">
+                    <budget-policy-editor
+                      .readOnly=${!this.allowed('manage_budgets')}
+                      subjectType="ai_model"
+                      .subjectId=${this.modelId}
+                    ></budget-policy-editor>
+                  </div>
+                </section>`
+            : html`${this.renderRates()}
+              ${
+                m
+                  ? html`<section class="sheet">
+                        <details ?open=${check}>
+                          <summary>Gateway validation · ${state}</summary>
+                          <div class="panel">
+                            <p>
+                              Sending a request uses this model’s credentials
+                              and may incur charges.
+                            </p>
+                            ${this.renderGatewayValidation()}
+                          </div>
+                        </details>
+                      </section>
+                      <section class="sheet">
+                        <h2>
+                          Recent cases
+                          <a href=${this.tabLink('activity')}>Activity</a>
+                        </h2>
+                        ${
+                          s?.review_runs
+                            ? html`<div class="line">
+                                <div>
+                                  Estimated cost per review
+                                  <div class="muted">
+                                    ${s.review_runs}
+                                    ${s.review_runs === 1 ? 'review' : 'reviews'}
+                                    ·
+                                    ${review == null ? 'Unknown' : formatUsdExact(review)}
+                                  </div>
+                                </div>
+                                <a href=${this.tabLink('usage')}
+                                  >Review usage</a
+                                >
+                              </div>`
+                            : nothing
+                        }
+                        ${this.interactions?.items.slice(0, 3).map(
+                          (item) =>
+                            html`<div class="line">
+                              <div>
+                                ${item.flow_name || item.endpoint}
+                                <div class="muted">
+                                  ${item.outcome === 'error' ? 'Failed' : 'Succeeded'}
+                                  · ${this.formatDateTime(item.timestamp)} ·
+                                  ${item.unpriced ? 'Unpriced' : formatUsd(item.estimated_cost) + ' est.'}
+                                </div>
+                              </div>
+                              <a
+                                href=${item.flow_execution_id ? '/console/runs/' + encodeURIComponent(item.flow_execution_id) : item.runtime_session_id ? sessionHref(item.runtime_session_id) : this.tabLink('activity')}
+                                >Open case</a
+                              >
+                            </div>`
+                        )}
+                        ${this.sessions?.items.slice(0, 2).map(
+                          (row) =>
+                            html`<div class="line">
+                              <a href=${sessionHref(row.id)}
+                                >${sessionTitle(row)}</a
+                              >
+                              <a
+                                href=${sessionHref(row.id)}
+                                @click=${(e: MouseEvent) => openSessionWindow(e, currentConsoleSession()!.cache.scope.account, row.id)}
+                                >Open in window</a
+                              >
+                            </div>`
+                        )}
+                        ${!s?.review_runs && !this.sessions?.items.length && !this.interactions?.items.length ? html`<div class="line muted">${this.sessionsError || this.interactionsError || 'No visible cases in this period.'}</div>` : nothing}
+                      </section>
+                      <section class="sheet">
+                        <details>
+                          <summary>Model details and access</summary>
+                          <div class="panel">
+                            <capability-extension
+                              name="resource-access"
+                              .context=${{ kind: 'ai_model', resourceId: m.id, sharedFrom: m.is_shared ? m.owner_name : undefined, readOnly: m.read_only || m.is_shared || m.is_built_in }}
+                            ></capability-extension>
+                            ${this.renderMetadata()}${this.renderExecutorEligibility()}${this.renderStructuredResultHint()}${this.renderOwnerFlowUse()}
+                            ${
+                              this.ownerReview !== undefined
+                                ? html`${modelAccess(this.gatewayModelAlias, this.ownerReview)}
+                                    <p>
+                                      ${this.ownerReview ? 'Flows you own can use this subscription’s quota.' : 'Your flows lose access to this subscription.'}
+                                    </p>
+                                    <sl-button
+                                      @click=${() => (this.ownerReview = undefined)}
+                                      >Cancel</sl-button
+                                    >
+                                    <sl-button
+                                      @click=${() => {
+                                        void this.toggleOwnerFlowUse(
+                                          this.ownerReview!
+                                        );
+                                        this.ownerReview = undefined;
+                                      }}
+                                      >Confirm change</sl-button
+                                    >`
+                                : nothing
+                            }
+                          </div>
+                        </details>
+                      </section>`
+                  : nothing
+              }`
+      }
+      ${this.renderRemoveOverrideDialog()}${this.renderModelDialogs()}
+    </div>`;
+  }
 
   onBeforeEnter(location: { params: { modelId?: string }; search?: string }) {
     const nextModelId = location.params.modelId ?? '';
     const changed = this.modelId !== nextModelId;
     this.modelId = nextModelId;
+    if (this.redesigned) {
+      if (changed) this.resetDetail();
+      this.readRoute(location.search ?? '');
+      if (this.initialized) void this.loadData();
+      return;
+    }
 
     if (this.initialized) {
       this.pendingPricingEdit =
@@ -811,13 +1548,16 @@ export class AIModelDetailView extends LitElement {
   connectedCallback() {
     super.connectedCallback();
     this.connectRealtime();
-    this.unsubscribeModelUsage = onApiCachesInvalidated(() => {
-      this.resetModelUsage();
-      queueMicrotask(() => {
-        if (this.isConnected && localStorage.getItem('accessToken'))
-          void this.loadData({ preserveLoadingState: true });
-      });
+    let redesigned = this.redesigned;
+    this.unsubscribePreferences = subscribeConsolePreferences(() => {
+      if (redesigned === this.redesigned) return;
+      redesigned = this.redesigned;
+      this.denied = false;
+      this.resetDetail();
+      if (this.redesigned) this.readRoute(location.search);
+      void this.loadData();
     });
+    if (this.redesigned) this.readRoute(location.search);
     // The attention list links here with ?pricing=edit, so "Set price" lands
     // on the form rather than on a page with a form somewhere down it.
     this.pendingPricingEdit =
@@ -833,9 +1573,11 @@ export class AIModelDetailView extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    this.unsubscribeModelUsage?.();
-    this.resetModelUsage();
+    this.unsubscribePreferences?.();
+    this.resetDetail();
     this.initialized = false;
+    ++this.loadGeneration;
+    ++this.interactionsRequestId;
     this.unsubscribeRealtime?.();
     if (this.refreshTimer !== null) {
       window.clearTimeout(this.refreshTimer);
@@ -923,6 +1665,7 @@ export class AIModelDetailView extends LitElement {
       return;
     }
 
+    if (this.redesigned) return this.loadDetail();
     if (this.refreshInFlight) {
       this.pendingReload = {
         // The latest caller decides whether a spinner is wanted; a queued
@@ -1139,8 +1882,8 @@ export class AIModelDetailView extends LitElement {
 
   /** Requests in the window that carry no cost, by the rule above. */
   private unpricedRequestsInWindow(): number {
-    if (typeof this.summary?.unpriced_request_count === 'number')
-      return this.summary.unpriced_request_count;
+    if (this.redesigned && this.summary?.unpriced_requests != null)
+      return this.summary.unpriced_requests;
     const requests = this.summary?.total_requests || 0;
     if (requests <= 0) return 0;
     // Before the price loads (or when that request failed) the page says
@@ -1244,6 +1987,7 @@ export class AIModelDetailView extends LitElement {
       return;
     }
     this.selectedRange = value;
+    if (this.redesigned) replaceListFilters({ range: value });
     // The numbers on screen stay readable while the new window loads; only a
     // page that has nothing to show yet gets a spinner.
     void this.loadData({ preserveLoadingState: true, markUpdating: true });
@@ -1260,7 +2004,8 @@ export class AIModelDetailView extends LitElement {
     }
     this.interactionSearchDebounce = setTimeout(() => {
       this.interactionSearchDebounce = undefined;
-      void this.loadInteractions();
+      if (this.redesigned) this.showActivity();
+      else void this.loadInteractions();
     }, 300);
   }
 
@@ -1271,12 +2016,15 @@ export class AIModelDetailView extends LitElement {
    */
   /** Configuration, not traffic: independent of the selected range. */
   private async loadUsedBy(modelId: string): Promise<void> {
+    const generation = this.loadGeneration;
     this.usedByError = null;
     try {
-      const usedBy = await getAIModelUsedBy(modelId);
-      if (modelId === this.modelId) this.usedBy = usedBy;
+      const usedBy = await getAIModelUsedBy(modelId, this.controller?.signal);
+      if (generation === this.loadGeneration && modelId === this.modelId)
+        this.usedBy = usedBy;
     } catch (error) {
-      if (modelId !== this.modelId) return;
+      if (generation !== this.loadGeneration || modelId !== this.modelId)
+        return;
       this.usedBy = null;
       this.usedByError =
         error instanceof Error
@@ -1344,12 +2092,15 @@ export class AIModelDetailView extends LitElement {
   }
 
   private async loadOwnerFlowUse(modelId: string): Promise<void> {
+    const generation = this.loadGeneration;
     try {
       const state = await getAIModelOwnerFlowUse(modelId);
-      if (modelId === this.modelId) this.ownerFlowUse = state;
+      if (generation === this.loadGeneration && modelId === this.modelId)
+        this.ownerFlowUse = state;
     } catch {
       // Optional card: an older server without the route shows nothing.
-      if (modelId === this.modelId) this.ownerFlowUse = null;
+      if (generation === this.loadGeneration && modelId === this.modelId)
+        this.ownerFlowUse = null;
     }
   }
 
@@ -1445,10 +2196,13 @@ export class AIModelDetailView extends LitElement {
         <sl-switch
           ?checked=${state.enabled}
           ?disabled=${this.ownerFlowUseSaving}
-          @sl-change=${(event: Event) =>
-            void this.toggleOwnerFlowUse(
-              (event.target as HTMLInputElement).checked
-            )}
+          @sl-change=${(event: Event) => {
+            const target = event.target as HTMLInputElement;
+            if (this.redesigned) {
+              this.ownerReview = target.checked;
+              target.checked = state.enabled;
+            } else void this.toggleOwnerFlowUse(target.checked);
+          }}
           >Let flows I own run on this subscription</sl-switch
         >
         <p class="meta-line" data-testid="owner-flow-use-note">
@@ -1512,6 +2266,26 @@ export class AIModelDetailView extends LitElement {
           })),
         ]
       : [];
+    if (this.redesigned && usedBy && consumers.length) {
+      const links = consumers.map((c) => ({ ...c, id: c.key }));
+      return html`<section class="sheet">
+        <h2>
+          Used by
+          <span class="muted"
+            >${flowCountsLabel(usedBy.flows)} · ${usedBy.agents.length}
+            agents${usedBy.truncated ? ' · More may be configured' : ''}</span
+          >
+        </h2>
+        <console-windowed-list
+          records
+          label="Configured models"
+          .rows=${links}
+          .columns=${[{ label: 'Name' }, { label: 'Kind' }]}
+          .present=${(c: (typeof links)[number]) => ({ id: c.id, name: c.name, href: c.href, facts: [c.kind], actions: c.detail || c.kind })}
+        ></console-windowed-list>
+        ${observed.length ? html`<div class="panel">${this.observedCaption()} ${observed.map((c) => html`<a href=${c.href}>${c.name}</a> `)}</div>` : nothing}
+      </section>`;
+    }
     return html`
       <sl-card class="used-by" data-testid="model-used-by">
         <div slot="header" class="model-heading">
@@ -1680,10 +2454,12 @@ export class AIModelDetailView extends LitElement {
       return;
     }
     try {
+      const id = this.modelId;
       const [pricing, features] = await Promise.all([
         getAIModelPricing(this.modelId),
         getFeatures().catch(() => ({ features: {} })),
       ]);
+      if (id !== this.modelId || !this.isConnected) return;
       this.pricing = pricing;
       this.priceOverridesEnabled =
         ((features.features || {}) as Record<string, unknown>)
@@ -1698,7 +2474,8 @@ export class AIModelDetailView extends LitElement {
         }
       }
     } catch {
-      // A missing price is not an error worth a banner: the card says so.
+      if (this.redesigned)
+        this.priceIssue = 'Could not confirm the current price.';
       this.pricing = null;
     }
   }
@@ -1706,8 +2483,12 @@ export class AIModelDetailView extends LitElement {
   private get canEditPrice(): boolean {
     return (
       !this.model?.is_built_in &&
+      (!this.redesigned ||
+        (!!this.model && !this.model.read_only && !this.model.is_shared)) &&
       this.priceOverridesEnabled &&
-      this.editPermissions.allows('edit_ai_models')
+      (this.redesigned
+        ? this.allowed('edit_ai_models')
+        : this.editPermissions.allows('edit_ai_models'))
     );
   }
 
@@ -1728,6 +2509,17 @@ export class AIModelDetailView extends LitElement {
   }
 
   private openPriceEditor = () => {
+    if (this.redesigned) {
+      if (!this.canEditPrice) return;
+      this.tab = 'pricing';
+      this.showActivity();
+      replaceListFilters({ tab: 'pricing', pricing: 'edit' });
+      void this.updateComplete.then(() =>
+        this.renderRoot
+          .querySelector<HTMLElement>('[data-testid=price-input]')
+          ?.focus()
+      );
+    }
     this.resetPriceDraft();
     this.pricingError = null;
     this.pricingNotice = null;
@@ -1735,6 +2527,7 @@ export class AIModelDetailView extends LitElement {
   };
 
   private closePriceEditor = () => {
+    if (this.redesigned) replaceListFilters({ pricing: null });
     this.pricingEditOpen = false;
     this.pricingError = null;
   };
@@ -1765,6 +2558,8 @@ export class AIModelDetailView extends LitElement {
     if (!this.modelId) {
       return;
     }
+    if (this.redesigned && !this.pricing?.fetch_supported) return;
+    const id = this.modelId;
     this.pricingFetching = true;
     this.pricingError = null;
     this.pricingNotice = null;
@@ -1772,6 +2567,7 @@ export class AIModelDetailView extends LitElement {
       const quote: AIModelPriceQuote = await fetchAIModelPricingFromProvider(
         this.modelId
       );
+      if (this.modelId !== id || !this.isConnected || this.denied) return;
       if (!this.pricingEditOpen) {
         this.resetPriceDraft();
         this.pricingEditOpen = true;
@@ -1804,7 +2600,13 @@ export class AIModelDetailView extends LitElement {
    * by accident.
    */
   private async savePrice(): Promise<void> {
-    if (!this.canEditPrice) return;
+    if (
+      !this.canEditPrice ||
+      this.pricingSaving ||
+      this.pricingFetching ||
+      this.priceIssue
+    )
+      return;
     const input = this.parsePrice(this.priceDraft.input);
     const output = this.parsePrice(this.priceDraft.output);
     const cached = this.parsePrice(this.priceDraft.cachedInput);
@@ -1843,6 +2645,7 @@ export class AIModelDetailView extends LitElement {
     const perThousand = (value: number | null): number | null =>
       value === null ? null : value / PER_1K_TO_PER_1M;
 
+    const id = this.modelId;
     this.pricingSaving = true;
     this.pricingError = null;
     try {
@@ -1870,8 +2673,16 @@ export class AIModelDetailView extends LitElement {
       } else {
         await createModelPriceOverride(payload);
       }
+      this.invalidate();
+      if (this.modelId !== id || !this.isConnected || this.denied) return;
+      this.historyVersion++;
+      if (this.redesigned) replaceListFilters({ pricing: null });
       this.pricingEditOpen = false;
-      this.pricingNotice = 'Price saved. New requests are costed with it.';
+      this.pricingNotice = this.redesigned
+        ? 'Price saved. Effective ' +
+          this.formatDateTime(effectiveDate.toISOString()) +
+          '.'
+        : 'Price saved. New requests are costed with it.';
       // Only offer a backfill when the new price already covers some past
       // window. A future effective_from would make start_date > end_date.
       this.repriceSince =
@@ -1943,6 +2754,7 @@ export class AIModelDetailView extends LitElement {
    * was given, which the notice says and the reprice offer can undo.
    */
   private async removeOverride(): Promise<void> {
+    if (!this.canEditPrice) return;
     const overrideId = this.pricing?.override_id;
     if (!overrideId || this.overrideRemoving) {
       return;
@@ -1953,6 +2765,8 @@ export class AIModelDetailView extends LitElement {
     this.pricingNotice = null;
     try {
       await deleteModelPriceOverride(overrideId);
+      this.invalidate();
+      this.historyVersion++;
       this.overrideRemoveOpen = false;
       await this.loadPricing();
       const since = this.repriceWindowStart(removedFrom);
@@ -2232,6 +3046,7 @@ export class AIModelDetailView extends LitElement {
   };
 
   private async handleModelUpdated() {
+    this.invalidate();
     this.closeEditModal();
     await this.loadData({ preserveLoadingState: true });
   }
@@ -2262,6 +3077,7 @@ export class AIModelDetailView extends LitElement {
       });
       this.isDeleteConfirmOpen = false;
       this.deleteRefusal = null;
+      this.invalidate();
       Router.go(consoleHref('/console/ai-models'));
     } catch (error) {
       if (error instanceof ModelInUseError && !this.deleteRefusal) {
@@ -2969,7 +3785,13 @@ export class AIModelDetailView extends LitElement {
           )}
           ${this.renderStat(
             '$ est.',
-            renderModelSpend(this.summary.estimated_cost, this.spendWithheld),
+            this.redesigned &&
+              this.summary.unpriced_requests &&
+              this.summary.unpriced_requests === this.summary.total_requests
+              ? 'Unknown'
+              : html`<span title=${formatUsdExact(this.summary.estimated_cost)}
+                  >${formatUsd(this.summary.estimated_cost)}</span
+                >`,
             `${this.formatPercent(this.summary.successful_requests, this.summary.total_requests)} success rate`
           )}
           ${this.renderStat(
@@ -3296,7 +4118,7 @@ export class AIModelDetailView extends LitElement {
                       ?loading=${this.validationInFlight}
                       @click=${this.runValidationPrompt}
                     >
-                      Send request
+                      ${this.redesigned ? 'Send metered request' : 'Send request'}
                     </sl-button>
                   </div>
                 `
@@ -3305,6 +4127,7 @@ export class AIModelDetailView extends LitElement {
                     ${
                       this.model?.has_api_key && !this.model.is_built_in
                         ? html`
+                            ${this.redesigned ? modelAccess(this.gatewayModelAlias, true) : nothing}
                             <sl-tooltip
                               content=${!this.editPermissions.allows('edit_ai_models') ? 'Requires edit_ai_models' : ''}
                               ><sl-button
@@ -3380,8 +4203,10 @@ export class AIModelDetailView extends LitElement {
     return consoleHref(url.pathname + url.search + url.hash);
   }
 
-  /** Only a model list or Spend can supply a pricing return link. */
+  /** Preserve a permitted return destination, including its filters and anchor. */
   private returnLink(): { href: string; label: string } {
+    const target = this.redesigned && returnToCase();
+    if (target) return { href: target, label: 'Back to case' };
     const back = new URLSearchParams(location.search).get('back');
     if (back?.startsWith('/console/')) {
       const url = new URL(back, location.origin);
@@ -3393,13 +4218,18 @@ export class AIModelDetailView extends LitElement {
         return {
           href: consoleHref(url.pathname + url.search + url.hash),
           label:
-            path === '/console/ai-models' ? 'Back to models' : 'Back to Spend',
+            url.pathname === '/console/models/providers'
+              ? 'Back to providers'
+              : path === '/console/ai-models'
+                ? 'Back to models'
+                : 'Back to Spend',
         };
     }
     return { href: consoleHref('/console/ai-models'), label: 'Back to models' };
   }
 
   render() {
+    if (this.redesigned || this.denied) return this.renderDetail();
     const back = this.returnLink();
     const headerText =
       this.model?.name || (isNewConsole() ? 'Model' : 'AI Model');
@@ -3598,90 +4428,7 @@ export class AIModelDetailView extends LitElement {
                 </div>
                 ${
                   this.model
-                    ? html`
-                        <div class="metadata-stack">
-                          <div class="model-metadata">
-                            <span
-                              ><strong>Name:</strong> ${this.model.name}</span
-                            >
-                            <span>
-                              <strong>Identifier:</strong>
-                              <code>${this.model.model_identifier}</code>
-                            </span>
-                            <span>
-                              <strong>Updated:</strong>
-                              ${
-                                // "Unknown" on a model that was never edited
-                                // reads as a lookup that failed.
-                                this.model.updated_at
-                                  ? this.formatDateTime(this.model.updated_at)
-                                  : 'Never'
-                              }
-                            </span>
-                          </div>
-                          <div class="model-metadata">
-                            <span>
-                              <strong>Gateway:</strong>
-                              ${
-                                this.model.model_kind === 'llm'
-                                  ? this.gatewayEnabled
-                                    ? 'Enabled'
-                                    : 'Disabled'
-                                  : 'Not used for audio fallback'
-                              }
-                            </span>
-                            ${
-                              this.gatewayModelAlias
-                                ? html`
-                                    <span>
-                                      <strong>Gateway alias:</strong>
-                                      <code>${this.gatewayModelAlias}</code>
-                                    </span>
-                                  `
-                                : ''
-                            }
-                            <span>
-                              <strong>Upstream credentials:</strong>
-                              ${this.model.has_api_key ? 'Configured' : 'Missing'}
-                            </span>
-                            ${this.renderCredentialLifetime()}
-                            ${
-                              this.managedAgentDisplayName
-                                ? html`
-                                    <span>
-                                      <strong>Managed agent:</strong>
-                                      ${
-                                        this.managedAgentId
-                                          ? html`
-                                              <a
-                                                class="session-link"
-                                                href=${`/console/agents/${encodeURIComponent(this.managedAgentId)}`}
-                                              >
-                                                ${this.managedAgentDisplayName}
-                                              </a>
-                                            `
-                                          : this.managedAgentDisplayName
-                                      }
-                                    </span>
-                                  `
-                                : ''
-                            }
-                            ${
-                              this.managedAgentRuntimePrincipalId
-                                ? html`
-                                    <span>
-                                      <strong>Runtime principal:</strong>
-                                      <code
-                                        >${this.managedAgentRuntimePrincipalId}</code
-                                      >
-                                    </span>
-                                  `
-                                : ''
-                            }
-                          </div>
-                          ${this.renderModelRoute()}
-                        </div>
-                      `
+                    ? html` ${this.renderMetadata()} `
                     : html`
                         <div class="meta-line">
                           Loading model metadata and observability surfaces.
@@ -3703,35 +4450,7 @@ export class AIModelDetailView extends LitElement {
           </div>
         </div>
       </div>
-      <add-ai-model-modal
-        ?open=${this.isEditModalOpen}
-        .model=${this.model}
-        @model-updated=${this.handleModelUpdated}
-        @close-modal=${this.closeEditModal}
-      ></add-ai-model-modal>
-      <sl-dialog
-        label="Delete model"
-        .open=${this.isDeleteConfirmOpen}
-        @sl-hide=${() => (this.isDeleteConfirmOpen = false)}
-      >
-        Are you sure you want to delete the model "${this.model?.name}"?
-        ${this.renderDeleteConsumers()}
-        <sl-button
-          slot="footer"
-          @click=${() => (this.isDeleteConfirmOpen = false)}
-          >Cancel</sl-button
-        >
-        <sl-tooltip
-          slot="footer"
-          content=${!this.editPermissions.allows('delete_ai_models') ? 'Requires delete_ai_models' : ''}
-          ><sl-button
-            ?disabled=${!this.editPermissions.allows('delete_ai_models')}
-            variant="danger"
-            @click=${this.confirmDelete}
-            >${this.deleteRefusal ? 'Delete anyway' : 'Delete'}</sl-button
-          ></sl-tooltip
-        >
-      </sl-dialog>
+      ${this.renderModelDialogs()}
     `;
   }
 

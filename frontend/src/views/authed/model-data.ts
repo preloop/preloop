@@ -1,0 +1,140 @@
+import { ApiError, fetchWithAuth } from '../../api';
+import { REST_API_PREFIX } from '../../api-path';
+import type { ConsoleCount, CursorSource } from '../../console-paging';
+import { ceilToMinute, resolveTimeRange } from '../../utils/time-range';
+import type { AIModelPricingResponse } from '../../types';
+import type { ConsoleQuery, ConsoleReadCache } from '../../console-read-cache';
+import { consoleHref, legacyConsolePath } from '../../console-route-aliases';
+
+export type ModelRow = {
+  id: string;
+  name: string;
+  provider: string;
+  provider_id: string;
+  connection: string;
+  ownership: string;
+  kind: string;
+  identifier: string;
+  alias: string | null;
+  default: boolean;
+  health: string;
+  price: string;
+  quote: boolean;
+  configured: number;
+  credentials: string;
+  models: number;
+  failures: number;
+  unpriced: number;
+  requests: number | null;
+  tokens: number | null;
+  cost: number | null;
+  last_request: string | null;
+  last_failure: string | null;
+  verified: string | null;
+  sessions: number | null;
+  reusable: boolean;
+  rotatable: boolean;
+};
+
+export interface ModelCount extends ConsoleCount {
+  unpriced: number;
+  health: Record<string, number>;
+  providers: string[];
+  requests: number | null;
+  cost: number | null;
+  prior_cost: number | null;
+}
+
+export const priceLabels: Record<string, string> = {
+  override: 'Account override',
+  model_config: 'Model',
+  catalog: 'Provider catalog',
+  none: 'No price',
+  shared: 'Shared price',
+};
+
+export const modelsPath = REST_API_PREFIX + '/ai-models';
+
+export function invalidateModels(cache: ConsoleReadCache): void {
+  cache.invalidate(
+    'models',
+    'models.count',
+    'model.title',
+    'model.price',
+    'model.usage',
+    'model.activity',
+    'model.activity.count',
+    'home',
+    'spend'
+  );
+}
+
+export async function readModel<T>(
+  path: string,
+  signal: AbortSignal
+): Promise<T> {
+  const response = await fetchWithAuth(modelsPath + path, {
+    signal,
+    passive: true,
+  });
+  if (!response.ok)
+    throw new ApiError('Could not load models.', response.status);
+  return response.json();
+}
+
+/** Keep the failed case's filters and anchor when repairing a connection. */
+export function returnToCase(): string | null {
+  const back = new URLSearchParams(location.search).get('back');
+  if (!back?.startsWith('/console/')) return null;
+  const url = new URL(back, location.origin);
+  if (url.origin !== location.origin) return null;
+  const path = legacyConsolePath(url.pathname);
+  if (
+    !/^\/console\/(?:flows\/executions\/[^/]+|runtime-sessions(?:\/[^/]+)?|cost\/gateway|inbox)$/.test(
+      path
+    )
+  )
+    return null;
+  return consoleHref(url.pathname + url.search + url.hash);
+}
+
+export function priceQuery(id: string): ConsoleQuery {
+  return { resource: 'model.price', filters: { id } };
+}
+export function readPrice(
+  id: string,
+  signal: AbortSignal
+): Promise<AIModelPricingResponse> {
+  return readModel('/' + encodeURIComponent(id) + '/pricing', signal);
+}
+
+export function modelSource(
+  filters: Record<string, string>,
+  range: string,
+  sort: string
+): CursorSource<ModelRow> {
+  const { startDate, endDate } = resolveTimeRange(range, ceilToMinute());
+  const params = new URLSearchParams({ ...filters, sort });
+  if (startDate) params.set('start_date', startDate);
+  if (endDate) params.set('end_date', endDate);
+  const path = '/directory?' + params;
+  return {
+    async page(cursor, limit, signal) {
+      const response = await readModel<{
+        items: ModelRow[];
+        next_cursor: string | null;
+        usage_available: boolean;
+      }>(
+        path +
+          '&limit=' +
+          limit +
+          (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''),
+        signal
+      );
+      return { items: response.items, nextCursor: response.next_cursor };
+    },
+    count(signal) {
+      return readModel<ModelCount>(path + '&count_only=true', signal);
+    },
+  };
+}

@@ -340,6 +340,22 @@ class CRUDFlow(CRUDBase[models.Flow]):
             query = query.populate_existing().with_for_update()
         return query.all()
 
+    def without_model(
+        self, db: Session, *, account_id: str, limit: int
+    ) -> list[models.Flow]:
+        """List non-preset flows with no pinned primary model for default review."""
+        return (
+            db.query(self.model)
+            .filter(
+                self.model.account_id == account_id,
+                self.model.ai_model_id.is_(None),
+                self.model.is_preset.is_(False),
+            )
+            .order_by(self.model.name, self.model.id)
+            .limit(limit)
+            .all()
+        )
+
     def list_configured_for_model(
         self,
         db: Session,

@@ -623,6 +623,7 @@ export interface ToolUsageStatsResponse {
 }
 
 export interface GatewayUsageSearchResultItem {
+  unpriced?: boolean;
   api_usage_id: string;
   timestamp: string;
   status_code: number;
@@ -2297,6 +2298,9 @@ type ModelUsage<T> = Omit<T, 'estimated_cost'> & {
 };
 
 export interface AIModelGatewayUsageSummaryResponse {
+  unpriced_requests?: number;
+  review_runs?: number | null;
+  cost_per_review?: number | null;
   ai_model_id: string;
   model_name: string;
   provider_name: string;

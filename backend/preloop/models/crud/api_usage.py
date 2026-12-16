@@ -2951,6 +2951,47 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             for row in rows
         ]
 
+    def model_review_cost(
+        self,
+        db: Session,
+        *,
+        account_id: str,
+        model_id: str,
+        start: datetime,
+        end: datetime,
+    ) -> tuple[int, float | None]:
+        """Average this model's recorded cost per bound review run in the window.
+
+        Count distinct runs, not requests. A missing rate makes the estimate
+        unknown even if other requests in the same review were priced.
+        """
+        row = (
+            db.query(
+                func.count(func.distinct(ApiUsage.flow_execution_id)),
+                func.sum(ApiUsage.estimated_cost),
+                func.count(ApiUsage.id).filter(
+                    ApiUsage.estimated_cost.is_(None), ApiUsage.total_tokens > 0
+                ),
+            )
+            .join(FlowExecution, FlowExecution.id == ApiUsage.flow_execution_id)
+            .join(Flow, Flow.id == FlowExecution.flow_id)
+            .filter(
+                ApiUsage.account_id == account_id,
+                Flow.account_id == account_id,
+                ApiUsage.ai_model_id == model_id,
+                ApiUsage.action_type == "model_gateway",
+                ApiUsage.timestamp >= start,
+                ApiUsage.timestamp < end,
+                func.jsonb_typeof(FlowExecution.ci_review_binding) == "object",
+                exclude_customer_overhead_condition(),
+            )
+            .one()
+        )
+        count = int(row[0])
+        return count, float(row[1]) / count if count and row[1] is not None and not row[
+            2
+        ] else None
+
     def get_gateway_usage_by_execution(
         self,
         db: Session,

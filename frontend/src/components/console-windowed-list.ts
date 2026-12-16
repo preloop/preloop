@@ -582,6 +582,12 @@ export class ConsoleWindowedList<
         border-top: 1px solid var(--console-hairline);
         min-height: calc(var(--hit) + 1rem);
       }
+      :host([compact]) .data {
+        min-height: var(--hit);
+      }
+      :host([compact]) .name {
+        padding-block: 0;
+      }
       .data:hover {
         background: var(--console-hover-tint);
       }
