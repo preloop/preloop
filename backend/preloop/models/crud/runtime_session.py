@@ -909,6 +909,10 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             )
             db.add(db_obj)
             db.flush()
+            if session_source_type == "flow_execution":
+                from .session_binding import bind_run
+
+                bind_run(db, account_id, session_source_id)
             if is_account_first_session:
                 # Every session-recording path funnels through this creation
                 # branch, so it is the single chokepoint for the account's

@@ -1,0 +1,249 @@
+"""Resolve scoped session identities and project the opt-in console contract."""
+
+import hashlib
+import re
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+import jwt
+from fastapi import HTTPException
+from preloop.config import settings
+from preloop.models import models
+from preloop.models.crud import crud_flow, session_collection
+from preloop.models.crud.session_collection import ReaderScope
+from preloop.plugins.account_hooks import (
+    VISIBLE_FLOW,
+    VISIBLE_MANAGED_AGENT,
+    filter_viewable,
+    get_authorizer,
+)
+from preloop.schemas.session_reader import (
+    SessionControl,
+    SessionPage,
+    SessionQuery,
+    SessionRow,
+    TabLabel,
+)
+from preloop.services import session_search_audit
+from preloop.services.agent_control_dispatch import (
+    SUPPORTED_CONTROL_AGENT_KINDS,
+    control_enrollment_verified,
+    offline_reason_code,
+)
+from preloop.services.agent_control_presence import control_heartbeat_is_fresh
+from preloop.services.member_scope import own_work_user_id
+from preloop.utils.permissions import ensure_permission_in_oss, user_holds_permission
+from sqlalchemy.orm import Session
+
+
+def reader_scope(db: Session, user: models.User) -> ReaderScope:
+    """Derive current visibility and permissions independently on every page."""
+    ensure_permission_in_oss(db, user, "view_runtime_sessions")
+    account = user.account_id
+    agents = flows = None
+    if get_authorizer() is not None:
+        candidates = session_collection.agent_candidates(db, account)
+        agents = [
+            a.id for a in filter_viewable(db, user, VISIBLE_MANAGED_AGENT, candidates)
+        ]
+        visible = crud_flow.get_multi(
+            db, account_id=str(account), limit=None, lightweight=True
+        )
+        flows = [f.id for f in filter_viewable(db, user, VISIBLE_FLOW, visible)]
+    configured = [
+        row.managed_agent_id
+        for row in session_collection.control_enrollments(db, account)
+        if row.agent_kind in SUPPORTED_CONTROL_AGENT_KINDS
+        and row.enrollment_type in ("cli_managed_config", "runtime_plugin_control")
+        and row.status != "restored"
+        and control_enrollment_verified(row)
+    ]
+    return ReaderScope(
+        account=account,
+        user=user.id,
+        own_only=own_work_user_id(db, user) is not None,
+        agent_ids=agents,
+        flow_ids=flows,
+        configured=configured,
+        control=user_holds_permission(db, user, "control_managed_agent"),
+        execute=user_holds_permission(db, user, "execute_flows"),
+        costs=user_holds_permission(db, user, "view_cost"),
+    )
+
+
+def _utc(value: datetime) -> datetime:
+    """The database stores naive UTC timestamps as well as timestamptz."""
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def _control(row: Any, facts: dict[str, Any], scope: ReaderScope) -> SessionControl:
+    """Return observed mode and delivery without speculating about takeover."""
+    agent = facts.get("agent")
+    thread = facts.get("thread")
+    reason = None
+    mode = None
+    if agent:
+        mode = agent.control_session_mode
+        reason = offline_reason_code(
+            agent_kind=agent.agent_kind,
+            active=agent.lifecycle_state == "active",
+            configured=agent.id in scope.configured,
+            online=agent.runtime_session_id is not None
+            and control_heartbeat_is_fresh(agent.control_last_heartbeat_at),
+            last_heartbeat_at=agent.control_last_heartbeat_at,
+        )
+    control = SessionControl(
+        version="",
+        mode=mode,
+        turn_state=row.turn_state,
+        controller="you"
+        if row.holder == scope.user
+        else "other"
+        if row.holder
+        else "local"
+        if mode == "local"
+        else "unknown",
+        can_release=scope.control and row.holder == scope.user,
+        offline_reason=reason,
+        queued_prompts=facts.get("queued", 0),
+        owner=bool(row.owner),
+        remaining_turns=max(0, thread.max_turns - thread.turns) if thread else None,
+        idle_deadline=thread.idle_deadline if thread else None,
+        delivery="blocked" if not row.admitted else "queue" if reason else "send",
+    )
+    control.version = hashlib.sha256(control.model_dump_json().encode()).hexdigest()[
+        :20
+    ]
+    return control
+
+
+def _project(
+    row: Any, facts: dict[str, Any], scope: ReaderScope, now: datetime
+) -> SessionRow:
+    """Project public facts, excluding private terminal and credential metadata."""
+    thread = facts.get("thread")
+    label = re.sub(
+        r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", "", row.tab or ""
+    ).strip()[:256]
+    title = row.title or facts.get("prompt") or row.name or "Untitled session"
+    started = _utc(row.started)
+    until = _utc(row.ended) if row.ended else now
+    return SessionRow(
+        id=row.id,
+        runtime_session_id=row.runtime_id,
+        conversation_id=row.conversation_id,
+        execution_id=thread.execution_id if thread else None,
+        flow_id=thread.flow_id if thread else None,
+        title=title,
+        display_title=f"{label} · {title}" if label else title,
+        terminal_location=TabLabel(tab_label=label) if label else None,
+        source=row.source,
+        agent_id=row.agent_id,
+        agent_kind=row.kind,
+        agent_name=row.name,
+        model=facts.get("model"),
+        state=row.state,
+        started_at=started,
+        last_activity_at=_utc(row.activity),
+        last_exchange_at=_utc(row.activity) if thread else row.exchange,
+        duration_seconds=max(0, int((until - started).total_seconds())),
+        turn_count=thread.turns if thread else facts.get("turns", 0),
+        request_count=facts.get("requests", 0),
+        estimated_cost=facts.get("cost") if scope.costs else None,
+        can_continue=row.admitted,
+        control=_control(row, facts, scope),
+        match_id=getattr(row, "match_id", None),
+        excerpt=getattr(row, "excerpt", None),
+    )
+
+
+def read_page(
+    db: Session,
+    user: models.User,
+    request: SessionQuery,
+    *,
+    subject: str | None = None,
+    scope: ReaderScope | None = None,
+) -> SessionPage:
+    """Pin the ordering epoch, never the reader's rights, in a signed cursor."""
+    scope = scope or reader_scope(db, user)
+    if request.filters.sort == "cost" and not scope.costs:
+        raise HTTPException(403, "Cost is unavailable")
+    now = snapshot = datetime.now(UTC)
+    criteria = request.model_dump_json(exclude={"cursor", "limit", "count_only"})
+    digest = hashlib.sha256(criteria.encode()).hexdigest()
+    audience = f"session-page/{scope.account}/{scope.user}/{digest}"
+    position = None
+    if request.cursor:
+        try:
+            token = jwt.decode(
+                request.cursor,
+                settings.security.secret_key,
+                algorithms=["HS256"],
+                audience=audience,
+                options={"require": ["aud", "exp", "at", "key"]},
+            )
+            snapshot = datetime.fromisoformat(token["at"])
+            position = tuple(token["key"])
+        except (jwt.PyJWTError, ValueError, TypeError) as exc:
+            raise HTTPException(422, "Invalid or expired session cursor") from exc
+    rows, total = session_collection.collection(
+        db, scope, request, snapshot, now, position, subject
+    )
+    cursor = None
+    if len(rows) > request.limit:
+        rows.pop()
+        last = rows[-1]
+        cursor = jwt.encode(
+            {
+                "aud": audience,
+                "exp": snapshot + timedelta(hours=24),
+                "at": snapshot.isoformat(),
+                "key": [last.rank, float(last.sort_key), last.id],
+            },
+            settings.security.secret_key,
+            algorithm="HS256",
+        )
+    facts = session_collection.page_facts(db, scope, rows)
+    page = SessionPage(
+        items=[_project(row, facts[row.target], scope, now) for row in rows],
+        total=total,
+        next_cursor=cursor,
+        snapshot=snapshot,
+        coverage="indexed" if request.query.strip() else None,
+    )
+    if request.query.strip():
+        session_search_audit.record_search(
+            db,
+            account_id=scope.account,
+            actor=session_search_audit.user_actor(user),
+            query=request.query,
+            mode="keyword",
+            status=session_search_audit.STATUS_SUCCESS,
+            result_count=len(page.items),
+            total_matched=total,
+            limit=request.limit,
+        )
+    return page
+
+
+def resolve(
+    db: Session, user: models.User, session_id: str, *, scope: ReaderScope | None = None
+) -> SessionRow:
+    """Resolve a typed alias or exact runtime, without falling back to latest."""
+    prefix = "thread-" if session_id.startswith("thread-") else ""
+    try:
+        subject = prefix + str(UUID(session_id.removeprefix(prefix)))
+    except ValueError as exc:
+        raise HTTPException(404, "Session not found") from exc
+    page = read_page(
+        db,
+        user,
+        SessionQuery.model_validate({"limit": 1}),
+        subject=subject,
+        scope=scope,
+    )
+    if not page.items:
+        raise HTTPException(404, "Session not found")
+    return page.items[0]

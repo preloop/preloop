@@ -139,11 +139,14 @@ def bind_execution(
     db: Session, row: models.FlowConversation, execution_id: UUID
 ) -> None:
     """Bind the reserved turn before dispatch can reach a worker."""
+    from .session_binding import bind_run
+
     row.execution_id = execution_id
     db.query(models.FlowConversationMessage).filter_by(
         conversation_id=row.id, turn=row.turns
     ).update({"execution_id": execution_id})
     db.flush()
+    bind_run(db, row.account_id, str(execution_id))
 
 
 def save(db: Session, row: models.FlowConversation, **changes: object) -> None:
@@ -236,3 +239,132 @@ def executions(db: Session, conversation_id: UUID) -> list[UUID]:
         .order_by(func.min(models.FlowConversationMessage.turn))
         .all()
     ]
+
+
+def turn_window(
+    db: Session,
+    row: models.FlowConversation,
+    *,
+    limit: int,
+    before: int | None,
+    after: int | None,
+    around: int | None,
+    changed_since: int | None,
+    count_only: bool,
+    costs: bool,
+) -> dict[str, object]:
+    """Return bounded previews, including changes to the same incomplete answer."""
+    from sqlalchemy import or_, select
+
+    from .runtime_session import _exclude_internal_usage_condition
+
+    from preloop.schemas.session_reader import Turn
+    from preloop.services.session_search_index import redact_text
+
+    message = models.FlowConversationMessage
+    condition = message.conversation_id == row.id
+    total, watermark = db.execute(
+        select(func.count(), func.coalesce(func.max(message.reader_revision), 0)).where(
+            condition
+        )
+    ).one()
+    result: dict[str, object] = {"total": total, "watermark": watermark, "items": []}
+    if count_only:
+        return result
+    query = select(
+        message.id,
+        message.created_at,
+        message.execution_id,
+        message.turn,
+        message.status,
+        func.left(message.text, 513).label("prompt"),
+        func.left(message.answer, 1025).label("answer"),
+    ).where(condition)
+    if before is not None:
+        query = query.where(message.turn < before)
+    if after is not None:
+        query = query.where(message.turn > after)
+    if around is not None:
+        query = query.where(message.turn >= max(1, around - limit // 2))
+    if changed_since is not None:
+        query = query.where(message.reader_revision > changed_since)
+    forward = after is not None or around is not None or changed_since is not None
+    rows = list(
+        db.execute(
+            query.order_by(message.turn if forward else message.turn.desc()).limit(
+                limit + 1
+            )
+        )
+    )
+    overflow = len(rows) > limit
+    if overflow:
+        rows.pop()
+    if not forward:
+        rows.reverse()
+    if around is not None and not any(item.turn == around for item in rows):
+        raise LookupError("Turn not found")
+    if changed_since is not None and (overflow or changed_since > watermark):
+        return {**result, "reset": True}
+    if rows and changed_since is None:
+        if rows[0].turn > 1:
+            result["next_before"] = str(rows[0].turn)
+        if rows[-1].turn < row.turns:
+            result["next_after"] = str(rows[-1].turn)
+    if not rows:
+        return result
+    # Match the explicit execution first, then its admitted turn interval.
+    # Multiple container runs must never duplicate the thread's spend.
+    usage = models.ApiUsage
+    intervals = (
+        select(
+            message.id,
+            message.execution_id,
+            message.created_at,
+            func.lead(message.created_at)
+            .over(partition_by=message.execution_id, order_by=message.turn)
+            .label("until"),
+        )
+        .where(condition)
+        .subquery()
+    )
+    i = intervals.c
+    metrics = (
+        select(
+            i.id,
+            usage.model_alias,
+            func.sum(usage.total_tokens).over(partition_by=i.id).label("tokens"),
+            func.sum(usage.estimated_cost).over(partition_by=i.id).label("cost"),
+        )
+        .select_from(intervals)
+        .join(usage, usage.flow_execution_id == i.execution_id)
+        .where(
+            i.id.in_([item.id for item in rows]),
+            usage.account_id == row.account_id,
+            usage.action_type == "model_gateway",
+            _exclude_internal_usage_condition(),
+            usage.timestamp >= i.created_at,
+            or_(i.until.is_(None), usage.timestamp < i.until),
+        )
+        .distinct(i.id)
+        .order_by(i.id, usage.timestamp.desc(), usage.id.desc())
+    )
+    measured = {metric.id: metric for metric in db.execute(metrics)}
+    result["items"] = [
+        Turn(
+            model=measured[item.id].model_alias if item.id in measured else None,
+            total_tokens=measured[item.id].tokens if item.id in measured else None,
+            estimated_cost=measured[item.id].cost
+            if costs and item.id in measured
+            else None,
+            id=item.id,
+            turn=item.turn,
+            status=item.status,
+            execution_id=item.execution_id,
+            timestamp=item.created_at.replace(tzinfo=UTC),
+            prompt=redact_text(item.prompt)[0][:512],
+            answer=redact_text(item.answer)[0][:1024],
+            truncated=len(item.prompt) > 512 or len(item.answer) > 1024,
+        )
+        for item in rows
+    ]
+    return result
