@@ -140,7 +140,9 @@ export class UpstreamConnections extends LitElement {
   private async load() {
     const generation = ++this.generation;
     try {
-      const all: Connection[] = await request('');
+      const all: Connection[] = await request(
+        this.serverId ? '?server_id=' + encodeURIComponent(this.serverId) : ''
+      );
       const rows = all.filter(
         (r) =>
           (!this.serverId || r.server_id === this.serverId) &&

@@ -1,0 +1,510 @@
+"""Console inventory, coverage and selection contract."""
+
+from unittest.mock import AsyncMock, patch
+
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from preloop.models import models, schemas
+from preloop.models.crud import (
+    crud_mcp_server,
+    crud_mcp_tool,
+    crud_tool_access_rule,
+    crud_tool_configuration,
+)
+from preloop.services.upstream_mcp_oauth import OAuthError
+
+ROOT = "/api/v1/mcp-servers"
+INVENTORY = ROOT + "/inventory"
+
+
+def seed(db: Session, user: models.User, index: int, size: int) -> models.MCPServer:
+    """Create distinct sources with overlapping upstream names."""
+    server = crud_mcp_server.create(
+        db,
+        obj_in=dict(
+            name=f"Server {index}",
+            account_id=user.account_id,
+            tool_prefix=f"s{index}",
+            url="https://example.com/mcp",
+            last_scan_at="2026-01-01T00:00:00Z",
+            status="error" if index == 6 else "active",
+        ),
+    )
+    crud_mcp_tool.replace_inventory(
+        db,
+        server_id=server.id,
+        tools=[
+            dict(
+                name=f"lookup_{i:03}",
+                input_schema={"type": "object"},
+                annotations={"readOnlyHint": True} if i == 0 else None,
+                discovered_at="2026-01-01",
+            )
+            for i in range(size)
+        ],
+    )
+    db.commit()
+    return server
+
+
+def test_directory_and_cursor(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A closed directory never returns schemas or conflates duplicate names."""
+    servers = [
+        seed(db_session, test_user, i, size)
+        for i, size in enumerate([296, 20, 20, 20, 20, 20, 4])
+    ]
+    for i in range(3):
+        config = crud_tool_configuration.create(
+            db_session,
+            config_in=schemas.ToolConfigurationCreate.model_validate(
+                dict(
+                    tool_name=f"s{i}_lookup_000",
+                    tool_source="mcp",
+                    account_id=str(test_user.account_id),
+                    mcp_server_id=str(servers[i].id),
+                    is_enabled=i != 2,
+                )
+            ),
+        )
+        crud_tool_access_rule.create(
+            db_session,
+            obj_in=dict(
+                tool_configuration_id=config.id,
+                account_id=test_user.account_id,
+                action="allow",
+                priority=1,
+                is_enabled=i == 0,
+                condition_expression="true",
+            ),
+        )
+    summary = client.get(INVENTORY).json()
+    assert len(summary["items"]) == 7
+    assert "input_schema" not in str(summary)
+    assert [row["no_rule"] for row in summary["items"]] == [
+        295,
+        20,
+        19,
+        20,
+        20,
+        20,
+        None,
+    ]
+    counts = client.get(INVENTORY, params={"count": True}).json()
+    assert (counts["total"], counts["tools"], counts["no_rule"]) == (7, 400, 394)
+    uncovered = client.get(
+        INVENTORY,
+        params={
+            "count": True,
+            "tools": True,
+            "coverage": "no_rules",
+            "query": "lookup_000",
+        },
+    ).json()
+    assert uncovered["matched"] == 4
+    params = {"server_id": str(servers[0].id), "tools": "true"}
+    ids: set[str] = set()
+    sizes = []
+    while True:
+        result = client.get(INVENTORY, params=params).json()
+        sizes.append(len(result["items"]))
+        ids.update(row["id"] for row in result["items"])
+        if not result["nextCursor"]:
+            break
+        params["cursor"] = result["nextCursor"]
+    assert sizes == [50, 50, 50, 50, 50, 46]
+    assert len(ids) == 296
+    assert client.get(INVENTORY + "/" + next(iter(ids))).json()["input_schema"] == {
+        "type": "object"
+    }
+    assert client.get(INVENTORY, params={"cursor": "broken"}).status_code == 422
+    from preloop.models.crud import crud_audit_log
+
+    for source in servers[:2]:
+        crud_audit_log.log_action(
+            db_session,
+            account_id=test_user.account_id,
+            user_id=test_user.id,
+            action="tool_call",
+            resource_id="lookup_000",
+            status="success",
+            details={"grant": {"server_id": str(source.id)}},
+        )
+    cases = client.get(f"{ROOT}/{servers[0].id}/cases").json()
+    assert len(cases) == 1 and cases[0]["actor"] == test_user.username
+
+
+def test_probe(client: TestClient, db_session: Session, test_user: models.User) -> None:
+    """Reject duplicate prefixes before contact and retain an unreachable draft."""
+    seed(db_session, test_user, 0, 0)
+    draft = {"url": "https://example.com/mcp", "name": "Server", "tool_prefix": "s0"}
+    with patch(
+        "preloop.api.endpoints.mcp_servers.OAuthHTTP.get",
+        new=AsyncMock(side_effect=OAuthError("Unavailable")),
+    ) as get:
+        assert client.post(ROOT + "/check", json=draft).status_code == 409
+        get.assert_not_called()
+        assert (
+            client.post(
+                ROOT + "/check", json={**draft, "tool_prefix": "s1"}
+            ).status_code
+            == 422
+        )
+    assert client.get(INVENTORY).json()["items"][0]["tools"] == 0
+
+
+def test_review_and_binding(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Confirm a snapshot, retain inherited limits and reject widening and drift."""
+    from uuid import UUID
+
+    import pytest
+    from preloop.models.crud import crud_account, crud_team, tool_sets
+
+    account = crud_account.get(db_session, id=test_user.account_id)
+    assert account is not None
+    crud_account.update(
+        db_session, db_obj=account, obj_in={"primary_user_id": test_user.id}
+    )
+    server = seed(db_session, test_user, 0, 3)
+    path = "/api/v1/tool-sets"
+    draft = {
+        "name": "Read",
+        "slug": "read",
+        "members": [{"mcp_server_id": str(server.id)}],
+        "include_builtins": False,
+        "read_only": True,
+    }
+    check = client.post(path + "/review", json=draft).json()
+    assert check["future"] and check["selected"] == 1
+    created = client.post(path, params={"review": check["review"]}, json=draft).json()
+    key = created["id"]
+    saved = client.get(path + "/selection/" + key).json()
+    assert client.get(path + "/directory", params={"count": True}).json() == {
+        "matched": 1,
+        "total": 1,
+    }
+    assert client.get(path + "/directory").json()["items"][0]["whole"] == 1
+    group = crud_team.create(
+        db_session, obj_in={"name": "Readers", "account_id": test_user.account_id}
+    )
+    crud_team.add_member(db_session, team_id=group.id, user_id=test_user.id)
+    assignment = {"tool_set_id": key, "revision": saved["revision"], "previous": None}
+    assert (
+        client.put(f"{path}/principals/teams/{group.id}", json=assignment).status_code
+        == 204
+    )
+    assert (
+        client.put(f"{path}/principals/teams/{group.id}", json=assignment).status_code
+        == 409
+    )
+    people = client.get(
+        path + "/directory", params={"callers": True, "state": "users"}
+    ).json()["items"]
+    assert (
+        next(row for row in people if row["subject_id"] == str(test_user.id))["limits"][
+            0
+        ]["name"]
+        == "Read"
+    )
+    surface = tool_sets.resolve(
+        db_session, test_user.account_id, None, None, user_id=test_user.id
+    )
+    assert surface and surface.allows(server.id, "lookup_000")
+    assert not surface.allows(server.id, "lookup_001")
+    assert not surface.allows(None, "builtin")
+    wider = client.post(
+        path, json={**draft, "name": "Wide", "slug": "wide", "read_only": False}
+    ).json()
+    with pytest.raises(LookupError):
+        tool_sets.resolve(db_session, test_user.account_id, UUID(key), wider["slug"])
+    from preloop.models.crud import crud_api_key
+
+    credential, _ = crud_api_key.issue(
+        db_session,
+        obj_in=dict(
+            name="Bound credential",
+            account_id=test_user.account_id,
+            user_id=test_user.id,
+        ),
+    )
+    binding = {
+        "kind": "keys",
+        "subject_id": str(credential.id),
+        "previous": None,
+        "target": wider["id"],
+    }
+    projection = client.post(path + "/projection", json=binding).json()
+    assert projection["selected"] == 1
+    assert projection["blocked"]["limit"] == "Read"
+    assert projection["blocked"]["reason"] == "Read-only"
+    assert (
+        client.post(
+            path + "/projection", json={**binding, "endpoint": "read"}
+        ).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            path + "/projection", json={**binding, "proposed": {**draft, "members": []}}
+        ).json()["selected"]
+        == 0
+    )
+    assert client.delete(path + "/" + wider["id"]).status_code == 204
+    assert client.delete(path + "/" + key).status_code == 409
+    preview = client.post(
+        path + "/review",
+        params={"set_id": key, "revision": saved["revision"]},
+        json=draft,
+    ).json()
+    crud_mcp_tool.replace_inventory(db_session, server_id=server.id, tools=[])
+    db_session.commit()
+    assert (
+        client.put(
+            path + "/" + key, params={"review": preview["review"]}, json=draft
+        ).status_code
+        == 409
+    )
+
+
+def test_review_changes(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Hold only named writes, preserve exclusions and catch new discoveries."""
+    from preloop.models.crud import crud_account, crud_approval_workflow
+
+    account = crud_account.get(db_session, id=test_user.account_id)
+    assert account is not None
+    crud_account.update(
+        db_session, db_obj=account, obj_in={"primary_user_id": test_user.id}
+    )
+    server = seed(db_session, test_user, 2, 2)
+    path = "/api/v1/tool-sets"
+    route = {"mcp_server_id": str(server.id)}
+    draft = dict(
+        name="Review",
+        slug="review",
+        include_builtins=False,
+        members=[{**route, "tool_name": f"lookup_00{i}"} for i in range(2)],
+    )
+    review = path + "/review?approval_mode=true"
+    assert client.post(review, json=draft).status_code == 409
+    crud_approval_workflow.create(
+        db_session,
+        account_id=str(test_user.account_id),
+        obj_in=dict(
+            name="Review",
+            approval_type="standard",
+            is_default=True,
+            approver_user_ids=[str(test_user.id)],
+        ),
+    )
+    check = client.post(review, json=draft).json()
+    assert check["held"] == 1
+    assert check["rules"] == [
+        {**route, "tool_name": "lookup_001", "decision": "require_approval"}
+    ]
+    assert (
+        client.post(
+            path,
+            params={"review": check["review"]},
+            json={**draft, "rules": check["rules"]},
+        ).status_code
+        == 201
+    )
+    whole = {**draft, "name": "All", "slug": "all", "members": [route]}
+    assert client.post(review, json=whole).status_code == 409
+    before = client.post(path + "/review", json=whole).json()
+    crud_mcp_tool.replace_inventory(
+        db_session,
+        server_id=server.id,
+        tools=[
+            dict(name=name, input_schema={}, discovered_at="2026-01-02")
+            for name in ("lookup_000", "lookup_001", "write_new")
+        ],
+    )
+    db_session.commit()
+    assert (
+        client.post(path, params={"review": before["review"]}, json=whole).status_code
+        == 409
+    )
+    builtin = client.get(path + "/builtins").json()[0]["name"]
+    builtins = {**whole, "members": [], "include_builtins": True}
+    check = client.post(path + "/review", json=builtins).json()
+    excluded = client.post(
+        path + "/review",
+        json={
+            **builtins,
+            "rules": [
+                {"mcp_server_id": None, "tool_name": builtin, "decision": "deny"}
+            ],
+        },
+    ).json()
+    assert excluded["selected"] == check["selected"] - 1
+
+
+def test_unavailable_coverage(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Return scans with honest unknowns when the rule read is unavailable."""
+    from sqlalchemy.exc import DBAPIError
+    from preloop.models.crud import tool_inventory
+
+    seed(db_session, test_user, 1, 3)
+    original = tool_inventory.inventory
+    fallback = original(db_session, test_user, rules=False)
+    with patch.object(
+        tool_inventory,
+        "inventory",
+        side_effect=[DBAPIError("read", {}, Exception()), fallback],
+    ):
+        result = client.get(INVENTORY).json()
+    assert result["rules_available"] is False
+    assert result["items"][0]["no_rule"] is None
+    assert result["items"][0]["unknown"] == 3
+    assert client.get(INVENTORY, params={"limit": 51}).status_code == 422
+
+
+def test_server_impact_and_scoped_connections(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Recheck affected selections before renaming and isolate personal sign-in."""
+    from httpx import Response
+    from preloop.models.crud import crud_account
+
+    account = crud_account.get(db_session, id=test_user.account_id)
+    assert account is not None
+    crud_account.update(
+        db_session, db_obj=account, obj_in={"primary_user_id": test_user.id}
+    )
+    server, other = (seed(db_session, test_user, i, 1) for i in [3, 4])
+    for row in [server, other]:
+        crud_mcp_server.update(
+            db_session,
+            db_obj=row,
+            obj_in={
+                "connection_mode": "per_member",
+                "auth_type": "bearer",
+            },
+        )
+    personal = client.get(
+        "/api/v1/upstream-connections", params={"server_id": str(server.id)}
+    ).json()
+    assert [row["server_id"] for row in personal] == [str(server.id)]
+    assert personal[0]["state"] == "disconnected"
+    summary = client.get(INVENTORY, params={"server_id": str(server.id)}).json()[
+        "items"
+    ][0]
+    assert summary["personal_state"] is None
+    assert "auth_config" not in summary and "url" not in summary
+    base = f"{ROOT}/{server.id}"
+    data = {"name": server.name, "url": server.url, "tool_prefix": "new"}
+    with (
+        patch(
+            "preloop.api.endpoints.mcp_servers.OAuthHTTP.get",
+            new=AsyncMock(return_value=Response(401)),
+        ),
+        patch(
+            "preloop.api.endpoints.mcp_servers.discover",
+            new=AsyncMock(side_effect=OAuthError("No sign-in")),
+        ),
+    ):
+        impact = client.post(base + "/impact", json=data).json()
+        assert impact["sets"] == [] and impact["required"] and not impact["oauth"]
+        created = client.post(
+            "/api/v1/tool-sets",
+            json={
+                "name": "New selection",
+                "slug": "selection",
+                "include_builtins": False,
+                "members": [{"mcp_server_id": str(server.id)}],
+            },
+        )
+        assert created.status_code == 201
+        revised = client.post(base + "/impact", json=data).json()
+        assert revised["sets"][0]["future"]
+        assert revised["sets"][0]["assigned"] == 0
+        assert revised["revision"] != impact["revision"]
+    assert (
+        client.put(
+            base,
+            params={"impact_revision": impact["revision"]},
+            json={"tool_prefix": "new"},
+        ).status_code
+        == 409
+    )
+    assert client.get(base).json()["tool_prefix"] == "s3"
+
+
+def test_assignment_cursor_and_scope_change(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Use a stable caller cursor and refuse a reviewed grant after team changes."""
+    from preloop.models.crud import crud_account, crud_team
+
+    account = crud_account.get(db_session, id=test_user.account_id)
+    assert account is not None
+    crud_account.update(
+        db_session, db_obj=account, obj_in={"primary_user_id": test_user.id}
+    )
+    path = "/api/v1/tool-sets"
+    for index in range(52):
+        team = crud_team.create(
+            db_session,
+            obj_in={"name": f"Team {index:02}", "account_id": test_user.account_id},
+        )
+    filters = {"state": "teams", "callers": "true", "query": "Team "}
+    page = client.get(path + "/directory", params=filters).json()
+    assert len(page["items"]) == 50
+    last = client.get(
+        path + "/directory", params={**filters, "cursor": page["nextCursor"]}
+    ).json()
+    assert len(last["items"]) == 2 and last["nextCursor"] is None
+    assert len({item["id"] for item in page["items"] + last["items"]}) == 52
+    assert (
+        client.get(path + "/directory", params={**filters, "count": "true"}).json()[
+            "matched"
+        ]
+        == 52
+    )
+    empty = client.post(
+        path, json={"name": "No tools", "slug": "empty", "include_builtins": False}
+    ).json()
+    wide = client.post(
+        path, json={"name": "Built-ins", "slug": "builtins", "include_builtins": True}
+    ).json()
+    caller = {
+        "kind": "users",
+        "subject_id": str(test_user.id),
+        "target": wide["id"],
+        "previous": None,
+    }
+    before = client.post(path + "/projection", json=caller).json()
+    assert before["selected"] > 0
+    crud_team.add_member(db_session, team_id=team.id, user_id=test_user.id)
+    assert (
+        client.put(
+            f"{path}/principals/teams/{team.id}", json={"tool_set_id": empty["id"]}
+        ).status_code
+        == 204
+    )
+    after = client.post(path + "/projection", json=caller).json()
+    assert after["selected"] == 0 and before["review"] != after["review"]
+    revision = client.get(path + "/selection/" + wide["id"]).json()["revision"]
+    assign = {"previous": None, "revision": revision, "tool_set_id": wide["id"]}
+    member = f"{path}/principals/users/{test_user.id}"
+    assert (
+        client.put(member, json={**assign, "review": before["review"]}).status_code
+        == 409
+    )
+    assert (
+        client.put(member, json={**assign, "review": after["review"]}).status_code
+        == 204
+    )
+    clear = client.post(
+        path + "/projection", json={**caller, "previous": wide["id"], "target": None}
+    ).json()
+    assert clear["selected"] == 0 and clear["limits"] == ["No tools"]

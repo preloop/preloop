@@ -46,47 +46,47 @@ export class MCPServerForm extends LitElement {
   opened = true;
 
   @state()
-  private serverName = '';
+  protected serverName = '';
 
   @state()
-  private serverUrl = '';
+  protected serverUrl = '';
 
   @state()
-  private transport = 'http-streaming';
+  protected transport = 'http-streaming';
 
   @state()
-  private authType = 'none';
+  protected authType = 'none';
 
-  @state() private connectionMode = 'shared';
-
-  @state()
-  private bearerToken = '';
+  @state() protected connectionMode = 'shared';
 
   @state()
-  private toolPrefix = '';
+  protected bearerToken = '';
 
   @state()
-  private isLoading = false;
+  protected toolPrefix = '';
 
   @state()
-  private errorMessage = '';
+  protected isLoading = false;
+
+  @state()
+  protected errorMessage = '';
 
   @state() private accountName = 'this account';
   private manuallySelectedAuth = false;
   private authProbeGeneration = 0;
   @state() private probing = false;
-  @state() private oauthClientId = '';
-  @state() private oauthClientSecret = '';
-  @state() private oauthIssuer = '';
-  @state() private oauthScope = '';
-  @state() private oauthConnecting = false;
+  @state() protected oauthClientId = '';
+  @state() protected oauthClientSecret = '';
+  @state() protected oauthIssuer = '';
+  @state() protected oauthScope = '';
+  @state() protected oauthConnecting = false;
 
   /** Well-known servers that can be added in one click. */
   @state() private _catalog: api.CatalogServer[] = [];
-  @state() private _choosing = true;
+  @state() protected _choosing = true;
   @state() private _search = '';
   @state() private _catalogLoaded = false;
-  @state() private _catalogEntry: api.CatalogServer | null = null;
+  @state() protected _catalogEntry: api.CatalogServer | null = null;
   static styles = [
     consoleDialogStyles,
     css`
@@ -229,7 +229,7 @@ export class MCPServerForm extends LitElement {
   }
 
   updated(changedProperties: Map<string, unknown>) {
-    if (changedProperties.has('opened') && this.opened) {
+    if (!this.saveReviewed && changedProperties.has('opened') && this.opened) {
       requestAnimationFrame(() => {
         const input = this.shadowRoot?.querySelector<SlInput>('sl-input');
         input?.focus();
@@ -502,7 +502,7 @@ export class MCPServerForm extends LitElement {
     `;
   }
 
-  private _oauthFields() {
+  protected _oauthFields() {
     return html`
       <sl-input
         label="Client ID (optional)"
@@ -535,7 +535,7 @@ export class MCPServerForm extends LitElement {
     `;
   }
 
-  private _renderCredential() {
+  protected _renderCredential() {
     const entry = this._catalogEntry;
     if (['bearer', 'api_key'].includes(this.authType)) {
       return html`<sl-input
@@ -566,7 +566,7 @@ export class MCPServerForm extends LitElement {
     return '';
   }
 
-  private _renderCatalog() {
+  protected _renderCatalog() {
     const search = this._search.trim().toLowerCase();
     const matches = this._catalog.filter((entry) =>
       `${entry.name} ${entry.description}`.toLowerCase().includes(search)
@@ -680,7 +680,7 @@ export class MCPServerForm extends LitElement {
     </section>`;
   }
 
-  private _showCatalog() {
+  protected _showCatalog() {
     this._catalogEntry = null;
     this._choosing = true;
     this.errorMessage = '';
@@ -768,7 +768,7 @@ export class MCPServerForm extends LitElement {
   }
 
   /** What the prefix does to tool names, live, with an example. */
-  private _prefixPreview() {
+  protected _prefixPreview() {
     const prefix = normalizeToolPrefix(this.toolPrefix);
     const example =
       this._catalogEntry?.starter_rules[0]?.tool ||
@@ -788,6 +788,9 @@ export class MCPServerForm extends LitElement {
       }
       ${this.server ? 'Changing it renames the tools agents see.' : ''}`;
   }
+
+  /** Guided hosts verify the saved identity in place, including scan failures. */
+  protected saveReviewed?: (payload: Record<string, unknown>) => Promise<void>;
 
   async handleSave(connect = false) {
     if (this.isLoading || this.oauthConnecting || this.probing) return;
@@ -810,7 +813,8 @@ export class MCPServerForm extends LitElement {
 
     if (
       ['bearer', 'api_key'].includes(this.authType) &&
-      !this.bearerToken.trim()
+      !this.bearerToken.trim() &&
+      !(this.saveReviewed && this.server?.auth_type === this.authType)
     ) {
       this.errorMessage =
         'Paste an API key or token from the provider to connect.';
@@ -882,6 +886,16 @@ export class MCPServerForm extends LitElement {
     };
 
     try {
+      if (this.saveReviewed) {
+        if (
+          this.server &&
+          !this.bearerToken.trim() &&
+          ['api_key', 'bearer'].includes(this.authType)
+        )
+          serverData.auth_config = { redacted: true };
+        await this.saveReviewed(serverData);
+        return;
+      }
       if (this.server) {
         const switchWithOAuth =
           this.server.connection_mode === 'per_member' &&
@@ -932,7 +946,7 @@ export class MCPServerForm extends LitElement {
     }
   }
 
-  private async _startOAuthFlow(serverId?: string, switchShared = false) {
+  protected async _startOAuthFlow(serverId?: string, switchShared = false) {
     const id = serverId || this.server?.id;
     if (!id) return;
     // Exchange the session for a short-lived, server-scoped authorize token so

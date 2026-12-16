@@ -1,16 +1,19 @@
 """Tenant-scoped tool-set persistence and request-scoped membership snapshots."""
 
+import hashlib
+import json
 import time
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
-from sqlalchemy import or_, select
+from sqlalchemy import String, Uuid, cast, func, literal, or_, select, union_all
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import crud_account, crud_role, oauth_mcp_connection
+from preloop.models.crud.tool_inventory import page
 
 if TYPE_CHECKING:
     from preloop.services.policy.schema import PolicyToolSet
@@ -626,6 +629,7 @@ def bind_principal(
 def assignment_choices(db: Session, account_id: UUID) -> list[dict[str, Any]]:
     """List non-secret account caller labels and their direct assignment."""
     choices = []
+    model: Any
     for kind, (model, label) in {
         **PRINCIPALS,
         "keys": (models.ApiKey, models.ApiKey.name),
@@ -634,22 +638,7 @@ def assignment_choices(db: Session, account_id: UUID) -> list[dict[str, Any]]:
             model.account_id == account_id
         )
         if kind == "keys":
-            key = models.ApiKey
-            query = query.where(
-                or_(
-                    key.tool_set_id.is_not(None),
-                    key.is_active.is_(True)
-                    & (
-                        (key.credential_type == "restricted_runtime")
-                        | (
-                            (key.credential_type == "legacy")
-                            & key.credential_version.is_(None)
-                            & key.ci_principal_id.is_(None)
-                            & key.ci_actions.is_(None)
-                        )
-                    ),
-                )
-            )
+            query = query.where(_assignable_key())
         for subject_id, name, set_id in db.execute(query.order_by(label, model.id)):
             choices.append(
                 dict(kind=kind, id=str(subject_id), name=name, tool_set_id=set_id)
@@ -667,6 +656,68 @@ def assignment_choices(db: Session, account_id: UUID) -> list[dict[str, Any]]:
             )
         )
     return choices
+
+
+def _assignable_key() -> Any:
+    """Include eligible runtime keys and keep old bindings available for removal."""
+    key = models.ApiKey
+    return or_(
+        key.tool_set_id.is_not(None),
+        key.is_active.is_(True)
+        & (
+            (key.credential_type == "restricted_runtime")
+            | (
+                (key.credential_type == "legacy")
+                & key.credential_version.is_(None)
+                & key.ci_principal_id.is_(None)
+                & key.ci_actions.is_(None)
+            )
+        ),
+    )
+
+
+def _callers(account_id: UUID) -> Any:
+    """Keep inactive bindings visible until they are explicitly cleared."""
+    queries = []
+    model: Any
+    for kind, (model, label) in {
+        **PRINCIPALS,
+        "keys": (models.ApiKey, models.ApiKey.name),
+    }.items():
+        owner = {
+            "users": models.User.id,
+            "agents": models.ManagedAgent.owner_user_id,
+            "keys": models.ApiKey.user_id,
+        }.get(kind, cast(literal(None), Uuid))
+        query = select(
+            literal(kind).label("kind"),
+            cast(model.id, String).label("subject_id"),
+            label.label("name"),
+            model.tool_set_id,
+            owner.label("owner"),
+        ).where(model.account_id == account_id)
+        if kind == "keys":
+            query = query.where(_assignable_key())
+        queries.append(query)
+    clients = (
+        oauth_mcp_connection.connection_query(account_id=account_id, user_id=None)
+        .order_by(None)
+        .subquery()
+        .c
+    )
+    queries.append(
+        select(
+            literal("clients"),
+            clients.client_id,
+            func.coalesce(clients.client_name, clients.client_id)
+            + " ("
+            + clients.user_name
+            + ")",
+            clients.tool_set_id,
+            clients.user_id,
+        )
+    )
+    return union_all(*queries).subquery()
 
 
 def export_policy_sets(db: Session, account_id: UUID) -> list[dict[str, Any]]:
@@ -738,6 +789,20 @@ def apply_policy_sets(
         )
 
 
+def assignment_counts(db: Session, account_id: UUID, ids: set[UUID]) -> dict[UUID, int]:
+    """Count bindings to affected selections without reading caller names."""
+    if not ids:
+        return {}
+    callers = _callers(account_id)
+    return dict(
+        db.execute(
+            select(callers.c.tool_set_id, func.count())
+            .where(callers.c.tool_set_id.in_(ids))
+            .group_by(callers.c.tool_set_id)
+        ).all()
+    )
+
+
 def set_names(db: Session, account_id: UUID, ids: set[UUID]) -> dict[UUID, str]:
     """Fetch only the labels referenced by this page of account callers."""
     if not ids:
@@ -749,3 +814,458 @@ def set_names(db: Session, account_id: UUID, ids: set[UUID]) -> dict[UUID, str]:
             )
         ).all()
     )
+
+
+def directory(
+    db: Session,
+    account_id: UUID,
+    *,
+    callers: bool,
+    set_id: UUID | None,
+    query: str,
+    state: str,
+    sort: str,
+    cursor: str | None,
+    limit: int,
+    count: bool,
+) -> dict[str, Any]:
+    """Page sets or assignments independently, without loading member collections."""
+    ts, member = models.ToolSet, models.ToolSetMember
+    caller = _callers(account_id)
+    if callers:
+        c = caller.c
+        key = func.concat(c.kind, ":", c.owner, ":", c.subject_id).cast(String)
+        stmt = select(caller, key.label("id"), ts.name.label("assigned")).outerjoin(
+            ts, (ts.id == c.tool_set_id) & (ts.account_id == account_id)
+        )
+        if set_id:
+            stmt = stmt.where(c.tool_set_id == set_id)
+        base = stmt.subquery()
+        if state:
+            stmt = stmt.where(c.kind == state)
+        if query:
+            stmt = stmt.where(c.name.icontains(query, autoescape=True))
+    else:
+        bindings = (
+            select(caller.c.tool_set_id, func.count().label("assigned"))
+            .group_by(caller.c.tool_set_id)
+            .subquery()
+        )
+        selection = (
+            select(
+                member.tool_set_id,
+                func.count().label("selected"),
+                func.count().filter(member.tool_name.is_(None)).label("whole"),
+            )
+            .group_by(member.tool_set_id)
+            .subquery()
+        )
+        stmt = (
+            select(
+                ts.id,
+                ts.name,
+                ts.slug,
+                ts.enabled,
+                ts.read_only,
+                ts.include_builtins,
+                func.coalesce(bindings.c.assigned, 0).label("assigned"),
+                func.coalesce(selection.c.selected, 0).label("selected"),
+                func.coalesce(selection.c.whole, 0).label("whole"),
+            )
+            .outerjoin(bindings, bindings.c.tool_set_id == ts.id)
+            .outerjoin(selection, selection.c.tool_set_id == ts.id)
+            .where(ts.account_id == account_id)
+        )
+        base = select(ts.id).where(ts.account_id == account_id).subquery()
+        if set_id:
+            stmt = stmt.where(ts.id == set_id)
+        if state:
+            stmt = stmt.where(ts.enabled.is_(state == "active"))
+        if query:
+            stmt = stmt.where(
+                or_(
+                    ts.name.icontains(query, autoescape=True),
+                    ts.slug.icontains(query, autoescape=True),
+                )
+            )
+    rows = stmt.subquery()
+    if count:
+        return {
+            "matched": db.scalar(select(func.count()).select_from(rows)),
+            "total": db.scalar(select(func.count()).select_from(base)),
+        }
+    columns: dict[str, Any] = {"name": func.lower(rows.c.name).cast(String)}
+    if not callers:
+        columns.update(
+            assigned=rows.c.assigned, slug=rows.c.slug, selected=rows.c.selected
+        )
+    result = page(db, rows, sort=sort, columns=columns, cursor=cursor, limit=limit)
+    if callers:
+        owners = {r["owner"] for r in result["items"] if r["owner"]}
+        inherited = member_assignment_sources(db, account_id, owners)
+        names = set_names(
+            db,
+            account_id,
+            {s.tool_set_id for group in inherited.values() for s in group},
+        )
+        for row in result["items"]:
+            row["limits"] = [
+                {"source": s.source, "label": s.label, "name": names.get(s.tool_set_id)}
+                for s in inherited.get(row["owner"], [])
+                if s.source != "member" or row["kind"] != "users"
+            ]
+            row["user_id"] = row.pop("owner") if row["kind"] == "clients" else None
+            row.pop("owner", None)
+    return result
+
+
+def review_digest(value: Any) -> str:
+    """Fingerprint reviewed data independently of dictionary order."""
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, default=str).encode()
+    ).hexdigest()
+
+
+def revision(row: models.ToolSet) -> str:
+    """Include child-only edits which do not advance the parent's updated_at."""
+    return review_digest(
+        [
+            row.id,
+            row.updated_at,
+            row.slug,
+            row.name,
+            row.description,
+            row.enabled,
+            row.read_only,
+            row.include_builtins,
+            sorted((str(m.mcp_server_id), m.tool_name or "") for m in row.members),
+            sorted((str(r.mcp_server_id), r.tool_name, r.decision) for r in row.rules),
+        ]
+    )
+
+
+def review_selection(
+    db: Session,
+    account_id: UUID,
+    set_id: UUID | None,
+    draft: dict[str, Any],
+    *,
+    expected: str | None = None,
+    saving: bool = False,
+    approval_mode: bool = False,
+) -> dict[str, Any]:
+    """Rebuild the runtime ceiling and bind confirmation to this inventory."""
+    from preloop.models.crud import crud_approval_workflow
+    from preloop.tools.builtin_defs import BUILTIN_TOOL_ANNOTATIONS
+
+    if saving:
+        crud_account.lock_for_update(db, account_id=account_id)
+    current = None
+    if set_id:
+        row = (
+            locked_set(db, account_id, set_id)
+            if saving
+            else get_set(db, account_id, set_id)
+        )
+        if not row:
+            raise LookupError("Tool set unavailable")
+        current = revision(row)
+        if expected and expected != current:
+            raise ValueError("This tool set changed. Reopen it before editing.")
+    ts = models.ToolSet
+    if db.scalar(
+        select(ts.id).where(
+            ts.account_id == account_id,
+            ts.id != set_id,
+            or_(ts.slug == draft["slug"], func.lower(ts.name) == draft["name"].lower()),
+        )
+    ):
+        raise ValueError("Choose a unique tool set name and endpoint.")
+    members = {(m["mcp_server_id"], m["tool_name"]) for m in draft["members"]}
+    if len(members) != len(draft["members"]):
+        raise ValueError("Choose each tool only once.")
+    rules = {
+        (r["mcp_server_id"], r["tool_name"]): r["decision"] for r in draft["rules"]
+    }
+    for server_id, tool_name in rules:
+        included = (server_id, tool_name) in members or (
+            (server_id, None) in members if server_id else draft["include_builtins"]
+        )
+        if not included:
+            raise ValueError("Remove decisions for tools outside this selection.")
+    servers = {s for s, _ in members.union(rules) if s}
+    s, t = models.MCPServer, models.MCPTool
+    sources = (
+        select(s.id, s.status, s.tool_prefix, s.grant_revision)
+        .where(s.account_id == account_id, s.id.in_(servers))
+        .order_by(s.id)
+    )
+    snapshot = db.execute(sources.with_for_update() if saving else sources).all()
+    validate_proposal(db, account_id, members, rules)
+    inventory = db.execute(
+        select(t.mcp_server_id, t.name, t.annotations, t.shadowed)
+        .where(t.mcp_server_id.in_(servers))
+        .order_by(t.mcp_server_id, t.name, t.id)
+    ).all()
+    if approval_mode:
+        if (
+            draft["read_only"]
+            or draft["include_builtins"]
+            or any(not name for _, name in members)
+        ):
+            raise ValueError("Choose individual tools for approved changes.")
+        hints = {
+            (server, name)
+            for server, name, annotations, _ in inventory
+            if isinstance(annotations, dict) and annotations.get("readOnlyHint") is True
+        }
+        hints.update(
+            (None, name)
+            for name, annotations in BUILTIN_TOOL_ANNOTATIONS.items()
+            if annotations.get("readOnlyHint") is True
+        )
+        for key in sorted(members, key=lambda member: (str(member[0]), str(member[1]))):
+            if key in hints or rules.get(key) in {"deny", "require_approval"}:
+                continue
+            if key in rules:
+                raise ValueError(
+                    "Remove explicit allow rules for writes before requiring approval."
+                )
+            rules[key] = "require_approval"
+            draft["rules"].append(
+                dict(
+                    mcp_server_id=key[0], tool_name=key[1], decision="require_approval"
+                )
+            )
+    surface = surface_from(
+        db,
+        name=draft["name"],
+        enabled=draft["enabled"],
+        include_builtins=draft["include_builtins"],
+        read_only=draft["read_only"],
+        members=members,
+        rules=rules,
+    )
+    decisions = [surface.decision(server, name)[0] for server, name, _, _ in inventory]
+    decisions.extend(
+        surface.decision(None, name)[0] for name in BUILTIN_TOOL_ANNOTATIONS
+    )
+    workflow = crud_approval_workflow.get_default(db, str(account_id))
+    if "require_approval" in rules.values() and not workflow:
+        raise ValueError("Set a default approval workflow before requiring approval.")
+    assignments = []
+    if set_id:
+        callers = _callers(account_id)
+        assignments = list(
+            db.execute(
+                select(callers)
+                .where(callers.c.tool_set_id == set_id)
+                .order_by(callers.c.kind, callers.c.owner, callers.c.subject_id)
+            )
+        )
+    return {
+        "review": review_digest(
+            [
+                current,
+                draft,
+                [tuple(source) for source in snapshot],
+                [tuple(route) for route in inventory],
+                [tuple(item) for item in assignments],
+                workflow.id if workflow else None,
+            ]
+        ),
+        "selected": len(decisions) - decisions.count("deny"),
+        "rules": draft["rules"],
+        "held": decisions.count("require_approval"),
+        "workflow": workflow.name if workflow else None,
+        "assigned": len(assignments),
+        "future": any(tool is None for _, tool in members),
+    }
+
+
+def check_binding(
+    db: Session,
+    account_id: UUID,
+    target: UUID | None,
+    previous: UUID | None,
+    expected: str,
+    kind: str,
+    subject_id: str,
+    user_id: UUID | None,
+) -> None:
+    """Lock the reviewed assignment and check its previous and proposed state."""
+    selected = target or previous
+    if not selected or revision(locked_set(db, account_id, selected)) != expected:
+        raise ValueError("This selection changed. Review access again.")
+    if kind == "clients":
+        model = models.OAuthMCPUsage
+        current = db.scalar(
+            select(model.tool_set_id)
+            .where(
+                model.account_id == account_id,
+                model.user_id == user_id,
+                model.client_id == subject_id,
+            )
+            .with_for_update()
+        )
+    else:
+        principal: Any = {**PRINCIPALS, "keys": (models.ApiKey, models.ApiKey.name)}[
+            kind
+        ][0]
+        current = db.scalar(
+            select(principal.tool_set_id)
+            .where(principal.account_id == account_id, principal.id == UUID(subject_id))
+            .with_for_update()
+        )
+    if previous != current:
+        raise ValueError("This assignment changed. Review access again.")
+
+
+def selection_sources(db: Session, row: models.ToolSet) -> dict[UUID, str]:
+    """Resolve labels for the selected routes even when the picker is filtered."""
+    server = models.MCPServer
+    return dict(
+        db.execute(
+            select(server.id, server.name).where(
+                server.account_id == row.account_id,
+                server.id.in_(
+                    {m.mcp_server_id for m in row.members if m.mcp_server_id}
+                ),
+            )
+        ).all()
+    )
+
+
+def project_assignment(
+    db: Session,
+    account_id: UUID,
+    *,
+    kind: str,
+    subject_id: str,
+    user_id: UUID | None,
+    target: UUID | None,
+    previous: UUID | None,
+    proposed: dict[str, Any] | None = None,
+    endpoint: str | None = None,
+) -> dict[str, Any]:
+    """Intersect one proposed binding with the caller's other runtime limits.
+
+    This checks the selection ceiling only. Provider consent and argument-dependent
+    rules are evaluated separately for a concrete sample call.
+    """
+    from preloop.tools.builtin_defs import BUILTIN_TOOL_ANNOTATIONS
+
+    callers = _callers(account_id)
+    stmt = select(callers).where(
+        callers.c.kind == kind, callers.c.subject_id == subject_id
+    )
+    if kind == "clients":
+        stmt = stmt.where(callers.c.owner == user_id)
+    caller = db.execute(stmt).one_or_none()
+    if not caller:
+        raise LookupError("Caller unavailable")
+    if previous != caller.tool_set_id:
+        raise ValueError("This assignment changed. Review access again.")
+    sources = assignment_sources(db, account_id, user_id=caller.owner)
+    ids = {s.tool_set_id for s in sources if kind != "users" or s.source != "member"}
+    if target:
+        ids.add(target)
+    ts = models.ToolSet
+    if endpoint:
+        selected = db.scalar(
+            select(ts.id).where(ts.account_id == account_id, ts.slug == endpoint)
+        )
+        if not selected or (
+            kind in ("keys", "clients") and target and selected != target
+        ):
+            raise LookupError("This endpoint is unavailable to this credential")
+        ids.add(selected)
+    rows = list(
+        db.scalars(
+            select(ts)
+            .where(ts.account_id == account_id, ts.id.in_(ids))
+            .order_by(ts.id)
+        )
+    )
+    if len(rows) != len(ids):
+        raise LookupError("Tool set unavailable")
+    surfaces = []
+    for row in rows:
+        if proposed is None or row.id != target:
+            surfaces.append(_snapshot(db, row))
+            continue
+        members = {(m["mcp_server_id"], m["tool_name"]) for m in proposed["members"]}
+        rules = {
+            (r["mcp_server_id"], r["tool_name"]): r["decision"]
+            for r in proposed["rules"]
+        }
+        validate_proposal(db, account_id, members, rules)
+        surfaces.append(
+            surface_from(
+                db,
+                name=proposed["name"],
+                enabled=proposed["enabled"],
+                include_builtins=proposed["include_builtins"],
+                read_only=proposed["read_only"],
+                members=members,
+                rules=rules,
+            )
+        )
+    # A missing ceiling leaves the account's rules in charge. A disabled or
+    # empty ceiling denies every tool, including on the default endpoint.
+    ceiling = replace(surfaces[0], inherited=tuple(surfaces[1:])) if surfaces else None
+    server, tool = models.MCPServer, models.MCPTool
+    inventory = db.execute(
+        select(server.id, server.name, tool.name, tool.annotations)
+        .join(tool, tool.mcp_server_id == server.id)
+        .where(
+            server.account_id == account_id,
+            server.status == "active",
+            tool.shadowed.is_(False),
+        )
+        .order_by(server.id, tool.name, tool.id)
+    ).all()
+    routes: list[tuple[UUID | None, str, str]] = [
+        (s, label, name) for s, label, name, _ in inventory
+    ]
+    routes.extend((None, "Built-in", name) for name in BUILTIN_TOOL_ANNOTATIONS)
+    passing = held = 0
+    blocked = None
+    for source, label, name in routes:
+        if not ceiling:
+            break
+        decision, reason_set, reason = ceiling.decision(source, name)
+        if decision == "deny":
+            if blocked is None or (
+                not blocked["overlap"]
+                and any(other.allows(source, name) for other in surfaces)
+            ):
+                blocked = dict(
+                    server=label,
+                    name=name,
+                    limit=reason_set,
+                    reason=reason,
+                    overlap=any(other.allows(source, name) for other in surfaces),
+                )
+        else:
+            passing += 1
+            held += int(decision == "require_approval")
+    return {
+        "review": review_digest(
+            [
+                kind,
+                subject_id,
+                caller.owner,
+                previous,
+                target,
+                endpoint,
+                [revision(row) for row in rows],
+                [tuple(item) for item in inventory],
+                proposed,
+            ]
+        ),
+        "selected": passing if ceiling else None,
+        "held": held,
+        "blocked": blocked,
+        "limits": [s.name for s in surfaces],
+    }
