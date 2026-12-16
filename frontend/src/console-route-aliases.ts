@@ -90,6 +90,24 @@ export const CONSOLE_ROUTE_ALIASES: readonly ConsoleRouteAlias[] = [
     panel: 'files',
   },
   {
+    legacy: 'policies',
+    path: 'rules/tools-seen',
+    component: 'policies-view',
+    panel: 'tools-seen',
+  },
+  {
+    legacy: 'policies',
+    path: 'rules/access-rules',
+    component: 'policies-view',
+    panel: 'access-rules',
+  },
+  {
+    legacy: 'policies',
+    path: 'rules/governance',
+    component: 'policies-view',
+    panel: 'governance',
+  },
+  {
     legacy: 'cost/spend',
     path: 'spend/budgets',
     component: 'cost-view',
@@ -129,9 +147,10 @@ export const CONSOLE_ROUTE_ALIASES: readonly ConsoleRouteAlias[] = [
     capability: 'account_hierarchy',
   },
   {
-    legacy: 'settings/roles',
+    legacy: 'settings/users',
     path: 'people/roles',
-    component: 'roles-view',
+    component: 'user-management-view',
+    panel: 'roles',
   },
   {
     legacy: 'settings/users/:userId',
@@ -557,6 +576,16 @@ export function withConsoleAliases(children: readonly Route[]): Route[] {
     const legacy = byPath.get(alias.legacy);
     if (legacy) {
       const { children: _children, ...route } = legacy;
+      if (alias.path === 'people/:userId') {
+        // Literal paths match before decoding. An encoded spelling of
+        // "roles" must reach the same host, never a person lookup.
+        route.action = (context, commands) =>
+          context.params.userId === 'roles'
+            ? commands.redirect(
+                '/console/people/roles' + context.search + context.hash
+              )
+            : legacy.action?.(context, commands);
+      }
       aliases.push({ ...route, path: alias.path });
     } else if (alias.path === 'people/access') {
       // The hierarchy adapter is optional. Refused calls always have a return path.

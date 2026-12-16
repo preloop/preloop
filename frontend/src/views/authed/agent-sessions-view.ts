@@ -146,6 +146,12 @@ export class AgentSessionsView extends LitElement {
       document.title = pageTitle('Resume conversations');
   }
 
+  protected override updated(): void {
+    // The classic heading doesn't use view-header, including after a switch.
+    if (this.isConnected && !isNewConsole())
+      document.title = pageTitle('Resume conversations');
+  }
+
   private async load(cursor: string | null = null): Promise<void> {
     if (cursor) this.loadingMore = true;
     else this.loading = true;

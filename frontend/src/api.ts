@@ -11614,7 +11614,10 @@ async function governanceJson<T>(
   const response = await fetchWithAuth(`${GOVERNANCE_BASE}${path}`, init);
   if (!response.ok) {
     const errorData = await response.json().catch(() => null);
-    throw new Error(extractErrorMessage(errorData, fallback));
+    throw new ApiError(
+      extractErrorMessage(errorData, fallback),
+      response.status
+    );
   }
   return response.json() as Promise<T>;
 }

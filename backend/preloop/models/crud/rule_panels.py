@@ -123,12 +123,17 @@ def directory(
         conditions.append(cast(table.id, String) == item)
     matches = and_(*conditions) if conditions else true()
     if count:
-        matched, total = db.execute(
-            base.with_only_columns(
-                func.count().filter(matches), func.count(), maintain_column_froms=True
+        counts = [
+            func.count().filter(matches).label("matched"),
+            func.count().label("total"),
+        ]
+        if kind == "registry":
+            # Review next opens the oldest pending route across all filters.
+            counts.append(
+                func.count().filter(table.state == "pending").label("pending")
             )
-        ).one()
-        return {"matched": matched, "total": total}
+        query = base.with_only_columns(*counts, maintain_column_froms=True)
+        return dict(db.execute(query).mappings().one())
     key = keys.get(sort.removeprefix("-"), keys["name"])
     descending = sort.startswith("-")
     stmt = base.where(matches)

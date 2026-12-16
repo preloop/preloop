@@ -151,7 +151,15 @@ export class RulePanels extends LitElement {
       .bar .count sl-skeleton {
         width: 6rem;
       }
+      .file-format,
+      .file-history {
+        min-width: 0;
+      }
+      .file-format > summary,
       .file-history > summary {
+        cursor: pointer;
+        min-height: var(--target);
+        align-content: center;
         font-weight: 600;
       }
       sl-dialog[data-rule-editor] {
@@ -196,6 +204,7 @@ export class RulePanels extends LitElement {
   @state() message = '';
   @state() pending = '';
   @state() private reviewing = false;
+  @state() private guidanceReady = false;
   @state() filters: Record<string, string> = {};
   private list?: Directory<Route>;
   private reveal = false;
@@ -228,7 +237,7 @@ export class RulePanels extends LitElement {
     this.capabilities = undefined;
     this.builtin = false;
     this.error = this.message = this.pending = '';
-    this.reviewing = false;
+    this.reviewing = this.guidanceReady = false;
   }
   disconnectedCallback(): void {
     this.reset();
@@ -455,6 +464,8 @@ export class RulePanels extends LitElement {
       if (signal.aborted) return;
       if (!page.items.length) {
         this.message = 'No pending routes.';
+        this.session.cache.invalidate(registry, registry + '.count');
+        await this.list?.pager.refresh();
         return;
       }
       const row = page.items[0];
@@ -595,7 +606,40 @@ export class RulePanels extends LitElement {
       </section>`,
     };
   }
+  private get primaryReady(): boolean {
+    if (
+      this.signal.aborted ||
+      this.reviewing ||
+      this.pending ||
+      this.files.busy
+    )
+      return false;
+    if (this.panel === 'tools-seen') {
+      const pager = this.list?.pager;
+      const count = this.list?.totals;
+      return (
+        !!pager?.ready &&
+        !pager.pageFailed &&
+        !pager.countFailed &&
+        (count?.pending ?? 0) > 0
+      );
+    }
+    if (!this.manage) return false;
+    switch (this.panel) {
+      case 'governance':
+        return this.guidanceReady;
+      case 'access-rules':
+        return !!this.capabilities?.has('abac_rules');
+      case 'defaults':
+        return this.files.canReviewDefaults;
+      case 'files':
+        return this.files.canReviewFile;
+      case 'sensitive-data':
+        return true;
+    }
+  }
   private primary(): void {
+    if (!this.primaryReady) return;
     if (this.panel === 'tools-seen') void this.reviewNext();
     else if (this.panel === 'governance')
       void this.renderRoot
@@ -666,7 +710,7 @@ export class RulePanels extends LitElement {
         </div>
         <div class="actions">
           ${this.more()}
-          ${this.manage || p === 'tools-seen' ? html`<sl-button size="small" variant="primary" ?disabled=${!!waiting || this.reviewing || !!this.pending || this.files.busy || (p === 'defaults' && !this.files.canReviewDefaults)} @click=${this.primary}>${this.reviewing ? 'Checking…' : action}</sl-button>` : nothing}
+          ${this.manage || p === 'tools-seen' ? html`<sl-button size="small" variant="primary" ?disabled=${!this.primaryReady} @click=${this.primary}>${this.reviewing ? 'Checking…' : action}</sl-button>` : nothing}
         </div>
       </header>
       ${rulesTabs(active, this.session.permissions)}
@@ -690,6 +734,9 @@ export class RulePanels extends LitElement {
               ? keyed(
                   this.signal,
                   html`<governance-policy-panel
+                    @guidance-ready=${(event: CustomEvent<boolean>) => {
+                      this.guidanceReady = event.detail;
+                    }}
                     .warmModels=${this.warmModels()}
                     .session=${this.session}
                     .canManage=${this.manage}

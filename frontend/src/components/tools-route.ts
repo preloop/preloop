@@ -287,9 +287,12 @@ export const toolsLayout = css`
     }
   }
   @media (max-width: 767px) {
-    nav,
-    nav[aria-label='Rules'] {
+    nav {
       gap: var(--sl-spacing-medium);
+    }
+    nav[aria-label='Rules'] {
+      gap: var(--sl-spacing-x-small);
+      justify-content: space-between;
     }
     .bar sl-input,
     .bar .search-slot {
@@ -320,10 +323,10 @@ export const directoryColumns: Record<
   rules: [
     { label: 'Rule', sort: 'name' },
     { label: 'State' },
-    { label: 'Applies to', sort: 'source' },
+    { label: 'Applies to', sort: 'source', wrap: true },
     { label: 'Outcome', sort: 'action' },
     { label: 'Workflow' },
-    { label: 'Order', sort: 'order', numeric: true },
+    { label: 'Order per tool', sort: 'order', numeric: true },
     { label: 'Last match' },
   ],
   workflows: [
@@ -383,6 +386,42 @@ export const panels = {
 } as const;
 export type Panel = keyof typeof panels;
 
+// These are page links. Keep Tab, Enter and modified clicks native.
+function moveRulesFocus(event: KeyboardEvent): void {
+  if (
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey ||
+    !(event.target instanceof HTMLAnchorElement)
+  )
+    return;
+  const links = Array.from(
+    (event.currentTarget as HTMLElement).querySelectorAll('a')
+  );
+  const index = links.indexOf(event.target);
+  const last = links.length - 1;
+  let next: number;
+  switch (event.key) {
+    case 'Home':
+      next = 0;
+      break;
+    case 'End':
+      next = last;
+      break;
+    case 'ArrowLeft':
+      next = index === 0 ? last : index - 1;
+      break;
+    case 'ArrowRight':
+      next = index === last ? 0 : index + 1;
+      break;
+    default:
+      return;
+  }
+  event.preventDefault();
+  links[next].focus();
+}
+
 export function rulesTabs(
   heading: string,
   permissions: UserPermissions,
@@ -390,7 +429,7 @@ export function rulesTabs(
 ): unknown {
   const workflowPage = '/console/rules/approval-workflows';
   const root = '/console/rules';
-  return html`<nav aria-label="Rules">
+  return html`<nav aria-label="Rules" @keydown=${moveRulesFocus}>
     ${[
       ['Rules', '/console/rules'],
       ['Approval workflows', workflowPage],
@@ -415,8 +454,8 @@ export function rulesTabs(
 
 export const ruleDirectoryLayout = css`
   :is(tool-directory-list, console-windowed-list)[label='Rules'] {
-    --console-columns: minmax(0, 2.6fr) minmax(0, 0.75fr) minmax(0, 1.8fr)
-      minmax(0, 0.9fr) minmax(0, 2fr) 4.5rem 6rem 5rem;
+    --console-columns: minmax(0, 2.6fr) 4rem minmax(0, 2fr) minmax(5rem, 0.9fr)
+      minmax(0, 1.8fr) 7.5rem 6rem 5rem;
   }
 
   .bar .search {
