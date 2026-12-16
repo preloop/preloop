@@ -580,6 +580,18 @@ execute a command, and cannot satisfy the inspection requirement. If the hook
 is unavailable or the reviewer ignores the reminder, the final check and
 continuation rules still apply.
 
+If the bound diff includes paths ending in `.pdf` or `.bin`, the same hook
+also flags their counts after the first command, even when that command
+qualifies. Counts include removed paths. The reminder helps the reviewer
+budget time for visual checks and distinguish checksums from verification
+of a signature. It uses no filenames or file contents in the message.
+The flow's instructions still determine which checks are required.
+
+If a reviewer returns a schema-valid error verdict and only the commit
+status was posted, open **Output** on the failed execution to read the
+incomplete review. Treat its findings as provisional. Check which work
+remains before requesting recovery. No draft is posted to the pull request.
+
 **Inspection continuation.** With `agent_config.native_result: true`, the
 Codex CLI ends a session when the model answers without a tool call and captures
 that answer as the result. If the session exits successfully without a qualifying
