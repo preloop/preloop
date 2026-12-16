@@ -67,6 +67,20 @@ describe('local console timing gates', () => {
     expect(assess([exact], 30, 'cold').issues).to.include('missing navigation');
   });
 
+  it('does not fill missing raw observations from verified times after JSON replay', () => {
+    const saved = JSON.parse(
+      JSON.stringify({
+        ...exact,
+        raw: { paint: undefined, feedback: undefined, sections: {} },
+      })
+    );
+    expect(assessTimings([saved], 1, 'cold').raw.issues).to.include.members([
+      'paint missing or over 100 ms',
+      'tap feedback missing or over 50 ms',
+      'missing useful content',
+    ]);
+  });
+
   it('requires the marked render to be presented by the same renderer', () => {
     const ticks: Tick[] = [
       { name: 'console-input', ts: 1000, ph: 'I', pid: 1 },
@@ -248,6 +262,30 @@ describe('Chromium presentation identity', () => {
     expect(match(ticks)).to.deep.equal({ unverified: 'submission' });
   });
 
+  it('distinguishes a render ending without a commit from its compositor fork', () => {
+    const ticks = trace().filter((t) => t.ts <= 48924 && t.name !== 'Commit');
+    ticks.find((t) => t.name === 'PipelineReporter')!.presented = false;
+    ticks.push(
+      tick('PipelineReporter', 48924, { tid: 3, id: '0x1', ph: 'e' }),
+      // The callback at main-frame end has no BeginFrame identity.
+      tick('AnimationFrame::Presentation', 48922, {
+        ...renderer,
+        ph: 'n',
+        source: 0,
+        sequence: 0,
+      }),
+      ...span('PipelineReporter', 45000, 50100, {
+        ...frame,
+        id: '0x2',
+        presented: true,
+      }),
+      ...span(submit, 47300, 50100, { id: '0x2' }),
+      ...display(50100)
+    );
+    expect(rawPresentation(ticks, label, observed.delay)).to.equal(47.922);
+    expect(match(ticks)).to.deep.equal({ unverified: 'render without commit' });
+  });
+
   it('links a joint submission only when both reporters identify the same display', () => {
     const ticks = trace();
     const callback = ticks.find(
@@ -284,6 +322,29 @@ describe('Chromium presentation identity', () => {
       tick('ActivateLayerTree', 60000, { ...layer, tid: 3, frame: 7 })
     );
     expect(match(ticks)).to.have.property('unverified');
+  });
+
+  it('keeps a shared submission unverified when only a partial fork matches', () => {
+    const ticks = trace();
+    ticks.find((t) => t.name === 'AnimationFrame::Presentation')!.sequence = 8;
+    ticks.push(
+      ...span('PipelineReporter', 60000, 69789, {
+        ...frame,
+        id: '0x2',
+        sequence: 8,
+        presented: false,
+      }),
+      ...span(submit, 68744, 69789, { id: '0x2' }),
+      ...span('PipelineReporter', 60000, 86000, {
+        ...frame,
+        id: '0x3',
+        sequence: 8,
+        presented: true,
+      }),
+      ...span(submit, 85000, 86000, { id: '0x3' }),
+      ...display(86000, 8)
+    );
+    expect(match(ticks)).to.deep.equal({ unverified: 'shared submission' });
   });
 
   it('requires every link, including the independent display, and never substitutes TouchStart', () => {
@@ -380,7 +441,36 @@ describe('Chromium presentation identity', () => {
     expect(timingTick({ ...event, ph: 'private' })).to.be.undefined;
     expect(timingTick({ ...event, id2: { local: '0x' + '1'.repeat(17) } })).to
       .be.undefined;
+    for (const state of [
+      'STATE_PRESENTED_PARTIAL',
+      'STATE_DROPPED',
+      'STATE_NO_UPDATE_DESIRED',
+    ]) {
+      event.args.frame_reporter.state = state;
+      expect(timingTick(event)).to.include({
+        presented: false,
+        incomplete: state,
+      });
+    }
+    event.args.frame_reporter.state = 'discard';
+    expect(timingTick(event)).not.to.have.property('incomplete');
     event.args.frame_reporter.frame_sequence = 2 ** 60;
     expect(timingTick(event)?.sequence).to.be.undefined;
+  });
+
+  it('retains durations without script, input or layout payloads', () => {
+    const event = {
+      name: 'Layout',
+      pid: 3,
+      tid: 4,
+      ts: 5,
+      ph: 'X',
+      dur: 6,
+    };
+    expect(timingTick({ ...event, args: { text: 'discard' } })).to.deep.equal(
+      event
+    );
+    expect(timingTick({ ...event, dur: -1 })).to.be.undefined;
+    expect(timingTick({ ...event, name: 'Other' })).to.be.undefined;
   });
 });

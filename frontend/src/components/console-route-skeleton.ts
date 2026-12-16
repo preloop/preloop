@@ -391,10 +391,13 @@ export function consoleLoadingRenderer(
   retry: () => void
 ): LoadingRenderer {
   return {
-    pending({ parent, isCurrent }) {
+    pending({ parent, isCurrent, onTransitionStart }) {
       if (isCurrent && !isCurrent()) return () => {};
       const element = new ConsoleRouteSkeleton();
       element.shape = shape();
+      const start = document.timeline.currentTime;
+      if (parent.firstElementChild && typeof start === 'number')
+        onTransitionStart?.(start);
       const stop = navigateConsoleOutlet(parent as HTMLElement, element, () =>
         element.focusHeading()
       );

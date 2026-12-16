@@ -35,6 +35,7 @@ import {
 } from '../../console-paging';
 import { type ConsoleReadCache, readStatus } from '../../console-read-cache';
 import { enterConsolePage } from '../../console-transition';
+import type { RouterLocation } from '../../router';
 import { hasPermission } from '../../permissions';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import { formatRelativeTime } from '../../utils/date';
@@ -352,7 +353,7 @@ export class PagedFlows {
   private connected = true;
 
   constructor(
-    private readonly host: LitElement,
+    private readonly host: LitElement & { location?: RouterLocation },
     private readonly session: FlowListSession,
     changed: (busy: boolean) => void
   ) {
@@ -468,7 +469,9 @@ export class PagedFlows {
       );
       if (!skeleton) return;
       if (!this.session.transitioned)
-        this.cleanup.push(enterConsolePage(skeleton));
+        this.cleanup.push(
+          enterConsolePage(skeleton, this.host.location?.transitionStart)
+        );
       await skeleton.updateComplete;
       if (!this.connected) return;
       const anchor = this.session.back && anchors.get(this.cache)?.anchor;
