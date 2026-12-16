@@ -1,3 +1,4 @@
+import { directoryColumns, pendingSetActions } from './tools-route';
 import { html, css, LitElement, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { pageTitle } from '../utils/page-title';
@@ -1322,7 +1323,7 @@ export class ToolSetDirectory extends LitElement {
             Limit tools by purpose. Every assigned limit applies.
           </div>
         </div>
-        <div class="actions">
+        <div class="actions set-actions">
           ${
             this.list?.pager.ready && count
               ? html`<sl-button size="small" href="/console/tools?setup=access"
@@ -1335,7 +1336,7 @@ export class ToolSetDirectory extends LitElement {
                     @click=${() => this.open('', 'edit')}
                     >Create tool set</sl-button
                   >`
-              : nothing
+              : pendingSetActions
           }
         </div>
       </header>
@@ -1377,13 +1378,7 @@ export class ToolSetDirectory extends LitElement {
               </div>
               ${this.list?.render(
                 'Tool sets',
-                [
-                  { label: 'Tool set', sort: 'name' },
-                  { label: 'State' },
-                  { label: 'Scope', sort: 'selected' },
-                  { label: 'Assigned to', sort: 'assigned', numeric: true },
-                  { label: 'Endpoint', sort: 'slug' },
-                ],
+                directoryColumns.sets,
                 (r) => this.row(r),
                 (v) => this.changeFilter('sort', v),
                 html`No matches. <a href=${path}>Clear filters</a>`

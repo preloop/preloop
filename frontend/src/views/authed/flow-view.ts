@@ -1,3 +1,8 @@
+import {
+  flowDetailLayout,
+  pendingCaseRows,
+  pendingCaseLinks,
+} from './flow-detail-route';
 import { consoleHref } from '../../console-route-aliases';
 import '../../components/review-setup';
 import '../../components/flow-review-grant';
@@ -464,226 +469,6 @@ export class FlowView extends LitElement {
         }
 
         /* ── New console flow page (per-person switch) ───────────────── */
-        .flow-page {
-          display: grid;
-          grid-template-columns: minmax(0, 1fr);
-          gap: var(--sl-spacing-large);
-        }
-        .flow-crumb {
-          display: flex;
-          overflow-wrap: anywhere;
-          align-items: center;
-          gap: var(--sl-spacing-x-small);
-          color: var(--console-meta-color);
-          font-size: var(--console-text-meta);
-          margin-bottom: var(--sl-spacing-small);
-        }
-        .flow-crumb a {
-          color: var(--console-link-color);
-          text-decoration: none;
-        }
-        .flow-head {
-          display: flex;
-          gap: var(--sl-spacing-medium);
-          align-items: center;
-          justify-content: space-between;
-        }
-        .flow-title {
-          min-width: 0;
-        }
-        .flow-head h1 {
-          margin: 0;
-          font-size: var(--console-text-h1);
-          line-height: 1.2;
-          font-weight: 600;
-          overflow-wrap: anywhere;
-        }
-        .flow-head h1:focus {
-          outline: none;
-        }
-        .flow-sentence {
-          min-height: 1.5em;
-          margin: var(--sl-spacing-x-small) 0 0;
-          color: var(--console-meta-color);
-          font-size: var(--console-text-body);
-          overflow-wrap: anywhere;
-        }
-        .flow-actions {
-          display: flex;
-          flex-wrap: wrap;
-          max-width: 100%;
-          flex: none;
-          gap: var(--sl-spacing-small);
-          align-items: center;
-          justify-content: flex-end;
-        }
-        .flow-actions resource-actions {
-          width: max-content;
-        }
-        .flow-tabs {
-          display: flex;
-          gap: var(--sl-spacing-x-small);
-          border-bottom: 1px solid var(--console-hairline);
-          overflow-x: auto;
-          margin-top: calc(-1 * var(--sl-spacing-small));
-        }
-        .flow-tabs button {
-          background: none;
-          border: 0;
-          border-bottom: 2px solid transparent;
-          color: var(--console-meta-color);
-          font: inherit;
-          font-size: var(--console-text-body);
-          padding: var(--sl-spacing-small) var(--sl-spacing-medium);
-          cursor: pointer;
-          white-space: nowrap;
-        }
-        .flow-tabs button[aria-selected='true'] {
-          color: var(--sl-color-neutral-900);
-          border-bottom-color: var(--sl-color-primary-600);
-        }
-        .flow-tabs button:focus-visible {
-          outline: var(--sl-focus-ring);
-        }
-        .flow-grid {
-          display: grid;
-          grid-template-columns: minmax(0, 1fr) minmax(16rem, 20rem);
-          gap: var(--sl-spacing-large);
-          align-items: start;
-        }
-        .flow-main {
-          display: grid;
-          gap: var(--sl-spacing-medium);
-          min-width: 0;
-        }
-        .flow-card,
-        .flow-facts,
-        .flow-related {
-          background: var(--console-surface, var(--sl-color-neutral-50));
-          border-radius: var(--sl-border-radius-large);
-          padding: var(--sl-spacing-medium) var(--sl-spacing-large);
-        }
-        .flow-card h2,
-        .flow-related h2,
-        .cases-head h2 {
-          margin: 0 0 var(--sl-spacing-small);
-          font-size: var(--console-text-card-title);
-          font-weight: 600;
-        }
-        .flow-facts {
-          display: grid;
-          grid-template-columns: repeat(4, minmax(0, 1fr));
-          gap: var(--sl-spacing-medium);
-        }
-        .flow-facts > div {
-          display: grid;
-          grid-template-columns: minmax(0, 1fr);
-          gap: var(--sl-spacing-2x-small);
-          min-width: 0;
-          overflow-wrap: anywhere;
-        }
-        .flow-facts strong,
-        .case-link,
-        .flow-card {
-          font-size: var(--console-text-body);
-        }
-        .flow-facts strong {
-          font-weight: 600;
-        }
-        .fact-label {
-          color: var(--console-meta-color);
-          font-size: var(--console-text-meta);
-        }
-        .fact-link,
-        .flow-card a,
-        .case-note a {
-          color: var(--console-link-color);
-        }
-        .flow-related {
-          display: grid;
-          gap: var(--sl-spacing-2x-small);
-        }
-        .related-row {
-          display: flex;
-          align-items: center;
-          gap: var(--sl-spacing-small);
-          min-height: 2rem;
-          color: var(--sl-color-neutral-700);
-          text-decoration: none;
-          font-size: var(--console-text-meta);
-          overflow-wrap: anywhere;
-        }
-        .related-row:hover,
-        .related-row:focus-visible {
-          color: var(--sl-color-primary-600);
-        }
-        .related-row .grow {
-          flex: 1;
-          min-width: 0;
-        }
-        .cases {
-          padding-inline: 0;
-          padding-bottom: 0;
-        }
-        .cases-head,
-        .cases-foot,
-        .case-note {
-          padding-inline: var(--sl-spacing-large);
-        }
-        #cases-title {
-          scroll-margin-top: var(--sl-spacing-large);
-        }
-        .cases-head .fact-link {
-          font-size: var(--console-text-meta);
-          display: inline-flex;
-          align-items: center;
-          margin-inline-end: var(--sl-spacing-medium);
-        }
-        .cases-head {
-          padding-bottom: var(--sl-spacing-small);
-          display: flex;
-          flex-wrap: wrap;
-          gap: var(--sl-spacing-small);
-          align-items: baseline;
-          justify-content: space-between;
-        }
-        .case-filters {
-          display: flex;
-          flex-wrap: wrap;
-          gap: var(--sl-spacing-2x-small);
-        }
-        .case-note button,
-        .case-filters button {
-          font: inherit;
-          font-size: var(--console-text-meta);
-          background: none;
-          color: var(--console-meta-color);
-          border: 1px solid var(--console-hairline);
-          border-radius: var(--sl-border-radius-pill);
-          padding: var(--sl-spacing-3x-small) var(--sl-spacing-small);
-          cursor: pointer;
-        }
-        .case-filters button[aria-pressed='true'] {
-          color: var(--sl-color-neutral-900);
-          border-color: var(--sl-color-primary-600);
-        }
-        .case-note button {
-          color: var(--console-link-color);
-          margin-inline-start: var(--sl-spacing-small);
-        }
-        .case-list {
-          list-style: none;
-          margin: 0;
-          padding: 0;
-        }
-        .case-row {
-          display: grid;
-          grid-template-columns: minmax(0, 1fr) auto minmax(8rem, auto);
-          gap: var(--sl-spacing-medium);
-          align-items: center;
-          padding: var(--sl-spacing-small) var(--sl-spacing-large);
-          border-top: 1px solid var(--console-hairline);
-        }
         .case-subject {
           min-width: 0;
           overflow: hidden;
@@ -700,11 +485,6 @@ export class FlowView extends LitElement {
         }
         .case-cost .stroke {
           width: 5em;
-        }
-        .case-time {
-          color: var(--console-meta-color);
-          font-size: var(--console-text-meta);
-          text-align: right;
         }
         .cases-foot {
           display: flex;
@@ -759,107 +539,8 @@ export class FlowView extends LitElement {
         .edit-step-title:focus {
           outline: none;
         }
-        .stroke {
-          display: inline-block;
-          width: 12em;
-          max-width: 100%;
-          height: 0.8em;
-          border-radius: var(--sl-border-radius-small);
-          background: var(--console-hover-tint, var(--sl-color-neutral-200));
-          vertical-align: middle;
-        }
-        h1 .stroke {
-          width: min(10em, 45vw);
-        }
-        .flow-facts .stroke {
-          width: min(8em, 80%);
-        }
-        .case-row[data-skeleton-row] > .stroke:nth-child(2) {
-          width: 5em;
-        }
-        .cases .first-placeholder {
-          width: 4em;
-        }
-        .case-row[data-skeleton-row] {
-          min-height: calc(2 * var(--sl-spacing-medium));
-        }
-        @media (max-width: 1099px) {
-          .flow-grid {
-            grid-template-columns: minmax(0, 1fr);
-          }
-        }
-        @media (max-width: 767px) {
-          .flow-head {
-            align-items: flex-start;
-            flex-direction: column;
-          }
-          .flow-sentence {
-            min-height: 1.5em;
-          }
-          .flow-tabs button {
-            padding-inline: var(--sl-spacing-small);
-          }
-          .cases-head,
-          .cases-foot,
-          .case-row,
-          .case-note {
-            padding-inline: var(--sl-spacing-medium);
-          }
-          .case-filters button {
-            padding-inline: var(--sl-spacing-x-small);
-          }
-          .flow-actions {
-            justify-content: flex-start;
-          }
-          .flow-facts {
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-            align-items: start;
-          }
-          .case-time {
-            display: flex;
-            flex-direction: row-reverse;
-            justify-content: flex-end;
-            gap: var(--sl-spacing-small);
-            grid-column: 1 / -1;
-            text-align: left;
-          }
-          .case-row {
-            grid-template-columns: minmax(0, 1fr) auto;
-            row-gap: var(--sl-spacing-2x-small);
-          }
-          .edit-foot {
-            flex-direction: column-reverse;
-          }
-        }
-        @media (max-width: 767px), (pointer: coarse) {
-          .case-note button,
-          .cases-head .fact-link,
-          .case-subject a,
-          .case-note button,
-          .flow-tabs button,
-          .related-row,
-          .case-filters button,
-          .flow-crumb a {
-            min-height: 44px;
-          }
-          .case-subject a {
-            min-width: 44px;
-          }
-          .flow-crumb a,
-          .case-filters button {
-            min-width: 44px;
-            justify-content: center;
-            display: inline-flex;
-            align-items: center;
-          }
-          .flow-actions sl-button::part(base),
-          .edit-foot sl-button::part(base),
-          .pager sl-button::part(base) {
-            min-height: 44px;
-            align-items: center;
-          }
-        }
       `,
+      flowDetailLayout,
       flowStepsStyles,
     ],
   ];
@@ -2593,10 +2274,7 @@ export class FlowView extends LitElement {
           ${!loading ? html`<a class="fact-link" href=${consoleHref(`/console/flows/executions?flow_id=${encodeURIComponent(this.flowId || '')}&range=all`)}>Open in Runs</a>` : nothing}
           ${
             loading
-              ? html`<span
-                  class="stroke first-placeholder"
-                  aria-hidden="true"
-                ></span>`
+              ? pendingCaseLinks()
               : this.flow.execution_stats?.first_execution_id
                 ? html`<a
                     class="fact-link"
@@ -2632,19 +2310,7 @@ export class FlowView extends LitElement {
               >
             </p>`
           : rows === null
-            ? Array.from(
-                { length: 12 },
-                () =>
-                  html` <div
-                    class="case-row"
-                    data-skeleton-row
-                    aria-hidden="true"
-                  >
-                    <span class="stroke"></span>
-                    <span class="stroke"></span>
-                    <span class="case-time"><span class="stroke"></span></span>
-                  </div>`
-              )
+            ? pendingCaseRows()
             : rows.length === 0
               ? html`<p class="case-note" data-testid="cases-empty">
                   ${

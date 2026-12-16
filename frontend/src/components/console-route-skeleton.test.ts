@@ -1,6 +1,9 @@
 import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { sendKeys } from '@web/test-runner-commands';
+import { consoleRouteLoadingRenderer } from '../console-loading';
+import { ConsoleReadCache } from '../console-read-cache';
+import { setConsoleSession } from '../console-session';
 import { loadShoelaceTokens } from '../utils/test-shoelace-theme';
 import { resetInputModalityForTests } from '../utils/input-modality';
 import { Router } from '../router';
@@ -8,6 +11,14 @@ import {
   consoleLoadingRenderer,
   ConsoleRouteSkeleton,
 } from './console-route-skeleton';
+
+const deferred = (): { load: () => Promise<void>; resolve: () => void } => {
+  let resolve!: () => void;
+  const promise = new Promise<void>((r) => {
+    resolve = r;
+  });
+  return { load: () => promise, resolve };
+};
 
 describe('ConsoleRouteSkeleton', () => {
   it('moves focus to the title on a full load without drawing a ring', async () => {
@@ -64,13 +75,6 @@ describe('ConsoleRouteSkeleton', () => {
       tabs: [{ label: 'Runs', href: '/runs' }],
       filters: ['All runs'],
       columns: [{ label: 'Cause' }, { label: 'State' }, { label: 'Runs' }],
-    };
-    const deferred = (): { load: () => Promise<void>; resolve: () => void } => {
-      let resolve!: () => void;
-      const promise = new Promise<void>((r) => {
-        resolve = r;
-      });
-      return { load: () => promise, resolve };
     };
     const a = deferred(),
       b = deferred(),
@@ -147,5 +151,268 @@ describe('ConsoleRouteSkeleton', () => {
       router.unsubscribe();
       history.replaceState(null, '', old);
     }
+  });
+});
+
+describe('delayed Tools and Flow modules', () => {
+  let parent: HTMLElement;
+  let cache: ConsoleReadCache;
+  const old = location.href;
+
+  beforeEach(async () => {
+    parent = await fixture<HTMLElement>(html`<div></div>`);
+    cache = new ConsoleReadCache({
+      person: 'member',
+      effectivePerson: 'member',
+      account: 'account',
+      scope: 'team',
+      accessRevision: '1',
+    });
+    setConsoleSession({ enabled: true, permissions: null, cache });
+    sinon
+      .stub(window, 'matchMedia')
+      .returns({ matches: true } as MediaQueryList);
+  });
+  afterEach(() => {
+    sinon.restore();
+    setConsoleSession(null);
+    history.replaceState(null, '', old);
+  });
+
+  function pending(address: string): () => void {
+    const { pathname, search, hash } = new URL(address, location.origin);
+    return consoleRouteLoadingRenderer.pending({
+      parent,
+      atOutlet: false,
+      pathname,
+      search,
+      hash,
+    });
+  }
+
+  for (const [address, heading, active, column] of [
+    ['/console/tools', 'Tools', 'Servers', 'Server'],
+    [
+      '/console/tools?scope=all&mcp_rule=no_rules',
+      'Tools without a rule',
+      'Servers',
+      'Tool',
+    ],
+    ['/console/tools?server=one', 'Server', 'Tools', 'Tool'],
+    ['/console/tools?scope=all', 'All tools', 'Servers', 'Tool'],
+    ['/console/tools?server=one&section=rules', 'Server', 'Rules', 'Tool'],
+    ['/console/tools/tool-sets', 'Tool sets', 'Tool sets', 'Tool set'],
+    ['/console/tools?tab=tool-sets', 'Tool sets', 'Tool sets', 'Tool set'],
+    ['/console/tools/native?tab=mcp', 'Native tools', 'Native tools', 'Tool'],
+    ['/console/tools?tab=native', 'Native tools', 'Native tools', 'Tool'],
+    [
+      '/console/rules/approval-workflows',
+      'Approval workflows',
+      'Approval workflows',
+      'Workflow',
+    ],
+    [
+      '/console/tools?edit_workflow=example',
+      'Approval workflows',
+      'Approval workflows',
+      'Workflow',
+    ],
+  ]) {
+    it('reserves the selected directory at ' + address, async () => {
+      const stop = pending(address);
+      const el = parent.querySelector('console-route-skeleton')!;
+      expect(el).to.exist;
+      await nextFrame();
+      const root = el.shadowRoot!;
+      expect(root.activeElement).to.equal(root.querySelector('h1'));
+      expect(root.querySelector('h1')!.textContent!.trim()).to.equal(heading);
+      expect(
+        root.querySelector('nav [aria-current="page"]')!.textContent!.trim()
+      ).to.equal(active);
+      expect(root.querySelector('[aria-busy=true]')).to.exist;
+      expect(
+        root.querySelector('[data-skeleton-count]')!.textContent!.trim()
+      ).to.equal('');
+      const table = root.querySelector('console-windowed-list')!;
+      expect(table.columns[0].label).to.equal(column);
+      expect(table.shadowRoot!.querySelector('[data-skeleton-row]')).to.exist;
+      expect(el.getAnimations({ subtree: true })).to.be.empty;
+      stop();
+      expect(parent.childElementCount).to.equal(0);
+    });
+  }
+
+  it('reserves the clear control for a tool search in the destination fragment', async () => {
+    const stop = pending('/console/tools#tool=example');
+    await nextFrame();
+    const bar = parent.firstElementChild!.shadowRoot!.querySelector('.bar')!;
+    expect(bar.textContent).to.contain('Clear filters');
+    expect(bar.hasAttribute('inert')).to.be.true;
+    stop();
+  });
+
+  it('holds space for both Tool set actions while access is unknown', async () => {
+    const stop = pending('/console/tools/tool-sets');
+    await nextFrame();
+    const root = parent.firstElementChild!.shadowRoot!;
+    const actions = root.querySelector('.set-actions')!;
+    expect(actions.hasAttribute('inert')).to.be.true;
+    expect(actions.children).to.have.length(2);
+    for (const slot of actions.children) {
+      expect(getComputedStyle(slot).visibility).to.equal('hidden');
+      expect(slot.getBoundingClientRect().width).to.be.greaterThan(0);
+    }
+    stop();
+  });
+
+  it('keeps Connections separate from servers and their tools', async () => {
+    const clients = pending('/console/tools?tab=clients');
+    await nextFrame();
+    expect(
+      parent.firstElementChild!.shadowRoot!.querySelector('h1')!.textContent
+    ).to.equal('Connections');
+    clients();
+    const server = pending('/console/tools?connect=one');
+    await nextFrame();
+    const root = parent.firstElementChild!.shadowRoot!;
+    expect(root.querySelector('nav [aria-current=page]')!.textContent).to.equal(
+      'Connections'
+    );
+    expect(root.querySelector('console-windowed-list')).to.equal(null);
+    server();
+  });
+
+  it('keeps classic, setup, new, edit and other static routes on their own renderers', () => {
+    for (const url of [
+      '/console/tools?setup=mcp',
+      '/console/tools?editor=advanced',
+      '/console/tools?mcp_server=a&mcp_server=b',
+      '/console/flows/new',
+      '/console/flows/runners',
+      '/console/flows/example?edit=true',
+    ]) {
+      const stop = pending(url);
+      expect(parent.firstElementChild, url).to.equal(null);
+      stop();
+    }
+    for (const enabled of [true, false]) {
+      setConsoleSession({ enabled, permissions: enabled ? [] : null, cache });
+      for (const path of ['/console/tools', '/console/flows/example']) {
+        const stop = pending(path);
+        expect(parent.firstElementChild, path).to.equal(null);
+        stop();
+      }
+    }
+  });
+
+  it('uses the destination through interruptions and retries without losing the tab or fragment', async () => {
+    const outlet = parent;
+    const router = new Router(outlet);
+    const tools = deferred(),
+      sets = deferred(),
+      flow = deferred();
+    const load = sinon
+      .stub()
+      .onFirstCall()
+      .callsFake(async () => {
+        await flow.load();
+        throw new Error('Rejected module');
+      })
+      .resolves();
+    try {
+      router.setLoadingRenderer(consoleRouteLoadingRenderer);
+      await router.setRoutes(
+        [
+          {
+            path: '/console',
+            component: 'test-shell',
+            children: [
+              { path: 'start', component: 'test-start' },
+              { path: 'tools', component: 'tools-view', load: tools.load },
+              {
+                path: 'tools/tool-sets',
+                component: 'tools-view',
+                load: sets.load,
+              },
+              { path: 'flows/:flowId', component: 'flow-view', load },
+            ],
+          },
+        ],
+        true
+      );
+      await router.render('/console/start');
+      parent = outlet.firstElementChild as HTMLElement;
+      const first = router.render('/console/tools');
+      await nextFrame();
+      const previous = parent.firstElementChild;
+      expect(previous?.localName).to.equal('console-route-skeleton');
+      const second = router.render('/console/tools/tool-sets');
+      await nextFrame();
+      expect(previous!.isConnected).to.be.false;
+      const url = '/console/flows/example?tab=cost#details';
+      const last = router.render(url);
+      await nextFrame();
+      const view = parent.firstElementChild!;
+      const root = view.shadowRoot!;
+      expect(root.querySelector('h1')!.textContent!.trim()).to.equal('Flow');
+      expect(root.activeElement).to.equal(root.querySelector('h1'));
+      expect(
+        root
+          .querySelector('.flow-tabs [aria-current=page]')!
+          .textContent!.trim()
+      ).to.equal('Cost');
+      expect(root.querySelectorAll('.flow-facts .fact-label')).to.have.length(
+        7
+      );
+      expect(root.querySelector('.cases [data-skeleton-row]')).to.exist;
+      expect(root.querySelector('.flow-related [data-skeleton-row]')).to.exist;
+      sets.resolve();
+      tools.resolve();
+      await Promise.all([first, second]);
+      expect(parent.firstElementChild).to.equal(view);
+      flow.resolve();
+      await last;
+      const go = sinon.spy(Router, 'go');
+      parent
+        .firstElementChild!.shadowRoot!.querySelector<HTMLButtonElement>(
+          '[role=alert] button'
+        )!
+        .click();
+      await waitUntil(() => !!parent.querySelector('flow-view'));
+      expect(go.calledOnceWith(url)).to.be.true;
+      expect(location.pathname + location.search + location.hash).to.equal(url);
+      expect(load.calledTwice).to.be.true;
+      expect(parent.childElementCount).to.equal(1);
+    } finally {
+      router.unsubscribe();
+    }
+  });
+
+  it('reserves only the facts and actions available to a reader', async () => {
+    setConsoleSession({ enabled: true, permissions: ['view_flows'], cache });
+    const stop = pending('/console/flows/example?state=failed');
+    await nextFrame();
+    const root = parent.firstElementChild!.shadowRoot!;
+    expect(root.querySelector('.flow-facts')!.textContent).not.to.contain(
+      'Metered cost'
+    );
+    expect(root.querySelector('.flow-actions')!.textContent).to.contain(
+      'Open runs'
+    );
+    expect(root.querySelector('[aria-pressed=true]')!.textContent).to.contain(
+      'Failed'
+    );
+    stop();
+  });
+
+  it('clears a pending directory on scope disposal', async () => {
+    const stop = pending('/console/tools');
+    await nextFrame();
+    expect(parent.firstElementChild?.localName).to.equal(
+      'console-route-skeleton'
+    );
+    cache.dispose();
+    expect(parent.childElementCount).to.equal(0);
+    stop();
   });
 });

@@ -1,3 +1,9 @@
+import {
+  inventoryFilters,
+  serverColumns as columns,
+  toolColumns,
+  serverTabs,
+} from './tools-route';
 import { html, css, LitElement, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
@@ -18,11 +24,7 @@ import {
   clearRuleSuggestions,
 } from '../utils/pending-rule-suggestions';
 import { confirmDialog } from './confirm-dialog';
-import {
-  type ConsoleColumn,
-  type ConsoleRow,
-  type ListAnchor,
-} from './console-windowed-list';
+import { type ConsoleRow, type ListAnchor } from './console-windowed-list';
 import {
   Directory,
   filter,
@@ -84,36 +86,7 @@ const coverage = [
   ['disabled', 'Disabled'],
   ['unknown', 'Unknown'],
 ];
-const columns: ConsoleColumn[] = [
-  { label: 'Server', sort: 'name' },
-  { label: 'State', sort: 'status' },
-  { label: 'No rule', sort: 'no_rule', numeric: true },
-  { label: 'Tools', sort: 'tools', numeric: true },
-  { label: 'Sign-in', sort: 'mode' },
-  { label: 'Last scan', sort: 'scan' },
-];
-const toolColumns: ConsoleColumn[] = [
-  { label: 'Tool', sort: 'name' },
-  { label: 'Rule state', sort: 'coverage' },
-  { label: 'Access' },
-  { label: 'Server', sort: 'server' },
-];
 const anchors = new WeakMap<object, Map<string, ListAnchor>>();
-
-function currentFilters(params: URLSearchParams): Record<string, string> {
-  return {
-    query:
-      params.get('mcp_q') ||
-      new URLSearchParams(location.hash.slice(1)).get('tool') ||
-      '',
-    status: params.get('mcp_status') || '',
-    state: params.get('state') || '',
-    mode: params.get('mode') || '',
-    coverage: params.get('mcp_rule') || '',
-    hint: params.get('hint') || '',
-    workflow: params.get('mcp_workflow') || '',
-  };
-}
 
 /** This element is mounted by the window only while the route is expanded. */
 @customElement('inspect-tool')
@@ -452,7 +425,7 @@ export class ServerInventory extends LitElement {
     this.panel = params.has('connect')
       ? 'connections'
       : params.get('section') || 'tools';
-    this.filters = currentFilters(params);
+    this.filters = inventoryFilters(params, url.hash);
     this.advanced = !!(
       this.filters.workflow ||
       this.filters.status ||
@@ -561,7 +534,7 @@ export class ServerInventory extends LitElement {
     if (key === 'mcp_rule' && !value) url.searchParams.delete('scope');
     if (key === 'mcp_q' && url.hash.startsWith('#tool=')) url.hash = '';
     history.replaceState(history.state, '', url);
-    this.filters = currentFilters(url.searchParams);
+    this.filters = inventoryFilters(url.searchParams, url.hash);
     this.reload(url.searchParams);
     this.requestUpdate();
   }
@@ -935,19 +908,12 @@ export class ServerInventory extends LitElement {
       ${count?.rules_available === false ? html`<div role="alert">Rule coverage is unavailable. <sl-button size="small" @click=${this.refresh}>Retry</sl-button></div>` : nothing}`;
   }
   private detailTabs(): unknown {
-    const params = new URLSearchParams(location.search);
-    params.set('server', this.server);
-    for (const key of ['connect', 'section', 'dialog']) params.delete(key);
-    const href = root + '?' + params;
-    return html`<nav aria-label="Server">
-        ${['Tools', 'Rules', 'Connections'].map((title) => html`<a href=${href + '&section=' + title.toLowerCase()} aria-current=${this.panel === title.toLowerCase() ? 'page' : 'false'}>${title}</a>`)}
-      </nav>
-      <div class="links">
-        <a href="/console/tools/tool-sets">Tool sets</a>
-        ${this.can('view_agents') ? html`<a href="/console/agents">Agents</a>` : nothing}
-        <a href="/console/rules">Rules</a
-        ><a href="/console/agents/connections">Agent connections</a>
-      </div>`;
+    return serverTabs(
+      new URLSearchParams(location.search),
+      this.server,
+      this.panel,
+      this.can('view_agents')
+    );
   }
   private connections(): unknown {
     const row = this.row;

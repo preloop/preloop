@@ -49,6 +49,7 @@ import {
 } from '../../api';
 import '../../components/permission-denied';
 import '../../components/route-loading';
+import { consoleRouteLoadingRenderer } from '../../console-loading';
 import { ConsoleReadCache, sameScope } from '../../console-read-cache';
 import {
   ActionCatalogueStore,
@@ -805,6 +806,8 @@ export class ConsoleShell extends LitElement {
 
   async connectedCallback() {
     super.connectedCallback();
+    // Load the authenticated page layouts with their shell, off the public path.
+    router.setLoadingRenderer(consoleRouteLoadingRenderer);
     beginConsoleSession();
     beginOverviewShell();
     window.addEventListener('show-upgrade-modal', this._handleShowUpgradeModal);
@@ -1915,6 +1918,16 @@ export class ConsoleShell extends LitElement {
       ) {
         return root.shadowRoot?.querySelector<HTMLElement>('h1') ?? null;
       }
+      // These two hosts render native titles. Keep any row or dialog the
+      // leaf has already focused, including a restored history anchor.
+      if (
+        this._newFrame &&
+        view?.matches('tools-view, flow-view') &&
+        !view.shadowRoot?.activeElement &&
+        root instanceof HTMLElement &&
+        root.matches('.flow-page[aria-busy] .flow-head h1, .page > header h1')
+      )
+        return root;
       for (const child of root.children) {
         const heading =
           (child.shadowRoot && find(child.shadowRoot)) || find(child);
