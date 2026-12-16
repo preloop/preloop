@@ -451,11 +451,55 @@ describe('Agents and connections directories', () => {
       const trigger = button(inventory, 'Add an agent');
       trigger.focus();
       await sendKeys({ press: 'Enter' });
+      // The production setup owns its dialog.
       const dialog = () =>
-        root.querySelector('sl-dialog[open][label="Add an agent"]');
+        root
+          .querySelector('add-agent')
+          ?.shadowRoot?.querySelector('sl-dialog[open][label="Add an agent"]');
       await waitUntil(() => !!dialog()?.matches(':focus-within'));
       await sendKeys({ press: 'Escape' });
       await waitUntil(() => !dialog() && trigger.matches(':focus-within'));
+    } finally {
+      setConsoleSession(null);
+      resetConsolePreferencesForTest();
+    }
+  });
+  it('keeps the earlier setups one step away from Add an agent', async () => {
+    api = mockApi({
+      routes: [page(agents, rows), { path: summary, body: {} }],
+    });
+    await import('./agents-view');
+    history.replaceState({}, '', '/console/agents?dialog=add');
+    setNewConsoleForTest(true);
+    setConsoleSession({
+      ...session,
+      permissions: [
+        ...(session.permissions ?? []),
+        'manage_own_agents',
+        'view_tools',
+        'manage_tools',
+      ],
+    });
+    try {
+      const host = await fixture(html`<agents-view></agents-view>`);
+      const root = host.shadowRoot!;
+      await waitUntil(() => root.querySelector('add-agent'), 'production');
+      expect(root.querySelector('preloop-deploy-wizard')).to.equal(null);
+      const add = root.querySelector('add-agent')!;
+      await waitUntil(() =>
+        add.shadowRoot!.querySelector('[data-other-setup]')
+      );
+      add.shadowRoot!.querySelector<HTMLElement>('[data-other-setup]')!.click();
+      await waitUntil(
+        () => root.querySelector('preloop-deploy-wizard'),
+        'earlier wizard'
+      );
+      expect(root.querySelector('add-agent')).to.equal(null);
+      expect(
+        root
+          .querySelector('preloop-deploy-wizard')!
+          .getAttribute('initial-path')
+      ).to.equal('custom');
     } finally {
       setConsoleSession(null);
       resetConsolePreferencesForTest();

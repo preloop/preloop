@@ -8,6 +8,7 @@ import {
 } from '../../console-session';
 import { hasPermission } from '../../permissions';
 import './agent-inventory';
+import '../../components/add-agent';
 import '../../components/discovery-type-review';
 import { keyed } from 'lit/directives/keyed.js';
 import '../../components/extension-directory';
@@ -1322,6 +1323,11 @@ export class AgentsView extends LitElement {
   @state() private inventorySession?: ConsoleSession;
   @state() private directoryAddress = '';
   @state() private adding = false;
+  /**
+   * Add an agent opens the production key setup. Other setups keeps the
+   * earlier wizard reachable from inside it.
+   */
+  @state() private productionAdd = true;
   @state() private resolving = false;
   private unsubscribeFrame?: () => void;
   private unsubscribeScope?: () => void;
@@ -1418,7 +1424,11 @@ export class AgentsView extends LitElement {
     else if (action === 'onboard' || action === 'add') {
       this.adding = action === 'add';
       this.showOnboardingDialog = true;
-      void focusFormTitle(this, new AbortController().signal);
+      void focusFormTitle(
+        this,
+        new AbortController().signal,
+        this.showsProductionAdd ? 'add-agent' : undefined
+      );
     }
   }
 
@@ -1596,6 +1606,7 @@ export class AgentsView extends LitElement {
       url.searchParams.delete('onboard');
       history.replaceState(history.state, '', url);
       this.adding = false;
+      this.productionAdd = true;
     }
     if (this.restoreListPosition && !this.loading) void this.restorePosition();
     this.classList.toggle('canvas-fill', this.effectiveView === 'canvas');
@@ -5392,14 +5403,18 @@ export class AgentsView extends LitElement {
       },
       { once: true }
     );
-    await focusFormTitle(this, signal);
+    await focusFormTitle(
+      this,
+      signal,
+      this.showsProductionAdd ? 'add-agent' : undefined
+    );
   }
 
   /**
    * Back to what opened Onboard: the page's own button, also when Add or
    * Find opened it from the header, never the document body.
    */
-  private returnOnboardingFocus(): void {
+  private returnOnboardingFocus(adding = this.adding): void {
     if (!this.isConnected || this.resolving) return;
     if (this.inventorySession) {
       if (this.inventorySession.cache.disposed) return;
@@ -5411,7 +5426,7 @@ export class AgentsView extends LitElement {
       const more = inventory?.querySelector<HTMLElement>(
         '.actions sl-button[slot=trigger]'
       );
-      (this.adding ? (primary ?? more) : (more ?? primary))?.focus({
+      (adding ? (primary ?? more) : (more ?? primary))?.focus({
         preventScroll: true,
       });
       return;
@@ -5426,7 +5441,34 @@ export class AgentsView extends LitElement {
     target?.focus({ preventScroll: true });
   }
 
+  /** The production setup replaces the wizard only in the new console. */
+  private get showsProductionAdd(): boolean {
+    return (
+      this.adding &&
+      this.productionAdd &&
+      !!this.inventorySession &&
+      !this.inventorySession.cache.disposed
+    );
+  }
+
   private renderOnboardingDialog() {
+    if (this.showsProductionAdd)
+      return this.showOnboardingDialog
+        ? html`<add-agent
+            .session=${this.inventorySession!}
+            @agent-created=${() => void this.loadAgents()}
+            @other-setup=${async () => {
+              this.productionAdd = false;
+              await focusFormTitle(this, new AbortController().signal);
+            }}
+            @setup-close=${() => {
+              this.showOnboardingDialog = false;
+              void this.updateComplete.then(() =>
+                this.returnOnboardingFocus(true)
+              );
+            }}
+          ></add-agent>`
+        : nothing;
     return html`
       <sl-dialog
         label=${this.adding ? 'Add an agent' : 'Onboard an existing agent'}
