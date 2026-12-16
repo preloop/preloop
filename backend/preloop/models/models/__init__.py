@@ -401,6 +401,7 @@ __all__ = [
     "FlowExecutionLog",
     "FlowConversation",
     "FlowConversationMessage",
+    "SessionBinding",
     "GatewayUsageSearchDocument",
     "WebAuthnCredential",
     "Webhook",
@@ -605,7 +606,7 @@ from .agent_approval import AgentApproval, AgentDecisionEvent
 from .discovery_device import DiscoveryDevice
 from .extension_content import ExtensionContent
 from .tool_registry_entry import ToolRegistryEntry
-from .flow_conversation import FlowConversation, FlowConversationMessage
+from .flow_conversation import FlowConversation, FlowConversationMessage, SessionBinding
 
 from .extension_enforcement_policy import ExtensionEnforcementPolicy
 from .extension_policy_delivery import ExtensionPolicyDelivery

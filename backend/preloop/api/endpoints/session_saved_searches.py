@@ -34,12 +34,20 @@ from preloop.models.db.session import get_db_session
 from preloop.models.models.account import Account
 from preloop.models.models.session_saved_search import (
     FILTER_SCHEMA_VERSION,
+    VIEW_SCHEMA_VERSION,
     VISIBILITY_ACCOUNT,
     VISIBILITY_PRIVATE,
     SessionSavedSearch,
 )
 from preloop.models.models.user import User
+from preloop.schemas.session_reader import (
+    QueryFilters,
+    SessionQuery,
+    SessionViewFilters,
+)
+from preloop.services.session_reader import read_page
 from preloop.schemas.session_saved_search import (
+    validate_definition,
     SessionSavedSearchCreate,
     SessionSavedSearchList,
     SessionSavedSearchRead,
@@ -161,7 +169,9 @@ def _create(
             query=payload.query,
             mode=payload.mode,
             filters=saved_search_service.filters_payload(payload.filters),
-            filters_version=FILTER_SCHEMA_VERSION,
+            filters_version=VIEW_SCHEMA_VERSION
+            if isinstance(payload.filters, SessionViewFilters)
+            else FILTER_SCHEMA_VERSION,
             ranking_identity=ranking_identity(),
             max_snippets_per_session=payload.max_snippets_per_session,
             include_snippet_text=payload.include_snippet_text,
@@ -195,7 +205,20 @@ def _update(
     }
     if payload.filters is not None:
         values["filters"] = saved_search_service.filters_payload(payload.filters)
-        values["filters_version"] = FILTER_SCHEMA_VERSION
+        values["filters_version"] = (
+            VIEW_SCHEMA_VERSION
+            if isinstance(payload.filters, SessionViewFilters)
+            else FILTER_SCHEMA_VERSION
+        )
+    existing = saved_search_service.to_read(saved, caller_user_id=user.id)
+    try:
+        validate_definition(
+            values.get("query", saved.query),
+            payload.filters or existing.filters,
+            values.get("mode", saved.mode),
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     if not values:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -253,22 +276,29 @@ def _run(
     saved = _load_visible(
         db, account=account, user=user, saved_search_id=saved_search_id, for_update=True
     )
-    if not can_search_session_content(db, user):
-        session_search_audit.record_search(
+    if saved.filters_version == VIEW_SCHEMA_VERSION:
+        if paging.offset or paging.limit > 50:
+            raise HTTPException(422, "Use a view cursor and a limit of at most 50")
+        page = read_page(
             db,
-            account_id=account.id,
-            actor=actor,
-            query=saved.query,
-            mode=saved.mode,
-            status=session_search_audit.STATUS_DENIED,
-            reason="permission:search_session_content",
-            limit=paging.limit,
-            offset=paging.offset,
+            user,
+            SessionQuery(
+                query=saved.query,
+                filters=QueryFilters.model_validate(saved.filters),
+                cursor=paging.cursor,
+                limit=paging.limit if "limit" in paging.model_fields_set else 50,
+                include_snippet_text=saved.include_snippet_text
+                and saved.max_snippets_per_session > 0,
+            ),
         )
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Insufficient permissions. Required: search_session_content",
+        crud_session_saved_search.record_run(db, saved=saved, commit=True)
+        return SessionSavedSearchRunResponse(
+            saved_search=saved_search_service.to_read(saved, caller_user_id=user.id),
+            search=page,
+            ranking_changed=False,
         )
+    if paging.cursor:
+        raise HTTPException(422, "Legacy saved searches use offset")
     response = saved_search_service.run_saved_search(
         db,
         account_id=account.id,

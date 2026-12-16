@@ -51,6 +51,8 @@ from preloop.models.crud.session_search_document import (
 from preloop.models.db.session import get_db_session
 from preloop.models.models.account import Account
 from preloop.models.models.user import User
+from preloop.schemas.session_reader import SessionQuery, SessionPage, SessionRow
+from preloop.services import session_reader
 from preloop.schemas.session_search import (
     SessionSearchRequest,
     SessionSearchResponse,
@@ -273,29 +275,27 @@ def find_runtime_sessions(
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     )
-    can_view_cost = require_session_reader(db, current_user, response)
-    if payload.sort == "cost" and not can_view_cost:
-        payload = payload.model_copy(update={"sort": "last_activity"})
-    owner = own_work_user_id(db, current_user)
-    can_search_content = bool(payload.query.strip()) and can_search_session_content(
-        db, current_user
-    )
-    found = find_sessions(
-        db,
-        account=account,
-        payload=payload,
-        actor=actor,
-        owner_user_id=str(owner) if owner else None,
-        can_search_content=can_search_content,
-        withhold_gateway_cost=not can_view_cost,
-    )
-    if owner is not None:
-        restrict_session_list(db, current_user, found)
-        if found.content_search:
-            visible = {row.id for row in found.items}
-            found.content_search["results"] = [
-                result
-                for result in found.content_search["results"]
-                if result["runtime_session_id"] in visible
-            ]
-    return project_session_list(found, can_view_cost=can_view_cost)
+    found = find_sessions(db, account=account, payload=payload, actor=actor)
+    return restrict_session_list(db, current_user, found)
+
+
+@router.post("/sessions/query")
+@require_permission("view_runtime_sessions")
+def query_sessions(
+    payload: SessionQuery,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> SessionPage:
+    """Page or count the current reader's sessions, keeping words out of URLs."""
+    return session_reader.read_page(db, current_user, payload)
+
+
+@router.get("/sessions/resolve")
+@require_permission("view_runtime_sessions")
+def resolve_session(
+    session_id: str = Query(..., max_length=64),
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> SessionRow:
+    """Resolve an exact session or its permanent thread alias in viewer scope."""
+    return session_reader.resolve(db, current_user, session_id)

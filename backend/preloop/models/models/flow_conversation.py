@@ -3,7 +3,16 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import (
+    BigInteger,
+    text,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base
@@ -52,6 +61,12 @@ class FlowConversationMessage(Base):
         ForeignKey("flow_conversation.id", ondelete="CASCADE"), index=True
     )
     request_id: Mapped[UUID] = mapped_column()
+    reader_revision: Mapped[int] = mapped_column(
+        BigInteger,
+        server_default=text("nextval('session_reader_revision')"),
+        onupdate=text("nextval('session_reader_revision')"),
+        deferred=True,
+    )
     turn: Mapped[int] = mapped_column(Integer)
     text: Mapped[str] = mapped_column(Text)
     answer: Mapped[str] = mapped_column(Text, default="")
@@ -59,3 +74,28 @@ class FlowConversationMessage(Base):
     execution_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("flow_execution.id", ondelete="SET NULL")
     )
+
+
+class SessionBinding(Base):
+    """A runtime alias for one explicit run of a hosted thread."""
+
+    __tablename__ = "session_binding"
+    __table_args__ = (
+        UniqueConstraint(
+            "account_id", "runtime_session_id", name="uq_session_binding_alias"
+        ),
+        UniqueConstraint("account_id", "execution_id", name="uq_session_binding_run"),
+    )
+    account_id: Mapped[UUID] = mapped_column(
+        ForeignKey("account.id", ondelete="CASCADE")
+    )
+    conversation_id: Mapped[UUID] = mapped_column(
+        ForeignKey("flow_conversation.id", ondelete="CASCADE"), index=True
+    )
+    runtime_session_id: Mapped[UUID] = mapped_column(
+        ForeignKey("runtime_session.id", ondelete="CASCADE")
+    )
+    execution_id: Mapped[UUID] = mapped_column(
+        ForeignKey("flow_execution.id", ondelete="CASCADE")
+    )
+    first_turn: Mapped[int] = mapped_column(Integer)
