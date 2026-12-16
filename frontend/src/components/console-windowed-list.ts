@@ -526,7 +526,7 @@ export class ConsoleWindowedList<
                   class=${c.numeric ? 'number' : ''}
                   aria-sort=${ifDefined(!c.sort ? undefined : this.sort === c.sort ? 'ascending' : this.sort === '-' + c.sort ? 'descending' : 'none')}
                 >
-                  ${c.sort ? html`<button @click=${() => this.sortBy(this.sort === c.sort ? '-' + c.sort : c.sort!)}>${c.label}</button>` : c.label}
+                  ${c.sort ? html`<button part="sort" @click=${() => this.sortBy(this.sort === c.sort ? '-' + c.sort : c.sort!)}>${c.label}</button>` : c.label}
                 </th>`
             )}
             <th scope="col" class="action">Actions</th>

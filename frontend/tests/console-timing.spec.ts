@@ -780,6 +780,106 @@ test('probe sees drawer dismissal and outlet paint before the Flows import resol
   }
 });
 
+for (const width of [390, 1440])
+  for (const name of ['Tools', 'Flow detail']) {
+    test(`cold ${width} ${name} import keeps the outlet geometry and heading focus`, async ({
+      browser,
+    }) => {
+      const storageState = await signIn(browser, 'northwind-scale', 'new');
+      const context = await browser.newContext({
+        baseURL,
+        storageState,
+        viewport: { width, height: width === 390 ? 844 : 900 },
+        hasTouch: true,
+        reducedMotion: width === 390 ? 'reduce' : 'no-preference',
+      });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      try {
+        await localOnly(context);
+        const page = await context.newPage();
+        const journey = journeys('new').find((j) => j.name === name)!;
+        const tools = name === 'Tools';
+        let imports = 0;
+        await page.route(`**/assets/${journey.leaf}-*.js`, async (route) => {
+          imports++;
+          await gate;
+          await route.fallback();
+        });
+        await page.goto('/console' + (journey.source ?? '/settings/profile'));
+        const shell = await page.locator('console-shell').elementHandle();
+        const link = await control(page, journey, 'new');
+        const { api, ...destination } = journey;
+        await page.evaluate(observe, {
+          target: await link.elementHandle(),
+          destination,
+          keyboard: false,
+        });
+        expect(imports).toBe(0);
+        await link.tap();
+        await expect.poll(() => imports).toBe(1);
+        const pending = page.locator('console-shell > console-route-skeleton');
+        await expect(pending).toBeVisible();
+        await page.waitForFunction(
+          () => performance.getEntriesByName('console-paint').length
+        );
+        // Keep the real module blocked beyond the first-paint budget.
+        await page.waitForTimeout(160);
+        expect(await page.evaluate(() => window.consoleObservation.ready)).toBe(
+          false
+        );
+        await expect(page.locator(journey.leaf)).toHaveCount(0);
+        await expect(pending.locator('h1')).toBeFocused();
+        const slots = tools
+          ? [
+              'h1',
+              '.state',
+              'nav',
+              '.bar',
+              '.search-slot, .bar sl-input',
+              '.filter-slot, .bar sl-select',
+              '.count',
+              'tr.data',
+            ]
+          : [
+              'h1',
+              '.flow-sentence',
+              '.flow-tabs',
+              '.flow-facts',
+              '.case-filters',
+              '.case-row',
+            ];
+        const layout = async (root: Locator): Promise<number[][]> =>
+          Promise.all(
+            slots.map(async (selector) => {
+              const box = await root.locator(selector).first().boundingBox();
+              if (!box) throw Error('Missing layout slot ' + selector);
+              return [box.x, box.y, box.width, box.height];
+            })
+          );
+        const initial = await layout(pending);
+        release();
+        await page.waitForFunction(() => window.consoleObservation.ready);
+        const leaf = page.locator(journey.leaf);
+        await expect(leaf.locator('h1').first()).toBeFocused();
+        await expect(
+          leaf
+            .locator(tools ? 'tr.data[data-id]' : '.case-row[role=listitem]')
+            .first()
+        ).toBeVisible();
+        await expect.poll(() => layout(leaf)).toEqual(initial);
+        expect(await shell!.evaluate((el) => el.isConnected)).toBe(true);
+        expect(imports).toBe(1);
+        await page.evaluate(() => window.finishConsoleObservation());
+      } finally {
+        release();
+        await context.close();
+      }
+    });
+  }
+
 for (const frame of ['old', 'new'] as const)
   test.describe(frame, () => {
     test('empty scope', async ({ browser }) => {

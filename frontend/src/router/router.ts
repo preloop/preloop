@@ -114,6 +114,9 @@ export interface LoadingSlot {
   isCurrent?: () => boolean;
   /** The path being loaded, so a renderer can draw that page's skeleton. */
   pathname?: string;
+  /** Destination parameters before the router commits history. */
+  search?: string;
+  hash?: string;
 }
 
 /** How the router should render a pending or failed `Route.load()`. */
@@ -709,7 +712,7 @@ export class Router {
       renderId === this.#renderId
         ? this.#loading?.pending({
             ...slot,
-            pathname: target.pathname,
+            ...target,
             isCurrent: () => renderId === this.#renderId,
           })
         : undefined;
@@ -730,7 +733,7 @@ export class Router {
       if (renderId !== this.#renderId) return 'failed';
       if (!this.#loading) throw error;
       stopPending?.();
-      this.#loading.failed({ ...slot, pathname: target.pathname }, error);
+      this.#loading.failed({ ...slot, ...target }, error);
       return 'failed';
     } finally {
       stopPending?.();

@@ -1,0 +1,569 @@
+import { css, html, nothing } from 'lit';
+import { consolePanel } from '../console-route-aliases';
+import { pressConsoleLink } from '../console-transition';
+import { hasPermission, type UserPermissions } from '../permissions';
+import type { ConsoleColumn } from './console-windowed-list';
+import type { ConsoleRouteShape } from './console-route-skeleton';
+import { connectionsRoute } from '../views/authed/agent-routes';
+
+/** Keep old editors and multi-select bookmarks on the host's original panels. */
+export function useToolsDirectory(
+  path: string,
+  params: URLSearchParams
+): boolean {
+  const panel = consolePanel(path, params);
+  const complexFilters = [
+    'mcp_server',
+    'mcp_rule',
+    'mcp_status',
+    'mcp_workflow',
+    'native_rule',
+    'native_agent',
+  ].some((key) => params.getAll(key).length > 1);
+  return (
+    !complexFilters &&
+    (!panel ||
+      panel === 'mcp' ||
+      panel === 'tool-sets' ||
+      panel === 'workflows' ||
+      panel === 'native' ||
+      panel === 'clients') &&
+    !['access', 'mcp'].includes(params.get('setup') || '') &&
+    params.get('editor') !== 'advanced' &&
+    params.get('mcp_server') !== 'preloop'
+  );
+}
+
+export function inventoryFilters(
+  params: URLSearchParams,
+  hash: string
+): Record<string, string> {
+  return {
+    query:
+      params.get('mcp_q') ||
+      new URLSearchParams(hash.slice(1)).get('tool') ||
+      '',
+    status: params.get('mcp_status') || '',
+    state: params.get('state') || '',
+    mode: params.get('mode') || '',
+    coverage: params.get('mcp_rule') || '',
+    hint: params.get('hint') || '',
+    workflow: params.get('mcp_workflow') || '',
+  };
+}
+
+export const serverColumns: ConsoleColumn[] = [
+  { label: 'Server', sort: 'name' },
+  { label: 'State', sort: 'status' },
+  { label: 'No rule', sort: 'no_rule', numeric: true },
+  { label: 'Tools', sort: 'tools', numeric: true },
+  { label: 'Sign-in', sort: 'mode' },
+  { label: 'Last scan', sort: 'scan' },
+];
+export const toolColumns: ConsoleColumn[] = [
+  { label: 'Tool', sort: 'name' },
+  { label: 'Rule state', sort: 'coverage' },
+  { label: 'Access' },
+  { label: 'Server', sort: 'server' },
+];
+
+export function tabs(active: string, warm?: () => void): unknown {
+  return html`<nav aria-label="Tools">
+    ${[
+      ['Servers', ''],
+      ['Tool sets', '/tool-sets'],
+      ['Native tools', '/native'],
+    ].map(
+      ([label, path]) =>
+        html`<a
+          href=${'/console/tools' + path}
+          @pointerdown=${pressConsoleLink}
+          aria-current=${active === label ? 'page' : 'false'}
+          @focus=${label === 'Tool sets' ? (warm ?? nothing) : nothing}
+          @pointerenter=${label === 'Tool sets' ? (warm ?? nothing) : nothing}
+          >${label}</a
+        >`
+    )}
+  </nav>`;
+}
+
+export function serverTabs(
+  query: URLSearchParams,
+  server: string,
+  panel: string,
+  agents: boolean
+): unknown {
+  const params = new URLSearchParams(query);
+  params.set('server', server);
+  for (const key of ['connect', 'section', 'dialog']) params.delete(key);
+  const href = '/console/tools?' + params;
+  return html`<nav aria-label="Server">
+      ${['Tools', 'Rules', 'Connections'].map((title) => html`<a href=${href + '&section=' + title.toLowerCase()} aria-current=${panel === title.toLowerCase() ? 'page' : 'false'}>${title}</a>`)}
+    </nav>
+    <div class="links">
+      <a href="/console/tools/tool-sets">Tool sets</a>
+      ${agents ? html`<a href="/console/agents">Agents</a>` : nothing}
+      <a href="/console/rules">Rules</a
+      ><a href="/console/agents/connections">Agent connections</a>
+    </div>`;
+}
+
+/** Size the title with the same labels while the count checks access. */
+export const pendingSetActions = html`
+  <sl-button disabled aria-hidden="true" size="small">Give access</sl-button>
+  <sl-button disabled aria-hidden="true" size="small" variant="primary"
+    >Create tool set</sl-button
+  >
+`;
+
+/** The directories and their import placeholder share wrapping and hit targets. */
+export const toolsLayout = css`
+  :host {
+    display: block;
+    min-width: 0;
+    font-size: var(--console-text-body);
+    color: var(--sl-color-neutral-900);
+    --target: 32px;
+  }
+  .page {
+    max-width: 100%;
+    min-width: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sl-spacing-medium);
+  }
+  header,
+  .bar,
+  .links,
+  .actions,
+  footer {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sl-spacing-small);
+  }
+  header {
+    justify-content: space-between;
+  }
+  header > div:first-child {
+    min-width: 0;
+    flex: 1 1 18rem;
+  }
+  h1 {
+    margin: 0;
+    font-size: var(--console-text-h1);
+    line-height: 1.3;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  h1:focus:not(:focus-visible) {
+    outline: none;
+  }
+  h2 {
+    font-size: var(--console-text-card-title);
+    margin: var(--sl-spacing-medium) 0 var(--sl-spacing-small);
+  }
+  .state,
+  small,
+  .count,
+  .note {
+    color: var(--console-meta-color);
+    font-size: var(--console-text-meta);
+    line-height: 1.55;
+  }
+  .state {
+    margin-top: var(--sl-spacing-x-small);
+    font-size: var(--console-text-body);
+  }
+  .state sl-skeleton {
+    height: 1.55em;
+    max-width: 22rem;
+  }
+  .count sl-skeleton {
+    width: 10rem;
+    height: 1.55em;
+  }
+  .count[data-kind='tools'] sl-skeleton {
+    width: 7rem;
+  }
+  .reserve.primary {
+    height: var(--target);
+  }
+  .set-actions sl-button[aria-hidden='true'] {
+    visibility: hidden;
+  }
+  .reserve {
+    display: grid;
+    align-items: center;
+    width: 6rem;
+    min-height: var(--target);
+  }
+  .bar .reserve,
+  .bar .uncovered {
+    min-width: 5.25rem;
+    width: auto;
+  }
+  .count[data-kind='servers'] {
+    min-width: 10rem;
+  }
+  .count[data-kind='tools'] {
+    min-width: 7rem;
+  }
+  .count {
+    margin-inline-start: auto;
+    font-variant-numeric: tabular-nums;
+  }
+  nav {
+    display: flex;
+    gap: var(--sl-spacing-large);
+    border-bottom: 1px solid var(--console-hairline);
+    flex-wrap: wrap;
+  }
+  nav a,
+  .links a,
+  .bar a {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--target);
+    min-width: var(--target);
+    text-decoration: none;
+  }
+  nav a {
+    color: var(--console-meta-color);
+    border-bottom: 2px solid transparent;
+    padding-block: var(--sl-spacing-x-small);
+    font-weight: 500;
+  }
+  nav a.pending {
+    background: var(--sl-color-neutral-200);
+  }
+  nav a[aria-current='page'] {
+    color: inherit;
+    border-color: var(--console-action);
+  }
+  a {
+    color: var(--console-link-color);
+  }
+  .links {
+    gap: var(--sl-spacing-large);
+    row-gap: 0;
+  }
+  .bar sl-input,
+  .bar .search-slot {
+    width: clamp(12rem, 22vw, 20rem);
+  }
+  .bar sl-select,
+  .bar .filter-slot {
+    width: 8.5rem;
+    max-width: 100%;
+  }
+  .bar sl-input,
+  .bar sl-select,
+  sl-button {
+    --sl-input-height-small: var(--target);
+    --sl-input-font-size-small: var(--console-text-body);
+  }
+
+  @media (max-width: 767px), (pointer: coarse) {
+    :host {
+      --target: 44px;
+    }
+    sl-menu-item::part(base) {
+      min-height: 44px;
+      align-items: center;
+    }
+  }
+  @media (max-width: 767px) {
+    nav {
+      gap: var(--sl-spacing-medium);
+    }
+    .bar sl-input,
+    .bar .search-slot {
+      width: 100%;
+    }
+    .bar sl-select,
+    .bar .filter-slot {
+      flex: 1 1 8rem;
+      min-width: 0;
+    }
+    .bar .count {
+      margin-left: 0;
+    }
+    .actions {
+      width: 100%;
+      justify-content: flex-end;
+    }
+  }
+`;
+
+export const directoryColumns: Record<
+  'workflows' | 'native' | 'sets',
+  ConsoleColumn[]
+> = {
+  workflows: [
+    { label: 'Workflow', sort: 'name' },
+    { label: 'State', sort: 'state' },
+    { label: 'Who decides', sort: 'reviewers' },
+    { label: 'Where', sort: 'channel' },
+    { label: 'If unanswered', sort: 'timeout' },
+    { label: 'Used by', sort: 'used', numeric: true },
+  ],
+  native: [
+    { label: 'Tool', sort: 'name' },
+    { label: 'Mode', sort: 'state' },
+    { label: 'Agent kind' },
+    { label: 'Rule' },
+    { label: 'Workflow' },
+  ],
+  sets: [
+    { label: 'Tool set', sort: 'name' },
+    { label: 'State' },
+    { label: 'Scope', sort: 'selected' },
+    { label: 'Assigned to', sort: 'assigned', numeric: true },
+    { label: 'Endpoint', sort: 'slug' },
+  ],
+};
+export function rulesTabs(
+  heading: string,
+  permissions: UserPermissions
+): unknown {
+  const workflowPage = '/console/rules/approval-workflows';
+  const root = '/console/rules';
+  return html`<nav aria-label="Rules">
+    ${[
+      ['Rules', '/console/rules'],
+      ['Approval workflows', workflowPage],
+      ['Sensitive data', root + '/sensitive-data'],
+      ['Policy file', root + '/policy-file'],
+    ].map(([label, href]) =>
+      (
+        href === workflowPage
+          ? hasPermission(permissions, 'view_approvals')
+          : hasPermission(permissions, 'view_policies')
+      )
+        ? html`<a
+            href=${href}
+            @pointerdown=${pressConsoleLink}
+            aria-current=${label === heading ? 'page' : 'false'}
+            >${label}</a
+          >`
+        : nothing
+    )}
+  </nav>`;
+}
+
+export const ruleDirectoryLayout = css`
+  .bar .search {
+    width: clamp(12rem, 23vw, 22rem);
+  }
+  .bar .more {
+    width: 11rem;
+  }
+  .bar .fine {
+    width: 10rem;
+  }
+  :is(tool-directory-list, console-windowed-list)[label='Approval workflows'] {
+    --console-columns: minmax(0, 2fr) minmax(0, 1.15fr) minmax(0, 1.7fr)
+      minmax(0, 1.35fr) minmax(0, 1.65fr) 6rem 5rem;
+  }
+  .count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    min-height: var(--target);
+    width: 6rem;
+  }
+  @media (max-width: 767px) {
+    .bar .search,
+    .bar .more,
+    .bar .fine {
+      width: 100%;
+    }
+    .bar .count {
+      margin: 0;
+    }
+    nav {
+      gap: 0 var(--sl-spacing-medium);
+    }
+  }
+`;
+
+const placeholderStyles = css`
+  console-windowed-list::part(sort) {
+    padding: 0;
+  }
+  .bar .search-slot,
+  .bar .filter-slot,
+  .count,
+  .reserve,
+  .default,
+  .state:empty {
+    display: block;
+    background: var(--console-hover-tint);
+    border-radius: var(--sl-border-radius-medium);
+  }
+  .bar .search-slot,
+  .bar .filter-slot,
+  .default {
+    height: var(--target);
+  }
+  .default {
+    width: 13rem;
+  }
+  .count {
+    width: 10rem;
+    height: 1.55em;
+  }
+  .count[data-kind='tools'] {
+    width: 7rem;
+  }
+
+  .state:empty {
+    height: 1.55em;
+  }
+`;
+
+/** Resolve the same panel and columns as the host without importing any readers. */
+export function toolsRoute(
+  path: string,
+  params: URLSearchParams,
+  permissions: UserPermissions,
+  hash = ''
+): ConsoleRouteShape | undefined {
+  if (!useToolsDirectory(path, params)) return;
+  const panel = consolePanel(path, params);
+  if (panel === 'clients') return connectionsRoute;
+  const can = (permission: string): boolean =>
+    hasPermission(permissions, permission);
+  const native = panel === 'native';
+  const workflows = panel === 'workflows';
+  const sets = panel === 'tool-sets';
+  const inventory = !native && !workflows && !sets;
+  if (
+    !(workflows ? can('view_approvals') : can('view_tools')) ||
+    (inventory && !can('view_mcp_servers'))
+  )
+    return;
+  const server = inventory && (params.get('server') || params.get('connect'));
+  const detail = params.has('connect')
+    ? 'connections'
+    : params.get('section') || 'tools';
+  const tools = inventory && (!!server || params.get('scope') === 'all');
+  const servers = inventory && !tools;
+  const uncovered = tools && params.get('mcp_rule') === 'no_rules';
+  const fixed = native
+    ? {
+        heading: 'Native tools',
+        state: 'See which native calls ask for approval.',
+        action: can('manage_policies') && 'Change default',
+        columns: directoryColumns.native,
+      }
+    : workflows
+      ? {
+          heading: 'Approval workflows',
+          state: 'Choose where held calls go and how long they wait.',
+          action: can('manage_approval_workflows') && 'Create workflow',
+          columns: directoryColumns.workflows,
+        }
+      : sets
+        ? {
+            heading: 'Tool sets',
+            state: 'Limit tools by purpose. Every assigned limit applies.',
+            action: false,
+            columns: directoryColumns.sets,
+          }
+        : undefined;
+  const { heading, state, columns, action } =
+    fixed ??
+    (server
+      ? {
+          heading: 'Server',
+          state: nothing,
+          columns: can('view_audit_logs')
+            ? [...toolColumns.slice(0, 3), { label: 'Recent call' }]
+            : toolColumns,
+          action: can('manage_tools') && 'Write a rule',
+        }
+      : {
+          heading: uncovered
+            ? 'Tools without a rule'
+            : tools
+              ? 'All tools'
+              : 'Tools',
+          state: uncovered
+            ? 'No enabled explicit rule applies. Account defaults still matter.'
+            : 'Check the rules and sign-in for each server.',
+          columns: servers ? serverColumns : toolColumns,
+          action: can('create_mcp_servers') && 'Connect a server',
+        });
+  const rules = native || workflows;
+  const filters = inventoryFilters(params, hash);
+  const advanced =
+    inventory && (filters.workflow || filters.status || filters.hint);
+  const selected = inventory && Object.values(filters).some(Boolean);
+  return {
+    heading,
+    columns,
+    pending: {
+      styles: rules
+        ? [toolsLayout, placeholderStyles, ruleDirectoryLayout]
+        : [toolsLayout, placeholderStyles],
+      content: html`<div class="page">
+        ${tools ? html`<div class="links"><a href="/console/tools">← Tools</a></div>` : nothing}
+        <header>
+          <div>
+            <h1 tabindex="-1">${heading}</h1>
+            <div class="state">${state}</div>
+          </div>
+          <div
+            class=${sets ? 'actions set-actions' : 'actions'}
+            inert
+            aria-hidden="true"
+          >
+            ${sets ? pendingSetActions : nothing}
+            ${!workflows && !sets ? html`<sl-button size="small" disabled caret>More</sl-button>` : nothing}
+            ${action ? html`<sl-button size="small" disabled variant="primary">${action}</sl-button>` : nothing}
+          </div>
+        </header>
+        ${server ? serverTabs(params, server, detail, can('view_agents')) : workflows ? rulesTabs(heading, permissions) : tabs(sets || native ? heading : 'Servers')}
+        ${native && can('view_policies') ? html`<div class="default" aria-hidden="true"></div>` : nothing}
+        ${rules && !action ? html`<small>Read only. An account admin can review your access.</small>` : nothing}
+        ${
+          server && detail === 'connections'
+            ? nothing
+            : html`
+                <div class="bar" inert aria-hidden="true">
+                  <span
+                    class=${rules ? 'search-slot search' : 'search-slot'}
+                  ></span>
+                  ${!tools ? html`<span class="filter-slot"></span>` : nothing}
+                  ${rules || (inventory && detail !== 'rules') ? html`<span class="filter-slot"></span>` : nothing}
+                  ${inventory ? html`<sl-button size="small" disabled>Filters</sl-button>` : nothing}
+                  ${selected ? html`<a>Clear filters</a>` : nothing}
+                  ${servers ? html`<span class="reserve"></span>` : nothing}
+                  <span
+                    class="count"
+                    data-skeleton-count
+                    data-kind=${rules ? 'rules' : tools ? 'tools' : servers ? 'servers' : 'sets'}
+                  ></span>
+                </div>
+                ${
+                  advanced
+                    ? html`<div class="bar" inert aria-hidden="true">
+                        ${Array.from({ length: servers ? 4 : 3 }, () => html`<span class="filter-slot"></span>`)}
+                        <a>Built-in tools</a>
+                      </div>`
+                    : nothing
+                }
+                <console-windowed-list
+                  inert
+                  loading
+                  .columns=${columns}
+                  .label=${servers ? 'Servers' : tools ? 'Tools' : heading}
+                ></console-windowed-list>
+              `
+        }
+      </div>`,
+    },
+  };
+}

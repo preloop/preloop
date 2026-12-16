@@ -1,6 +1,6 @@
 import { css, html, nothing, unsafeCSS, type LitElement } from 'lit';
 import { customElement } from 'lit/decorators.js';
-import { pressConsoleLink } from '../console-transition';
+import { toolsLayout } from './tools-route';
 import { fetchWithAuth } from '../api';
 import { REST_API_PREFIX } from '../api-path';
 import {
@@ -19,6 +19,7 @@ import {
   type ConsoleRow,
 } from './console-windowed-list';
 
+export { tabs } from './tools-route';
 export const inventory = '/mcp-servers/inventory';
 export const selections = '/tool-sets/directory';
 export interface ToolRoute {
@@ -400,139 +401,8 @@ export const toolsStyles = [
   unsafeCSS(consoleStyles),
   consoleDialogStyles,
   choiceStyles,
+  toolsLayout,
   css`
-    :host {
-      display: block;
-      min-width: 0;
-      font-size: var(--console-text-body);
-      color: var(--sl-color-neutral-900);
-      --target: 32px;
-    }
-    .page {
-      max-width: 100%;
-      min-width: 0;
-      display: grid;
-      grid-template-columns: minmax(0, 1fr);
-      gap: var(--sl-spacing-medium);
-    }
-    header,
-    .bar,
-    .links,
-    .actions,
-    footer {
-      display: flex;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: var(--sl-spacing-small);
-    }
-    header {
-      justify-content: space-between;
-    }
-    header > div:first-child {
-      min-width: 0;
-      flex: 1 1 18rem;
-    }
-    h1 {
-      margin: 0;
-      font-size: var(--console-text-h1);
-      line-height: 1.3;
-      font-weight: 600;
-      overflow-wrap: anywhere;
-    }
-    h1:focus {
-      outline: none;
-    }
-    h2 {
-      font-size: var(--console-text-card-title);
-      margin: var(--sl-spacing-medium) 0 var(--sl-spacing-small);
-    }
-    .state,
-    small,
-    .count,
-    .note {
-      color: var(--console-meta-color);
-      font-size: var(--console-text-meta);
-      line-height: 1.55;
-    }
-    .state {
-      margin-top: var(--sl-spacing-x-small);
-      font-size: var(--console-text-body);
-    }
-    .state sl-skeleton {
-      height: 1.55em;
-      max-width: 22rem;
-    }
-    .count sl-skeleton {
-      width: 10rem;
-      height: 1.55em;
-    }
-    .count[data-kind='tools'] sl-skeleton {
-      width: 7rem;
-    }
-    .reserve.primary {
-      height: var(--target);
-    }
-    .reserve {
-      display: grid;
-      align-items: center;
-      width: 6rem;
-      min-height: var(--target);
-    }
-    .bar .reserve {
-      width: 5.25rem;
-    }
-    .count {
-      margin-inline-start: auto;
-      font-variant-numeric: tabular-nums;
-    }
-    nav {
-      display: flex;
-      gap: var(--sl-spacing-large);
-      border-bottom: 1px solid var(--console-hairline);
-      flex-wrap: wrap;
-    }
-    nav a,
-    .links a,
-    .bar a {
-      display: inline-flex;
-      align-items: center;
-      min-height: var(--target);
-      min-width: var(--target);
-      text-decoration: none;
-    }
-    nav a {
-      color: var(--console-meta-color);
-      border-bottom: 2px solid transparent;
-      padding-block: var(--sl-spacing-x-small);
-      font-weight: 500;
-    }
-    nav a.pending {
-      background: var(--sl-color-neutral-200);
-    }
-    nav a[aria-current='page'] {
-      color: inherit;
-      border-color: var(--console-action);
-    }
-    a {
-      color: var(--console-link-color);
-    }
-    .links {
-      gap: var(--sl-spacing-large);
-      row-gap: 0;
-    }
-    .bar sl-input {
-      width: clamp(12rem, 22vw, 20rem);
-    }
-    .bar sl-select {
-      width: 8.5rem;
-      max-width: 100%;
-    }
-    .bar sl-input,
-    .bar sl-select,
-    sl-button {
-      --sl-input-height-small: var(--target);
-      --sl-input-font-size-small: var(--console-text-body);
-    }
     .empty {
       display: flex;
       min-height: 72px;
@@ -608,33 +478,7 @@ export const toolsStyles = [
     [role='alert'] {
       overflow-wrap: anywhere;
     }
-    @media (max-width: 767px), (pointer: coarse) {
-      :host {
-        --target: 44px;
-      }
-      sl-menu-item::part(base) {
-        min-height: 44px;
-        align-items: center;
-      }
-    }
     @media (max-width: 767px) {
-      nav {
-        gap: var(--sl-spacing-medium);
-      }
-      .bar sl-input {
-        width: 100%;
-      }
-      .bar sl-select {
-        flex: 1 1 8rem;
-        min-width: 0;
-      }
-      .bar .count {
-        margin-left: 0;
-      }
-      .actions {
-        width: 100%;
-        justify-content: flex-end;
-      }
       sl-dialog {
         --header-spacing: var(--sl-spacing-medium);
         --body-spacing: var(--sl-spacing-medium);
@@ -655,26 +499,6 @@ export const toolsStyles = [
     }
   `,
 ];
-
-export function tabs(active: string, warm?: () => void): unknown {
-  return html`<nav aria-label="Tools">
-    ${[
-      ['Servers', ''],
-      ['Tool sets', '/tool-sets'],
-      ['Native tools', '/native'],
-    ].map(
-      ([label, path]) =>
-        html`<a
-          href=${'/console/tools' + path}
-          @pointerdown=${pressConsoleLink}
-          aria-current=${active === label ? 'page' : 'false'}
-          @focus=${label === 'Tool sets' ? (warm ?? nothing) : nothing}
-          @pointerenter=${label === 'Tool sets' ? (warm ?? nothing) : nothing}
-          >${label}</a
-        >`
-    )}
-  </nav>`;
-}
 
 export function filter(
   label: string,
