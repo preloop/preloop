@@ -330,8 +330,11 @@ export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$HOME/go/bin:$PATH"
 # Through env: a binary that setpriv itself executes stays dumpable even when
 # it is unreadable; one executed after the drop is not (checked in
 # test_codex_agent_user_container.py).
+# Hosted pods lack CAP_SETPCAP, so changing the bounding set fails.
+# Changing uid clears permitted/effective caps. Clear the inheritable and
+# ambient sets too and prevent exec from acquiring any new privileges.
 exec setpriv --reuid=<USER> --regid=<USER> --init-groups --no-new-privs \
-    --inh-caps=-all --bounding-set=-all -- /usr/bin/env -- "$@"
+    --inh-caps=-all --ambient-caps=-all -- /usr/bin/env -- "$@"
 """.replace("<DROPPED>", "|".join(LAUNCHER_DROPPED_ENV))
 
 #: ``preloop.agents.cli_session.SESSION_PACK_ROOT``; repeated here so this
@@ -466,7 +469,9 @@ if [ -z "$_pl_agent_error" ]; then
         PRELOOP_AS_AGENT={AGENT_LAUNCHER_PATH}
     else
         rm -f {AGENT_LAUNCHER_PATH}
-        _pl_agent_error="dropping to {AGENT_USER} failed"
+        # Workspace ownership has changed. Never start Codex as root here.
+        echo "PRELOOP_SETUP_FAILED agent_user_switch_failed"
+        exit 78
     fi
 fi
 if [ -n "$PRELOOP_AS_AGENT" ]; then
@@ -506,9 +511,10 @@ def codex_reclaim_workspace_block() -> str:
 # Take the workspace back from the agent user
 # ============================================================
 if [ -n "${{PRELOOP_AS_AGENT:-}}" ]; then
-    pkill -KILL -u {AGENT_USER} 2>/dev/null || true
+    # The hosted root process lacks CAP_KILL. Signal as the process owner.
+    "$PRELOOP_AS_AGENT" /usr/bin/pkill -KILL -u {AGENT_USER} 2>/dev/null || true
     sleep 1
-    pkill -KILL -u {AGENT_USER} 2>/dev/null || true
+    "$PRELOOP_AS_AGENT" /usr/bin/pkill -KILL -u {AGENT_USER} 2>/dev/null || true
     if [ -d /workspace ]; then chown -R root:root /workspace; fi
     find "$CODEX_HOME" -mindepth 1 -maxdepth 1 -type l -exec rm -f {{}} +
     chown -R root:root "$CODEX_HOME"
