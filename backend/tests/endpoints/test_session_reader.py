@@ -509,6 +509,24 @@ def test_private_view_share_permission_and_name_collision(
     assert unchanged["visibility"] == "private" and unchanged["name"] == "Active"
 
 
+@pytest.mark.parametrize("sort", ["started", "last_activity", "cost", "requests"])
+def test_paging_without_live_rank(
+    client: TestClient, db_session: Session, test_user: models.User, sort: str
+) -> None:
+    """Non-live sorts use the same constant rank across cursor boundaries."""
+    ids = {str(_session(db_session, test_user).id) for _ in range(2)}
+    params = {"filters": {"sort": sort}, "limit": 1}
+    first = client.post(QUERY, json=params)
+    assert first.status_code == 200, first.text
+    page = first.json()
+    assert page["next_cursor"]
+    second = client.post(QUERY, json={**params, "cursor": page["next_cursor"]})
+    assert second.status_code == 200, second.text
+    last = second.json()
+    assert last["next_cursor"] is None
+    assert {page["items"][0]["id"], last["items"][0]["id"]} == ids
+
+
 def test_list_metering_and_safe_label_changes(
     client: TestClient,
     db_session: Session,

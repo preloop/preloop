@@ -546,9 +546,13 @@ def collection(
         query = query.where(
             tuple_(rank, key, s.id) < tuple_(*(literal(value) for value in position))
         )
+    # Order by the selected labels. A driver that inlines a constant rank
+    # would otherwise produce ORDER BY 0, an invalid PostgreSQL column index.
+    rank_column = rank.label("rank")
+    sort_column = key.label("sort_key")
     page = (
-        query.add_columns(rank.label("rank"), key.label("sort_key"))
-        .order_by(rank.desc(), key.desc(), s.id.desc())
+        query.add_columns(rank_column, sort_column)
+        .order_by(rank_column.desc(), sort_column.desc(), s.id.desc())
         .limit(request.limit + 1)
     )
     return list(db.execute(page)), total

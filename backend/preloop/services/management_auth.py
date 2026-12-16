@@ -31,7 +31,7 @@ from preloop.services.dynamic_mcp_server import UserContext
 from preloop.services.kill_switch import tools_halted
 from preloop.services.operation_classifier import Manifest, Operation
 from preloop.services.operation_classifier import OperationClass as Kind
-from preloop.utils.permissions import current_mutation, user_holds_permission
+from preloop.utils import permissions
 
 _dispatching: ContextVar[bool] = ContextVar("management_dispatch", default=False)
 
@@ -221,7 +221,7 @@ class ManagementHTTP:
             raise ToolError("The owner or account is unavailable.")
         verify_owner(db, caller, grant)
         ctx = AuthorizationContext(account_id=user.account_id, db=db, user=user)
-        permissions: dict[str, bool] = {}
+        decisions: dict[str, bool] = {}
         result = set()
         for key in grant.operations.intersection(self.handlers):
             op = manifest.operations[key]
@@ -230,12 +230,12 @@ class ManagementHTTP:
             ):
                 continue
             permission = self.handlers[key].__dict__["_management_permission"]
-            if permission not in permissions:
-                permissions[permission] = (
-                    user_holds_permission(db, user, permission)
+            if permission not in decisions:
+                decisions[permission] = (
+                    permissions.user_holds_permission(db, user, permission)
                     and authorize(ctx, permission, None).allowed
                 )
-            if permissions[permission]:
+            if decisions[permission]:
                 result.add(key)
         return frozenset(result)
 
@@ -277,6 +277,8 @@ class ManagementHTTP:
             raise ToolError("This operation is unavailable.")
 
         in_progress = _dispatching.set(True)
+        # Use the same context as the permission decorator after plugin reloads.
+        current_mutation = permissions.current_mutation
         token = current_mutation.set(mutation)
         try:
             async with (

@@ -2,6 +2,7 @@
 
 from collections import Counter
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -37,6 +38,7 @@ from preloop.services.operation_classifier import (
 from preloop.services.operation_classifier import OperationClass as Kind
 from preloop.services.operation_classifier import build_manifest, classify
 from preloop.tools.builtin_defs import CALL_OPERATION, CODE_MODE, FIND_OPERATIONS
+from preloop.utils import permissions
 from preloop.utils.permissions import require_permission
 
 
@@ -320,7 +322,7 @@ async def test_live_discovery(host: Host, monkeypatch: pytest.MonkeyPatch) -> No
         schema["components"]["schemas"]["TeamUpdate"]["additionalProperties"] is False
     )
     monkeypatch.setattr(
-        management_auth,
+        permissions,
         "user_holds_permission",
         lambda db, user, name: name == "view_teams",
     )
@@ -518,7 +520,9 @@ async def test_expiry_and_drift(host: Host, db_session: Session) -> None:
 
 
 @pytest.mark.asyncio
-async def test_no_op_and_lock_conflict(host: Host, db_session: Session) -> None:
+async def test_no_op_and_lock_conflict(
+    host: Host, db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Do not write a no-op or claim a receipt when a version changes under lock."""
     key, plan = next(iter(host.grant.plans.items()))
     host.grant = replace(
@@ -531,8 +535,13 @@ async def test_no_op_and_lock_conflict(host: Host, db_session: Session) -> None:
         frozenset({"independent"}),
         datetime.now(UTC) + timedelta(minutes=5),
     )
+    # Reloading the permission plugin replaces the decorator's context variable.
+    monkeypatch.setattr(
+        permissions, "current_mutation", ContextVar("new", default=None)
+    )
     with pytest.raises(ToolError, match="changed"):
         await host.bridge.release(host.caller, UUID(host.args["request_id"]), proof)
+    assert permissions.current_mutation.get() is None
     team = crud_team.get(db_session, id=host.team_id)
     assert team and team.description == "First"
     crud_team.update(db_session, db_obj=team, obj_in={"description": "Second"})
@@ -702,8 +711,6 @@ async def test_real_role_visibility(
     host: Host, test_viewer_user: models.User, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Use seeded owner and viewer roles to exercise schema and content isolation."""
-    from preloop.utils import permissions
-
     monkeypatch.setattr(permissions, "members_have_full_access", lambda: False)
     assert (await host.find(operation_id=DETAIL, schema=True))["operations"]
     host.caller.user_id = str(test_viewer_user.id)
