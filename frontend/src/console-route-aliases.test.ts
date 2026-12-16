@@ -147,6 +147,8 @@ describe('console route aliases', () => {
   });
 
   it('opens a session path in the full list with its position', async () => {
+    // Before the switch is known the case decides once it is; off redirects.
+    setNewConsoleForTest(false);
     await router.render('/console/sessions/s-1?runId=r-1&turn=3#live');
     expect(router.location!.pathname).to.equal('/console/runtime-sessions');
     const params = new URLSearchParams(router.location!.search);
@@ -157,6 +159,7 @@ describe('console route aliases', () => {
     // Continuable conversations keep their own list in phase 1.
     await router.render('/console/sessions');
     expect(leaf().localName).to.equal('agent-sessions-view');
+    resetConsolePreferencesForTest();
   });
 
   it('opens a session path as its case in the new frame', async () => {

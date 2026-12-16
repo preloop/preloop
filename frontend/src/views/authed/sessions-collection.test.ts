@@ -623,12 +623,15 @@ describe('Sessions collection', () => {
       setConsoleSession({ enabled: true, permissions: null, cache });
       document.body.appendChild(host);
       await waitUntil(() => render.called);
-      expect(render.firstCall.args).to.deep.equal([
+      const target =
         '/console/flow-conversations/' +
-          id +
-          '/talk?window=1&mode=live#position',
-        { history: 'replace' },
-      ]);
+        id +
+        '/talk?window=1&mode=live#position';
+      // The entry is replaced first, so Back skips the forwarding address.
+      expect(render.firstCall.args).to.deep.equal([target]);
+      expect(location.pathname + location.search + location.hash).to.equal(
+        target
+      );
       expect(requests).to.be.empty;
     } finally {
       host.remove();

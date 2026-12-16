@@ -2,7 +2,7 @@ import { compilePath, normalizePath } from './router';
 import type { Route, RouterLocation, RouterCommands } from './router';
 import type { CapabilityRoute } from './lazy-routes';
 import type { Capability } from './capabilities';
-import { isNewConsole } from './utils/console-preferences';
+import { consoleSwitchState, isNewConsole } from './utils/console-preferences';
 import { legacySessionReader } from './utils/runtime-session-route';
 
 /**
@@ -437,8 +437,10 @@ function redirectAliases(): Route[] {
       // today's reader, keeping the position and the fragment.
       path: 'sessions/:sessionId',
       component: 'session-case-view',
+      // Redirect at once only when the person's choice is known to be the
+      // old frame. On a cold load the case waits for the choice itself.
       action: (context: RouterLocation, commands: RouterCommands) =>
-        isNewConsole()
+        isNewConsole() || consoleSwitchState() === 'hidden'
           ? undefined
           : commands.redirect(
               legacySessionReader(

@@ -1804,11 +1804,13 @@ export class PreloopSessionObserver extends LitElement {
         this.isConnected
       ) {
         this.failedPinnedSessionId = sessionId;
-        this.pinnedSessionError = this.listDetail
-          ? 'This session is unavailable. Use Back to sessions to choose another one.'
-          : this.scope === 'managed_agent'
-            ? 'This session is unavailable or does not belong to this agent. Select another session from the list.'
-            : 'This session is unavailable. Select another session from the list.';
+        this.pinnedSessionError = this.caseMode
+          ? 'Updates stopped. Showing the last received turn.'
+          : this.listDetail
+            ? 'This session is unavailable. Use Back to sessions to choose another one.'
+            : this.scope === 'managed_agent'
+              ? 'This session is unavailable or does not belong to this agent. Select another session from the list.'
+              : 'This session is unavailable. Select another session from the list.';
         this.activeSessionId = null;
       }
     } finally {
@@ -3721,38 +3723,59 @@ export class PreloopSessionObserver extends LitElement {
     const session = this.activeSession;
     if (!session) return nothing;
     const chip = terminalSessionChip(session);
+    // In a case the header already names the session, agent, start and
+    // state; keep the id, lineage, ledger and resume details here.
+    const identity = this.caseMode
+      ? html`<div class="session-identity">
+          <span class="session-id"
+            ><span title=${session.id}>${session.id.slice(0, 8)}</span>
+            <sl-copy-button
+              value=${session.id}
+              copy-label="Copy session ID"
+              success-label="Session ID copied"
+            ></sl-copy-button>
+          </span>
+        </div>`
+      : null;
     return html`<header class="session-heading">
-      <h2 id="session-title" tabindex="-1">${session.title}</h2>
-      <div class="session-identity">
-        <span data-session-owner
-          >${
-            session.flowHref
-              ? html`Flow
-                  <a href=${session.flowHref}
-                    >${session.flowName || 'Open flow'}</a
-                  >`
-              : session.agentHref
-                ? html`Agent
-                    <a href=${session.agentHref}
-                      >${session.agentName || 'Open agent'}</a
+      ${this.caseMode ? nothing : html`<h2 id="session-title" tabindex="-1">${session.title}</h2>`}
+      ${
+        identity ??
+        html`<div class="session-identity">
+          <span data-session-owner
+            >${
+              session.flowHref
+                ? html`Flow
+                    <a href=${session.flowHref}
+                      >${session.flowName || 'Open flow'}</a
                     >`
-                : html`Agent
-                  ${session.agentName || session.runtimePrincipalName || session.subtitle || 'Unknown'}`
-          }</span
-        >
-        ${session.startedAt ? html`<time datetime=${session.startedAt} title=${formatAbsoluteTime(session.startedAt)}>Started ${formatRelativeTime(session.startedAt)}</time>` : nothing}
-        <sl-badge class="chip" variant=${chip.variant} title=${chip.title} pill
-          >${chip.label}</sl-badge
-        >
-        <span class="session-id"
-          ><span title=${session.id}>${session.id.slice(0, 8)}</span>
-          <sl-copy-button
-            value=${session.id}
-            copy-label="Copy session ID"
-            success-label="Session ID copied"
-          ></sl-copy-button>
-        </span>
-      </div>
+                : session.agentHref
+                  ? html`Agent
+                      <a href=${session.agentHref}
+                        >${session.agentName || 'Open agent'}</a
+                      >`
+                  : html`Agent
+                    ${session.agentName || session.runtimePrincipalName || session.subtitle || 'Unknown'}`
+            }</span
+          >
+          ${session.startedAt ? html`<time datetime=${session.startedAt} title=${formatAbsoluteTime(session.startedAt)}>Started ${formatRelativeTime(session.startedAt)}</time>` : nothing}
+          <sl-badge
+            class="chip"
+            variant=${chip.variant}
+            title=${chip.title}
+            pill
+            >${chip.label}</sl-badge
+          >
+          <span class="session-id"
+            ><span title=${session.id}>${session.id.slice(0, 8)}</span>
+            <sl-copy-button
+              value=${session.id}
+              copy-label="Copy session ID"
+              success-label="Session ID copied"
+            ></sl-copy-button>
+          </span>
+        </div>`
+      }
       ${this.renderFamily(session)}
       ${
         this.sessionRowHasLedger(session)
@@ -4023,30 +4046,32 @@ export class PreloopSessionObserver extends LitElement {
       `;
     }
 
-    const backLink = this.listDetail
-      ? html`<a
-          class="back-to-list"
-          href=${this.listHref()}
-          @click=${(event: MouseEvent) => {
-            if (
-              event.button !== 0 ||
-              event.metaKey ||
-              event.ctrlKey ||
-              event.shiftKey ||
-              event.altKey
-            )
-              return;
-            event.preventDefault();
-            this.dispatchEvent(
-              new CustomEvent('session-list-back', {
-                bubbles: true,
-                composed: true,
-              })
-            );
-          }}
-          >← Back to sessions</a
-        >`
-      : nothing;
+    // The case draws its own header, breadcrumb and Back.
+    const backLink =
+      this.listDetail && !this.caseMode
+        ? html`<a
+            class="back-to-list"
+            href=${this.listHref()}
+            @click=${(event: MouseEvent) => {
+              if (
+                event.button !== 0 ||
+                event.metaKey ||
+                event.ctrlKey ||
+                event.shiftKey ||
+                event.altKey
+              )
+                return;
+              event.preventDefault();
+              this.dispatchEvent(
+                new CustomEvent('session-list-back', {
+                  bubbles: true,
+                  composed: true,
+                })
+              );
+            }}
+            >← Back to sessions</a
+          >`
+        : nothing;
 
     // A linked reader has its own loading/error state. The live waiting
     // toolbar and empty replay instructions belong to an unselected list.
