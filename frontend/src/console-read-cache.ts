@@ -1,4 +1,4 @@
-import { onApiCachesInvalidated } from './api';
+import { isTokenRefresh, onApiCachesInvalidated } from './api';
 
 /** One verified identity and permission revision for the lifetime of a cache. */
 export interface ConsoleScope {
@@ -65,7 +65,19 @@ export class ConsoleReadCache {
     if (!Number.isSafeInteger(capacity) || capacity < 1)
       throw new RangeError('Invalid cache capacity');
     this.scope = Object.freeze({ ...scope });
-    this.unsubscribe = onApiCachesInvalidated(() => this.dispose());
+    // API cache invalidation (a token refresh included) drops the saved
+    // reads but keeps the cache, so a mounted list stays bound. A new
+    // identity or sign-out disposes it; the shell also disposes it on any
+    // scope, impersonation or access revision change.
+    const stopInvalidate = onApiCachesInvalidated(() => this.invalidate());
+    const onAuth = (event: Event): void => {
+      if (!isTokenRefresh(event)) this.dispose();
+    };
+    window.addEventListener('auth-change', onAuth);
+    this.unsubscribe = () => {
+      stopInvalidate();
+      window.removeEventListener('auth-change', onAuth);
+    };
   }
 
   get disposed(): boolean {

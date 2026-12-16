@@ -185,6 +185,25 @@ export function consoleRoutes(): SweepRoute[] {
     ...readRouteArray(lazy, lazyStart + lazyMarker.length - 1, '/console')
   );
 
+  // The new-navigation paths (withConsoleAliases) mount the same pages at
+  // /console/<path>; sweep those too.
+  const aliases = fs.readFileSync(
+    path.join(FRONTEND, 'src', 'console-route-aliases.ts'),
+    'utf-8'
+  );
+  const aliasMarker = 'CONSOLE_ROUTE_ALIASES: readonly ConsoleRouteAlias[] = [';
+  const aliasStart = aliases.indexOf(aliasMarker);
+  const aliasEnd = aliases.indexOf('\n];', aliasStart);
+  if (aliasStart < 0 || aliasEnd < 0) {
+    throw new Error(
+      `console-route-aliases.ts no longer contains "${aliasMarker}"`
+    );
+  }
+  const aliasTable = aliases.slice(aliasStart, aliasEnd);
+  for (const match of aliasTable.matchAll(/\bpath:\s*'([^']*)'/g)) {
+    patterns.push(joinPath('/console', match[1]!));
+  }
+
   const seen = new Set<string>();
   return patterns
     .filter((pattern) => {
