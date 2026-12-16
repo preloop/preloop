@@ -86,7 +86,9 @@ def proposal_samples(
     principals = crud_flow_execution.recent_ids(
         db, account_id=user.account_id, flow_id=flow.id, since=since
     )
-    recent = access_samples.recent_calls(db, user.account_id, principals, since)
+    recent = access_samples.recent_calls(
+        db, user.account_id, principals, since, principal_type="flow_execution"
+    )
     rules = access_samples.rule_targets(db, user.account_id)
     scope = resolve_flow_subject(
         db, account, flow, changes={field.field: field.after for field in doc.diff}

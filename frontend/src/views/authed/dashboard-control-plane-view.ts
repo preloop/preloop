@@ -1,4 +1,4 @@
-import { isNewConsole } from '../../utils/console-preferences';
+import { getNavigation, isNewConsole } from '../../utils/console-preferences';
 import '../../components/inbox-needs-you';
 import { currentConsoleSession } from '../../console-session';
 import { inboxWaiting } from '../../console-inbox-item';
@@ -551,6 +551,44 @@ const FLEET_MAP_SOURCE_PERMISSIONS = [
   'view_device_fleet',
 ];
 
+/**
+ * What Home shows in its own header for the sections it hosts: the live
+ * "Updated" stamp and, when the person may open it, the Fleet map launcher.
+ */
+export interface BriefingHeaderDetail {
+  updatedAt: string | null;
+  fleetMap: {
+    timeRange: string;
+    userId: string;
+    instanceAdmin: boolean;
+  } | null;
+}
+
+/**
+ * Whether Delivery has been read and holds nothing for the period. Not
+ * loaded, failed and partial reads are never empty.
+ */
+export function isConfirmedEmptyDelivery(
+  pulse: OverviewPulse | null | undefined,
+  failed: boolean
+): boolean {
+  const delivery = pulse?.delivery;
+  return !failed && !!delivery && delivery.total === 0 && !delivery.truncated;
+}
+
+/** Management needs both the authorized report route and schedule editing. */
+export function canManageDelivery(
+  permissions: UserPermissions,
+  destinations: readonly string[] | undefined
+): boolean {
+  return (
+    permissions !== undefined &&
+    !!destinations?.includes('delivery') &&
+    hasPermission(permissions, 'view_flows') &&
+    hasPermission(permissions, 'edit_flows')
+  );
+}
+
 @customElement('dashboard-view')
 export class DashboardView extends AuthedElement {
   /**
@@ -559,6 +597,11 @@ export class DashboardView extends AuthedElement {
    * frame never sets it and keeps today's page, wizard included.
    */
   @property({ type: Boolean }) briefing = false;
+  /**
+   * Home shows a plan step above the sections. Without one, Home keeps the
+   * Next steps checklist so nothing to do goes missing.
+   */
+  @property({ type: Boolean, attribute: 'plan-shown' }) planShown = false;
   private readonly accessibilityStatus = new ConsoleStatus(this);
   @state() private loading = true;
   @state() private inboxReady = false;
@@ -1518,6 +1561,15 @@ export class DashboardView extends AuthedElement {
         .slot-delivery {
           order: 2;
         }
+        :host([briefing]) .slot-delivery {
+          order: 5;
+        }
+        :host([briefing]) .slot-inventory {
+          order: 3;
+        }
+        :host([briefing]) .slot-usage {
+          order: 2;
+        }
         .slot-usage {
           order: 3;
         }
@@ -2364,6 +2416,31 @@ export class DashboardView extends AuthedElement {
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
     super.updated?.(changed);
+    if (
+      this.briefing &&
+      [
+        'lastUpdatedAt',
+        'profileResolved',
+        'permissions',
+        'isAdmin',
+        'profileUserId',
+        'gatewayTimeRange',
+      ].some((key) => changed.has(key))
+    )
+      this.dispatchEvent(
+        new CustomEvent<BriefingHeaderDetail>('briefing-header', {
+          detail: {
+            updatedAt: this.lastUpdatedAt,
+            fleetMap: this.canOpenFleetMap
+              ? {
+                  timeRange: this.gatewayTimeRange,
+                  userId: this.profileUserId,
+                  instanceAdmin: this.isAdmin,
+                }
+              : null,
+          },
+        })
+      );
     if (this.shadowRoot?.querySelector('next-steps-card')) {
       this.scheduleNextStepsPaint();
     }
@@ -4657,8 +4734,8 @@ export class DashboardView extends AuthedElement {
     steps: ResolvedStep[];
     collapsed: ResolvedStep[];
   } | null {
-    // The new Home replaces the checklist with Your plan.
-    if (this.briefing || this.nextStepsHidden) return null;
+    // The new Home replaces the checklist with Your plan, when there is one.
+    if ((this.briefing && this.planShown) || this.nextStepsHidden) return null;
     if (!this.nextStepsInputsResolved || !this.guideResolved) return null;
     if (!guideInputsResolved(this.guideInputs)) return null;
     const steps = this.guideSteps;
@@ -5685,8 +5762,25 @@ export class DashboardView extends AuthedElement {
 
   /** How much work the fleet delivered in the page range. */
   private renderDelivery() {
+    const modern = isNewConsole();
+    // The new console offers the delivery reports screen from the card, for
+    // people who may manage it. A confirmed empty period with nowhere to go
+    // is hidden; loading, unavailable and real outputs always show.
+    const manage =
+      modern &&
+      this.profileUserId &&
+      canManageDelivery(this.permissions, getNavigation()?.children.reports)
+        ? '/console/reports/delivery'
+        : null;
+    if (
+      modern &&
+      !manage &&
+      isConfirmedEmptyDelivery(this.currentPulse, this.pulseFailed)
+    )
+      return nothing;
     return html`
       <delivery-card
+        .manageHref=${manage}
         .pulse=${this.currentPulse}
         ?refreshing=${this.snapshots.pulse !== undefined && this.pulseInFlight?.range === this.gatewayTimeRange}
         ?failed=${this.pulseFailed && this.pulseRange === this.gatewayTimeRange && !this.currentPulse}

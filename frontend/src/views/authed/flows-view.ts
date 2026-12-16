@@ -34,7 +34,6 @@ import {
 } from './flows-route';
 import type { FormRequest } from '../../services/console-form';
 import { consoleHref } from '../../console-route-aliases';
-import { pressConsoleLink } from '../../console-transition';
 import { isNewConsole } from '../../utils/console-preferences';
 import {
   getConsoleSnapshotScope,
