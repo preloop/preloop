@@ -1,3 +1,5 @@
+import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
+import { currentConsoleSession } from '../../console-session';
 import { consoleHref } from '../../console-route-aliases';
 import { isNewConsole } from '../../utils/console-preferences';
 import '../../components/view-header';
@@ -673,7 +675,7 @@ export class NotificationPreferencesView extends AuthedElement {
                 <span class="test-result-meta">
                   ${device.platform === 'ios' ? 'iOS' : 'Android'} &middot;
                   ${device.transport} &middot;
-                  <code>${device.token}</code>
+                  ${isNewConsole() ? 'Device' : html`<code>${device.token}</code>`}
                 </span>
               </div>
               ${
@@ -983,7 +985,45 @@ export class NotificationPreferencesView extends AuthedElement {
     </div>`;
   }
 
+  @state() private pending: Partial<
+    Pick<
+      NotificationPreferences,
+      'enable_email' | 'enable_mobile_push' | 'stagger_email'
+    >
+  > = {};
+
+  private async saveNotifications(): Promise<void> {
+    if (this.isSaving || !this.preferences || !Object.keys(this.pending).length)
+      return;
+    this.isSaving = true;
+    this.errorMessage = this.successMessage = '';
+    try {
+      const data = await this.fetchData(
+        REST_API_PREFIX + '/notification-preferences/me',
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(this.pending),
+        }
+      );
+      if (!data) throw Error();
+      this.preferences = data;
+      this.pending = {};
+      currentConsoleSession()?.cache.invalidate('settings:Notifications');
+      this.successMessage = 'Notifications saved.';
+    } catch {
+      this.errorMessage =
+        'Could not save notifications. Review your choices and try again.';
+    } finally {
+      this.isSaving = false;
+    }
+  }
+
   private async handleToggleEmail(e: any) {
+    if (isNewConsole()) {
+      this.pending = { ...this.pending, enable_email: e.target.checked };
+      return;
+    }
     await this.updatePreference(
       'enable_email',
       e.target.checked,
@@ -992,6 +1032,10 @@ export class NotificationPreferencesView extends AuthedElement {
   }
 
   private async handleToggleMobilePush(e: any) {
+    if (isNewConsole()) {
+      this.pending = { ...this.pending, enable_mobile_push: e.target.checked };
+      return;
+    }
     await this.updatePreference(
       'enable_mobile_push',
       e.target.checked,
@@ -1000,6 +1044,10 @@ export class NotificationPreferencesView extends AuthedElement {
   }
 
   private async handleToggleStaggerEmail(e: any) {
+    if (isNewConsole()) {
+      this.pending = { ...this.pending, stagger_email: e.target.checked };
+      return;
+    }
     await this.updatePreference(
       'stagger_email',
       e.target.checked,
@@ -1009,7 +1057,8 @@ export class NotificationPreferencesView extends AuthedElement {
 
   private get showStaggerToggle(): boolean {
     return Boolean(
-      this.preferences?.enable_email && this.preferences?.enable_mobile_push
+      (this.pending.enable_email ?? this.preferences?.enable_email) &&
+      (this.pending.enable_mobile_push ?? this.preferences?.enable_mobile_push)
     );
   }
 
@@ -1081,6 +1130,9 @@ export class NotificationPreferencesView extends AuthedElement {
   }
 
   render() {
+    if (this.isLoading && isNewConsole())
+      return html`<view-header headerText="Notifications"></view-header
+        ><sl-skeleton></sl-skeleton><sl-skeleton></sl-skeleton>`;
     if (this.isLoading) {
       return html`
         <div class="loading">
@@ -1094,8 +1146,17 @@ export class NotificationPreferencesView extends AuthedElement {
         isNewConsole()
           ? html`<view-header
               headerText="Notifications"
-              description="Manage how you receive approval request notifications"
-            ></view-header>`
+              description="Choose where to receive approval requests. Chat changes take effect separately."
+              ><sl-button
+                slot="main-column"
+                size="small"
+                variant="primary"
+                ?loading=${this.isSaving}
+                ?disabled=${!this.preferences || !Object.keys(this.pending).length}
+                @click=${this.saveNotifications}
+                >Save notifications</sl-button
+              ></view-header
+            >`
           : html`<div class="header">
               <h1>Notifications</h1>
               <p>Manage how you receive approval request notifications</p>
@@ -1126,12 +1187,30 @@ export class NotificationPreferencesView extends AuthedElement {
       <div class="content">
         <sl-card>
           <h2 class="section-title">Channels</h2>
+          ${
+            isNewConsole()
+              ? html`
+                  <div class="preference-row">
+                    <div>
+                      <a href="/console/inbox">Inbox</a>
+                      <div class="preference-description">
+                        Check requests and notices here. Choose warning
+                        recipients in
+                        <a href="/console/spend/budgets">Budgets</a>.
+                      </div>
+                    </div>
+                  </div>
+                  ${Object.keys(this.pending).length ? html`<p role="status">Changes pending</p>` : ''}
+                  ${!this.preferences ? html`<sl-button @click=${() => this.loadPreferences()}>Retry</sl-button>` : ''}
+                `
+              : ''
+          }
 
           <div class="preference-row">
             <div class="preference-label">
               <sl-switch
                 class="preference-switch"
-                ?checked=${this.preferences?.enable_email}
+                ?checked=${this.pending.enable_email ?? this.preferences?.enable_email}
                 @sl-change=${this.handleToggleEmail}
                 ?disabled=${this.isSaving}
                 >Email notifications</sl-switch
@@ -1142,6 +1221,16 @@ export class NotificationPreferencesView extends AuthedElement {
             </div>
           </div>
 
+          ${
+            isNewConsole() && this.chatAvailable
+              ? html`<p>
+                    <a href="/console/settings/integrations/chat"
+                      >Link an identity in Chat</a
+                    >
+                  </p>
+                  ${this.chatConnections.map((connection) => this.renderChatPreference(connection))}`
+              : ''
+          }
           <div
             class="preference-row"
             style="margin-top: var(--sl-spacing-small);"
@@ -1149,7 +1238,7 @@ export class NotificationPreferencesView extends AuthedElement {
             <div class="preference-label">
               <sl-switch
                 class="preference-switch"
-                ?checked=${this.preferences?.enable_mobile_push}
+                ?checked=${this.pending.enable_mobile_push ?? this.preferences?.enable_mobile_push}
                 @sl-change=${this.handleToggleMobilePush}
                 ?disabled=${this.isSaving}
                 >Mobile push notifications</sl-switch
@@ -1160,7 +1249,7 @@ export class NotificationPreferencesView extends AuthedElement {
             </div>
           </div>
 
-          ${this.chatConnections.map((connection) => this.renderChatPreference(connection))}
+          ${isNewConsole() ? '' : this.chatConnections.map((connection) => this.renderChatPreference(connection))}
           ${
             this.chatError
               ? html`<div role="alert">
@@ -1182,7 +1271,7 @@ export class NotificationPreferencesView extends AuthedElement {
                     <div class="preference-label">
                       <sl-switch
                         class="preference-switch"
-                        ?checked=${this.preferences?.stagger_email !== false}
+                        ?checked=${(this.pending.stagger_email ?? this.preferences?.stagger_email) !== false}
                         @sl-change=${this.handleToggleStaggerEmail}
                         ?disabled=${this.isSaving}
                         >Quiet duplicate alerts</sl-switch
@@ -1198,7 +1287,20 @@ export class NotificationPreferencesView extends AuthedElement {
           }
         </sl-card>
 
+        ${isNewConsole() ? this.renderTestSendSection() : ''}
         <sl-card>
+          ${
+            isNewConsole()
+              ? html`<details>
+                  <summary>What this allows</summary>
+                  <p>
+                    A paired phone can receive approval alerts. Check lock
+                    screen privacy on your device. Open the request and sign in
+                    to decide. Delivery alone grants no permission.
+                  </p>
+                </details>`
+              : ''
+          }
           <div
             style="display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--sl-spacing-medium);"
           >
@@ -1235,7 +1337,7 @@ export class NotificationPreferencesView extends AuthedElement {
                             </div>
                             <div class="device-details">
                               <div class="device-token">
-                                ${device.token.substring(0, 20)}...
+                                ${isNewConsole() ? 'Paired' : device.token.substring(0, 20) + '...'}
                               </div>
                               <div class="device-date">
                                 Registered ${relativeTime(device.registered_at)}
@@ -1275,7 +1377,7 @@ export class NotificationPreferencesView extends AuthedElement {
           }
         </sl-card>
 
-        ${this.renderTestSendSection()}
+        ${!isNewConsole() ? this.renderTestSendSection() : ''}
 
         <div class="app-store-links">
           <div class="hint">

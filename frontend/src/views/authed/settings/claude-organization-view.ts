@@ -1,3 +1,5 @@
+import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
+import { isNewConsole } from '../../../utils/console-preferences';
 import { consoleHref } from '../../../console-route-aliases';
 import '../../../components/claude-org-seats';
 import {
@@ -514,7 +516,7 @@ export class ClaudeOrganizationView extends LitElement {
         data-action="connect"
         ?loading=${this.busy}
         ?disabled=${this.busy}
-        >Connect</sl-button
+        >${isNewConsole() ? 'Connect organization' : 'Connect'}</sl-button
       >
     </form>`;
   }
@@ -578,11 +580,7 @@ export class ClaudeOrganizationView extends LitElement {
 
   private renderConnection(connection: ClaudeOrgConnection) {
     const selected = connection.id === this.selectedId;
-    return html`<li
-      class=${selected ? 'selected' : ''}
-      data-connection=${connection.id}
-    >
-      <div class="row">
+    const details = html`<div class="row">
         <div class="info">
           <strong>${connection.name}</strong>
           <span class="meta"
@@ -642,6 +640,22 @@ export class ClaudeOrganizationView extends LitElement {
               ${this.renderLastError(connection)}
             </div>`
           : nothing
+      } `;
+    return html`<li
+      class=${selected ? 'selected' : ''}
+      data-connection=${connection.id}
+    >
+      ${
+        isNewConsole()
+          ? html`<details>
+              <summary>
+                ${connection.name} ·
+                ${connection.enabled ? 'Enabled' : 'Paused'} ·
+                ${connection.failure_count || 0} routing failures
+              </summary>
+              ${details}
+            </details>`
+          : details
       }
     </li>`;
   }
@@ -935,6 +949,20 @@ export class ClaudeOrganizationView extends LitElement {
     const connected = this.connections.length > 0;
     return html`
       ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
+      ${
+        isNewConsole()
+          ? html`<details class="card">
+              <summary>What this allows</summary>
+              <p>
+                Organization settings apply after a managed device enrolls.
+                Seats using their own provider need separate setup. Check
+                observed device and seat activity before assuming coverage.
+                Sign-in, tool approvals and model limits still apply.
+              </p>
+              <a href="/console/agents">Open agents for individual setup</a>
+            </details>`
+          : nothing
+      }
       <section class="card" aria-label="Connected organizations">
         ${this.renderStepHead(
           1,
@@ -978,13 +1006,18 @@ export class ClaudeOrganizationView extends LitElement {
   render() {
     return html`<view-header
         headerText="Claude organization"
-        description="Route every seat of a Claude Team or Enterprise organization through Preloop with one block pasted into claude.ai. Nothing is installed on developers’ machines, and each seat keeps its own Claude subscription."
+        description=${isNewConsole() ? 'Connect managed devices and check which seats have reported activity.' : 'Route every seat of a Claude Team or Enterprise organization through Preloop with one block pasted into claude.ai. Nothing is installed on developers’ machines, and each seat keeps its own Claude subscription.'}
       ></view-header>
       <div class="column-layout">
         <div class="main-column">
           ${
             this.loading
-              ? html`<p role="status">Loading Claude organizations…</p>`
+              ? isNewConsole()
+                ? html`<div role="status" aria-label="Loading settings">
+                    <sl-skeleton></sl-skeleton><sl-skeleton></sl-skeleton
+                    ><sl-skeleton></sl-skeleton>
+                  </div>`
+                : html`<p role="status">Loading Claude organizations…</p>`
               : this.denied
                 ? html`<p role="alert" data-state="denied">${ADMIN_ONLY}</p>`
                 : this.renderBody()

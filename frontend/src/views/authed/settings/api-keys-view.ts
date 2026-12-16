@@ -1,3 +1,22 @@
+import '../../../components/issue-key';
+import type { IssueKey } from '../../../components/issue-key';
+import '../../../components/console-windowed-list';
+import type { ConsoleRow } from '../../../components/console-windowed-list';
+import {
+  consoleSessionReady,
+  currentConsoleSession,
+} from '../../../console-session';
+import { ConsolePager } from '../../../console-paging';
+import { REST_API_PREFIX } from '../../../api-path';
+import { hasPermission } from '../../../permissions';
+import { keyFacts, readKeyFacts } from './key-facts';
+import { fetchWithAuth } from '../../../api';
+import {
+  SettingsSections,
+  settingsStyles,
+  settingsBadge,
+} from './settings-sections';
+import { isNewConsole } from '../../../utils/console-preferences';
 import { consoleHref } from '../../../console-route-aliases';
 import {
   apiKeyDisplayName,
@@ -75,6 +94,7 @@ interface GovernanceToolDefinition {
 @customElement('api-keys-view')
 export class ApiKeysView extends LitElement {
   @state() private sets: ToolSet[] | null = null;
+  private readonly sections = new SettingsSections(this, 'Integrations');
   private readonly accessibilityStatus = new ConsoleStatus(this);
   @state()
   private apiKeys: ApiKey[] = [];
@@ -199,20 +219,55 @@ export class ApiKeysView extends LitElement {
 
   async connectedCallback() {
     super.connectedCallback();
+    this.shell = this.parentElement;
+    this.shell?.addEventListener('console-page-changed', this.routeChanged);
+    await this.routeChanged();
+  }
+
+  private shell: HTMLElement | null = null;
+  private activeFrame?: boolean;
+  private routeChanged = async (): Promise<void> => {
+    const session = await consoleSessionReady();
+    if (!this.isConnected) return;
+    const frame = isNewConsole();
+    if (this.sections.landing || this.activeFrame !== frame)
+      this.stopInventory();
+    if (this.sections.landing || this.activeFrame === frame) return;
+    this.activeFrame = frame;
+    this.requestUpdate();
     void toolSetRequest<ToolSet[]>()
       .then((sets) => {
-        this.sets = sets;
+        if (
+          this.isConnected &&
+          this.activeFrame === frame &&
+          currentConsoleSession() === session
+        )
+          this.sets = sets;
       })
       .catch(() => {
         this.sets = null;
       });
-    await this.fetchApiKeys();
-    this.connectRealtime();
-  }
+    if (isNewConsole()) this.startInventory();
+    else await this.fetchApiKeys();
+    if (this.isConnected && this.activeFrame === frame) this.connectRealtime();
+  };
 
   disconnectedCallback(): void {
+    this.shell?.removeEventListener('console-page-changed', this.routeChanged);
+    this.stopInventory();
     super.disconnectedCallback();
+  }
+
+  private stopInventory(): void {
+    this.activeFrame = undefined;
+    this.apiKeys = [];
+    this.selection.clear();
+    this.sets = null;
     this.unsubscribeRealtime?.();
+    this.unsubscribeRealtime = undefined;
+    this.pager?.disconnect();
+    this.pager = undefined;
+    this.fetchRequest++;
   }
 
   /** Server sort keys for the sortable columns. */
@@ -230,6 +285,15 @@ export class ApiKeysView extends LitElement {
    * search, sort and the retired filter run on the server (#1694).
    */
   async fetchApiKeys(query: ListQuery = this.table.query) {
+    if (this.pager && isNewConsole()) {
+      currentConsoleSession()?.cache.invalidate(
+        'api-keys',
+        'api-keys.count',
+        'settings:API keys',
+        'api-key'
+      );
+      return this.pager.refresh();
+    }
     const request = ++this.fetchRequest;
     this.isLoading = true;
     this.error = null;
@@ -313,6 +377,7 @@ export class ApiKeysView extends LitElement {
     if (!keyId || !this.apiKeys.some((key) => key.id === keyId)) {
       return;
     }
+    currentConsoleSession()?.cache.invalidate('api-keys', 'api-key');
     const type = message?.type;
     const previous = this.liveActivity[keyId] ?? {
       modelCalls: 0,
@@ -399,6 +464,10 @@ export class ApiKeysView extends LitElement {
    * the table's checkboxes from ever disagreeing by one pass.
    */
   protected willUpdate(): void {
+    if (isNewConsole() && this.pager) {
+      this.selection.setItems(this.apiKeys);
+      return;
+    }
     const visible = this.isLoading || this.error ? [] : this.visibleKeys();
     this.table.data = visible;
     this.table.totalRows = Math.max(
@@ -904,7 +973,268 @@ export class ApiKeysView extends LitElement {
     this.newKeyExpiryLabel = item.textContent?.trim() ?? 'Never';
   }
 
+  private pager?: ConsolePager<ApiKey>;
+  private query = '';
+  private keyState = 'active';
+  private sort = '-created';
+
+  private startInventory(): void {
+    const session = currentConsoleSession();
+    if (!session?.enabled) return;
+    this.pager?.disconnect();
+    this.error = null;
+    this.apiKeys = [];
+    const filters = { q: apiKeySearchQuery(this.query), state: this.keyState };
+    const sort = this.sort;
+    const url = REST_API_PREFIX + '/auth/api-keys/inventory';
+    const read = async (
+      path: string,
+      signal: AbortSignal
+    ): Promise<Response> => {
+      const response = await fetchWithAuth(url + path, { signal });
+      if (!response.ok) {
+        if (response.status === 401 || response.status === 403) {
+          session.cache.invalidate('api-keys', 'api-keys.count', 'api-key');
+          if (this.pager === pager) {
+            pager.disconnect();
+            this.apiKeys = [];
+            this.error = 'Access to these keys has changed.';
+          }
+        }
+        throw Error('Could not load API keys.');
+      }
+      return response;
+    };
+    const pager: ConsolePager<ApiKey> = new ConsolePager<ApiKey>(
+      session.cache,
+      { resource: 'api-keys', filters, sort },
+      {
+        page: async (cursor, limit, signal) => {
+          const response = await read(
+            '?' +
+              new URLSearchParams({
+                ...filters,
+                sort,
+                offset: cursor ?? '0',
+                limit: String(limit),
+              }),
+            signal
+          );
+          const items: ApiKey[] = await response.json();
+          return {
+            items: items.map(keyFacts),
+            nextCursor: response.headers.get('X-Next-Cursor'),
+          };
+        },
+        count: async (signal) =>
+          (await read('/count?' + new URLSearchParams(filters), signal)).json(),
+      },
+      () => {
+        if (this.pager !== pager) return;
+        this.apiKeys = pager.rows;
+        this.requestUpdate();
+      }
+    );
+    this.pager = pager;
+    void pager.refresh();
+  }
+
+  private keyRow = (key: ApiKey): ConsoleRow => {
+    const retired = this.isRetired(key);
+    const session = currentConsoleSession();
+    const href = consoleHref('/console/settings/api-keys/' + key.id);
+    const connection = key.managed_agent_id
+      ? session && hasPermission(session.permissions, 'view_agents')
+        ? html`<a
+            href=${'/console/agents/' + key.managed_agent_id + '?tab=access'}
+            >Agent connections</a
+          >`
+        : 'Restricted connection'
+      : 'Personal';
+    return {
+      id: key.id,
+      name: apiKeyDisplayName(key.name).name,
+      href,
+      warm: () => {
+        const cache = currentConsoleSession()?.cache;
+        if (!cache) return;
+        void cache
+          .read({ resource: 'api-key', filters: { id: key.id } }, () =>
+            readKeyFacts(key.id)
+          )
+          .refresh.catch(() => undefined);
+      },
+      facts: [
+        settingsBadge(this.getActivityLabel(key), this.getActivityVariant(key)),
+        connection,
+        relativeTime(key.created_at),
+        relativeTime(key.last_activity_at || key.last_used_at, 'Never'),
+        relativeTime(key.expires_at, 'Never'),
+      ],
+      actions: html` <p>
+          Recent usage · ${key.recent_model_calls ?? 0} model calls ·
+          ${key.recent_tool_calls ?? 0} tool calls
+        </p>
+        <div class="settings-controls">
+          ${
+            !retired
+              ? html` <sl-checkbox
+                    ?checked=${this.selection.isSelected(key.id)}
+                    @sl-change=${() => this.selection.toggle(key.id)}
+                    >Select key</sl-checkbox
+                  >
+                  <tool-set-binding
+                    .sets=${this.sets}
+                    .value=${key.tool_set_id || ''}
+                    .path=${'/keys/' + key.id}
+                    @binding-changed=${() => this.fetchApiKeys()}
+                  ></tool-set-binding>
+                  <a href=${href}>Edit limits</a>`
+              : nothing
+          }
+          <sl-button
+            size="small"
+            variant="danger"
+            outline
+            @click=${() => this.handleDeleteApiKey(key, retired)}
+            >${retired ? 'Delete key' : 'Revoke key'}</sl-button
+          >
+        </div>`,
+    };
+  };
+
+  private renderInventory() {
+    const pager = this.pager;
+    const count = pager?.count;
+    const empty = pager?.ready && !this.apiKeys.length;
+    return html` <view-header
+        headerText="API keys"
+        description="Manage the credentials you own. Open a key to check its access and recent activity."
+      >
+        <sl-button
+          slot="main-column"
+          class="settings-button"
+          size="small"
+          variant="primary"
+          @click=${() => this.renderRoot.querySelector<IssueKey>('issue-key')?.show()}
+          >Create API key</sl-button
+        >
+      </view-header>
+      <div class="main-column">
+        <div class="settings-controls">
+          <input
+            type="search"
+            aria-label="Search API keys"
+            placeholder="Search keys"
+            maxlength="200"
+            .value=${this.query}
+            @input=${(e: Event) => {
+              this.query = (e.target as HTMLInputElement).value;
+              this.startInventory();
+            }}
+          />
+          <select
+            aria-label="Key state"
+            .value=${this.keyState}
+            @change=${(e: Event) => {
+              this.keyState = (e.target as HTMLSelectElement).value;
+              this.startInventory();
+            }}
+          >
+            <option value="active">Active</option>
+            <option value="retired">Retired</option>
+            <option value="all">Any state</option>
+          </select>
+          <span class="settings-meta key-count" aria-live="polite">
+            ${count ? count.matched + ' of ' + count.total + ' keys' : pager?.countFailed || this.error ? 'Count unavailable' : html`<sl-skeleton data-skeleton-count effect="none"></sl-skeleton>`}
+          </span>
+        </div>
+        ${
+          this.selection.count
+            ? html`<div class="settings-controls">
+                ${this.selection.count} selected
+                <sl-button @click=${() => this.selection.toggleAll(true)}
+                  >Select all loaded</sl-button
+                >
+                <sl-button @click=${() => this.selection.clear()}
+                  >Clear</sl-button
+                >
+                <sl-button
+                  variant="danger"
+                  outline
+                  ?disabled=${this.selection.busy}
+                  @click=${this.handleBulkRevoke}
+                  >Revoke selected</sl-button
+                >
+              </div>`
+            : nothing
+        }
+        ${this.error ? html`<p role="alert">${this.error} <sl-button @click=${this.startInventory}>Retry</sl-button></p>` : nothing}
+        ${
+          pager?.pageFailed || pager?.countFailed
+            ? html`<p role="alert">
+                Could not refresh ${pager.pageFailed ? 'keys' : 'the count'}.
+                ${pager.staleSince ? 'Last updated ' + relativeTime(new Date(pager.staleSince).toISOString()) : ''}
+                <sl-button size="small" @click=${() => pager.retry()}
+                  >Retry</sl-button
+                >
+              </p>`
+            : nothing
+        }
+        <section class="settings-panel">
+          ${
+            empty
+              ? html`<div class="settings-body">
+                  ${
+                    count?.total === 0
+                      ? 'Create a key to connect an app or agent.'
+                      : html`No matching keys.
+                          <sl-button
+                            @click=${() => {
+                              this.query = '';
+                              this.keyState = 'all';
+                              this.startInventory();
+                            }}
+                            >Clear filters</sl-button
+                          >`
+                  }
+                </div>`
+              : html` <console-windowed-list
+                  label="API keys"
+                  .columns=${[
+                    { label: 'Key', sort: 'name' },
+                    { label: 'State' },
+                    { label: 'Connection' },
+                    { label: 'Created', sort: 'created' },
+                    { label: 'Last activity' },
+                    { label: 'Expires', sort: 'expires' },
+                  ]}
+                  .rows=${this.apiKeys}
+                  .present=${this.keyRow}
+                  .count=${count}
+                  .sort=${this.sort}
+                  .loading=${!pager || (!pager.ready && pager.loading)}
+                  .more=${!!pager?.hasMore}
+                  .fetching=${!!pager?.loading}
+                  @load-more=${() => pager?.loadMore()}
+                  @sort-change=${(e: CustomEvent<string>) => {
+                    this.sort = e.detail;
+                    this.startInventory();
+                  }}
+                >
+                </console-windowed-list>`
+          }
+        </section>
+      </div>
+      <issue-key
+        .sets=${this.sets}
+        @keys-changed=${() => this.fetchApiKeys()}
+      ></issue-key>`;
+  }
+
   render() {
+    if (this.sections.landing) return this.sections.render();
+    if (isNewConsole()) return this.renderInventory();
     const renderContent = () => {
       if (
         !this.isLoading &&
@@ -1151,6 +1481,7 @@ export class ApiKeysView extends LitElement {
     [
       consoleDialogStyles,
       unsafeCSS(consoleStyles),
+      settingsStyles,
       listTableStyles,
       dataTableStyles,
       css`
@@ -1200,6 +1531,17 @@ export class ApiKeysView extends LitElement {
          because it is anchored to the top and sized by its own content. */
         /* A hairline footer, not a card: the count of what is not on screen and
          the one control that reveals it. */
+        .key-count {
+          min-inline-size: 16ch;
+          display: flex;
+          align-items: center;
+          min-block-size: var(--sl-spacing-large);
+          line-height: 1.5;
+          font-variant-numeric: tabular-nums;
+        }
+        .key-count sl-skeleton {
+          width: 12ch;
+        }
         .table-footnote {
           border-top: 1px solid
             var(--console-hairline, var(--sl-color-neutral-200));

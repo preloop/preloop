@@ -1091,6 +1091,200 @@ paths:
       security:
       - OAuth2PasswordBearer: []
       x-restricted-ci: deny
+  /api/v1/auth/api-keys/review:
+    post:
+      tags:
+      - Auth
+      summary: Review Key
+      description: Freeze the final access choice without creating any credentials.
+      operationId: review_key_api_v1_auth_api_keys_review_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KeyDraft'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Review'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - OAuth2PasswordBearer: []
+      x-restricted-ci: deny
+  /api/v1/auth/api-keys/reveal:
+    post:
+      tags:
+      - Auth
+      summary: Reveal Key
+      description: Issue and disclose a reviewed credential in exactly one response.
+      operationId: reveal_key_api_v1_auth_api_keys_reveal_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KeyGrant'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKeyResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - OAuth2PasswordBearer: []
+      x-restricted-ci: deny
+  /api/v1/auth/api-keys/inventory/count:
+    get:
+      tags:
+      - Auth
+      summary: Inventory Counts
+      description: Count the authorized key collection independently of row reads.
+      operationId: inventory_counts_api_v1_auth_api_keys_inventory_count_get
+      security:
+      - OAuth2PasswordBearer: []
+      parameters:
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+          default: ''
+          title: Q
+      - name: state
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^(active|retired|all)$
+          default: active
+          title: State
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: integer
+                title: Response Inventory Counts Api V1 Auth Api Keys Inventory Count
+                  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/auth/api-keys/inventory:
+    get:
+      tags:
+      - Auth
+      summary: Inventory
+      description: Read one bounded window, with a lookahead for the continuation.
+      operationId: inventory_api_v1_auth_api_keys_inventory_get
+      security:
+      - OAuth2PasswordBearer: []
+      parameters:
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+          default: ''
+          title: Q
+      - name: state
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^(active|retired|all)$
+          default: active
+          title: State
+      - name: sort
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^-?(name|created|expires)$
+          default: -created
+          title: Sort
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ApiKeySummary'
+                title: Response Inventory Api V1 Auth Api Keys Inventory Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/auth/api-keys/count:
     get:
       tags:
@@ -15244,6 +15438,103 @@ paths:
           description: Credential verification unavailable
       security:
       - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/account/subscriptions/seats/count:
+    get:
+      tags:
+      - Subscriptions
+      summary: Count Seats
+      description: Count seats, including enrolled devices without a gateway login.
+      operationId: count_seats_api_v1_account_subscriptions_seats_count_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+          default: ''
+          title: Q
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: integer
+                title: Response Count Seats Api V1 Account Subscriptions Seats Count
+                  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/account/subscriptions/seats:
+    get:
+      tags:
+      - Subscriptions
+      summary: Page Seats
+      description: Load quota and login details for only the requested seats.
+      operationId: page_seats_api_v1_account_subscriptions_seats_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+          default: ''
+          title: Q
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 25
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionListResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
       x-restricted-ci: deny
   /api/v1/account/subscriptions/seats/{seat_id}/merge-logins:
     post:
@@ -45696,6 +45987,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -45731,6 +46023,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -45742,6 +46035,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -45824,6 +46118,7 @@ components:
       properties:
         audio:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -45840,6 +46135,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -45850,6 +46146,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -45860,6 +46157,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -45894,6 +46192,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -65476,6 +65775,95 @@ components:
       - events
       title: JiraManualWebhook
       description: Steps for an admin when a pasted Jira token cannot register webhooks.
+    KeyDraft:
+      properties:
+        name:
+          type: string
+          maxLength: 100
+          minLength: 1
+          title: Name
+        days:
+          anyOf:
+          - type: integer
+            maximum: 365.0
+            minimum: 1.0
+          - type: 'null'
+          title: Days
+          default: 30
+        access:
+          type: string
+          enum:
+          - read
+          - write
+          - personal
+          title: Access
+          default: read
+        tool_set_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Set Id
+        agent_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Agent Id
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      title: KeyDraft
+      description: Only supported purposes are selectable, never arbitrary decision
+        scopes.
+    KeyGrant:
+      properties:
+        handle:
+          type: string
+          maxLength: 160
+          minLength: 1
+          title: Handle
+        name:
+          type: string
+          maxLength: 100
+          minLength: 1
+          title: Name
+        days:
+          anyOf:
+          - type: integer
+            maximum: 365.0
+            minimum: 1.0
+          - type: 'null'
+          title: Days
+          default: 30
+        access:
+          type: string
+          enum:
+          - read
+          - write
+          - personal
+          title: Access
+          default: read
+        tool_set_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Set Id
+        agent_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Agent Id
+      additionalProperties: false
+      type: object
+      required:
+      - handle
+      - name
+      title: KeyGrant
+      description: Submit the reviewed choices with the handle and fresh step-up.
     KeywordListDefinition:
       properties:
         name:
@@ -65508,6 +65896,12 @@ components:
       description: Account-defined keyword list matched on whole words only.
     KillSwitchActivateRequest:
       properties:
+        expected_account_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Expected Account Id
         scopes:
           items:
             type: string
@@ -65531,6 +65925,25 @@ components:
       description: Request body for activating the kill switch.
     KillSwitchDeactivateRequest:
       properties:
+        expected_account_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Expected Account Id
+        expected_activation:
+          anyOf:
+          - additionalProperties:
+              type: string
+              format: date-time
+            propertyNames:
+              enum:
+              - gateway
+              - tools
+              - flows
+            type: object
+          - type: 'null'
+          title: Expected Activation
         reason:
           anyOf:
           - type: string
@@ -65561,6 +65974,28 @@ components:
           - tools
           - flows
           title: Scope
+        operation_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Operation Id
+        checked_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Checked At
+        stop_requested:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Stop Requested
+        stop_confirmed:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Stop Confirmed
         activated_by_user_id:
           anyOf:
           - type: string
@@ -65590,6 +66025,23 @@ components:
       description: Render-ready state for one halted scope.
     KillSwitchStatus:
       properties:
+        account_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Account Id
+        account_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Account Name
+        checked_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Checked At
         active:
           type: boolean
           title: Active
@@ -69878,7 +70330,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -69895,7 +70346,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -74386,6 +74836,18 @@ components:
       type: object
       title: RetentionSettingsUpdate
       description: Full desired state. An omitted class falls back to the default.
+    Review:
+      properties:
+        handle:
+          type: string
+          maxLength: 160
+          minLength: 1
+          title: Handle
+      type: object
+      required:
+      - handle
+      title: Review
+      description: A session-bound handle, never used in a URL.
     ReviewAgentFinished:
       properties:
         status:
@@ -85592,7 +86054,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

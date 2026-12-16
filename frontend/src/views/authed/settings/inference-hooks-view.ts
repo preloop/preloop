@@ -1,3 +1,5 @@
+import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
+import { isNewConsole } from '../../../utils/console-preferences';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { getFeatures, getUserProfile } from '../../../api';
@@ -60,6 +62,33 @@ export class InferenceHooksView extends LitElement {
         max-width: 70rem;
         padding: 1.5rem;
         margin: auto;
+      }
+      .inspection.content {
+        padding: 0;
+        margin: 0;
+      }
+      .inspection section {
+        background: var(--console-surface);
+        border: var(--console-card-border);
+        border-radius: var(--sl-border-radius-large);
+        padding: var(--sl-spacing-medium);
+      }
+      .inspection h2 {
+        font-size: var(--console-text-card-title);
+      }
+      .inspection .grid {
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+      }
+      .inspection details {
+        margin-block: var(--sl-spacing-medium);
+      }
+      .inspection :is(input, select, button) {
+        min-width: 0;
+        max-width: 100%;
+        min-height: 44px;
+      }
+      .inspection input[type='checkbox'] {
+        min-height: 0;
       }
       section {
         border: 1px solid var(--sl-color-neutral-300);
@@ -332,6 +361,9 @@ export class InferenceHooksView extends LitElement {
   }
 
   render() {
+    if (this.loading && isNewConsole())
+      return html`<view-header headerText="Inference hooks"></view-header
+        ><sl-skeleton></sl-skeleton>`;
     if (this.loading || !this.active) return nothing;
     if (!this.canManage)
       return html`<permission-denied
@@ -341,8 +373,9 @@ export class InferenceHooksView extends LitElement {
       <view-header
         headerText="Inference hooks"
         subtitle="Experimental provider-side integration"
+        description=${isNewConsole() ? 'Inspect model calls in Preloop. The provider controls rollout.' : ''}
       ></view-header>
-      <div class="content">
+      <div class=${isNewConsole() ? 'content inspection' : 'content'}>
         <p>
           Enterprise tenant setup and a harmless pilot are required. Callback
           activity and administrator declarations do not prove application
@@ -392,6 +425,19 @@ export class InferenceHooksView extends LitElement {
             Select an existing immutable policy snapshot. This form declares
             vendor rollout state; it does not change vendor settings.
           </p>
+          ${
+            isNewConsole()
+              ? html`<details>
+                  <summary>What this allows</summary>
+                  <p>
+                    Matching calls use the selected snapshot. Masked fields stay
+                    unavailable for inspection. Check unknown events and
+                    timeouts in Health and evidence. A declared rollout without
+                    callbacks is unverified.
+                  </p>
+                </details>`
+              : nothing
+          }
           <div class="grid">
             <label
               >Expected tenant identifier<input
@@ -454,7 +500,7 @@ export class InferenceHooksView extends LitElement {
           </p>
           <div class="actions">
             <button ?disabled=${this.busy} @click=${this.save}>
-              ${this.integration ? 'Save configuration' : 'Create integration'}</button
+              ${isNewConsole() ? 'Save hook' : this.integration ? 'Save configuration' : 'Create integration'}</button
             >${this.integration ? html`<button ?disabled=${this.busy} @click=${() => void this.operation(() => disableInferenceHook(this.integration!.integration_id), 'Integration disabled. Coordinate vendor failure handling and rollback.')}>Disable integration</button>` : nothing}
           </div>
         </section>

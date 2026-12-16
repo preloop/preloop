@@ -1,3 +1,7 @@
+import {
+  setNewConsoleForTest,
+  resetConsolePreferencesForTest,
+} from '../../../utils/console-preferences';
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 
@@ -409,6 +413,7 @@ describe('PlanView', () => {
   });
 
   afterEach(() => {
+    resetConsolePreferencesForTest();
     fetchStub?.restore();
     localStorage.clear();
     invalidateApiCaches();
@@ -530,6 +535,24 @@ describe('PlanView', () => {
     expect(note(element, 'Team')).to.contain('credit for the unused time');
     expect(note(element, 'Free')).to.contain('Takes effect on');
     expect(note(element, 'Pro')).to.contain('Renews on');
+  });
+
+  it('rechecks access before opening checkout and stops if the offer changed', async () => {
+    setNewConsoleForTest(true);
+    const options = { canManageBilling: true };
+    const element = await mount(options);
+    options.canManageBilling = false;
+    clickCard(element, 'Pro');
+    await waitUntil(() =>
+      element.shadowRoot?.textContent?.includes('Billing options changed')
+    );
+    expect(
+      fetchStub
+        .getCalls()
+        .some((call) =>
+          String(call.args[0]).includes('create-checkout-session')
+        )
+    ).to.be.false;
   });
 
   it('sends a Free account straight to checkout, with no quote step', async () => {

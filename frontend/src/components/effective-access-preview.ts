@@ -100,6 +100,8 @@ const MODE: Record<string, string> = {
 @customElement('effective-access-preview')
 export class EffectiveAccessPreview extends LitElement {
   @property({ attribute: false }) subject: PreviewSubject | null = null;
+  /** A grant can fix the caller while keeping the sample tool and arguments editable. */
+  @property({ attribute: false }) fixedCaller = false;
   @property({ attribute: false }) toolSetId = '';
   @property({ attribute: false }) toolId = '';
   @property({ attribute: false }) arguments: Record<string, unknown> = {};
@@ -288,7 +290,8 @@ export class EffectiveAccessPreview extends LitElement {
           typeof detail === 'string' ? detail : 'Could not preview access.';
         return;
       }
-      this.result = await response.json();
+      const result = await response.json();
+      if (ticket === this.request) this.result = result;
     } catch {
       if (ticket === this.request) {
         this.result = null;
@@ -301,9 +304,11 @@ export class EffectiveAccessPreview extends LitElement {
 
   private submit(event: Event): void {
     event.preventDefault();
-    const subject = this.choices?.subjects.find(
-      (s) => `${s.kind}|${s.id}` === this.pickedSubject
-    );
+    const subject = this.fixedCaller
+      ? this.subject
+      : this.choices?.subjects.find(
+          (s) => `${s.kind}|${s.id}` === this.pickedSubject
+        );
     if (!subject || !this.pickedTool) {
       this.error = 'Choose who and which tool to preview.';
       return;
@@ -333,28 +338,34 @@ export class EffectiveAccessPreview extends LitElement {
       ['client', 'Connected clients'],
     ];
     return html`<form @submit=${this.submit}>
-      <label
-        >Who
-        <select
-          aria-label="Who"
-          .value=${this.pickedSubject}
-          @change=${(e: Event) =>
-            (this.pickedSubject = (e.target as HTMLSelectElement).value)}
-        >
-          <option value="">Choose a member, agent or client</option>
-          ${groups.map(
-            ([kind, label]) =>
-              html`<optgroup label=${label}>
-                ${this.choices!.subjects.filter((s) => s.kind === kind).map(
-                  (s) =>
-                    html`<option value=${`${s.kind}|${s.id}`}>
-                      ${s.name}
-                    </option>`
+      ${
+        this.fixedCaller
+          ? nothing
+          : html`<label
+              >Who
+              <select
+                aria-label="Who"
+                .value=${this.pickedSubject}
+                @change=${(e: Event) =>
+                  (this.pickedSubject = (e.target as HTMLSelectElement).value)}
+              >
+                <option value="">Choose a member, agent or client</option>
+                ${groups.map(
+                  ([kind, label]) =>
+                    html`<optgroup label=${label}>
+                      ${this.choices!.subjects.filter(
+                        (s) => s.kind === kind
+                      ).map(
+                        (s) =>
+                          html`<option value=${`${s.kind}|${s.id}`}>
+                            ${s.name}
+                          </option>`
+                      )}
+                    </optgroup>`
                 )}
-              </optgroup>`
-          )}
-        </select>
-      </label>
+              </select>
+            </label>`
+      }
       <label
         >Tool
         <select
@@ -382,7 +393,10 @@ export class EffectiveAccessPreview extends LitElement {
             (this.argumentText = (e.target as HTMLTextAreaElement).value)}
         ></textarea>
       </label>
-      <sl-button type="submit" variant="primary" ?loading=${this.loading}
+      <sl-button
+        type="submit"
+        variant=${this.fixedCaller ? 'default' : 'primary'}
+        ?loading=${this.loading}
         >Preview access</sl-button
       >
     </form>`;

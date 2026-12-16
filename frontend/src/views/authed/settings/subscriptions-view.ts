@@ -1,6 +1,16 @@
+import {
+  consoleSessionReady,
+  currentConsoleSession,
+} from '../../../console-session';
+import type { ConsoleCount } from '../../../console-paging';
+import { REST_API_PREFIX } from '../../../api-path';
+import { settingsStyles } from './settings-sections';
+import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
+import { isNewConsole } from '../../../utils/console-preferences';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import {
+  fetchWithAuth,
   getSubscriptions,
   getUserProfile,
   hasPermission,
@@ -74,6 +84,7 @@ export class SubscriptionsView extends LitElement {
   @state() private mergeError = '';
 
   static styles = [
+    settingsStyles,
     consoleDialogStyles,
     unsafeCSS(consoleStyles),
     css`
@@ -189,8 +200,79 @@ export class SubscriptionsView extends LitElement {
       });
   }
 
+  @state() private search = '';
+  @state() private offset = 0;
+  @state() private count?: ConsoleCount;
+  private readonly limit = 25;
+  private release?: () => void;
+  private controller?: AbortController;
+
+  private clear = (): void => {
+    this.release?.();
+    this.controller?.abort();
+    this.mergeSeat = this.preview = this.data = null;
+    this.count = undefined;
+  };
+
+  disconnectedCallback(): void {
+    this.clear();
+    super.disconnectedCallback();
+  }
+
   private async load(): Promise<void> {
+    const session = await consoleSessionReady();
+    if (!this.isConnected) return;
     this.loading = true;
+    if (session?.enabled) {
+      this.clear();
+      this.error = null;
+      this.release = session.cache.onDispose(this.clear);
+      const { signal } = (this.controller = new AbortController());
+      const filters = { q: this.search.trim() };
+      const url = REST_API_PREFIX + '/account/subscriptions/seats';
+      const load = async <T>(path: string): Promise<T> => {
+        const result = await fetchWithAuth(url + path, { signal });
+        if (!result.ok) throw Error();
+        return result.json();
+      };
+      const query = new URLSearchParams(filters);
+      const page = session.cache.read(
+        { resource: 'seats', filters, cursor: String(this.offset) },
+        () =>
+          load<SubscriptionListResponse>(
+            '?' + query + '&limit=' + this.limit + '&offset=' + this.offset
+          ),
+        signal
+      );
+      const count = session.cache.read(
+        { resource: 'seats.count', filters },
+        () => load<ConsoleCount>('/count?' + query),
+        signal
+      );
+      this.data = page.hit?.value ?? null;
+      this.count = count.hit?.value;
+      void count.refresh.then(
+        (value) => {
+          if (!signal.aborted) this.count = value;
+        },
+        () => {
+          if (!signal.aborted) this.error = 'Cannot verify the seat count.';
+        }
+      );
+      try {
+        const data = await page.refresh;
+        if (!signal.aborted) this.data = data;
+      } catch {
+        if (!signal.aborted) {
+          session.cache.invalidate('seats', 'seats.count');
+          this.data = null;
+          this.error = 'Could not load seats. Check access and try again.';
+        }
+      } finally {
+        if (!signal.aborted) this.loading = false;
+      }
+      return;
+    }
     try {
       this.data = await getSubscriptions();
       this.error = null;
@@ -224,6 +306,7 @@ export class SubscriptionsView extends LitElement {
     try {
       await mergeSubscriptionLogins(this.mergeSeat, this.preview);
       this.mergeSeat = null;
+      currentConsoleSession()?.cache.invalidate('seats', 'seats.count');
       await this.load();
     } catch (error) {
       this.preview = null;
@@ -615,7 +698,7 @@ export class SubscriptionsView extends LitElement {
                   p.tracked
                     ? html`<sl-badge class="chip" variant="neutral" pill
                         >${p.subscriptions}
-                        login${p.subscriptions === 1 ? '' : 's'}</sl-badge
+                        login${p.subscriptions === 1 ? '' : 's'}${isNewConsole() ? ' on this page' : ''}</sl-badge
                       >`
                     : html`<sl-badge class="chip" variant="neutral" pill
                         >Not trackable</sl-badge
@@ -640,6 +723,45 @@ export class SubscriptionsView extends LitElement {
       <div class="column-layout">
         <div class="main-column">
           ${
+            isNewConsole()
+              ? html`<div class="settings-controls">
+                  <input
+                    type="search"
+                    aria-label="Filter by provider, seat or owner"
+                    maxlength="200"
+                    placeholder="Provider, seat or owner"
+                    .value=${this.search}
+                    @input=${(event: Event) => {
+                      this.search = (event.target as HTMLInputElement).value;
+                      this.offset = 0;
+                      void this.load();
+                    }}
+                  />
+                  <span class="settings-meta" aria-live="polite"
+                    >${this.count ? this.count.matched + ' of ' + this.count.total + ' seats' : ''}</span
+                  >
+                  <sl-button
+                    size="small"
+                    ?disabled=${!this.offset}
+                    @click=${() => {
+                      this.offset = Math.max(0, this.offset - this.limit);
+                      void this.load();
+                    }}
+                    >Previous</sl-button
+                  >
+                  <sl-button
+                    size="small"
+                    ?disabled=${!this.count || this.offset + this.limit >= this.count.matched}
+                    @click=${() => {
+                      this.offset += this.limit;
+                      void this.load();
+                    }}
+                    >Next</sl-button
+                  >
+                </div>`
+              : nothing
+          }
+          ${
             this.error
               ? html`<sl-alert variant="danger" open role="alert">
                   ${this.data ? 'Could not refresh provider subscriptions. Showing previous readings.' : 'Provider subscriptions unavailable.'}
@@ -655,7 +777,12 @@ export class SubscriptionsView extends LitElement {
           }
           ${
             this.loading && !this.data
-              ? html`<div class="empty-state"><sl-spinner></sl-spinner></div>`
+              ? isNewConsole()
+                ? html`<div role="status" aria-label="Loading settings">
+                    <sl-skeleton></sl-skeleton><sl-skeleton></sl-skeleton
+                    ><sl-skeleton></sl-skeleton>
+                  </div>`
+                : html`<div class="empty-state"><sl-spinner></sl-spinner></div>`
               : nothing
           }
           ${
@@ -666,8 +793,7 @@ export class SubscriptionsView extends LitElement {
                       this.data.subscriptions.length === 0 &&
                       !this.data.provider_subscriptions?.length
                         ? html`<div class="empty-state">
-                            No subscription logins yet. Sign in to Claude Code
-                            or Codex through Preloop and they appear here.
+                            ${this.search ? 'No matching seats. Change the filter to try again.' : 'No subscription logins yet. Sign in to Claude Code or Codex through Preloop and they appear here.'}
                           </div>`
                         : html`<table class="styled-table">
                             <thead>

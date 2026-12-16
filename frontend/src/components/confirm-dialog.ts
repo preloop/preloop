@@ -14,6 +14,8 @@ export interface ConfirmDialogOptions {
   /** Extra muted line under the message, for consequences worth spelling out. */
   detail?: string;
   content?: HTMLElement;
+  /** Nested shadow DOM hides the actual trigger from document.activeElement. */
+  returnFocusOnCancel?: HTMLElement;
   confirmLabel?: string;
   cancelLabel?: string;
   rememberKey?: string;
@@ -34,6 +36,7 @@ export class ConfirmDialog extends LitElement {
   @state() private remember = false;
   @state() private isOpen = false;
 
+  private returnFocusOnCancel?: HTMLElement;
   private readonly remembered = new Set<string>();
   private readonly clearRemembered = () => {
     this.remembered.clear();
@@ -91,7 +94,9 @@ export class ConfirmDialog extends LitElement {
     // A second ask while one is pending cancels the first rather than
     // stranding its caller in a promise that never settles.
     this.settle(false);
-    this.options = options;
+    const { returnFocusOnCancel, ...question } = options;
+    this.returnFocusOnCancel = returnFocusOnCancel;
+    this.options = question;
     this.settled = false;
     const promise = new Promise<boolean>((resolve) => {
       this.resolver = resolve;
@@ -117,6 +122,7 @@ export class ConfirmDialog extends LitElement {
   }
 
   private confirm(): void {
+    this.returnFocusOnCancel = undefined;
     if (this.remember && this.options?.rememberKey)
       this.remembered.add(this.options.rememberKey);
     this.settled = true;
@@ -186,6 +192,9 @@ export class ConfirmDialog extends LitElement {
           this.isOpen = false;
           // Dismissed with Escape, the overlay or the close button.
           if (!this.settled) this.settle(false);
+          const trigger = this.returnFocusOnCancel;
+          this.returnFocusOnCancel = undefined;
+          if (trigger?.isConnected) trigger.focus({ preventScroll: true });
         }}
       >
         <span slot="label" id="confirm-dialog-title">${options.title}</span>

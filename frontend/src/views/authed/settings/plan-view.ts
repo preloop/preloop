@@ -1,3 +1,5 @@
+import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
+import { isNewConsole } from '../../../utils/console-preferences';
 import { REST_API_PREFIX } from '../../../api-path';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { parseUTCDate } from '../../../utils/date';
@@ -484,10 +486,26 @@ export class PlanView extends LitElement {
   };
 
   private async _checkout(planId: string): Promise<void> {
+    if (isNewConsole() && this._checkoutPlan) return;
     this._checkoutPlan = planId;
     this._error = '';
     try {
-      const outcome = await startCheckout(planId, this._interval, PLAN_PATH);
+      const interval = this._interval;
+      if (isNewConsole()) {
+        const reviewed = JSON.stringify(this._options);
+        await this._loadOptions();
+        if (
+          !this.isConnected ||
+          interval !== this._interval ||
+          !this._options?.can_manage_billing ||
+          JSON.stringify(this._options) !== reviewed
+        ) {
+          this._notice =
+            'Billing options changed. Review the current plan and price again.';
+          return;
+        }
+      }
+      const outcome = await startCheckout(planId, interval, PLAN_PATH);
       // `redirect` has already navigated. Anything else sent a sentence.
       if (outcome && outcome.action !== 'redirect')
         this._notice = outcome.message;
@@ -558,7 +576,7 @@ export class PlanView extends LitElement {
         <div class="column-layout wide">
           <div class="main-column">
             <div class="loading">
-              <sl-spinner style="font-size: 3rem;"></sl-spinner>
+              ${isNewConsole() ? html`<sl-skeleton></sl-skeleton>` : html`<sl-spinner style="font-size: 3rem;"></sl-spinner>`}
             </div>
           </div>
         </div>
@@ -609,6 +627,18 @@ export class PlanView extends LitElement {
                       ) ?? ''
                     }
                   ></billing-prepaid-credit>
+                  ${
+                    isNewConsole()
+                      ? html`<section>
+                          <h2>Change plan</h2>
+                          <p>
+                            Compare seat limits and features before changing
+                            plans. Check the final price and effective date at
+                            checkout. Existing permissions still apply.
+                          </p>
+                        </section>`
+                      : nothing
+                  }
                   ${this._renderCards()}
                   <!--
                     The section confirms the change; the cards above still
@@ -642,8 +672,7 @@ export class PlanView extends LitElement {
               : this._error
                 ? nothing
                 : html`<p data-testid="billing-unavailable">
-                    This deployment does not manage subscriptions. Every feature
-                    of this installation is available without a plan.
+                    ${isNewConsole() ? html`This installation manages plans separately. <a href="/console/settings/account">Account settings</a>` : 'This deployment does not manage subscriptions. Every feature of this installation is available without a plan.'}
                   </p>`
           }
         </div>
