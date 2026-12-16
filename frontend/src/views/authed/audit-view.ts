@@ -17,6 +17,8 @@ import {
 } from './record-list';
 import { relativeTime } from '../../utils/relative-time';
 import { consoleHref } from '../../console-route-aliases';
+import { Router } from '../../router';
+import { openSessionWindow, sessionCaseHref } from '../../utils/session-window';
 import { auditActor, validInstant } from '../../utils/audit-link';
 import { REST_API_PREFIX } from '../../api-path';
 import { fleetFindingTitle } from '../../device-fleet-api';
@@ -654,7 +656,35 @@ export class AuditView extends AuthedElement {
   }
   private agentActions(row: AuditEvent): unknown {
     if (!row.via_agent) return nothing;
-    return html`${row.conversation_id && hasPermission(this.timeline!.session.permissions, 'view_runtime_sessions') ? html`<a href=${'/console/flow-conversations/' + encodeURIComponent(row.conversation_id) + '/talk'}>Conversation</a>` : nothing}
+    const session = this.timeline!.session;
+    const thread =
+      row.conversation_id &&
+      hasPermission(session.permissions, 'view_runtime_sessions')
+        ? 'thread-' + row.conversation_id
+        : '';
+    // The canonical session alias works before a runtime id exists. Open in
+    // window follows the same session without taking control.
+    return html`${
+        thread
+          ? html`<a href=${sessionCaseHref(thread)}>Conversation</a>
+              <a
+                class="open-window"
+                href=${sessionCaseHref(thread, { popup: true })}
+                @click=${(event: MouseEvent) => {
+                  const outcome = openSessionWindow(
+                    event,
+                    session.cache.scope.account,
+                    thread
+                  );
+                  if (outcome === 'narrow' || outcome === 'link') {
+                    event.preventDefault();
+                    Router.go(sessionCaseHref(thread));
+                  }
+                }}
+                >Open in window</a
+              >`
+          : nothing
+      }
       <button
         ?disabled=${!!row.undo_reason || !!this.undoPending}
         @click=${() => this.undo(row)}

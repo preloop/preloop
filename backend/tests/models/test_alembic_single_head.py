@@ -921,9 +921,12 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "work_39",
         "agent_settings",
         "agent_reservation",
-        "budget_notice",
-        "compliance_check",
-        "account_delete_scope_fks",
+        "20270219_console_outcome",
+        "20270219_console_plan",
+        "20270220_access_request",
+        "work_13",
+        "work_31",
+        "message_source",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name

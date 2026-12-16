@@ -1,5 +1,21 @@
 # Reviewed core operations. Keep method, template and operation ID together.
 # R read, W ordinary write, P protected, H human only.
+- H GET /api/v1/agent/holds/{request_id}
+  read_agent_hold_api_v1_agent_holds__request_id__get
+- H POST /api/v1/agent/holds/{request_id}
+  decide_agent_hold_api_v1_agent_holds__request_id__post
+- H GET /api/v1/agent/eligibility
+  agent_eligibility_api_v1_agent_eligibility_get
+- H GET /api/v1/agent/conversations/{conversation_id}/events
+  conversation_events_api_v1_agent_conversations__conversation_id__events_get
+- H POST /api/v1/agent/changes/{change_id}/undo/preview
+  preview_undo_api_v1_agent_changes__change_id__undo_preview_post
+- H POST /api/v1/agent/changes/{change_id}/undo
+  apply_undo_api_v1_agent_changes__change_id__undo_post
+- H PUT /api/v1/agent/settings
+  save_agent_settings_api_v1_agent_settings_put
+- H PUT /api/v1/agent/rule
+  save_agent_rule_api_v1_agent_rule_put
 - P PUT /api/v1/access-bindings
   change_binding_api_v1_access_bindings_put
 - R POST /api/v1/access-bindings/preview

@@ -1478,7 +1478,43 @@ describe('Hosted composer IME', () => {
       new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
     );
     await waitUntil(() => send.calledOnce);
-    expect(send.firstCall.args).to.deep.equal(['日本語']);
+    expect(send.firstCall.args).to.deep.equal(['日本語', 'typed']);
+  });
+
+  it('sends reviewed dictation as voice; clearing the field starts a typed draft', async () => {
+    const send = sinon.stub().resolves();
+    const dictate = sinon.stub().resolves('Pause Review');
+    const el = await fixture<TalkComposer>(
+      html`<talk-composer
+        .sendMessage=${send}
+        .dictate=${dictate}
+      ></talk-composer>`
+    );
+    const mic = el.shadowRoot!.querySelector(
+      '[data-testid="composer-dictate"]'
+    ) as HTMLElement;
+    mic.click();
+    await waitUntil(() => textarea(el).value === 'Pause Review');
+    expect(send.called).to.equal(false);
+    const input = textarea(el);
+    input.value = 'Pause Review now';
+    input.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
+    );
+    await waitUntil(() => send.calledOnce);
+    expect(send.firstCall.args).to.deep.equal(['Pause Review now', 'voice']);
+    mic.click();
+    await waitUntil(() => textarea(el).value === 'Pause Review');
+    input.value = '';
+    input.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
+    input.value = 'typed instead';
+    input.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
+    );
+    await waitUntil(() => send.calledTwice);
+    expect(send.secondCall.args).to.deep.equal(['typed instead', 'typed']);
   });
 });
 

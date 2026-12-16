@@ -150,4 +150,6 @@ class Mutation:
             raise HTTPException(403, "Missing consent or workflow approval")
         if not self.plan.lock_and_verify(db, self.changes):
             raise HTTPException(412, "The target has changed.")
-        agent_hold.stage_receipts(db, row)
+        from preloop.services import action_inverse
+
+        agent_hold.stage_receipts(db, row, action_inverse.stamp)
