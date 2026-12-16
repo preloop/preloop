@@ -701,6 +701,13 @@ async def test_receipt_rollback(host: Host, db_session: Session) -> None:
     assert row is not None
     agent_hold.stage_receipts(db_session, row)
     audit_id = UUID(row.receipts[0]["audit_id"])
+    receipt = crud_audit_log.get(db_session, id=audit_id)
+    assert receipt and receipt.user_id == grant.user_id and receipt.change_id
+    assert receipt.timestamp <= datetime.now(UTC).replace(tzinfo=None)
+    assert receipt.acting_agent_id == row.payload["agent_id"]
+    assert str(receipt.conversation_id) == row.payload["conversation_id"]
+    agent_hold.stage_receipts(db_session, row)
+    assert UUID(row.receipts[0]["audit_id"]) == audit_id
     transaction.rollback()
     assert crud_audit_log.get(db_session, id=audit_id) is None
     assert row.status == "held" and not row.receipts

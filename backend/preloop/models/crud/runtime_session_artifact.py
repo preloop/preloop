@@ -1238,3 +1238,132 @@ def metadata_for_audit(
         )
         .all()
     )
+
+
+def _owner_matches(account_id: UUID, owner_id: UUID) -> Any:
+    """Resolve the source before the principal, as owner_user_ids_for does."""
+    from sqlalchemy import and_, case, or_
+
+    session = models.RuntimeSession
+    agent = models.ManagedAgent
+
+    def identity(kind: Any, source: Any) -> Any:
+        return and_(
+            kind.is_not(None),
+            source != "",
+            or_(
+                and_(kind == "managed_agent", func.cast(agent.id, String) == source),
+                and_(
+                    agent.session_source_type == kind,
+                    agent.session_source_id == func.split_part(source, ":", 1),
+                ),
+            ),
+        )
+
+    source = identity(session.session_source_type, session.session_source_id)
+    principal = identity(session.runtime_principal_type, session.runtime_principal_id)
+    return (
+        select(agent.owner_user_id)
+        .where(agent.account_id == account_id, or_(source, principal))
+        .order_by(
+            case((source, 0), else_=1),
+            case(
+                (func.cast(agent.id, String) == session.session_source_id, 0),
+                (func.cast(agent.id, String) == session.runtime_principal_id, 1),
+                else_=2,
+            ),
+        )
+        .correlate(session)
+        .limit(1)
+        .scalar_subquery()
+        == owner_id
+    )
+
+
+@audited_read
+def evidence_files(
+    db: Session,
+    *,
+    account_id: UUID,
+    owner_id: UUID | None,
+    now: datetime,
+    filters: dict[str, Any],
+    ids: list[UUID] | None = None,
+    before: tuple[datetime, UUID] | None = None,
+    limit: int = 51,
+    facets: bool = False,
+    count: bool = False,
+    oldest: bool = False,
+    availability: str | None = None,
+) -> Any:
+    """Count or fetch scoped descriptors without materializing ciphertext."""
+    from sqlalchemy import and_, case, tuple_
+    from sqlalchemy.orm import defer
+
+    file, session, agent = (
+        models.RuntimeSessionArtifact,
+        models.RuntimeSession,
+        models.ManagedAgent,
+    )
+    held = file.legal_hold | session.legal_hold
+    state = case(
+        (file.availability != "available", file.availability),
+        (file.ciphertext.is_(None), "unavailable"),
+        (and_(~held, file.expires_at <= now), "expired"),
+        else_="available",
+    )
+    terms = [
+        *_account_search_conditions(account_id=account_id, **filters),
+        *read_conditions(db, account_id),
+    ]
+    if owner_id:
+        terms.append(_owner_matches(account_id, owner_id))
+    if ids:
+        terms.append(file.id.in_(ids))
+    if availability:
+        terms.append(state == availability)
+    base = (
+        select(file.id)
+        .join(session, session.id == file.runtime_session_id)
+        .where(*terms)
+    )
+    if facets:
+        site = file.labels["site"].astext
+        query = (
+            select(file.kind, site, func.count())
+            .join(session, session.id == file.runtime_session_id)
+            .where(*terms)
+            .group_by(file.kind, site)
+        )
+        kinds: dict[str, int] = {}
+        sites: dict[str, int] = {}
+        for kind, label, n in db.execute(query):
+            kinds[kind] = kinds.get(kind, 0) + n
+            if label and (len(sites) < 100 or label in sites):
+                sites[label] = sites.get(label, 0) + n
+        return {"kind": kinds, "site": sites}
+    if count:
+        return db.scalar(select(func.count()).select_from(base.subquery()))
+    stmt = (
+        select(
+            file,
+            session.title,
+            func.coalesce(agent.display_name, session.runtime_principal_name),
+            held,
+            state,
+            func.greatest(
+                session.ended_at, session.last_activity_at, session.started_at
+            ),
+        )
+        .join(session, session.id == file.runtime_session_id)
+        .outerjoin(
+            agent, and_(agent.id == file.agent_id, agent.account_id == account_id)
+        )
+        .options(defer(file.ciphertext))
+        .where(*terms)
+    )
+    if before:
+        pair = tuple_(file.created_at, file.id)
+        stmt = stmt.where(pair > before if oldest else pair < before)
+    order = [col.asc() if oldest else col.desc() for col in (file.created_at, file.id)]
+    return [tuple(row) for row in db.execute(stmt.order_by(*order).limit(limit))]

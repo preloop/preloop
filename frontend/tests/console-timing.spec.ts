@@ -167,20 +167,45 @@ const journeys = (frame: Frame): Journey[] => {
     },
     {
       name: 'Audit',
-      link: 'a[href="/console/audit"]',
+      source: modern ? '/audit/records' : undefined,
+      link: modern
+        ? 'view-header .tabs a[href="/console/audit"]'
+        : 'a[href="/console/audit"]',
       leaf: 'audit-view',
-      useful: '.timeline-group .primary-label',
-      list: '.timeline-group',
-      api: /^audit-logs(\/grouped)?$/,
+      useful: modern ? 'tr.data .name a' : '.timeline-group .primary-label',
+      list: modern ? 'tr.data[data-id]' : '.timeline-group',
+      api: modern ? /^audit-logs\/events$/ : /^audit-logs(\/grouped)?$/,
     },
     {
       name: 'Audit detail',
       source: '/audit',
-      link: '.timeline-group .expand-toggle',
+      link: modern ? 'tr.data .name a' : '.timeline-group .expand-toggle',
       leaf: 'audit-view',
-      useful: '.event-details .detail-value',
+      useful: modern
+        ? '#selected-event article'
+        : '.event-details .detail-value',
       inline: true,
     },
+    ...(modern
+      ? [
+          {
+            name: 'Records',
+            source: '/audit',
+            link: 'view-header .tabs a[href="/console/audit/records"]',
+            leaf: 'records-view',
+            useful: 'button.class-row',
+          },
+          {
+            name: 'Artifacts',
+            source: '/audit',
+            link: 'view-header .tabs a[href="/console/audit/artifacts"]',
+            leaf: 'artifacts-view',
+            useful: 'tr.data .name a',
+            list: 'tr.data[data-id]',
+            api: /^artifacts\/records$/,
+          },
+        ]
+      : []),
   ];
 };
 
@@ -299,7 +324,11 @@ async function prime(page: Page, journey: Journey) {
   const link = await control(page, journey);
   await link.tap();
   await page.locator(journey.leaf).locator(journey.useful).first().waitFor();
-  if (journey.name === 'Audit detail' || journey.name === 'Tool detail')
+  if (
+    (journey.name === 'Audit detail' &&
+      journey.link.includes('expand-toggle')) ||
+    journey.name === 'Tool detail'
+  )
     await link.tap();
   else await page.goBack();
   await page
@@ -354,20 +383,19 @@ async function measure(
     const resource = url.pathname
       .replace(/^\/api\/v1\//, '')
       .replace(/\/$/, '');
+    const scopedRead =
+      /^(audit-logs\/events|artifacts\/records)\/(page|count)$/.test(
+        resource
+      ) && response.request().method() === 'POST';
     if (
-      resource === 'sessions/query' &&
-      journey.api?.test(resource) &&
-      response.ok() &&
-      response.request().method() === 'POST'
-    ) {
-      // Record only page size and count intent. Never retain search words.
-      const { limit, count_only } = response.request().postDataJSON();
-      reads.push({ at, size: count_only ? 'count' : String(limit) });
+      !journey.api ||
+      !response.ok() ||
+      (!scopedRead && response.request().method() !== 'GET')
+    )
       return;
-    }
-    if (!journey.api || !response.ok() || response.request().method() !== 'GET')
-      return;
-    if (journey.api.test(resource))
+    if (
+      journey.api.test(scopedRead ? resource.replace(/\/page$/, '') : resource)
+    )
       reads.push({
         at,
         size:

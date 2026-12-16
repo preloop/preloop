@@ -905,6 +905,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         holds.revision,
         sessions.revision,
     }
-    decision_evidence = script.get_revision("work_07")
-    assert decision_evidence.down_revision == console_merge.revision
-    assert script.get_heads() == [decision_evidence.revision]
+    receipts = script.get_revision("action_receipts")
+    jobs = script.get_revision("evidence_job")
+    assert receipts.down_revision == console_merge.revision
+    assert jobs.down_revision == receipts.revision
+    assert script.get_heads() == [jobs.revision]

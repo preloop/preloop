@@ -42,6 +42,17 @@ class AuditLog(Base):
 
     __tablename__ = "audit_log"
     __table_args__ = (
+        Index("ix_audit_log_account_time_id", "account_id", "timestamp", "id"),
+        *(
+            Index(
+                f"ix_audit_log_{field}",
+                "account_id",
+                field,
+                unique=field == "change_id",
+                postgresql_where=text(f"{field} IS NOT NULL"),
+            )
+            for field in ("acting_agent_id", "conversation_id", "plan_id", "change_id")
+        ),
         # The chain walk is "give me this account's rows in sequence order",
         # and the sealer's own query is "the next unsealed rows for this
         # account". One composite index serves both; NULLs sort last in
@@ -138,6 +149,12 @@ class AuditLog(Base):
         nullable=True,
         index=True,
     )
+
+    # Keep user_id as the person even when an agent acted for them.
+    acting_agent_id: Mapped[Optional[str]] = mapped_column(String(255))
+    conversation_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    plan_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    change_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
 
     # Action details
     action: Mapped[str] = mapped_column(String(100), nullable=False, index=True)

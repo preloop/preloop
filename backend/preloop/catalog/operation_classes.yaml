@@ -442,6 +442,8 @@
   expire_approval_by_hook_api_v1_approvals__approval_id__expire_post
 - R GET /api/v1/artifacts
   search_artifacts_api_v1_artifacts_get
+- R POST /api/v1/artifacts/records/{mode}
+  file_records_api_v1_artifacts_records__mode__post
 - R GET /api/v1/attention/dismissals
   list_attention_dismissals_api_v1_attention_dismissals_get
 - W DELETE /api/v1/attention/dismissals/{item_id}
@@ -462,6 +464,12 @@
   transcribe_audio_api_v1_audio_transcriptions_post
 - R GET /api/v1/audit-logs
   list_audit_logs_api_v1_audit_logs_get
+- R POST /api/v1/audit-logs/events/count
+  count_events_api_v1_audit_logs_events_count_post
+- R GET /api/v1/audit-logs/events/group
+  resolve_event_api_v1_audit_logs_events_group_get
+- R POST /api/v1/audit-logs/events/page
+  read_events_api_v1_audit_logs_events_page_post
 - R GET /api/v1/audit-logs/{entry_id}
   get_audit_entry_api_v1_audit_logs__entry_id__get
 - R GET /api/v1/audit-logs/actors
@@ -478,6 +486,8 @@
   get_user_audit_logs_api_v1_audit_logs_user__user_id__get
 - R GET /api/v1/audit/chain/checkpoints
   list_chain_checkpoints_api_v1_audit_chain_checkpoints_get
+- R GET /api/v1/audit/chain/last-verification
+  last_verification_api_v1_audit_chain_last_verification_get
 - R GET /api/v1/audit/chain/segment
   get_chain_segment_api_v1_audit_chain_segment_get
 - R GET /api/v1/audit/chain/status
@@ -1196,8 +1206,18 @@
   get_project_discovery_api_v1_projects_discovery_get
 - P POST /api/v1/projects/test-connection
   test_project_connection_api_v1_projects_test_connection_post
+- H POST /api/v1/retention/evidence/jobs
+  create_evidence_api_v1_retention_evidence_jobs_post
+- H DELETE /api/v1/retention/evidence/jobs/{job_id}
+  cancel_evidence_api_v1_retention_evidence_jobs__job_id__delete
+- H POST /api/v1/retention/evidence/jobs/{job_id}/download
+  download_evidence_api_v1_retention_evidence_jobs__job_id__download_post
+- R POST /api/v1/retention/evidence/preview
+  preview_evidence_api_v1_retention_evidence_preview_post
 - W POST /api/v1/retention/exports
   create_period_export_api_v1_retention_exports_post
+- R GET /api/v1/retention/holds/count
+  hold_count_api_v1_retention_holds_count_get
 - R GET /api/v1/retention/holds
   list_legal_holds_api_v1_retention_holds_get
 - P POST /api/v1/retention/holds
@@ -1206,6 +1226,8 @@
   release_legal_hold_api_v1_retention_holds__hold_id__release_post
 - R GET /api/v1/retention/purge-preview
   preview_retention_purge_api_v1_retention_purge_preview_get
+- R POST /api/v1/retention/purge-preview
+  preview_proposed_retention_api_v1_retention_purge_preview_post
 - R GET /api/v1/retention/settings
   get_retention_settings_api_v1_retention_settings_get
 - P PUT /api/v1/retention/settings
@@ -1278,6 +1300,8 @@
   deposit_runtime_session_artifact_api_v1_runtime_sessions__runtime_session_id__artifacts_post
 - R GET /api/v1/runtime-sessions/{runtime_session_id}/artifacts/{artifact_id}
   get_account_session_artifact_api_v1_runtime_sessions__runtime_session_id__artifacts__artifact_id__get
+- H POST /api/v1/runtime-sessions/{runtime_session_id}/artifacts/{artifact_id}/download
+  download_record_file_api_v1_runtime_sessions__runtime_session_id__artifacts__artifact_id__download_post
 - W PATCH /api/v1/runtime-sessions/{runtime_session_id}/artifacts/{artifact_id}/media-timing
   update_artifact_media_timing_api_v1_runtime_sessions__runtime_session_id__artifacts__artifact_id__media_timing_patch
 - W POST /api/v1/runtime-sessions/{runtime_session_id}/browser-steps

@@ -1,0 +1,483 @@
+"""Audit log filters, retention, file isolation and one-use evidence."""
+
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+from io import BytesIO
+import json
+import tarfile
+from typing import Any
+from uuid import UUID, uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from preloop.config import settings
+from preloop.models import models
+from preloop.models.crud import (
+    crud_audit_log,
+    crud_runtime_session,
+    crud_user,
+    evidence_job as jobs,
+)
+from preloop.models.crud import runtime_session_artifact as files
+from preloop.services import record_signing, retention_export
+from preloop.services.evidence_selection import EvidenceSelection
+
+EVENTS = "/api/v1/audit-logs/events"
+EXPORT = "/api/v1/retention/evidence"
+NOW = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+START = NOW - timedelta(days=1)
+WINDOW = {"start": START.isoformat(), "end": NOW.isoformat()}
+
+
+@pytest.fixture
+def console(client: TestClient) -> TestClient:
+    """Enable the new frame for this authenticated person only."""
+    me = "/api/v1/console/me"
+    revision = client.get(me).json()["revision"]
+    assert client.patch(me, json={"new_console": True, "revision": revision}).is_success
+    return client
+
+
+def event(
+    db: Session, user: models.User, when: datetime, **details: Any
+) -> models.AuditLog:
+    """Record a synthetic call using the real audit writer."""
+    log = crud_audit_log.log_action(
+        db,
+        account_id=user.account_id,
+        user_id=user.id,
+        action="tool_call",
+        resource_type="tool",
+        resource_id="lookup",
+        status="success",
+        details=details,
+        commit=False,
+    )
+    log.timestamp = when.replace(tzinfo=None)
+    db.flush()
+    return log
+
+
+def test_frame_off(client: TestClient) -> None:
+    """New reads require the switch while old reads remain available."""
+    assert client.post(EVENTS + "/page", json=WINDOW).status_code == 403
+    assert client.get("/api/v1/audit-logs/grouped").status_code == 200
+
+
+def test_deep_child_and_cursor(
+    console: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Find a deep child across dates, count groups and retain equal timestamps."""
+    first = event(db_session, test_user, START, correlation_id="same")
+    child = event(
+        db_session, test_user, START - timedelta(days=50), correlation_id="same"
+    )
+    for _ in range(55):
+        event(db_session, test_user, START, agent_name="Example")
+    event(db_session, test_user, NOW, agent_name="Example")
+    page = console.post(EVENTS + "/page", json=WINDOW).json()
+    assert len(page["items"]) == 50
+    second = console.post(
+        EVENTS + "/page", params={"cursor": page["nextCursor"]}, json=WINDOW
+    ).json()
+    assert len({r["id"] for r in page["items"] + second["items"]}) == 56
+    assert console.post(
+        EVENTS + "/count", json={**WINDOW, "q": "example", "agent": "Example"}
+    ).json() == {"matched": 55, "total": 56}
+    for ref in (str(child.id), "same"):
+        group = console.get(EVENTS + "/group", params={"reference": ref}).json()
+        assert {r["id"] for r in group["items"]} == {str(child.id), str(first.id)}
+    assert (
+        console.get(EVENTS + "/group", params={"reference": str(uuid4())}).status_code
+        == 404
+    )
+
+
+def make_job(client: TestClient, selection: dict[str, Any]) -> dict[str, Any]:
+    """Accept an exact reviewed digest."""
+    review = client.post(EXPORT + "/preview", json=selection)
+    assert review.is_success, review.text
+    result = client.post(
+        EXPORT + "/jobs",
+        json={"digest": review.json()["digest"], "selection": selection},
+    )
+    assert result.status_code == 201, result.text
+    return dict(result.json())
+
+
+def test_selection_and_history(
+    console: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Another agent and midnight are excluded, and a retired key still verifies."""
+    chosen = event(db_session, test_user, START, agent_name="One", password="omit-me")
+    event(db_session, test_user, START, agent_name="Two")
+    event(db_session, test_user, NOW, agent_name="One")
+    selection = {"events": {**WINDOW, "agent": "One"}}
+    job = make_job(console, selection)
+    record_signing.rotate_key(
+        db_session, account_id=test_user.account_id, user_id=test_user.id
+    )
+    url = EXPORT + "/jobs/" + job["job_id"] + "/download"
+    download = console.post(url)
+    assert download.is_success
+    assert (
+        sha256(download.content).hexdigest()
+        == download.headers["X-Preloop-Archive-Sha256"]
+    )
+    with tarfile.open(fileobj=BytesIO(download.content)) as archive:
+
+        def read(name: str) -> bytes:
+            member = archive.extractfile(name)
+            assert member
+            return member.read()
+
+        manifest = json.loads(read("manifest.json"))
+        assert manifest["counts"]["events"] == 1
+        assert json.loads(read("events.jsonl"))["id"] == str(chosen.id)
+        assert b"omit-me" not in read("events.jsonl")
+        assert sha256(read("manifest.json")).hexdigest() == job["digest"]
+        for member in manifest["members"]:
+            assert sha256(read(member["name"])).hexdigest() == member["sha256"]
+        key = record_signing.get_key_by_id(
+            db_session, account_id=test_user.account_id, key_id=job["key_id"]
+        )
+        assert (
+            key
+            and key.retired_at
+            and record_signing.verify_signature_document(
+                json.loads(read("signature.json")),
+                public_key=key.public_key,
+                digest=job["digest"],
+            )
+        )
+    assert console.post(url).status_code == 410
+
+
+def test_stale_unsigned_oversized_and_cancelled(
+    console: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Never silently trim, refresh an approved claim or degrade signing."""
+    event(db_session, test_user, START)
+    selection = {"events": WINDOW}
+    job = make_job(console, selection)
+    url = EXPORT + "/jobs/" + job["job_id"]
+    event(db_session, test_user, START)
+    assert console.post(url + "/download").status_code == 409
+    assert console.delete(url).status_code == 204
+    assert console.post(url + "/download").status_code == 410
+    preview = console.post(EXPORT + "/preview", json=selection).json()
+    monkeypatch.setattr(record_signing, "sign_manifest", lambda *a, **k: None)
+    assert (
+        console.post(
+            EXPORT + "/jobs", json={"selection": selection, "digest": preview["digest"]}
+        ).status_code
+        == 409
+    )
+    monkeypatch.setattr(settings, "retention_export_max_rows", 1)
+    assert console.post(EXPORT + "/preview", json=selection).status_code == 413
+
+
+def test_files(
+    console: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A file belongs to one session. Losing bytes leaves searchable metadata."""
+    session = crud_runtime_session.upsert_by_source(
+        db_session,
+        account_id=test_user.account_id,
+        session_source_type="custom",
+        session_source_id="example",
+        session_reference="run",
+        runtime_principal_type="agent",
+        runtime_principal_id="agent",
+        runtime_principal_name="Example",
+        started_at=START,
+        last_activity_at=START,
+    )
+    file = files.store(
+        db_session,
+        account_id=test_user.account_id,
+        runtime_session_id=session.id,
+        source="test",
+        source_ref=None,
+        kind="document",
+        name="summary.txt",
+        content_type="text/plain",
+        plaintext=b"example",
+        manifest={},
+    )
+    file.created_at = START
+    db_session.flush()
+    url = f"/api/v1/runtime-sessions/{session.id}/artifacts/{file.id}/download"
+    assert console.post(url).content == b"example"
+    assert console.post(url.replace(str(session.id), str(uuid4()))).status_code in (
+        403,
+        404,
+    )
+    legacy = retention_export.build_period_export(
+        db_session, account=test_user.account, start=START, end=NOW, include_files=False
+    )
+    with tarfile.open(fileobj=BytesIO(legacy.archive)) as packed:
+        document = packed.extractfile("manifest.json")
+        assert document
+        manifest = json.loads(document.read())
+        assert manifest["artifact_scope"]["include_files"] is False
+        assert manifest["counts"]["artifacts"] == 0
+        assert manifest == legacy.manifest
+    period = {"scope": "period", "events": WINDOW}
+    review = console.post(EXPORT + "/preview", json=period).json()["manifest"]
+    assert review["counts"]["files"] == 0 and review["omissions"]
+    choice = {**period, "include_files": True, "file_ids": [str(file.id)]}
+    assert console.post(
+        EXPORT + "/preview", json={**choice, "runtime_session_id": str(uuid4())}
+    ).status_code in (403, 404)
+    job = make_job(console, {**choice, "runtime_session_id": str(session.id)})
+    file.ciphertext = None
+    db_session.flush()
+    assert (
+        console.post(EXPORT + "/jobs/" + job["job_id"] + "/download").status_code == 409
+    )
+    assert console.post(url).status_code == 410
+    read = console.post("/api/v1/artifacts/records/page", json={"q": "summary"}).json()
+    assert read["items"][0]["availability"] == "unavailable"
+    assert not read["items"][0]["can_include"]
+    assert console.post(
+        "/api/v1/artifacts/records/count", json={"availability": "available"}
+    ).json() == {"matched": 0, "total": 1, "facets": {"kind": {}, "site": {}}}
+
+
+def test_purge_proposals(console: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The preview respects floors and never promises deletion while disabled."""
+    url = "/api/v1/retention/purge-preview"
+    monkeypatch.setattr(settings, "retention_purge_enabled", False)
+    assert console.post(url, json={"classes": {"audit": 1}}).status_code == 422
+    result = console.post(url, json={"classes": {"audit": 200}}).json()
+    assert result["purge_enabled"] is False
+    assert (
+        next(r for r in result["classes"] if r["record_class"] == "audit")[
+            "retention_days"
+        ]
+        == 200
+    )
+
+
+def test_period_bounds() -> None:
+    """Never reinterpret filtered or local boundaries as a full UTC period."""
+    for bad in (
+        {"agent": "Example"},
+        {"end": (START + timedelta(days=367)).isoformat()},
+        {"start": START.replace(hour=1).isoformat()},
+        {"end": START.isoformat()},
+    ):
+        with pytest.raises(ValueError):
+            EvidenceSelection.model_validate(
+                {"scope": "period", "events": {**WINDOW, **bad}}
+            )
+
+
+def test_group_bridges_and_narrow_selection(
+    console: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Legacy approval children stay linked without widening a focused export."""
+    event(db_session, test_user, START, correlation_id="unrelated")
+    event(db_session, test_user, START, correlation_id="selected")
+    parent = event(
+        db_session, test_user, START, correlation_id="selected", approval_id="legacy"
+    )
+    parent.action = "approval_created"
+    child = event(db_session, test_user, START, approval_id="legacy")
+    child.action = "approval_notification_sent"
+    db_session.flush()
+    group = console.get(EVENTS + "/group", params={"reference": str(child.id)}).json()
+    assert len(group["items"]) == 3
+    assert {item["group"] for item in group["items"]} == {"call:selected"}
+    response = console.post(
+        EXPORT + "/preview", json={"events": {**WINDOW, "group_id": "call:selected"}}
+    )
+    assert response.json()["manifest"]["counts"]["events"] == 3
+
+
+def test_decider_and_caller(
+    console: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A later vote belongs to the decider, never to the original caller."""
+    account_id = test_user.account_id
+    actor = crud_user.create(
+        db_session,
+        obj_in=dict(
+            account_id=account_id,
+            email="decider@example.com",
+            username="decider",
+            full_name="Jane Doe",
+            hashed_password="unused",
+            is_active=True,
+            user_source="local",
+        ),
+    )
+    workflow = models.ApprovalWorkflow(
+        account_id=account_id, name="Review", approval_type="manual", channel="email"
+    )
+    db_session.add(workflow)
+    db_session.flush()
+    call = event(db_session, test_user, START, correlation_id="one")
+    run_id = uuid4()
+    approval = models.ApprovalRequest(
+        execution_id=str(run_id),
+        account_id=account_id,
+        approval_workflow_id=workflow.id,
+        correlation_id="one",
+        tool_name="lookup",
+        tool_args={},
+        status="approved",
+        managed_agent_name="One",
+        requested_at=START.replace(tzinfo=None),
+        resolved_at=START.replace(tzinfo=None) + timedelta(minutes=1),
+    )
+    db_session.add(approval)
+    db_session.flush()
+    db_session.add(
+        models.ApprovalEvent(
+            account_id=account_id,
+            approval_request_id=approval.id,
+            event_type="vote_received",
+            actor_id=actor.id,
+            detail="Approved",
+        )
+    )
+    db_session.flush()
+    filters = {**WINDOW, "decider": "Jane", "decision": "approved", "agent": "One"}
+    result = console.post(EVENTS + "/page", json=filters).json()
+    assert len(result["items"]) == 1
+    row = result["items"][0]
+    assert row["id"] == str(call.id)
+    for key, value in (("approval_id", approval.id), ("flow_execution_id", run_id)):
+        linked = console.post(EVENTS + "/page", json={**WINDOW, key: str(value)}).json()
+        assert [r["id"] for r in linked["items"]] == [str(call.id)]
+    assert row["decider"] == "Jane Doe" and row["actor"] == test_user.full_name
+    assert (
+        console.post(EVENTS + "/count", json={**filters, "actor": "Jane"}).json()[
+            "matched"
+        ]
+        == 0
+    )
+    review = console.post(EXPORT + "/preview", json={"events": filters}).json()
+    assert review["manifest"]["counts"] == dict(
+        events=1, decisions=1, receipts=0, files=0
+    )
+
+
+@pytest.mark.parametrize(
+    "failure,status", [("expire", 410), ("tamper", 409), ("access", 403)]
+)
+def test_claim_rechecks(
+    console: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    failure: str,
+    status: int,
+) -> None:
+    """No bytes after a switch change, proof substitution or timeout."""
+    event(db_session, test_user, START)
+    result = make_job(console, {"events": WINDOW})
+    uid = UUID(result["job_id"])
+    assert jobs.lock(db_session, test_user, uuid4(), uid) is None
+    job = jobs.lock(db_session, test_user, None, uid)
+    assert job
+    if failure == "expire":
+        job.expires_at = START
+    elif failure == "tamper":
+        job.signature = {**job.signature, "signature": "AA=="}
+    else:
+        path = "/api/v1/console/me"
+        revision = console.get(path).json()["revision"]
+        assert console.patch(
+            path, json={"new_console": False, "revision": revision}
+        ).is_success
+    db_session.flush()
+    assert console.post(f"{EXPORT}/jobs/{uid}/download").status_code == status
+
+
+def test_multi_outcome_scope(
+    console: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Intermediate and final states can belong to different children."""
+    call = event(db_session, test_user, START, correlation_id="tool")
+    call.status = "failed"
+    policy = event(
+        db_session, test_user, START, correlation_id="tool", decision="require_approval"
+    )
+    policy.action = "policy_require_approval"
+    other = event(db_session, test_user, START, correlation_id="other")
+    other.status = "failed"
+    db_session.flush()
+    filters = {**WINDOW, "outcome": ["require_approval", "failed"]}
+    page = console.post(EVENTS + "/page", json=filters).json()
+    assert [r["id"] for r in page["items"]] == [str(call.id)]
+    result = console.post(
+        EVENTS + "/count", json={**filters, "outcome_match": "any"}
+    ).json()
+    assert result == {"matched": 2, "total": 2}
+
+
+@pytest.mark.parametrize("key", ["approval_id", "flow_execution_id"])
+def test_case_filters(
+    console: TestClient, db_session: Session, test_user: models.User, key: str
+) -> None:
+    """A linked old case finds only its own records, including after export review."""
+    reference = str(uuid4())
+    selected = event(
+        db_session, test_user, START - timedelta(days=400), **{key: reference}
+    )
+    event(db_session, test_user, START, **{key: str(uuid4())})
+    filters = {**WINDOW, "start": "1970-01-01T00:00:00Z", key: reference}
+    assert [
+        r["id"] for r in console.post(EVENTS + "/page", json=filters).json()["items"]
+    ] == [str(selected.id)]
+    assert console.post(EVENTS + "/count", json=filters).json() == {
+        "matched": 1,
+        "total": 2,
+    }
+    assert (
+        console.post(EXPORT + "/preview", json={"events": filters}).json()["manifest"][
+            "counts"
+        ]["events"]
+        == 1
+    )
+
+
+def test_only_linked_receipts(
+    console: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Only matched executions contribute receipts. Never export pack bytes."""
+    from tests.services.test_retention_export import _evidence
+
+    first, receipt = _evidence(db_session, test_user, START)
+    other, _ = _evidence(db_session, test_user, START)
+    event(
+        db_session,
+        test_user,
+        START,
+        agent_name="Selected",
+        flow_execution_id=str(first.id),
+    )
+    event(
+        db_session,
+        test_user,
+        START,
+        agent_name="Other",
+        flow_execution_id=str(other.id),
+    )
+    result = make_job(console, {"events": {**WINDOW, "agent": "Selected"}})
+    response = console.post(EXPORT + "/jobs/" + result["job_id"] + "/download")
+    assert response.status_code == 200
+    with tarfile.open(fileobj=BytesIO(response.content)) as packed:
+        member = packed.extractfile("receipts.jsonl")
+        assert member
+        record = json.loads(member.read())
+        assert record["id"] == str(receipt.id)
+        assert "ciphertext" not in record
+        assert "holds.jsonl" not in packed.getnames()

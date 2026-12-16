@@ -26,7 +26,14 @@ than a truncated archive somebody later mistakes for the whole period.
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime, time, timedelta
+from hashlib import sha256
+from pydantic import BaseModel, Field
+from preloop.models import models
+from preloop.models.crud import evidence_job as job_crud
+from preloop.services import evidence_job, record_expiry, retention_purge
+from preloop.services.evidence_selection import EvidenceSelection
+from preloop.services.member_scope import can_view_others_work
 from typing import Annotated, Any, List, Optional
 from uuid import UUID
 
@@ -394,6 +401,7 @@ def create_period_export(
     db: Session = Depends(get_db_session),
     start: str = Query(..., description="Period start, inclusive (YYYY-MM-DD)"),
     end: str = Query(..., description="Period end, exclusive (YYYY-MM-DD)"),
+    include_files: bool = True,
     runtime_session_id: Optional[UUID] = Query(
         None,
         description=(
@@ -423,7 +431,7 @@ def create_period_export(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="end must be after start",
         )
-    if (period_end - period_start).days > MAX_PERIOD_DAYS:
+    if period_end - period_start > timedelta(days=MAX_PERIOD_DAYS):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
@@ -438,6 +446,7 @@ def create_period_export(
             start=period_start,
             end=period_end,
             runtime_session_id=runtime_session_id,
+            include_files=include_files,
         )
     except PeriodExportError as exc:
         codes = {
@@ -474,3 +483,148 @@ def create_period_export(
         media_type="application/gzip",
         headers=headers,
     )
+
+
+@router.post("/purge-preview", dependencies=[Depends(record_expiry.require_console)])
+@require_permission(VIEW_PERMISSION)
+def preview_proposed_retention(
+    payload: RetentionSettingsUpdate,
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> RetentionPurgePreview:
+    """Preview proposed days with the same hold exclusions as a purge."""
+    if any(
+        v is not None and v > retention_policy.MAX_RETENTION_DAYS
+        for v in payload.classes.values()
+    ):
+        raise HTTPException(422, "Above the maximum for this class.")
+    try:
+        rules = record_expiry.effective(db, account, payload.classes)
+    except ValueError as exc:
+        raise HTTPException(422, "Below the minimum for this class.") from exc
+    rows: list[dict[str, Any]] = []
+    now = datetime.now(UTC)
+    for name, rule in rules.items():
+        cutoff = now - timedelta(days=rule.days) if rule.days >= 0 else None
+        count, oldest = (
+            job_crud.candidates(
+                db,
+                name,
+                retention_purge.class_filters(name, cutoff, account_id=account.id),
+            )
+            if cutoff
+            else (0, None)
+        )
+        rows.append(
+            dict(
+                record_class=name,
+                label=retention_policy.RECORD_CLASS_LABELS[name],
+                retention_days=rule.days,
+                unlimited=rule.days < 0,
+                cutoff=cutoff,
+                purgeable=count,
+                oldest=record_expiry.utc(oldest) if oldest else None,
+                earliest_eligible=record_expiry.utc(oldest) + timedelta(days=rule.days)
+                if oldest
+                else None,
+            )
+        )
+    return RetentionPurgePreview(
+        account_id=account.id,
+        purge_enabled=settings.retention_purge_enabled,
+        classes=rows,
+        total=sum(r["purgeable"] for r in rows),
+    )
+
+
+class ReviewedSelection(BaseModel):
+    """The selector and the digest displayed at review."""
+
+    selection: EvidenceSelection
+    digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+@router.post("/evidence/preview", dependencies=[Depends(record_expiry.require_console)])
+@require_permission(EXPORT_PERMISSION)
+def preview_evidence(
+    selection: EvidenceSelection,
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Describe exactly which records and omissions would be signed."""
+    review = evidence_job.snapshot(db, account, current_user, selection)
+    return {
+        "manifest": review.manifest,
+        "sample": review.sample,
+        "digest": review.digest,
+        "full_period": can_view_others_work(db, current_user),
+        "download_seconds": int(evidence_job.LIFETIME.total_seconds()),
+    }
+
+
+@router.post("/evidence/jobs", status_code=201)
+@require_permission(EXPORT_PERMISSION)
+def create_evidence(
+    payload: ReviewedSelection,
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+    operator: UUID | None = Depends(record_expiry.require_console),
+) -> dict[str, Any]:
+    """Confirm and sign a reviewed selection."""
+    return evidence_job.create(
+        db, account, current_user, operator, payload.selection, payload.digest
+    )
+
+
+@router.post("/evidence/jobs/{job_id}/download", response_class=Response)
+@require_permission(EXPORT_PERMISSION)
+def download_evidence(
+    job_id: UUID,
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+    operator: UUID | None = Depends(record_expiry.require_console),
+) -> Response:
+    """Consume one signed job. Never place the claim in a shareable GET URL."""
+    body = evidence_job.claim(db, account, current_user, operator, job_id)
+    return Response(
+        content=body,
+        media_type="application/gzip",
+        headers={
+            "Content-Disposition": 'attachment; filename="evidence.tar.gz"',
+            "Cache-Control": "private, no-store",
+            "X-Preloop-Archive-Sha256": sha256(body).hexdigest(),
+        },
+    )
+
+
+@router.delete("/evidence/jobs/{job_id}", status_code=204)
+@require_permission(EXPORT_PERMISSION)
+def cancel_evidence(
+    job_id: UUID,
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+    operator: UUID | None = Depends(record_expiry.require_console),
+) -> Response:
+    """Discard a review without retrieving any payload."""
+    evidence_job.claim(db, account, current_user, operator, job_id, cancel=True)
+    return Response(status_code=204)
+
+
+@router.get("/holds/count", dependencies=[Depends(record_expiry.require_console)])
+@require_permission(VIEW_PERMISSION)
+def hold_count(
+    active_only: bool = True,
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, int]:
+    """Count active holds without retrieving their private reasons."""
+    return {
+        "total": crud_legal_hold.count_for_account(
+            db, account_id=current_user.account_id, active_only=active_only
+        )
+    }

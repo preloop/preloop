@@ -149,6 +149,9 @@ export class ViewHeader extends LitElement {
       nav a[aria-current] {
         color: var(--console-link-color);
       }
+      nav.tabs a:active {
+        background: var(--console-hover-tint);
+      }
       nav a[aria-current] {
         border-color: currentColor;
         font-weight: 600;
