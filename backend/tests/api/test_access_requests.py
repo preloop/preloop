@@ -503,3 +503,39 @@ def test_reviewer_visibility_and_stale_refusal(
     me = api.own_access(api.SelfScope(request_id=pending["id"]), user, db)
     assert me["request"]["state"] == "pending" and "tool" not in me
     assert api.withdraw(pending["id"], user, db)["state"] == "withdrawn"
+
+
+def test_two_reviewers_cannot_exchange_or_replay_decisions(
+    db_session: Session, reviewer: models.User
+) -> None:
+    """Interleave two authorized reviews and keep the first confirmed result."""
+    db = db_session
+    owner = member(db, reviewer)
+    other = member(db, reviewer)
+    other.is_superuser = True
+    db.commit()
+    old = selection(db, owner, "restricted")
+    tool_sets.bind_principal(db, owner.account_id, "users", owner.id, old.id)
+    case = refusal(db, owner)
+    rid = api.ask(api.Ask(target=case.id, reason="Review one tool"), owner, db)["id"]
+    first = api.compare(rid, reviewer, db)
+    second = api.compare(rid, other, db)
+    assert first["can_grant"] and second["can_grant"]
+    assert first["revision"] != second["revision"]
+    grant = api.AccessDecision(revision=first["revision"], approved=True)
+    with pytest.raises(HTTPException) as exchanged:
+        api.decide(rid, grant, other, db)
+    assert exchanged.value.status_code == 409
+    decline = api.AccessDecision(
+        revision=second["revision"], approved=False, reason="Keep the current limit"
+    )
+    assert api.decide(rid, decline, other, db)["state"] == "declined"
+    with pytest.raises(HTTPException) as stale:
+        api.decide(rid, grant, reviewer, db)
+    assert stale.value.status_code == 409
+    assert api.status(rid, owner, db)["state"] == "declined"
+    assert owner.tool_set_id == old.id
+    decided, _ = console_inbox.read_page(
+        db, owner, console_inbox.InboxAccess(), kind="access", state="decided"
+    )
+    assert [entry["id"] for entry in decided] == [f"access:{rid}"]
