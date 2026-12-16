@@ -127,6 +127,51 @@ describe('Home Activity and Delivery bodies', () => {
       ...extra,
     }) as unknown as BriefingSection;
 
+  it('reads audit facts in the preview and preserves the actual outcome in evidence', async () => {
+    const el = await fixture<BriefingActivity>(
+      html`<briefing-activity
+        .data=${activity([
+          item({
+            kind: 'audit',
+            subject: 'policy_deny',
+            status: 'denied',
+            agent_name: 'Build agent',
+            object_name: 'publish_change',
+            audit_id: 'e1',
+          }),
+          item({
+            id: 'e2',
+            kind: 'audit',
+            subject: 'runtime_session_created',
+            actor_name: 'You',
+            status: 'created',
+          }),
+          item({
+            id: 'e3',
+            kind: 'audit',
+            subject: 'audit',
+            status: 'success',
+          }),
+        ])}
+      ></briefing-activity>`
+    );
+    const root = el.shadowRoot!;
+    const rows = [...root.querySelectorAll<HTMLButtonElement>('.disclose')];
+    expect(rows[0].textContent).to.include(
+      'A rule blocked Build agent from calling publish_change'
+    );
+    expect(rows[1].textContent).to.include('You started a session');
+    expect(rows[2].textContent).to.include('Event recorded');
+    rows[0].click();
+    await el.updateComplete;
+    expect(root.querySelector('.evidence a[href^="/console/audit?event=e1"]'))
+      .to.exist;
+    expect(root.querySelector('.evidence')!.textContent).to.include('Copy id');
+    rows[2].click();
+    await el.updateComplete;
+    expect(root.querySelector('.evidence')!.textContent).not.to.include('ran');
+  });
+
   it('folds identical calls, expands evidence with links and Copy id, and ends with the record line', async () => {
     const write = sinon.stub().resolves();
     sinon.stub(navigator, 'clipboard').value({ writeText: write });
@@ -154,7 +199,7 @@ describe('Home Activity and Delivery bodies', () => {
     const root = el.shadowRoot!;
     const first = root.querySelector<HTMLButtonElement>('button.disclose')!;
     expect(first.textContent!.replace(/\s+/g, ' ')).to.contain(
-      'Support agent · jira_search_issues ran ×12'
+      'Support agent ran jira_search_issues ×12'
     );
     expect(first.getAttribute('aria-expanded')).to.equal('false');
     first.click();
