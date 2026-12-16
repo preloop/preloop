@@ -11,6 +11,7 @@ import { tableScrollStyles } from '../../styles/table-scroll';
 import { formatUsd, formatUsdExact } from '../../utils/money';
 import { css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { isNewConsole } from '../../utils/console-preferences';
 import { repeat } from 'lit/directives/repeat.js';
 
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
@@ -691,6 +692,9 @@ export class AttentionView extends AuthedElement {
           font-size: 2.5rem;
         }
 
+        .approvals-link {
+          margin-right: var(--sl-spacing-small);
+        }
         .updated-at {
           color: var(--console-meta-color);
           font-size: var(--sl-font-size-small);
@@ -2670,7 +2674,11 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
                 </div>`
               : nothing
           }
-          <a href="/console">Back to Overview</a>
+          ${
+            isNewConsole()
+              ? html`<a href="/console">Go Home</a>`
+              : html`<a href="/console">Back to Overview</a>`
+          }
         </div>
       </sl-card>
     `;
@@ -2699,6 +2707,14 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
         <div slot="description">
           Everything waiting on you or degraded right now: approvals, agents,
           flows, models, budgets, spend outliers, and policy notices.
+          ${
+            // The approvals list is otherwise only in the sidebar group.
+            isNewConsole() && hasPermission(this.permissions, 'view_approvals')
+              ? html`<a class="approvals-link" href="/console/inbox/approvals"
+                  >All approval requests</a
+                >`
+              : nothing
+          }
           ${
             this.lastUpdatedAt
               ? html`<span class="updated-at"

@@ -728,6 +728,137 @@ describe('console frame in the shell', () => {
     expect(count?.textContent?.trim()).to.equal('3');
   });
 
+  it('tints the whole active group row and puts the count at its end', async () => {
+    await setViewport({ width: 1440, height: 900 });
+    window.history.replaceState({}, '', '/console/inbox');
+    choice = true;
+    const el = await mount();
+    window.dispatchEvent(
+      new CustomEvent(PENDING_APPROVALS_EVENT, { detail: 3 })
+    );
+    await el.updateComplete;
+    const navigation = nav(el);
+    await navigation.updateComplete;
+    const root = navigation.shadowRoot!;
+    const aside = root
+      .querySelector<HTMLElement>('aside.static')!
+      .getBoundingClientRect();
+    const row = root.querySelector<HTMLElement>(
+      'aside.static .group-row [data-entry="inbox"]'
+    )!;
+    expect(row.getAttribute('aria-current')).to.equal('page');
+    const box = row.getBoundingClientRect();
+    // The tint spans the row from the sidebar's left edge to its hairline.
+    expect(Math.round(box.left)).to.equal(Math.round(aside.left));
+    expect(box.right).to.be.closeTo(aside.right, 1);
+    expect(box.width).to.be.at.least(230);
+    const count = row.querySelector('.count')!.getBoundingClientRect();
+    const chevron = root
+      .querySelector<HTMLElement>(
+        'aside.static [data-entry="inbox"] + .expand'
+      )!
+      .getBoundingClientRect();
+    // The count ends right before the chevron, which sits at the row's end.
+    expect(chevron.right).to.be.closeTo(box.right, 1);
+    expect(count.right).to.be.at.most(chevron.left + 1);
+    expect(count.right).to.be.at.least(chevron.left - 6);
+  });
+
+  it('shows every group chevron at rest, without hover or focus', async () => {
+    await setViewport({ width: 1440, height: 900 });
+    choice = true;
+    const el = await mount();
+    await nav(el).updateComplete;
+    const chevrons = [
+      ...nav(el).shadowRoot!.querySelectorAll<HTMLElement>(
+        'aside.static .expand'
+      ),
+    ];
+    expect(chevrons.length).to.be.greaterThan(0);
+    for (const chevron of chevrons) {
+      expect(Number(getComputedStyle(chevron).opacity)).to.be.greaterThan(0.4);
+      expect(getComputedStyle(chevron).visibility).to.equal('visible');
+    }
+    // The Inbox group holds the Approvals list; one click shows it.
+    const inbox = nav(el).shadowRoot!.querySelector<HTMLButtonElement>(
+      'aside.static [data-entry="inbox"] + .expand'
+    )!;
+    inbox.click();
+    await nav(el).updateComplete;
+    const links = [
+      ...nav(el).shadowRoot!.querySelectorAll('aside.static .more-panel a'),
+    ].map((a) => a.getAttribute('href'));
+    expect(links).to.include('/console/inbox/approvals');
+  });
+
+  it('keeps Tab inside the phone drawer and sizes its logo as a target', async () => {
+    await setViewport({ width: 390, height: 844 });
+    choice = true;
+    const el = await mount();
+    const navigation = nav(el);
+    await navigation.updateComplete;
+    navigation.dispatchEvent(
+      new CustomEvent('console-nav-open', { bubbles: true, composed: true })
+    );
+    await el.updateComplete;
+    await navigation.updateComplete;
+    const drawer =
+      navigation.shadowRoot!.querySelector<HTMLElement>('aside.vnav')!;
+    expect(drawer).to.exist;
+    const skip = el.shadowRoot!.querySelector<HTMLElement>('a.skip-link')!;
+    expect(skip.inert).to.equal(true);
+    const logo = drawer.querySelector<HTMLElement>('a.logo')!;
+    expect(logo.getBoundingClientRect().height).to.be.at.least(44);
+    const targets = [
+      ...drawer.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled])'
+      ),
+    ].filter((t) => t.getClientRects().length > 0);
+    const first = targets[0]!;
+    const last = targets.at(-1)!;
+    last.focus();
+    const forward = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      composed: true,
+      cancelable: true,
+    });
+    last.dispatchEvent(forward);
+    expect(forward.defaultPrevented).to.equal(true);
+    expect(navigation.shadowRoot!.activeElement).to.equal(first);
+    const back = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      shiftKey: true,
+      bubbles: true,
+      composed: true,
+      cancelable: true,
+    });
+    first.dispatchEvent(back);
+    expect(back.defaultPrevented).to.equal(true);
+    expect(navigation.shadowRoot!.activeElement).to.equal(last);
+    // Closed again, the skip link is back in the tab order.
+    navigation.dispatchEvent(
+      new CustomEvent('console-nav-close', { bubbles: true, composed: true })
+    );
+    await el.updateComplete;
+    expect(skip.inert).to.equal(false);
+  });
+
+  it('keeps the old top bar and person button size below 768 px', async () => {
+    await setViewport({ width: 390, height: 844 });
+    await setConsoleFramesAvailable(true);
+    choice = false;
+    const el = await mount();
+    const header = el.shadowRoot!.querySelector('console-header')!;
+    await header.updateComplete;
+    expect(header.hasAttribute('new-frame')).to.equal(false);
+    const trigger =
+      header.shadowRoot!.querySelector<HTMLElement>('.user-menu-trigger');
+    if (trigger) {
+      expect(getComputedStyle(trigger).minHeight).not.to.equal('44px');
+    }
+  });
+
   it('keeps the skip link, the main target and the banners', async () => {
     choice = true;
     const el = await mount();

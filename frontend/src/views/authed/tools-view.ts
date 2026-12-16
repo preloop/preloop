@@ -3374,6 +3374,20 @@ export class ToolsView extends LitElement {
     ></mcp-connection-setup>`;
   }
 
+  /**
+   * Counts beside the new frame's page tabs, as the old tabs showed them.
+   *
+   * @returns Counts keyed by tab label, empty in the old frame.
+   */
+  private _tabCounts(): Record<string, number | string> {
+    if (!isNewConsole() || this.detailId) return {};
+    const value = (count: number) => (this.loading ? '…' : count);
+    return {
+      Servers: value(this._mcpTools().length),
+      'Native tools': value(this._nativeTools().length),
+    };
+  }
+
   private _renderTabs() {
     const count = (value: number) =>
       html`<span class="tool-count">${this.loading ? '…' : value}</span>`;
@@ -3437,9 +3451,24 @@ export class ToolsView extends LitElement {
     return html`
       <view-header
         headerText=${this.detailId ? detail?.name || 'MCP server' : 'Tools'}
-        description=${this.detailId ? '' : 'Tools your agents can call and the rules that govern them.'}
+        description=${this.detailId || isNewConsole() ? '' : 'Tools your agents can call and the rules that govern them.'}
         width="extra-wide"
+        .tabCounts=${this._tabCounts()}
       >
+        ${
+          // The two tabs that moved out of Tools keep a pointer here.
+          isNewConsole() && !this.detailId
+            ? html`<p slot="description" class="moved-pointers">
+                Tools your agents can call and the rules that govern them.
+                Clients connect under
+                <a href="/console/agents/connections">Connections</a>; approvals
+                run through
+                <a href="/console/rules/approval-workflows"
+                  >Approval workflows</a
+                >.
+              </p>`
+            : nothing
+        }
         ${
           this.detailId
             ? html`<a slot="top" class="back-to-tools" href=${serverLocation()}>
