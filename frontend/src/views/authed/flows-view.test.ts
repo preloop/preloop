@@ -1,4 +1,8 @@
 import {
+  setNewConsole,
+  resetConsolePreferencesForTest,
+} from '../../utils/console-preferences';
+import {
   html,
   fixture,
   fixtureSync,
@@ -122,6 +126,29 @@ describe('FlowsView', () => {
     );
     expect(link?.textContent?.trim()).to.equal('View executions');
     expect(el.shadowRoot!.querySelector('.active-executions')).to.not.exist;
+  });
+
+  it('opens Flow settings from the page menu and links to Runs in the new frame', async () => {
+    fetchStub = createFetchStub();
+    const go = sinon.stub(Router, 'go').returns(true);
+    setNewConsole(true);
+    try {
+      const el = await fixture<FlowsView>(html`<flows-view></flows-view>`);
+      await waitUntil(() => !el['isLoading']);
+      const header = el.shadowRoot!.querySelector('view-header')!;
+      expect(
+        header
+          .querySelector('sl-button[href="/console/runs"]')
+          ?.textContent?.trim()
+      ).to.equal('View runs');
+      const item = header.querySelector('sl-menu-item')!;
+      expect(item.textContent?.trim()).to.equal('Flow settings');
+      item.click();
+      expect(go.calledWith('/console/flows/settings')).to.equal(true);
+    } finally {
+      go.restore();
+      resetConsolePreferencesForTest();
+    }
   });
 
   it('renders flow rows before execution requests finish', async () => {

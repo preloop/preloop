@@ -1,3 +1,4 @@
+import { consoleHref, legacyConsolePath } from '../../console-route-aliases';
 import { LitElement, html, nothing, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
@@ -285,7 +286,7 @@ export class ToolRulePage extends LitElement {
   async onBeforeLeave(location: RouterLocation, commands: RouterCommands) {
     if (this.saving) return commands.prevent();
     if (
-      location.pathname === '/console/rule-editor' &&
+      legacyConsolePath(location.pathname) === '/console/rule-editor' &&
       journeyId(location.searchParams) === this.session
     )
       return;
@@ -400,7 +401,9 @@ export class ToolRulePage extends LitElement {
     const activityId = params.get('from_activity');
     const modelId = params.get('model');
     const ruleId = params.get('rule');
-    this.back = approvalId ? '/console/approvals' : ruleReturnHref(params);
+    this.back = approvalId
+      ? consoleHref('/console/approvals')
+      : consoleHref(ruleReturnHref(params));
     try {
       const [profile, features] = await Promise.all([
         getUserProfile(),
@@ -909,7 +912,7 @@ export class ToolRulePage extends LitElement {
     }
     const params = new URLSearchParams(this.params);
     params.set('step', step);
-    Router.go('/console/rule-editor?' + params);
+    Router.go(consoleHref('/console/rule-editor?' + params));
   }
   private focusStep(): void {
     const heading = this.renderRoot.querySelector('h2');
@@ -1927,20 +1930,15 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
                 </select></label
               >
               ${facts ? html`<p class="help">${facts.people} · ${facts.channel} · ${facts.limit}</p>` : nothing}
-              ${!this.model ? html`<approval-intent-setting></approval-intent-setting>` : nothing}
-              ${
-                this.canWorkflows
-                  ? html`<button class="link" @click=${this.openWorkflow}>
-                        Create workflow
-                      </button>
-                      <a
-                        href=${'/console/tools?tab=workflows' + (this.workflow ? '&edit_workflow=' + encodeURIComponent(this.workflow.id) : '')}
-                        target="_blank"
-                        rel="noopener"
-                        >Manage workflows ↗</a
-                      >`
-                  : nothing
-              }`
+              <button class="link" @click=${this.openWorkflow}>
+                Create workflow
+              </button>
+              <a
+                href=${consoleHref('/console/tools?tab=workflows' + (this.workflow ? '&edit_workflow=' + encodeURIComponent(this.workflow.id) : ''))}
+                target="_blank"
+                rel="noopener"
+                >Manage workflows ↗</a
+              >`
           : nothing
       }`;
   }
@@ -2197,7 +2195,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
       ? html`<b>Scoped override</b>`
       : html`<a class="back" href=${this.back}
           ><sl-icon name="arrow-left"></sl-icon
-          >${this.back.startsWith('/console/policies') ? 'Policies' : this.params.has('from_activity') ? 'Activity' : this.params.has('from_approval') ? 'Approvals' : 'Tools'}</a
+          >${this.back.startsWith('/console/rules') ? 'Rules' : this.back.startsWith('/console/policies') ? 'Policies' : this.params.has('from_activity') ? 'Activity' : this.params.has('from_approval') ? 'Approvals' : 'Tools'}</a
         >`;
     if (!this.ready)
       return html`<main>
@@ -2220,7 +2218,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
             ${active === 'scope' ? this.scope() : active === 'when' ? this.when() : active === 'decision' ? this.decision() : this.check()}
           </fieldset>
           ${this.storageWarning ? html`<p role="status">${this.storageWarning}</p>` : nothing}
-          ${this.error ? html`<p role="alert">${this.error} ${this.duplicate ? html`<a href=${this.duplicate.href}>Open existing rule</a>` : nothing}</p>` : nothing}
+          ${this.error ? html`<p role="alert">${this.error} ${this.duplicate ? html`<a href=${consoleHref(this.duplicate.href)}>Open existing rule</a>` : nothing}</p>` : nothing}
           ${invalid && steps.indexOf(invalid) < steps.indexOf(active) ? html`<button class="link" @click=${() => this.navigate(invalid)}>${this.problem(invalid)} Review ${invalid}</button>` : nothing}
           ${!this.scoped && (this.editing || this.storedModel) ? html`<button class="link deny" ?disabled=${this.saving} @click=${this.removeRule}>${this.proposing ? 'Propose removal' : 'Delete rule'}</button>` : nothing}
           <footer>

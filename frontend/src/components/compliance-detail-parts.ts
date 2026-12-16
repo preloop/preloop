@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 /**
  * Pieces the Compliance detail pages (extension, device) share: the state
  * chip, timestamps, a facts list that names missing fields once, and styles.
@@ -14,7 +15,7 @@ export function complianceHref(path = '/console/settings/compliance'): string {
     const value = params.get(key);
     if (value) list.set(key, value);
   }
-  return list.size ? `${path}?${list}` : path;
+  return consoleHref(list.size ? `${path}?${list}` : path);
 }
 
 export const NOT_REPORTED = 'Not reported by this device';

@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { roleGuide, roleStyles } from './role-picker';
 import { orderedRoles, roleTitle } from '../utils/role-label';
 import {
@@ -140,7 +141,8 @@ export class ClaudeOrgSeats extends LitElement {
 
   private memberCell(seat: ClaudeOrgSeat) {
     if (seat.linked_user_id)
-      return html`<a href=${`/console/settings/users/${seat.linked_user_id}`}
+      return html`<a
+        href=${consoleHref(`/console/settings/users/${seat.linked_user_id}`)}
         >Member</a
       >`;
     if (this.pending.some((row) => row.email === seat.email))

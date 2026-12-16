@@ -1,3 +1,7 @@
+import {
+  setNewConsole,
+  resetConsolePreferencesForTest,
+} from '../../../utils/console-preferences';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { Router } from '../../../router';
@@ -1514,6 +1518,51 @@ describe('AIModelDetailView', () => {
       'Preloop Cloud and Enterprise'
     );
   });
+
+  for (const enabled of [false, true]) {
+    for (const missing of [false, true]) {
+      it(`returns to Spend from a ${missing ? 'missing' : 'valid'} price link with the new frame ${enabled ? 'on' : 'off'}`, async () => {
+        featureFlags = { model_price_overrides: true };
+        const previous = location.href;
+        const id = missing ? 'missing' : 'model-1';
+        const back =
+          (enabled ? '/console/spend' : '/console/cost/spend') +
+          '?range=last-7#prices';
+        const target =
+          (enabled ? '/console/models/' : '/console/ai-models/') + id;
+        history.replaceState(
+          {},
+          '',
+          target + '?' + new URLSearchParams({ pricing: 'edit', back })
+        );
+        setNewConsole(enabled);
+        try {
+          if (missing)
+            fetchStub
+              .withArgs(sinon.match(/ai-models\/missing/))
+              .callsFake(async () => new Response('{}', { status: 404 }));
+          const element = await fixture<AIModelDetailView>(
+            html`<ai-model-detail-view .modelId=${id}></ai-model-detail-view>`
+          );
+          await waitUntil(() =>
+            missing ? Boolean(element['error']) : element['pricingEditOpen']
+          );
+          expect(
+            element
+              .shadowRoot!.querySelector(
+                'sl-button[slot], view-header sl-button'
+              )
+              ?.getAttribute('href')
+          ).to.equal(back);
+          expect(element['pricingEditOpen']).to.equal(!missing);
+          expect(overrideWrites).to.be.empty;
+        } finally {
+          resetConsolePreferencesForTest();
+          history.replaceState({}, '', previous);
+        }
+      });
+    }
+  }
 
   it('opens the price editor when the attention link asks for it', async () => {
     featureFlags = { model_price_overrides: true };

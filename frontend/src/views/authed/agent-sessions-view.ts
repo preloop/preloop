@@ -1,3 +1,6 @@
+import { consoleHref } from '../../console-route-aliases';
+import { isNewConsole } from '../../utils/console-preferences';
+import '../../components/view-header';
 /**
  * Sessions: the conversations you can continue, across every agent.
  *
@@ -39,6 +42,13 @@ export class AgentSessionsView extends LitElement {
     css`
       :host {
         display: block;
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        view-header a {
+          display: inline-flex;
+          align-items: center;
+          min-height: 44px;
+        }
       }
       h1 {
         font-size: var(--console-text-h1);
@@ -204,10 +214,20 @@ export class AgentSessionsView extends LitElement {
   render() {
     return html`
       <div class="console-page">
-        <div class="header">
-          <h1>Resume conversations</h1>
-          <a href="/console/runtime-sessions">All sessions</a>
-        </div>
+        ${
+          isNewConsole()
+            ? html`<view-header headerText="Can continue"
+                ><a slot="main-column" href="/console/sessions"
+                  >All sessions</a
+                ></view-header
+              >`
+            : html`<div class="header">
+                <h1>Resume conversations</h1>
+                <a href=${consoleHref('/console/runtime-sessions')}
+                  >All sessions</a
+                >
+              </div>`
+        }
         ${
           this.loading
             ? html`<div class="loading-container">

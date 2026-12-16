@@ -1,3 +1,4 @@
+import { consoleHref, legacyConsolePath } from '../../console-route-aliases';
 import { claimedBadge } from '../../utils/claimed-identity';
 import { getDiscoveryDevices } from '../../discovery-devices-api';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
@@ -84,7 +85,7 @@ const VIEW_KEY = 'preloop.device_fleet.view_mode';
 const agentHref = (id: string): string =>
   `/console/agents/${encodeURIComponent(id)}`;
 const runnerHref = (id: string): string =>
-  `/console/settings/runners?runner=${encodeURIComponent(id)}`;
+  consoleHref(`/console/settings/runners?runner=${encodeURIComponent(id)}`);
 
 /** How a person came to be listed on a machine, in their terms. */
 const USER_SOURCE: Record<string, string> = {
@@ -746,7 +747,8 @@ export class DeviceFleetView extends LitElement {
   protected updated(changes: Map<PropertyKey, unknown>): void {
     if (
       this.hasUpdated &&
-      location.pathname === fleetHref() &&
+      legacyConsolePath(location.pathname) ===
+        '/console/settings/device-fleet' &&
       this.tab === 'devices' &&
       !new URLSearchParams(location.search).has('device') &&
       [
@@ -2290,17 +2292,17 @@ ${JSON.stringify(finding.evidence, null, 2)}</pre>
                 >${
                   this.manage
                     ? html`<a
-                          href=${this.listHref('/console/settings/device-fleet?tab=settings')}
+                          href=${this.listHref(consoleHref('/console/settings/device-fleet?tab=settings'))}
                           aria-current=${this.tab === 'settings' ? 'page' : 'false'}
                           >Alert settings</a
                         >
                         <a
-                          href=${this.listHref('/console/settings/device-fleet?tab=roster')}
+                          href=${this.listHref(consoleHref('/console/settings/device-fleet?tab=roster'))}
                           aria-current=${this.tab === 'roster' ? 'page' : 'false'}
                           >Roster</a
                         >`
                     : nothing
-                }<a href="/console/settings/runners">Runners</a>
+                }<a href=${consoleHref('/console/settings/runners')}>Runners</a>
               </nav>`
         }
         ${this.notice ? html`<p role="status">${this.notice}</p>` : nothing}

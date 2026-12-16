@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { terminalLocation, terminalPlace } from '../utils/terminal-location';
 import { cleanSessionSubject } from '../utils/session-subject';
 import type { RuntimeSessionSummary } from '../types';
@@ -650,7 +651,7 @@ export class SessionListPanel extends LitElement {
   /** Native links retain the page filters but drop another session's turn. */
   private sessionHref(id: string): string {
     const url = new URL(window.location.href);
-    url.pathname = '/console/runtime-sessions';
+    url.pathname = consoleHref('/console/runtime-sessions');
     url.searchParams.set('sessionId', id);
     url.searchParams.delete('spawn_id');
     if (this.metadataOnly) url.searchParams.delete('replay');

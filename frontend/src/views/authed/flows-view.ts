@@ -1,5 +1,5 @@
-import { PagedFlows } from './paged-flows';
-import { resolvedFlowListSession, type FlowListSession } from './flows-route';
+import { consoleHref } from '../../console-route-aliases';
+import { isNewConsole } from '../../utils/console-preferences';
 import {
   getConsoleSnapshotScope,
   readConsoleSnapshot,
@@ -21,6 +21,9 @@ import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/icon-button/icon-button.js';
+import '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
+import '@shoelace-style/shoelace/dist/components/menu/menu.js';
+import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
 import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
@@ -831,6 +834,14 @@ export class FlowsView extends LitElement {
           gap: var(--sl-spacing-small);
         }
 
+        @media (max-width: 767px), (pointer: coarse) {
+          .header-actions:has(sl-dropdown) sl-button::part(base),
+          .header-actions sl-menu-item::part(base) {
+            min-height: 44px;
+            min-width: 44px;
+          }
+        }
+
         .section-header {
           display: flex;
           justify-content: space-between;
@@ -849,6 +860,7 @@ export class FlowsView extends LitElement {
           font-size: var(--console-text-body);
         }
         .empty-state-wrapper {
+          box-sizing: border-box;
           display: flex;
           justify-content: center;
           width: 100%;
@@ -1676,7 +1688,7 @@ export class FlowsView extends LitElement {
     this.triggeringFlowId = row.id;
     try {
       const execution = await triggerFlowExecution(row.id);
-      Router.go(`/console/flows/executions/${execution.id}`);
+      Router.go(consoleHref(`/console/flows/executions/${execution.id}`));
     } catch (error) {
       showToast(
         error instanceof Error && error.message
@@ -2037,11 +2049,29 @@ export class FlowsView extends LitElement {
         width="extra-wide"
       >
         <div slot="main-column" class="header-actions">
-          <sl-button href="/console/flows/proposals"
-            >Review proposals</sl-button
+          ${
+            isNewConsole()
+              ? html`<sl-dropdown hoist>
+                  <sl-button slot="trigger" aria-label="More actions">
+                    <sl-icon name="three-dots"></sl-icon>
+                  </sl-button>
+                  <sl-menu>
+                    <sl-menu-item
+                      @click=${() => Router.go('/console/flows/settings')}
+                    >
+                      <sl-icon slot="prefix" name="gear"></sl-icon>
+                      Flow settings
+                    </sl-menu-item>
+                  </sl-menu>
+                </sl-dropdown>`
+              : html`<sl-button href="/console/flows/proposals"
+                  >Review proposals</sl-button
+                >`
+          }
+          <sl-button
+            href=${router.urlForPath(consoleHref('/console/flows/executions'))}
           >
-          <sl-button href=${router.urlForPath('/console/flows/executions')}>
-            View executions
+            ${isNewConsole() ? 'View runs' : 'View executions'}
           </sl-button>
           ${
             this.flows.length > 0
@@ -2264,7 +2294,7 @@ export class FlowsView extends LitElement {
             ? html`<a
                 class="row-link"
                 style="display: inline;"
-                href="/console/flows/executions?flow_id=${row.id}"
+                href=${consoleHref(`/console/flows/executions?flow_id=${row.id}`)}
                 >${row.runs.toLocaleString()}</a
               >`
             : html`<span class="muted-cell">0</span>`,
@@ -2344,7 +2374,7 @@ export class FlowsView extends LitElement {
     return html`
       <a
         class="last-run"
-        href=${`/console/flows/executions/${run.id}`}
+        href=${consoleHref(`/console/flows/executions/${run.id}`)}
         style="text-decoration: none; color: inherit;"
       >
         <span class="last-run-line">
@@ -2541,7 +2571,7 @@ export class FlowsView extends LitElement {
     return html`
       <a
         class="card-last-run"
-        href=${`/console/flows/executions/${run.id}`}
+        href=${consoleHref(`/console/flows/executions/${run.id}`)}
         title=${formatLocalDateTime(run.start_time)}
         @click=${(event: Event) => event.stopPropagation()}
       >
@@ -2675,7 +2705,7 @@ export class FlowsView extends LitElement {
   renderExecutionItem(exec: FlowExecution) {
     const flow = this.flows.find((f) => f.id === exec.flow_id);
     const duration = executionDurationText(exec);
-    const href = `/console/flows/executions/${exec.id}`;
+    const href = consoleHref(`/console/flows/executions/${exec.id}`);
     const name = flow?.name || exec.flow_name || 'Unknown flow';
     // The row stays clickable as a convenience; the name is a real link
     // (keyboard, cmd-click) and the arrow a labelled link to the same run.

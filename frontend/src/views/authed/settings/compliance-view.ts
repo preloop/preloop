@@ -1,3 +1,4 @@
+import { consoleHref } from '../../../console-route-aliases';
 import { claimedBadge, claimedName } from '../../../utils/claimed-identity';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import {
@@ -922,11 +923,14 @@ export class ComplianceView extends LitElement {
       <p class="meta">
         On Claude Team or Enterprise, you can route every seat through Preloop
         without installing anything:
-        <a href="/console/settings/claude-organization">Claude organization</a>.
-        Those seats show up in usage and tool calls; their extensions appear
+        <a href=${consoleHref('/console/settings/claude-organization')}
+          >Claude organization</a
+        >. Those seats show up in usage and tool calls; their extensions appear
         here once the CLI runs on the device.
-        <a href="/console/settings/device-fleet">Device fleet</a> shows which
-        machines report.
+        <a href=${consoleHref('/console/settings/device-fleet')}
+          >Device fleet</a
+        >
+        shows which machines report.
       </p>
     </section>`;
   }

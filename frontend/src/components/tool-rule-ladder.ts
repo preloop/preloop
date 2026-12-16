@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { LitElement, css, html, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
@@ -228,7 +229,7 @@ export class ToolRuleLadder extends LitElement {
           <span class="number">↳</span>
           <div class="line">
             Otherwise <span class="arrow">→</span><strong>${action}</strong>
-            ${source === 'Account default' && this.tool.source === 'mcp' ? html`<a href="/console/policies?defaults=1">${source}</a>` : html`<small>${source}</small>`}
+            ${source === 'Account default' && this.tool.source === 'mcp' ? html`<a href=${consoleHref('/console/policies?defaults=1')}>${source}</a>` : html`<small>${source}</small>`}
           </div>
         </li>
       </ol>

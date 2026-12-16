@@ -1,3 +1,4 @@
+import { consoleHref } from '../../console-route-aliases';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { html, css, nothing, unsafeCSS, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
@@ -243,7 +244,7 @@ export function artifactSessionHref(item: ArtifactSearchItem): string {
     sessionId: item.runtime_session_id,
     artifact: item.id,
   });
-  return `/console/runtime-sessions?${params.toString()}`;
+  return consoleHref(`/console/runtime-sessions?${params.toString()}`);
 }
 
 function formatCue(seconds: number): string {

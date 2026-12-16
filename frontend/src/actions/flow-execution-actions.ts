@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 /**
  * What a flow execution offers, by run status.
  *
@@ -248,7 +249,9 @@ function retryUnavailableReason(
 export function executionDetailUrl(
   execution: FlowExecutionActionResource
 ): string {
-  return `/console/flows/executions/${encodeURIComponent(execution.id)}`;
+  return consoleHref(
+    `/console/flows/executions/${encodeURIComponent(execution.id)}`
+  );
 }
 
 /** Control command references are not runtime session ids. */
@@ -272,7 +275,9 @@ export function executionSessionUrl(
 ): string | undefined {
   const id = executionSessionId(execution);
   return id
-    ? `/console/runtime-sessions?sessionId=${encodeURIComponent(id)}`
+    ? consoleHref(
+        `/console/runtime-sessions?sessionId=${encodeURIComponent(id)}`
+      )
     : undefined;
 }
 

@@ -1,3 +1,4 @@
+import { consoleHref } from '../../console-route-aliases';
 import { LitElement, html, css, unsafeCSS, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import consoleStyles from '../../styles/console-styles.css?inline';
@@ -1100,7 +1101,7 @@ export class DeliveryReportView extends LitElement {
             typeof spend.limit_usd === 'number'
               ? `Ceiling ${spendLabel(spend.limit_usd).replace(' est.', '')} per run · `
               : ''
-          }<a href="/console/flows/executions/${detail.id}"
+          }<a href=${consoleHref(`/console/flows/executions/${detail.id}`)}
             >Open execution</a
           ></span
         >
@@ -1185,7 +1186,7 @@ export class DeliveryReportView extends LitElement {
     const detail = this.detail;
     if (!detail) {
       return html`<div class="column-layout wide">
-        <a class="back" href="/console/delivery-reports"
+        <a class="back" href=${consoleHref('/console/delivery-reports')}
           ><sl-icon name="arrow-left"></sl-icon>All delivery reports</a
         >
         <div class="empty" role=${this.error ? 'alert' : 'status'}>
@@ -1198,7 +1199,10 @@ export class DeliveryReportView extends LitElement {
     const failed = collectionFailed(detail);
     return html`
       <view-header headerText=${title} width="wide">
-        <a slot="top" class="back" href="/console/delivery-reports"
+        <a
+          slot="top"
+          class="back"
+          href=${consoleHref('/console/delivery-reports')}
           ><sl-icon name="arrow-left"></sl-icon>All delivery reports</a
         >
         <span slot="description"
@@ -1236,12 +1240,14 @@ export class DeliveryReportView extends LitElement {
                 `
               : nothing
           }
-          ${this.rerunExecution ? html`<a data-testid="rerun-execution" href="/console/flows/executions/${encodeURIComponent(this.rerunExecution)}">Open new execution</a>` : nothing}
+          ${this.rerunExecution ? html`<a data-testid="rerun-execution" href=${consoleHref(`/console/flows/executions/${encodeURIComponent(this.rerunExecution)}`)}>Open new execution</a>` : nothing}
           ${this.rerunError ? html`<span role="alert">${this.rerunError}</span>` : nothing}
           <sl-button size="small" href="/console/flows/${detail.flow_id}"
             >Open flow</sl-button
           >
-          <sl-button size="small" href="/console/flows/executions/${detail.id}"
+          <sl-button
+            size="small"
+            href=${consoleHref(`/console/flows/executions/${detail.id}`)}
             >Open execution</sl-button
           >
         </div>
@@ -1253,7 +1259,8 @@ export class DeliveryReportView extends LitElement {
               ? html`<div class="notice" role="status">
                   <strong>Unavailable · Collection failed</strong>
                   ${detail.report.reason ? html`<p>${detail.report.reason}</p>` : nothing}
-                  <a href="/console/flows/executions/${detail.id}"
+                  <a
+                    href=${consoleHref(`/console/flows/executions/${detail.id}`)}
                     >View collection failure</a
                   >
                 </div>`

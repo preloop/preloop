@@ -1,3 +1,4 @@
+import { consoleHref } from '../../console-route-aliases';
 import {
   approvalRuleHref,
   hookRuleUnavailableReason,
@@ -1643,7 +1644,7 @@ export class ApprovalView extends AuthedElement {
         <strong>${copy.title}</strong>
         <p class="load-failure-body">${copy.body}</p>
         <div class="load-failure-actions">
-          <sl-button size="small" href="/console/approvals">
+          <sl-button size="small" href=${consoleHref('/console/approvals')}>
             <sl-icon slot="prefix" name="arrow-left"></sl-icon>
             Back to approvals
           </sl-button>
@@ -1784,7 +1785,7 @@ export class ApprovalView extends AuthedElement {
                       @click=${() =>
                         localStorage.setItem(
                           'loginRedirect',
-                          `/console/approval/${request.id}`
+                          consoleHref(`/console/approval/${request.id}`)
                         )}
                       >Sign in to review the held content.</a
                     >
@@ -1958,7 +1959,7 @@ export class ApprovalView extends AuthedElement {
           request.rule_context?.previous_expired_request_id
             ? html`<p>
                 <a
-                  href=${`/console/approval/${encodeURIComponent(request.rule_context.previous_expired_request_id)}`}
+                  href=${consoleHref(`/console/approval/${encodeURIComponent(request.rule_context.previous_expired_request_id)}`)}
                 >
                   Previous expired request
                 </a>
@@ -2037,7 +2038,8 @@ export class ApprovalView extends AuthedElement {
             : !this.publicOnly && !isQuestion && isUnmatchedHookCall(request)
               ? html`<p>
                   ${hookRuleUnavailableReason(request)}
-                  <a href=${`/console/tools?tab=${hookToolsTab(request)}`}
+                  <a
+                    href=${consoleHref(`/console/tools?tab=${hookToolsTab(request)}`)}
                     >Open Tools</a
                   >
                 </p>`
@@ -2656,11 +2658,11 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
     const waiting = this.waitingNext;
     return html`
       <div class="post-decision">
-        <a href="/console/approvals">Back to approvals</a>
+        <a href=${consoleHref('/console/approvals')}>Back to approvals</a>
         <span class="separator">·</span>
         ${
           waiting.length > 0
-            ? html`<a href="/console/approval/${waiting[0].id}"
+            ? html`<a href=${consoleHref(`/console/approval/${waiting[0].id}`)}
                 >${formatNextWaitingLabel(
                   waiting.length,
                   this.waitingNextFetched

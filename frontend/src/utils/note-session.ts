@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 /**
  * Which session a note was aimed at, in words and as a link.
  *
@@ -63,7 +64,7 @@ export function sessionOptionLabel(session: NoteSessionRow): string {
 export function sessionLogHref(sessionId: string, noteId?: string): string {
   const query = new URLSearchParams({ sessionId });
   if (noteId) query.set('turn', noteId);
-  return `/console/runtime-sessions?${query.toString()}`;
+  return consoleHref(`/console/runtime-sessions?${query.toString()}`);
 }
 
 /** The target of a note that has no session yet, in words. */

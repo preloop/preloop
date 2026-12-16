@@ -1,3 +1,5 @@
+import { consoleHref } from '../../console-route-aliases';
+import { isNewConsole } from '../../utils/console-preferences';
 import { takeSessionSearch } from '../../utils/session-search-context';
 import { historyStateForNavigation } from '../../utils/in-app-history';
 import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
@@ -379,6 +381,11 @@ export class RuntimeSessionsView extends LitElement {
       }
       @media (max-width: 720px) {
         .session-actions sl-button {
+          --sl-input-height-small: 44px;
+        }
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        .session-actions[page-links] sl-button {
           --sl-input-height-small: 44px;
         }
       }
@@ -3670,7 +3677,7 @@ export class RuntimeSessionsView extends LitElement {
                   <div class="detail-meta">
                     Flow execution
                     <a
-                      href=${`/console/flows/executions/${session.flow_execution_id}`}
+                      href=${consoleHref(`/console/flows/executions/${session.flow_execution_id}`)}
                       >${session.flow_execution_id}</a
                     >
                   </div>
@@ -3772,12 +3779,20 @@ export class RuntimeSessionsView extends LitElement {
           description="Search agent activity or replay a session."
           width="extra-wide"
         >
-          <div slot="main-column" class="session-actions">
-            <sl-button size="small" href="/console/worker-results"
+          <div
+            slot="main-column"
+            class="session-actions"
+            ?page-links=${isNewConsole()}
+          >
+            <sl-button
+              size="small"
+              href=${consoleHref('/console/worker-results')}
               >Worker results</sl-button
             >
-            <sl-button size="small" href="/console/sessions"
-              >Resume conversations</sl-button
+            <sl-button
+              size="small"
+              href=${isNewConsole() ? '/console/sessions?view=continue' : '/console/sessions'}
+              >${isNewConsole() ? 'Can continue' : 'Resume conversations'}</sl-button
             >
             <sl-button
               class="new-runner-session"

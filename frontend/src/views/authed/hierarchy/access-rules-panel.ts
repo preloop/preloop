@@ -1,3 +1,4 @@
+import { consoleHref } from '../../../console-route-aliases';
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { getUserProfile, hasPermission } from '../../../api';
@@ -388,7 +389,7 @@ ${JSON.stringify(ruleDefinition(rule), null, 2)}</pre>
             @click=${() => this.refresh().catch((error) => (this.error = String(error)))}
           >
             Reload current versions, keep draft</button
-          ><a href="/console/policies?tab=files"
+          ><a href=${consoleHref('/console/policies?tab=files')}
             >Full policy YAML import/export and diff</a
           >
         </div>

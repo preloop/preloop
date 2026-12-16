@@ -1,3 +1,4 @@
+import { consoleHref } from '../../console-route-aliases';
 import { LitElement, html, css, unsafeCSS, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import consoleStyles from '../../styles/console-styles.css?inline';
@@ -327,7 +328,7 @@ export class DeliveryReportsView extends LitElement {
             (row) =>
               html`<tr data-testid="report-row">
                 <td>
-                  <a href="/console/delivery-reports/${row.id}"
+                  <a href=${consoleHref(`/console/delivery-reports/${row.id}`)}
                     >${runLabel(row.window, row.started_at)}</a
                   >
                   ${this.renderStatus(row)}
@@ -355,7 +356,9 @@ export class DeliveryReportsView extends LitElement {
   private renderFailure(row: DeliveryReportRow) {
     return html`<span class="failure"
       >Unavailable ·
-      <a href="/console/delivery-reports/${row.id}">View collection failure</a>
+      <a href=${consoleHref(`/console/delivery-reports/${row.id}`)}
+        >View collection failure</a
+      >
     </span>`;
   }
 
@@ -372,7 +375,7 @@ export class DeliveryReportsView extends LitElement {
       ${rows.map(
         (row) =>
           html`<li data-testid="report-row">
-            <a href="/console/delivery-reports/${row.id}"
+            <a href=${consoleHref(`/console/delivery-reports/${row.id}`)}
               >${runLabel(row.window, row.started_at)}</a
             >
             ${this.renderStatus(row)}
@@ -453,7 +456,8 @@ export class DeliveryReportsView extends LitElement {
             succeeded in its last ${flow.consecutive_failures} scheduled runs.
             ${flow.reason}
           </span>
-          <a href="/console/delivery-reports/${flow.latest_execution_id}"
+          <a
+            href=${consoleHref(`/console/delivery-reports/${flow.latest_execution_id}`)}
             >View the latest run</a
           >
         </div>`

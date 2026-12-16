@@ -1,3 +1,6 @@
+import { isNewConsole } from '../../../utils/console-preferences';
+import { replaceListFilters } from '../../../utils/list-filter-url';
+import { consoleHref } from '../../../console-route-aliases';
 import {
   modelFailureShareText,
   modelHealthLabel,
@@ -548,6 +551,10 @@ export class AIModelsView extends LitElement {
       `,
     ],
   ];
+
+  onAfterEnter(): void {
+    this.search = new URLSearchParams(location.search).get('q') ?? '';
+  }
 
   async connectedCallback() {
     super.connectedCallback();
@@ -1194,6 +1201,7 @@ export class AIModelsView extends LitElement {
 
   private handleSearchChange(event: CustomEvent<{ value: string }>) {
     this.search = event.detail.value;
+    if (isNewConsole()) replaceListFilters({ q: this.search });
   }
 
   private handleViewChange(event: CustomEvent<{ value: ListViewMode }>) {
@@ -1563,9 +1571,18 @@ export class AIModelsView extends LitElement {
    * account's own models keep their detail page.
    */
   private modelHref(model: AIModel): string {
-    return sharedFrom(model)
-      ? sharedResourceHref('ai_model', model.id)
-      : `/console/ai-models/${model.id}`;
+    if (sharedFrom(model)) return sharedResourceHref('ai_model', model.id);
+    const href = consoleHref(
+      '/console/ai-models/' + encodeURIComponent(model.id)
+    );
+    if (!this.search || !isNewConsole()) return href;
+    return (
+      href +
+      '?' +
+      new URLSearchParams({
+        back: location.pathname + location.search + location.hash,
+      })
+    );
   }
 
   private modelActions(model: AIModel): ResourceAction[] {
@@ -1579,7 +1596,7 @@ export class AIModelsView extends LitElement {
         id: 'view',
         label: 'View',
         icon: 'eye',
-        href: `/console/ai-models/${model.id}`,
+        href: this.modelHref(model),
       },
       {
         id: 'edit',

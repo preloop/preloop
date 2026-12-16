@@ -1,3 +1,4 @@
+import { consoleHref } from '../../../console-route-aliases';
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -282,7 +283,7 @@ export class AccountSwitcher extends LitElement {
                 ${
                   this.verificationRequired
                     ? html`<p>
-                        <a href="/console/settings/profile"
+                        <a href=${consoleHref('/console/settings/profile')}
                           >Check email verification or resend the email in
                           Profile settings</a
                         >
