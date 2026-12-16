@@ -2150,11 +2150,14 @@ class GitHubTracker(BaseTracker):
                     checks.append({"state": "unknown"})
         return checks
 
-    async def get_pull_request(self, pr_identifier: str) -> Dict[str, Any]:
+    async def get_pull_request(
+        self, pr_identifier: str, *, metadata_only: bool = False
+    ) -> Dict[str, Any]:
         """
         Get details of a GitHub pull request.
 
         Args:
+            metadata_only: Read identity and revision without comments or diff.
             pr_identifier: PR identifier (number, slug, or URL)
 
         Returns:
@@ -2179,6 +2182,14 @@ class GitHubTracker(BaseTracker):
             # Get PR details
             pr_path = f"/repos/{owner}/{repo}/pulls/{pr_number}"
             pr_data = await self._request("GET", pr_path)
+
+            if metadata_only:
+                return {
+                    "url": pr_data["html_url"],
+                    "state": pr_data["state"],
+                    "head_sha": pr_data["head"]["sha"],
+                    "target_branch": pr_data["base"]["ref"],
+                }
 
             # Get PR comments (review comments + issue comments)
             comments_path = f"/repos/{owner}/{repo}/pulls/{pr_number}/comments"

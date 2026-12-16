@@ -56,11 +56,11 @@ class PreviewNotFoundError(LookupError):
 
 
 @dataclass(frozen=True)
-class IssuedKey:
-    """Verified binding without any authentication material."""
+class FlowScope:
+    """Server-resolved flow identity and built-in ceiling for a draft call."""
 
-    id: UUID
-    tool_set_id: UUID | None
+    flow_id: str | None
+    tools: tuple[str, ...] | None
 
 
 @dataclass(frozen=True)
@@ -444,7 +444,7 @@ def preview_access(
     assign_proposal: bool = False,
     private_copy: bool = False,
     invitee: Invitee | None = None,
-    flow: FlowScope | None = None,
+    flow_scope: FlowScope | None = None,
 ) -> Preview:
     """Explain the decision a live call would get, without side effects.
 
@@ -460,8 +460,7 @@ def preview_access(
         arguments: Sample arguments; used for conditions, never returned.
         proposal: Unsaved settings for one of the account's sets.
         assign_proposal: Treat the proposed set as also assigned to the subject.
-        draft_scope: Proposed key or staged recovery for the verified caller.
-        issued_key: An existing key verified for the owner and caller.
+        flow_scope: Internal only. Evaluate as the flow and its owner.
         private_copy: Evaluate a server-created copy without modifying a shared set.
         invitee: Planned access of a person who is not a member yet; used when
             ``subject_kind`` is ``invitee``. Nothing about them is stored.
@@ -533,6 +532,22 @@ def preview_access(
     ):
         raise PreviewNotFoundError("Tool set not found")
     stages = [membership]
+    if flow_scope is not None:
+        from preloop.services.dynamic_fastmcp import flow_allowed_tool_names
+
+        caller.flow_id = flow_scope.flow_id
+        caller.runtime_principal_type = "flow_execution"
+        if flow_scope.tools is not None:
+            caller.allowed_flow_tools = list(flow_scope.tools)
+            if tool_name not in flow_allowed_tool_names(caller.allowed_flow_tools):
+                stages.append(
+                    Stage(
+                        "flow",
+                        "Flow tools",
+                        "block",
+                        "Outside the flow’s allowed tools",
+                    )
+                )
     unknowns: list[str] = []
 
     server: models.MCPServer | None = None
@@ -731,7 +746,7 @@ def preview_access(
 
     subject_context = {
         "api_key_id": None,
-        "flow_id": flow.flow_id if flow is not None else None,
+        "flow_id": caller.flow_id,
         "managed_agent_id": caller.managed_agent_id,
         "runtime_session_id": None,
         "runtime_principal_type": caller.runtime_principal_type,

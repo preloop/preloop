@@ -47,6 +47,7 @@ export interface PlannedAccess {
 export type AccessPreview = EffectiveAccess;
 
 export interface AccessSample {
+  label?: string;
   tool_id: string;
   tool_name: string;
   server_name: string;
@@ -126,7 +127,31 @@ export function sampleSentence(
     outcome !== sample.preview.outcome || dependsOnSignIn(sample)
       ? (afterSignIn(sample.preview) ?? sample.preview)
       : sample.preview;
-  const action = actionPhrase(sample.tool_name, sample.server_name) + '.';
+  const action =
+    (sample.label || actionPhrase(sample.tool_name, sample.server_name)) + '.';
+  if (sample.label && preview.credential.upstream?.auth_type === 'tracker') {
+    const policy = preview.stages.find((stage) => stage.key === 'policy');
+    const details = [decidingPhrase(preview)];
+    if (
+      policy?.detail &&
+      !['Access rule', 'No tool configuration found'].includes(policy.detail) &&
+      policy.detail !== preview.controlling?.detail
+    )
+      details.push(policy.detail);
+    if (preview.approval_route)
+      details.push(
+        preview.approval_route.workflow_name
+          ? 'Asks ' + preview.approval_route.workflow_name
+          : 'Reviewer not known yet'
+      );
+    return {
+      action,
+      rest: details
+        .filter(Boolean)
+        .map((text) => text.replace(/\.$/, '') + '.')
+        .join(' '),
+    };
+  }
   const parts: string[] = [];
   if (outcome === 'blocked') {
     parts.push(decidingPhrase(preview) || 'Refused before it runs');
@@ -259,6 +284,17 @@ export class WhatThisAllows extends LitElement {
         display: block;
         font-size: var(--console-text-body);
         overflow-wrap: anywhere;
+      }
+      :host([review]) .row {
+        flex-direction: row;
+        align-items: baseline;
+        gap: var(--sl-spacing-x-small);
+      }
+      :host([review]) .row span {
+        font-weight: 400;
+      }
+      :host([review]) .row b {
+        font-weight: 600;
       }
       header {
         display: flex;
@@ -610,6 +646,7 @@ export class WhatThisAllows extends LitElement {
         </summary>
         <div class="more">
           <span>${reviewerPhrase({ ...p, outcome })}.</span>
+          ${sample.label ? html`<span>${identityPhrase(p, this.name, sample.server_name)}.</span>` : nothing}
           ${inherited.map(
             (a) =>
               html`<span>Inherited from ${a.label}: ${a.tool_set_name}.</span>`
@@ -704,6 +741,7 @@ export class WhatThisAllows extends LitElement {
           >${this.scope === 'proposed' ? 'Proposed' : 'Saved'}</span
         >
       </header>
+      ${this.loaded[0]?.preview.credential.upstream?.auth_type === 'tracker' ? html`<span class="scope">PR reviewer uses the shared tracker sign-in.</span>` : nothing}
       ${
         this.error
           ? html`<p class="error" role="alert">

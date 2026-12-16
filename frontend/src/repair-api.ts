@@ -7,6 +7,39 @@
  */
 import { fetchWithAuth } from './api';
 import { REST_API_PREFIX } from './api-path';
+import type { Action } from './services/action-catalogue';
+import { previewAction } from './services/action-preview';
+import type { AccessSample } from './components/what-this-allows';
+
+export type ReviewTemplate = Action['preview'];
+export type CheckBranch = 'signin' | 'rule' | 'prompt' | 'external';
+
+/** Present the catalogue wording only with the server's evaluated samples. */
+export function reviewSentence(
+  template: ReviewTemplate | undefined,
+  fields: Record<string, string>,
+  samples: AccessSample[] = []
+): string {
+  if (!template || (template.what_this_allows && !samples.length)) return '';
+  return previewAction(
+    { preview: template },
+    fields,
+    samples.map(({ preview, tool_name, label }) => ({
+      call: label || tool_name,
+      sign_in: preview.credential.upstream?.mode || 'Unknown',
+      rule: preview.controlling?.detail || 'No restriction',
+      decider: preview.approval_route?.workflow_name || 'No reviewer',
+      decision: (
+        {
+          allowed: 'allow',
+          approval_required: 'require_approval',
+          blocked: 'deny',
+          indeterminate: 'unknown',
+        } as const
+      )[preview.outcome],
+    }))
+  ).sentence;
+}
 
 export class RepairApiError extends Error {
   constructor(
@@ -27,6 +60,14 @@ export type RepairPlan = {
   flow_name: string;
   revision: number;
   plan_digest: string;
+  preview?: ReviewTemplate;
+  samples?: AccessSample[];
+  target?: {
+    repository: string;
+    number: string;
+    head: string;
+    branch: string;
+  } | null;
   cause: { category: string | null; message: string | null };
   changes: {
     field: keyof RepairChanges;
@@ -97,11 +138,12 @@ async function send<T>(
 export function previewRepair(
   executionId: string,
   changes: RepairChanges,
+  check: CheckBranch = 'external',
   signal?: AbortSignal
 ): Promise<RepairPlan> {
   return send(
     `/flows/executions/${encodeURIComponent(executionId)}/repair-preview`,
-    { method: 'POST', body: JSON.stringify({ changes }) },
+    { method: 'POST', body: JSON.stringify({ changes, check }) },
     signal
   );
 }
@@ -125,7 +167,8 @@ export async function applyRepair(
   plan: Pick<RepairPlan, 'plan_digest' | 'revision'>,
   changes: RepairChanges,
   requestId: string,
-  timeoutMs = REPAIR_TIMEOUT_MS
+  timeoutMs = REPAIR_TIMEOUT_MS,
+  check: CheckBranch = 'external'
 ): Promise<RepairReceipt> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -139,12 +182,18 @@ export async function applyRepair(
           plan_digest: plan.plan_digest,
           revision: plan.revision,
           changes,
+          check,
         }),
       },
       controller.signal
     );
   } catch (error) {
-    if (error instanceof RepairApiError) throw error;
+    if (
+      error instanceof RepairApiError &&
+      error.status < 500 &&
+      error.status !== 408
+    )
+      throw error;
     // Lost response: the server may have applied it. Ask before resubmitting.
     try {
       return await readRepair(executionId, requestId);
@@ -152,10 +201,12 @@ export async function applyRepair(
       if (read instanceof RepairApiError && read.status === 404) {
         throw new RepairApiError(
           0,
-          'No answer from the server. Nothing was saved. Try again.',
-          null
+          'No receipt yet. The request may still be in progress. Try again with the same request.',
+          'absent'
         );
       }
+      if (read instanceof RepairApiError && [401, 403].includes(read.status))
+        throw read;
       throw new RepairApiError(
         0,
         'No answer from the server. Check this run before trying again.',
@@ -178,36 +229,97 @@ export type ReviewerRef = {
   hidden: boolean;
 };
 
+export type ReviewProject = {
+  id: string;
+  identifier?: string;
+  tracker_id: string;
+  name: string;
+  organization: string;
+  state: string;
+};
+
+export function reviewProjects(
+  trackerId: string,
+  search: string,
+  cursor: number,
+  preferred: string,
+  signal?: AbortSignal
+): Promise<{ items: ReviewProject[]; nextCursor: string | null }> {
+  const params = new URLSearchParams({
+    projects: 'true',
+    tracker_id: trackerId,
+    search,
+    cursor: String(cursor),
+    limit: '50',
+    preferred,
+  });
+  return send('/work/trackers?' + params, {}, signal);
+}
+
+export function reviewProjectCount(
+  trackerId: string,
+  search: string,
+  signal?: AbortSignal
+): Promise<{ matched: number }> {
+  const params = new URLSearchParams({
+    projects: 'true',
+    tracker_id: trackerId,
+    search,
+    count: 'true',
+  });
+  return send('/work/trackers?' + params, {}, signal);
+}
+
 export type ReviewCoverage = {
+  preview?: ReviewTemplate;
   events: string[];
   preset_id: string;
   repositories: {
     project_id: string;
+    name?: string;
+    blocker?: string | null;
+    plan_digest?: string;
+    samples?: AccessSample[];
     state: 'uncovered' | 'covered' | 'partial' | 'paused' | 'unavailable';
     missing_events?: string[];
     reviewers?: ReviewerRef[];
     hidden_reviewers?: number;
   }[];
-  estimate: { per_review: number | null; samples: number; basis: string };
+  estimate: {
+    low?: number | null;
+    high?: number | null;
+    currency?: string;
+    attempts?: number;
+    per_review: number | null;
+    samples: number;
+    basis: string;
+  };
 };
 
 export type ReviewAttempt = {
   id: string;
+  estimated_cost?: number | null;
   status: string;
   publication: string | null;
   start_time: string | null;
 };
 
 export type ReviewReceipts = {
+  preview?: ReviewTemplate;
+  delayed?: boolean;
+  target_available?: boolean;
+  repository?: string | null;
   flow_id: string;
   is_enabled: boolean;
   first_attempt: ReviewAttempt | null;
   latest_attempt: ReviewAttempt | null;
+  latest_posted?: ReviewReceipts['first_posted'];
   first_posted: {
     execution_id: string;
     repository: string;
     pull_request: string;
     provider_review_id: string;
+    review_url?: string | null;
     created_at: string | null;
   } | null;
 };
@@ -216,9 +328,14 @@ export function readReviewCoverage(
   trackerId: string,
   projectIds: string[],
   trigger: ReviewTrigger,
+  modelId: string,
   signal?: AbortSignal
 ): Promise<ReviewCoverage> {
-  const params = new URLSearchParams({ tracker_id: trackerId, trigger });
+  const params = new URLSearchParams({
+    tracker_id: trackerId,
+    trigger,
+    ai_model_id: modelId,
+  });
   for (const id of projectIds) params.append('project_id', id);
   return send(`/flows/review-setup/coverage?${params}`, {}, signal);
 }
@@ -230,6 +347,7 @@ export function enableReview(body: {
   ai_model_id: string;
   trigger: ReviewTrigger;
   rights_confirmed: boolean;
+  plan_digest: string;
 }): Promise<{ state: 'created' | 'existing'; flow_id: string }> {
   return send('/flows/review-setup/enable', {
     method: 'POST',
