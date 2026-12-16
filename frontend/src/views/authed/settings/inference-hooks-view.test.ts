@@ -124,7 +124,9 @@ describe('Inference hook console', () => {
   it('registers its lazy route only for the server capability', () => {
     expect(
       capabilityRoutesFor(new Set<Capability>()).some(
-        (r) => r.path === 'settings/inference-hooks'
+        (r) =>
+          r.path === 'settings/inference-hooks' ||
+          r.path === 'settings/integrations/inference-hooks'
       )
     ).to.equal(false);
     expect(

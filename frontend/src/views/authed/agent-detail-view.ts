@@ -1,3 +1,4 @@
+import { consoleHref } from '../../console-route-aliases';
 import { confirmAgentOffboard } from '../../components/agent-offboard-dialog';
 import { claimedBadge } from '../../utils/claimed-identity';
 import '../../components/approval-readiness';
@@ -4139,7 +4140,7 @@ export class AgentDetailView extends LitElement {
     >
       <p data-testid="agent-extensions-caption">
         Extensions reported for ${kind} agents in this account.
-        <a href="/console/agents?section=extensions"
+        <a href=${consoleHref('/console/agents?section=extensions')}
           >Open the account inventory</a
         >.
       </p>
@@ -4256,8 +4257,10 @@ export class AgentDetailView extends LitElement {
                   <a href="/console/flows/new?agent_type=cursor"
                     >Create flow with Cursor on my runner</a
                   >
-                  · <a href="/console/runners">Check runners and consent</a>.
-                  Cursor runs are not gateway metered; flow token and spend
+                  ·
+                  <a href=${consoleHref('/console/runners')}
+                    >Check runners and consent</a
+                  >. Cursor runs are not gateway metered; flow token and spend
                   limits do not apply.
                 </p>
               `
@@ -4747,9 +4750,11 @@ export class AgentDetailView extends LitElement {
                                     ${
                                       modelId
                                         ? html`<a
-                                            href="/console/ai-models/${encodeURIComponent(
-                                              modelId
-                                            )}"
+                                            href=${consoleHref(
+                                              `/console/ai-models/${encodeURIComponent(
+                                                modelId
+                                              )}`
+                                            )}
                                             class="session-link"
                                             style="font-weight: 500;"
                                             >${model}</a

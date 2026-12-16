@@ -1,3 +1,5 @@
+import { isNewConsole } from '../../../utils/console-preferences';
+import { consoleHref, legacyConsolePath } from '../../../console-route-aliases';
 import {
   modelFailureShareText,
   modelHealthLabel,
@@ -766,11 +768,24 @@ export class AIModelDetailView extends LitElement {
     `,
   ];
 
-  onBeforeEnter(location: { params: { modelId?: string } }) {
+  onBeforeEnter(location: { params: { modelId?: string }; search?: string }) {
     const nextModelId = location.params.modelId ?? '';
     const changed = this.modelId !== nextModelId;
     this.modelId = nextModelId;
 
+    if (this.initialized) {
+      this.pendingPricingEdit =
+        new URLSearchParams(location.search).get('pricing') === 'edit';
+      if (
+        !changed &&
+        this.pendingPricingEdit &&
+        this.pricing &&
+        this.canEditPrice
+      ) {
+        this.pendingPricingEdit = false;
+        this.openPriceEditor();
+      }
+    }
     if (this.initialized && changed) {
       ++this.loadGeneration;
       void this.loadData();
@@ -2182,7 +2197,7 @@ export class AIModelDetailView extends LitElement {
       });
       this.isDeleteConfirmOpen = false;
       this.deleteRefusal = null;
-      Router.go('/console/ai-models');
+      Router.go(consoleHref('/console/ai-models'));
     } catch (error) {
       if (error instanceof ModelInUseError && !this.deleteRefusal) {
         this.deleteRefusal = error;
@@ -2410,7 +2425,7 @@ export class AIModelDetailView extends LitElement {
                 <div class="session-title">
                   <a
                     class="session-link"
-                    href=${`/console/runtime-sessions?sessionId=${session.id}`}
+                    href=${consoleHref(`/console/runtime-sessions?sessionId=${session.id}`)}
                   >
                     ${this.getSessionDisplayName(session)}
                   </a>
@@ -2431,7 +2446,7 @@ export class AIModelDetailView extends LitElement {
                           Flow execution
                           <a
                             class="session-link"
-                            href=${`/console/flows/executions/${session.flow_execution_id}`}
+                            href=${consoleHref(`/console/flows/executions/${session.flow_execution_id}`)}
                           >
                             ${session.flow_execution_id}
                           </a>
@@ -2480,7 +2495,7 @@ export class AIModelDetailView extends LitElement {
                       ·
                       <a
                         class="session-link"
-                        href=${`/console/runtime-sessions?sessionId=${item.runtime_session_id}`}
+                        href=${consoleHref(`/console/runtime-sessions?sessionId=${item.runtime_session_id}`)}
                       >
                         Open runtime session
                       </a>
@@ -3277,8 +3292,29 @@ export class AIModelDetailView extends LitElement {
     `;
   }
 
+  /** Only a model list or Spend can supply a pricing return link. */
+  private returnLink(): { href: string; label: string } {
+    const back = new URLSearchParams(location.search).get('back');
+    if (back?.startsWith('/console/')) {
+      const url = new URL(back, location.origin);
+      const path = legacyConsolePath(url.pathname);
+      if (
+        url.origin === location.origin &&
+        ['/console/ai-models', '/console/cost/spend'].includes(path)
+      )
+        return {
+          href: consoleHref(url.pathname + url.search + url.hash),
+          label:
+            path === '/console/ai-models' ? 'Back to models' : 'Back to Spend',
+        };
+    }
+    return { href: consoleHref('/console/ai-models'), label: 'Back to models' };
+  }
+
   render() {
-    const headerText = this.model?.name || 'AI Model';
+    const back = this.returnLink();
+    const headerText =
+      this.model?.name || (isNewConsole() ? 'Model' : 'AI Model');
 
     return html`
       <view-header headerText=${headerText} width="extra-wide">
@@ -3286,11 +3322,11 @@ export class AIModelDetailView extends LitElement {
           <sl-button
             variant="text"
             size="small"
-            href="/console/ai-models"
+            href=${back.href}
             style="margin-left: -12px;"
           >
             <sl-icon slot="prefix" name="arrow-left"></sl-icon>
-            Back to models
+            ${back.label}
           </sl-button>
         </div>
         <div

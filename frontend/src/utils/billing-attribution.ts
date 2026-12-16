@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { html, type TemplateResult } from 'lit';
 
 /** What a gateway event without a recorded billing path reads. */
@@ -49,7 +50,7 @@ export function renderBillingAttribution(
   const { name, id } = billedModel(data);
   if (!name || !id) return billingAttribution(data);
   return html`Billed to: your key (<a
-      href=${`/console/ai-models/${encodeURIComponent(id)}`}
+      href=${consoleHref(`/console/ai-models/${encodeURIComponent(id)}`)}
       >${name}</a
     >)`;
 }

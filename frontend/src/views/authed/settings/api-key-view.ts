@@ -1,3 +1,4 @@
+import { consoleHref } from '../../../console-route-aliases';
 import '../../../components/upstream-connections';
 import { apiKeyDisplayName } from '../../../utils/api-key-name';
 import { ConsoleStatus } from '../../../controllers/console-status';
@@ -353,7 +354,7 @@ export class ApiKeyView extends LitElement {
 
     try {
       await deleteApiKey(this.keyId);
-      Router.go('/console/settings/api-keys');
+      Router.go(consoleHref('/console/settings/api-keys'));
     } catch (err: any) {
       console.error('Error revoking API key:', err);
       showToast(err.message || 'Failed to revoke API key', 'danger');
@@ -696,7 +697,9 @@ export class ApiKeyView extends LitElement {
             ${this.error}
           </sl-alert>
           <div style="margin-top: var(--sl-spacing-medium)">
-            <sl-button @click=${() => Router.go('/console/settings/api-keys')}>
+            <sl-button
+              @click=${() => Router.go(consoleHref('/console/settings/api-keys'))}
+            >
               Back to API keys
             </sl-button>
           </div>
@@ -721,7 +724,7 @@ export class ApiKeyView extends LitElement {
             <sl-button
               variant="text"
               size="small"
-              href="/console/settings/api-keys"
+              href=${consoleHref('/console/settings/api-keys')}
               style="margin-left: -12px;"
             >
               <sl-icon slot="prefix" name="arrow-left"></sl-icon>

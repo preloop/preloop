@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { REST_API_PREFIX } from '../api-path';
 import { renderTrackerStatus } from '../utils/tracker-status';
 import { tableScrollStyles } from '../styles/table-scroll';
@@ -370,7 +371,7 @@ export class TrackerList extends LitElement {
       );
     });
     if (blocked) return;
-    Router.go(`/console/trackers/${tracker.id}`);
+    Router.go(consoleHref(`/console/trackers/${tracker.id}`));
   }
 
   private rowActions(tracker: Tracker): ResourceAction[] {
@@ -681,7 +682,9 @@ export class TrackerList extends LitElement {
         @click=${(event: MouseEvent) => this.handleRowClick(event, tracker)}
       >
         <td>
-          <a class="row-link" href=${`/console/trackers/${tracker.id}`}
+          <a
+            class="row-link"
+            href=${consoleHref(`/console/trackers/${tracker.id}`)}
             >${tracker.name}</a
           >
           ${

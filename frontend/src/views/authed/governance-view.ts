@@ -1,3 +1,4 @@
+import { consoleHref } from '../../console-route-aliases';
 import { auditActor, auditHref } from '../../utils/audit-link';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
@@ -766,7 +767,7 @@ export class GovernanceView extends LitElement {
             >
               <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
               The weekly review is off: it used up the free analysis allowance.
-              ${this.canManage && hasPermission(this.permissions, 'view_policies') ? html`<a href="/console/policies?tab=governance">Keep it on with your own model</a>.` : 'Ask someone who manages policies to keep it on with your own model.'}
+              ${this.canManage && hasPermission(this.permissions, 'view_policies') ? html`<a href=${consoleHref('/console/policies?tab=governance')}>Keep it on with your own model</a>.` : 'Ask someone who manages policies to keep it on with your own model.'}
             </sl-alert>`
           : nothing
       }`;
@@ -825,7 +826,7 @@ export class GovernanceView extends LitElement {
                 html`<tr>
                   <td>
                     <a
-                      href=${`/console/governance/findings/${encodeURIComponent(row.id)}`}
+                      href=${consoleHref(`/console/governance/findings/${encodeURIComponent(row.id)}`)}
                       >${row.title}</a
                     >
                   </td>
@@ -876,7 +877,7 @@ export class GovernanceView extends LitElement {
           (row) =>
             html`<article class="finding-card">
               <a
-                href=${`/console/governance/findings/${encodeURIComponent(row.id)}`}
+                href=${consoleHref(`/console/governance/findings/${encodeURIComponent(row.id)}`)}
                 >${row.title}</a
               >
               <p>
@@ -1066,7 +1067,7 @@ export class GovernanceView extends LitElement {
                       html`<tr>
                         <td>
                           <a
-                            href=${session.href ?? `/console/runtime-sessions?sessionId=${encodeURIComponent(session.runtime_session_id)}`}
+                            href=${consoleHref(session.href ?? `/console/runtime-sessions?sessionId=${encodeURIComponent(session.runtime_session_id)}`)}
                             >${sessionName(session)}</a
                           >
                         </td>
@@ -1126,7 +1127,7 @@ export class GovernanceView extends LitElement {
   }
   private detailView(row: GovernanceFinding) {
     const week = this.runs.find((run) => run.id === row.run_id);
-    return html`<a href="/console/governance">All findings</a>
+    return html`<a href=${consoleHref('/console/governance')}>All findings</a>
       <h2>${row.title}</h2>
       ${week ? html`<p class="muted">Week of ${day(week.window_start)} to ${day(week.window_end)} (UTC)</p>` : nothing}
       <dl>
@@ -1141,7 +1142,7 @@ export class GovernanceView extends LitElement {
         <dd>
           ${ruleLabel(row.rule_ref)}
           ${row.rule_ref ? html`<code class="muted">${row.rule_ref}</code>` : nothing}
-          ${hasPermission(this.permissions, 'view_policies') ? html`<a href="/console/policies?tab=governance">Open the policy</a>` : nothing}
+          ${hasPermission(this.permissions, 'view_policies') ? html`<a href=${consoleHref('/console/policies?tab=governance')}>Open the policy</a>` : nothing}
         </dd>
         ${
           row.agent_ref
@@ -1199,7 +1200,7 @@ export class GovernanceView extends LitElement {
       ${
         row.session_ids.length
           ? html`<ul>
-              ${row.session_ids.map((id) => html`<li><a href=${`/console/runtime-sessions?sessionId=${encodeURIComponent(id)}`}>Session ${id.slice(0, 8)}</a></li>`)}
+              ${row.session_ids.map((id) => html`<li><a href=${consoleHref(`/console/runtime-sessions?sessionId=${encodeURIComponent(id)}`)}>Session ${id.slice(0, 8)}</a></li>`)}
             </ul>`
           : html`<p>Account-wide finding.</p>`
       }
@@ -1215,7 +1216,7 @@ export class GovernanceView extends LitElement {
         headerText="Weekly review"
         description="Each Monday, last week's agent sessions are checked against your AI usage policy. The review reports; it never blocks work."
       >
-        ${hasPermission(this.permissions, 'view_policies') ? html`<a slot="main-column" href="/console/policies?tab=governance">Edit the policy</a>` : nothing}
+        ${hasPermission(this.permissions, 'view_policies') ? html`<a slot="main-column" href=${consoleHref('/console/policies?tab=governance')}>Edit the policy</a>` : nothing}
       </view-header>
       ${
         this.error
@@ -1339,14 +1340,16 @@ export class GovernanceView extends LitElement {
                         ? html`<p class="section-filter" data-section>
                             Showing ${SECTIONS[this.section]}.
                             <a
-                              href="/console/governance"
+                              href=${consoleHref('/console/governance')}
                               @click=${(event: Event) => {
                                 event.preventDefault();
                                 this.section = '';
                                 history.replaceState(
                                   history.state,
                                   '',
-                                  `/console/governance${this.runId ? `?run_id=${encodeURIComponent(this.runId)}` : ''}`
+                                  consoleHref(
+                                    `/console/governance${this.runId ? `?run_id=${encodeURIComponent(this.runId)}` : ''}`
+                                  )
                                 );
                                 void this.load();
                               }}

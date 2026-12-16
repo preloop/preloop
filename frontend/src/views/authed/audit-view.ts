@@ -1,3 +1,4 @@
+import { consoleHref } from '../../console-route-aliases';
 import { auditActor, validInstant } from '../../utils/audit-link';
 import { REST_API_PREFIX } from '../../api-path';
 import { fleetFindingTitle } from '../../device-fleet-api';
@@ -1073,14 +1074,14 @@ export class AuditView extends AuthedElement {
     const value = encodeURIComponent(id);
     switch (key) {
       case 'runtime_session_id':
-        return `/console/runtime-sessions?sessionId=${value}`;
+        return consoleHref(`/console/runtime-sessions?sessionId=${value}`);
       case 'flow_execution_id':
       case 'execution_id':
-        return `/console/flows/executions/${value}`;
+        return consoleHref(`/console/flows/executions/${value}`);
       case 'flow_id':
         return `/console/flows/${value}`;
       case 'approval_id':
-        return `/console/approval/${value}`;
+        return consoleHref(`/console/approval/${value}`);
       default:
         return null;
     }
@@ -1327,9 +1328,11 @@ export class AuditView extends AuthedElement {
                   <span class="detail-label">Session observer</span>
                   <a
                     class="detail-value"
-                    href=${`/console/runtime-sessions?sessionId=${encodeURIComponent(
-                      details.runtime_session_id
-                    )}`}
+                    href=${consoleHref(
+                      `/console/runtime-sessions?sessionId=${encodeURIComponent(
+                        details.runtime_session_id
+                      )}`
+                    )}
                   >
                     Open replay, costs, and optimization suggestions
                   </a>

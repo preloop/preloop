@@ -421,6 +421,19 @@ describe('TrackersView managed Bitbucket callback (issue #1065)', () => {
     return el;
   }
 
+  it('consumes only the GitHub callback and keeps project and anchor on the Flows path', async () => {
+    sessionStorage.setItem('github_oauth_state', 'test-state');
+    history.replaceState(
+      {},
+      '',
+      '/console/flows/trackers?project=p&github_installation_id=1&state=test-state&target_login=example#issues'
+    );
+    const el = await mount();
+    expect(el['githubInstallationId']).to.equal('1');
+    expect(location.search + location.hash).to.equal('?project=p#issues');
+    expect(sessionStorage.getItem('github_oauth_state')).to.equal(null);
+  });
+
   it('opens the modal with the opaque handle and clears every callback parameter', async () => {
     window.history.replaceState(
       {},

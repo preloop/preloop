@@ -1,3 +1,4 @@
+import { consoleHref } from '../../console-route-aliases';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { flowRuntimeLabel } from '../../utils/flow-runtime';
 import { tableScrollStyles } from '../../styles/table-scroll';
@@ -1358,7 +1359,9 @@ export class FlowExecutionsView extends AuthedElement {
   }
 
   private executionUrl(execution: FlowExecution): string {
-    return router.urlForPath(`/console/flows/executions/${execution.id}`);
+    return router.urlForPath(
+      consoleHref(`/console/flows/executions/${execution.id}`)
+    );
   }
 
   /**
@@ -1451,7 +1454,7 @@ export class FlowExecutionsView extends AuthedElement {
       const result = await retryFlowExecution(execution.id);
       if (result?.id) {
         window.location.href = router.urlForPath(
-          `/console/flows/executions/${result.id}`
+          consoleHref(`/console/flows/executions/${result.id}`)
         );
         return;
       }
@@ -1877,7 +1880,9 @@ export class FlowExecutionsView extends AuthedElement {
           ${formatEstimatedCost(totals.estimated_cost)}`
         : nothing;
     if (resumeOf) {
-      const href = router.urlForPath(`/console/flows/executions/${resumeOf}`);
+      const href = router.urlForPath(
+        consoleHref(`/console/flows/executions/${resumeOf}`)
+      );
       return html`<div class="resume-line" data-testid="resume-line">
         Continuation of original execution
         <a href=${href} data-testid="resume-of-link">${resumeOf.slice(0, 8)}</a

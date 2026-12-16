@@ -267,6 +267,159 @@ describe('console frame in the shell', () => {
     return el.shadowRoot!.querySelector('console-navigation')!;
   }
 
+  it('keeps the selected preset and unsaved flow name when switching back', async () => {
+    const { PreloopFlowForm } =
+      await import('../../components/preloop-flow-form');
+    fetchStub
+      .withArgs(
+        sinon.match((url: unknown) => String(url).includes('/flows/presets'))
+      )
+      .callsFake(async () =>
+        json([
+          {
+            id: 'preset',
+            name: 'Review',
+            prompt_template: 'Review changes',
+            trigger_event_types: [],
+            allowed_mcp_tools: [],
+            agent_type: 'codex',
+            agent_config: {},
+          },
+        ])
+      );
+    fetchStub
+      .withArgs(
+        sinon.match((url: unknown) =>
+          /\/(agents|organizations)\b/.test(String(url))
+        )
+      )
+      .callsFake(async () => json({ items: [] }));
+    fetchStub
+      .withArgs(
+        sinon.match((url: unknown) =>
+          /\/(ai-models|tools|mcp-servers|runners|flows\/summary|harness-options)\b/.test(
+            String(url)
+          )
+        )
+      )
+      .callsFake(async () => json([]));
+    history.replaceState({}, '', '/console/flows/new?preset_id=preset#draft');
+    const el = await mount();
+    const form = new PreloopFlowForm();
+    el.replaceChildren(form);
+    await waitUntil(() => form.flow.prompt_template === 'Review changes');
+    await form.updateComplete;
+    const field = form.shadowRoot!.querySelector<
+      HTMLElementTagNameMap['sl-input']
+    >('sl-input[data-field="name"]')!;
+    field.value = 'Draft';
+    field.dispatchEvent(new CustomEvent('sl-input'));
+    for (const enabled of [true, false]) {
+      setNewConsole(enabled);
+      await el.updateComplete;
+      await form.updateComplete;
+      expect(form.isConnected).to.equal(true);
+      expect(form.flow.name).to.equal('Draft');
+      expect(form.flow.prompt_template).to.equal('Review changes');
+      expect(location.search + location.hash).to.equal(
+        '?preset_id=preset#draft'
+      );
+    }
+  });
+
+  it('pins the active Sessions list before changing a bare URL’s default', async () => {
+    history.replaceState({}, '', '/console/sessions?range=7d#item');
+    const el = await mount();
+    el.replaceChildren(document.createElement('agent-sessions-view'));
+    setNewConsole(true);
+    await el.updateComplete;
+    expect(location.search + location.hash).to.equal(
+      '?range=7d&view=continue#item'
+    );
+    history.replaceState({}, '', '/console/sessions?range=7d#item');
+    el.replaceChildren(document.createElement('runtime-sessions-view'));
+    setNewConsole(false);
+    await el.updateComplete;
+    expect(location.pathname + location.search + location.hash).to.equal(
+      '/console/runtime-sessions?range=7d#item'
+    );
+  });
+
+  it('keeps the mounted header and draft through a frame switch and wraps the permitted route links', async () => {
+    await import('../../components/view-header');
+    const el = await mount();
+    const root = el.firstElementChild!.attachShadow({ mode: 'open' });
+    const header = document.createElement('view-header');
+    header.headerText = 'Policies';
+    const draft = document.createElement('input');
+    draft.value = 'pending';
+    root.append(header, draft);
+    await header.updateComplete;
+    expect(header.shadowRoot!.querySelector('nav')).not.to.exist;
+    setNewConsole(true);
+    await el.updateComplete;
+    await header.updateComplete;
+    const tabs = header.shadowRoot!.querySelector<HTMLElement>('nav.tabs')!;
+    expect(
+      [...tabs.querySelectorAll<HTMLAnchorElement>(':scope > a')].map((a) =>
+        a.textContent?.trim()
+      )
+    ).to.deep.equal([
+      'Rules',
+      'Approval workflows',
+      'Sensitive data',
+      'Policy file',
+    ]);
+    expect(
+      header.shadowRoot!.querySelector('h1')!.textContent!.trim()
+    ).to.equal('Rules');
+    expect(document.title).to.match(/^Rules/);
+    for (const width of [360, 390, 767, 768, 820, 1199, 1200, 1280, 1440]) {
+      await setViewport({ width, height: 800 });
+      expect(tabs.scrollWidth).to.be.at.most(tabs.clientWidth);
+      for (const link of tabs.querySelectorAll<HTMLAnchorElement>(
+        ':scope > a'
+      )) {
+        link.focus();
+        expect(header.shadowRoot!.activeElement).to.equal(link);
+        expect(link.getBoundingClientRect().height).to.be.at.least(
+          width < 768 ? 44 : 32
+        );
+      }
+    }
+    const menu = tabs.querySelector('details')!;
+    const trigger = menu.querySelector('summary')!;
+    trigger.click();
+    expect(menu.open).to.equal(true);
+    const toolsSeen = menu.querySelector('a')!;
+    expect(toolsSeen.getAttribute('href')).to.equal(
+      '/console/rules?tab=tools-seen'
+    );
+    toolsSeen.focus();
+    toolsSeen.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })
+    );
+    expect(menu.open).to.equal(false);
+    expect(header.shadowRoot!.activeElement).to.equal(trigger);
+    history.replaceState({}, '', '/console/tools?tab=workflows#item');
+    window.dispatchEvent(new CustomEvent(LOCATION_CHANGED));
+    await el.updateComplete;
+    await header.updateComplete;
+    expect(tabs.querySelector('[aria-current]')?.getAttribute('href')).to.equal(
+      '/console/rules/approval-workflows'
+    );
+    expect(nav(el).owner).to.equal('rules');
+    setNewConsole(false);
+    await el.updateComplete;
+    await header.updateComplete;
+    expect(header.shadowRoot!.querySelector('nav')).not.to.exist;
+    expect(
+      header.shadowRoot!.querySelector('h1')!.textContent!.trim()
+    ).to.equal('Policies');
+    expect(draft.isConnected && draft.value).to.equal('pending');
+    expect(location.hash).to.equal('#item');
+  });
+
   it('keeps the old frame when the choice is unset', async () => {
     expect(isNewConsole()).to.equal(false);
     const el = await mount();

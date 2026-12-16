@@ -451,6 +451,30 @@ describe('PoliciesView', () => {
     return element;
   }
 
+  for (const [path, tab] of [
+    ['rules/sensitive-data', 'sensitive-data'],
+    ['rules/policy-file', 'files'],
+    ['rules?tab=tools-seen', 'tools-seen'],
+    ['policies?tab=access-rules', 'rules'],
+  ] as const) {
+    it(`selects ${tab} on a direct load of ${path} without plugins`, async () => {
+      const original = location.href;
+      history.replaceState({}, '', '/console/' + path + '#section');
+      try {
+        const element = await mountWithProfile(['view_policies'], {});
+        expect(element['_activeTab']).to.equal(tab);
+        expect(
+          element
+            .shadowRoot!.querySelector('sl-tab[active]')
+            ?.getAttribute('panel')
+        ).to.equal(tab);
+        expect(location.hash).to.equal('#section');
+      } finally {
+        history.replaceState({}, '', original);
+      }
+    });
+  }
+
   it('hides the governance tab without the governance_review capability', async () => {
     const element = await mountWithProfile(['view_policies'], {});
     expect(

@@ -1,3 +1,5 @@
+import { consoleHref, consolePanel } from '../../console-route-aliases';
+import { isNewConsole } from '../../utils/console-preferences';
 import { confirmAgentOffboard } from '../../components/agent-offboard-dialog';
 import { getConsoleAuthIdentity } from '../../utils/console-auth-identity';
 import { claimedBadge, claimedName } from '../../utils/claimed-identity';
@@ -1285,7 +1287,29 @@ export class AgentsView extends LitElement {
     }
   }
 
+  private get extensionsPage(): boolean {
+    return (
+      consolePanel(location.pathname, new URLSearchParams(location.search)) ===
+      'extensions'
+    );
+  }
+
+  private get inlineExtensions(): boolean {
+    return (
+      this.extensionsPage &&
+      (isNewConsole() || location.pathname === '/console/agents/extensions')
+    );
+  }
+
+  onAfterEnter(): void {
+    this.requestUpdate();
+  }
+
   private openExtensions(): void {
+    if (isNewConsole()) {
+      Router.go('/console/agents/extensions');
+      return;
+    }
     this.extensionsMounted = true;
     this.extensionsOpen = true;
   }
@@ -1294,11 +1318,7 @@ export class AgentsView extends LitElement {
     super.connectedCallback();
     this.extensionSessionIdentity = getConsoleAuthIdentity();
     void this.loadExtensionCount();
-    if (
-      new URLSearchParams(window.location.search).get('section') ===
-      'extensions'
-    )
-      this.openExtensions();
+    if (this.extensionsPage && !this.inlineExtensions) this.openExtensions();
     this.unsubscribeCacheReset = onApiCachesInvalidated(() => {
       const identity = getConsoleAuthIdentity();
       if (identity !== this.extensionSessionIdentity) {
@@ -1855,6 +1875,7 @@ export class AgentsView extends LitElement {
       // that matches nothing (a kind hidden last time, a search) is not "no
       // agents": it gets the filtered empty state instead.
       if (
+        !this.extensionsPage &&
         !this.hasAutoOpenedOnboarding &&
         !this.agentFiltersActive &&
         (agentsData.total ?? 0) === 0 &&
@@ -4062,7 +4083,7 @@ export class AgentsView extends LitElement {
           row.modelId
             ? html`<a
                 class="row-link"
-                href="/console/ai-models/${encodeURIComponent(row.modelId)}"
+                href=${consoleHref(`/console/ai-models/${encodeURIComponent(row.modelId)}`)}
                 >${row.modelLabel}</a
               >`
             : row.modelGated
@@ -4439,7 +4460,7 @@ export class AgentsView extends LitElement {
                       ${
                         model.modelId
                           ? html`<a
-                              href=${`/console/ai-models/${encodeURIComponent(model.modelId)}`}
+                              href=${consoleHref(`/console/ai-models/${encodeURIComponent(model.modelId)}`)}
                               @pointerdown=${(event: Event) => event.stopPropagation()}
                               @click=${(event: Event) => event.stopPropagation()}
                               >${model.label}</a
@@ -4464,9 +4485,11 @@ export class AgentsView extends LitElement {
                       <a
                         href=${
                           agent.runtime_session_id
-                            ? `/console/runtime-sessions?sessionId=${encodeURIComponent(
-                                agent.runtime_session_id
-                              )}`
+                            ? consoleHref(
+                                `/console/runtime-sessions?sessionId=${encodeURIComponent(
+                                  agent.runtime_session_id
+                                )}`
+                              )
                             : `/console/agents/${encodeURIComponent(agent.id)}`
                         }
                         @pointerdown=${(e: Event) => e.stopPropagation()}
@@ -4922,9 +4945,11 @@ export class AgentsView extends LitElement {
                                     <a
                                       href=${
                                         agent.runtime_session_id
-                                          ? `/console/runtime-sessions?sessionId=${encodeURIComponent(
-                                              agent.runtime_session_id
-                                            )}`
+                                          ? consoleHref(
+                                              `/console/runtime-sessions?sessionId=${encodeURIComponent(
+                                                agent.runtime_session_id
+                                              )}`
+                                            )
                                           : `/console/agents/${encodeURIComponent(
                                               agent.id
                                             )}`
@@ -4962,9 +4987,11 @@ export class AgentsView extends LitElement {
                                     style="color: var(--sl-color-primary-500);"
                                   ></sl-icon>
                                   <a
-                                    href="/console/ai-models/${encodeURIComponent(
-                                      (agent as any).ai_model_id
-                                    )}"
+                                    href=${consoleHref(
+                                      `/console/ai-models/${encodeURIComponent(
+                                        (agent as any).ai_model_id
+                                      )}`
+                                    )}
                                     style="max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit; text-decoration: underline;"
                                     @click=${(e: Event) => e.stopPropagation()}
                                     >${(agent as any).ai_model_id}</a
@@ -4982,9 +5009,11 @@ export class AgentsView extends LitElement {
                                     style="color: var(--sl-color-primary-500);"
                                   ></sl-icon>
                                   <a
-                                    href="/console/ai-models/${encodeURIComponent(
-                                      flowNode.ai_model_id
-                                    )}"
+                                    href=${consoleHref(
+                                      `/console/ai-models/${encodeURIComponent(
+                                        flowNode.ai_model_id
+                                      )}`
+                                    )}
                                     style="max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit; text-decoration: underline;"
                                     @click=${(e: Event) => e.stopPropagation()}
                                     >${flowNode.ai_model_id}</a
@@ -5216,6 +5245,14 @@ export class AgentsView extends LitElement {
   }
 
   render() {
+    if (this.inlineExtensions) {
+      return html`<view-header
+          headerText="Extensions"
+          width="extra-wide"
+        ></view-header>
+        <extension-inventory-settings></extension-inventory-settings>
+        <extension-inventory></extension-inventory>`;
+    }
     return html`
       <div
         class="page ${
