@@ -492,6 +492,7 @@ export class BriefingView extends LitElement {
           ${
             fleetMap
               ? html`<fleet-map-launcher
+                  activity
                   time-range=${fleetMap.timeRange}
                   user-id=${fleetMap.userId}
                   ?instance-admin=${fleetMap.instanceAdmin}
@@ -523,7 +524,7 @@ export class BriefingView extends LitElement {
       ${
         getNavigation()?.children.home?.includes('map')
           ? html`<nav class="tabs" aria-label="Home">
-              <a href="/console" aria-current="page">Briefing</a>
+              <a href="/console?tab=briefing" aria-current="page">Briefing</a>
               <a href="/console/map">Map</a>
             </nav>`
           : nothing

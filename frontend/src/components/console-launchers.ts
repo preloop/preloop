@@ -162,6 +162,8 @@ export function findGroups(
 
 const previousNames: Readonly<Record<string, readonly string[]>> = {
   '/console': ['overview', 'dashboard'],
+  '/console?tab=briefing': ['home briefing', 'open briefing'],
+  '/console/map': ['access map', 'coverage map', 'open map'],
   '/console/inbox': ['attention'],
   '/console/people': ['users', 'user management'],
   '/console/rules': ['policies'],
@@ -216,9 +218,15 @@ export function pageResults(
       entry.section ? `Page · ${entry.section}` : 'Page'
     );
     if (entry.id === 'home') {
+      add(
+        'Briefing',
+        '/console?tab=briefing',
+        'Page · Home · Overview and next steps'
+      );
       if (access.can(['manage_account']))
         add('Start', '/console/start', 'Page · Home');
-      if (mapAvailable) add('Map', '/console/map', 'Page · Home');
+      if (mapAvailable)
+        add('Map', '/console/map', 'Page · Home · Access and coverage');
     }
     for (const link of entry.links) {
       add(link.label, link.href, `Page · ${entry.label}`);
@@ -258,6 +266,17 @@ export function pageResults(
   }
   return [...rows.values()];
 }
+
+/** Read-only overlay. The shell checks its scope again on activation. */
+export const WORK_ACTIVITY: FindResult = {
+  kind: 'action',
+  id: 'fleet-map.open',
+  label: 'Work activity map',
+  icon: 'diagram-3',
+  href: '',
+  aliases: ['fleet map', 'open fleet map', 'open work activity map'],
+  detail: 'See how people, agents and providers connect to work.',
+};
 
 const SUPPORT_ACTION: FindResult = {
   kind: 'action',
@@ -1268,7 +1287,7 @@ export class ConsoleFindDialog extends LitElement {
   }
 
   private _warm(result: FindResult): void {
-    if (result.id === SUPPORT_ACTION.id) return;
+    if (!result.href) return;
     warmDestination(result.href);
     this.warm?.(result.href);
   }

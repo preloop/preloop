@@ -255,7 +255,12 @@ describe('Home in the new frame', () => {
       timestamp: string;
     };
     expect(stamp.timestamp).to.equal(updated);
-    expect(root.querySelector('.head fleet-map-launcher')).to.exist;
+    const launch = root
+      .querySelector('.head')!
+      .querySelector('fleet-map-launcher')!;
+    expect(launch).to.exist;
+    await launch.updateComplete;
+    expect(launch.shadowRoot!.textContent).to.contain('Work activity map');
   });
 
   it('lets the sections keep Next steps only while no plan step shows', async () => {

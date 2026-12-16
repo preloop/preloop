@@ -9,8 +9,11 @@
  */
 import { css, html, LitElement, nothing, svg, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { repeat } from 'lit/directives/repeat.js';
 import { getAccountDetails } from '../../api';
 import '../../components/map-node';
+import './home-map-table';
+import type { MapTableRow } from './home-map-table';
 import {
   allNodes,
   DEFAULT_FILTERS,
@@ -20,8 +23,11 @@ import {
   filtersFromUrl,
   KIND_TITLES,
   LANE_TITLES,
+  connectionWords,
+  mapName,
+  mapScope,
+  MapReadError,
   readMap,
-  SIGN_IN_WORDS,
   urlWith,
   type ConsoleMap,
   type MapEdge,
@@ -31,7 +37,13 @@ import {
   type MapNode,
 } from '../../console-map-api';
 import { currentConsoleSession } from '../../console-session';
-import { enterConsolePage } from '../../console-transition';
+import {
+  enterConsolePage,
+  focusConsoleHeading,
+} from '../../console-transition';
+import { LOCATION_CHANGED } from '../../router';
+import { historyStateForNavigation } from '../../utils/in-app-history';
+import { pageTitle } from '../../utils/page-title';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../../styles/reduced-motion';
 import {
@@ -45,6 +57,12 @@ import {
 export const GROUP_PREVIEW = 8;
 const LEGEND = 'Solid line · Own sign-in. Dashed line · Shared connection.';
 const NARROW = '(max-width: 767px)';
+const TABLE_GROUPS: Record<MapKind, string> = {
+  ...KIND_TITLES,
+  expected: 'Expected devices without reports',
+  discovered: 'Discovered agents',
+  server: 'Servers',
+};
 
 /** Add catalogue ids each lane's plus offers, in tree order. */
 export const LANE_ADD: Record<MapLane, string[]> = {
@@ -82,13 +100,12 @@ export function mergeSlots(
   return slots;
 }
 
-/** The connection words of a table row: sign-in in words, then the detail. */
-export function connectionWords(node: MapNode): string {
-  const parts: string[] = [];
-  if (node.sign_in && node.sign_in !== 'unknown')
-    parts.push(SIGN_IN_WORDS[node.sign_in]);
-  if (node.detail && !parts.includes(node.detail)) parts.push(node.detail);
-  return parts.join(' · ');
+export { connectionWords } from '../../console-map-api';
+
+function hasDevices(map: ConsoleMap): boolean {
+  return map.lanes.some((l) =>
+    l.kinds.some((k) => k.kind === 'device' || k.kind === 'expected')
+  );
 }
 
 /** Words for the gaps line. Never claims full coverage. */
@@ -96,7 +113,8 @@ export function gapsSentence(map: ConsoleMap | undefined): string {
   if (!map) return 'Checking coverage…';
   const { gaps } = map;
   const parts: string[] = [];
-  if (gaps.uncovered)
+  const devices = hasDevices(map);
+  if (devices && gaps.uncovered)
     parts.push(
       `${gaps.uncovered} expected ${gaps.uncovered === 1 ? 'device has' : 'devices have'} no report`
     );
@@ -104,6 +122,7 @@ export function gapsSentence(map: ConsoleMap | undefined): string {
     parts.push(
       `${gaps.discovered} discovered ${gaps.discovered === 1 ? 'agent is' : 'agents are'} not governed`
     );
+  if (!devices) return parts.length ? parts.join('. ') + '.' : '';
   if (gaps.unknown)
     parts.push(
       `${gaps.unknown} ${gaps.unknown === 1 ? 'device has' : 'devices have'} unknown evidence`
@@ -120,8 +139,8 @@ export function gapsSentence(map: ConsoleMap | undefined): string {
 export class HomeMap extends LitElement {
   @state() private map?: ConsoleMap;
   @state() private failed = false;
+  @state() private staleSince?: number;
   @state() private scopeLost = false;
-  @state() private loading = true;
   @state() private filters: MapFilters = { ...DEFAULT_FILTERS };
   @state() private evidence: MapEdge['evidence'] | '' = '';
   @state() private view: 'map' | 'table' = 'map';
@@ -131,6 +150,8 @@ export class HomeMap extends LitElement {
   @state() private extra = new Map<MapKind, MapNode[]>();
   @state() private cursors = new Map<MapKind, string | null>();
   @state() private extraEdges: MapEdge[] = [];
+  @state() private paging = new Set<MapKind>();
+  @state() private retry = new Set<MapKind>();
   @state() private slots = new Map<MapLane, (string | null)[]>();
   @state() private addFor: MapLane | '' = '';
   @state() private addActions: {
@@ -144,8 +165,10 @@ export class HomeMap extends LitElement {
     evidence: MapEdge['evidence'];
   }[] = [];
   @state() private narrow = false;
-  @state() private hasMapTab = true;
   private origin?: string;
+  private closing = false;
+  private readKey = '';
+  private refreshedAt = 0;
   private abort = new AbortController();
   private cleanup: (() => void)[] = [];
   private observer?: ResizeObserver;
@@ -165,10 +188,6 @@ export class HomeMap extends LitElement {
         margin: 0;
         font-size: var(--console-text-h1);
         font-weight: 600;
-      }
-      h1[tabindex='-1']:focus,
-      h1[tabindex='-1']:focus-visible {
-        outline: none;
       }
       .state,
       .meta {
@@ -207,8 +226,16 @@ export class HomeMap extends LitElement {
       .toolbar .spacer {
         flex: 1;
       }
+      .toolbar .placeholder {
+        visibility: hidden;
+      }
+      .toolbar [role='status'] {
+        min-width: 12ch;
+      }
       .scope {
         color: var(--console-link-color);
+        overflow-wrap: anywhere;
+        min-width: 0;
       }
       select,
       .button {
@@ -220,6 +247,7 @@ export class HomeMap extends LitElement {
         border-radius: 4px;
         padding: 0 10px;
         cursor: pointer;
+        max-width: 100%;
       }
       label.idle {
         display: inline-flex;
@@ -236,6 +264,7 @@ export class HomeMap extends LitElement {
       .gaps p {
         flex: 1;
         margin: 0;
+        line-height: 1.4;
       }
       .gaps a {
         color: var(--console-link-color);
@@ -276,10 +305,15 @@ export class HomeMap extends LitElement {
         height: 1em;
         flex: none;
       }
+      .lane {
+        position: relative;
+        min-width: 0;
+      }
       .lane-head {
         display: flex;
         align-items: center;
-        height: 36px;
+        min-height: 36px;
+        margin-bottom: var(--sl-spacing-small);
         font-weight: 600;
       }
       .lane-head span {
@@ -313,10 +347,10 @@ export class HomeMap extends LitElement {
       .node {
         display: flex;
         gap: var(--sl-spacing-small);
-        align-items: flex-start;
-        min-height: 60px;
+        align-items: center;
+        min-height: 76px;
         box-sizing: border-box;
-        padding: var(--sl-spacing-small) var(--sl-spacing-medium);
+        padding: var(--sl-spacing-small);
         background: var(--console-surface);
         border: 1px solid transparent;
         border-radius: 6px;
@@ -334,13 +368,23 @@ export class HomeMap extends LitElement {
         display: block;
         font-weight: 600;
         overflow-wrap: anywhere;
+        margin-bottom: var(--sl-spacing-2x-small);
+      }
+      .node:hover {
+        border-color: var(--console-hairline);
+      }
+      .node > span {
+        min-width: 0;
+      }
+      .node .meta {
+        line-height: 1.4;
       }
       .node sl-icon {
         margin-top: 3px;
         flex: none;
       }
       .reserved {
-        min-height: 60px;
+        min-height: 76px;
         border: 1px dashed var(--console-hairline);
         border-radius: 6px;
       }
@@ -353,48 +397,24 @@ export class HomeMap extends LitElement {
         cursor: pointer;
       }
       .slot {
-        min-height: 60px;
+        min-height: 76px;
         border-radius: 6px;
         background: var(--sl-color-neutral-50);
-      }
-      table {
-        width: 100%;
-        border-collapse: collapse;
-        background: var(--console-surface);
-        border-radius: 6px;
-      }
-      th,
-      td {
-        text-align: left;
-        padding: 8px 14px;
-        border-bottom: 1px solid var(--console-hairline);
-        overflow-wrap: anywhere;
-      }
-      td:nth-child(2) {
-        overflow-wrap: normal;
-        white-space: nowrap;
-      }
-      th {
-        font-weight: 500;
-        color: var(--console-meta-color);
-        font-size: var(--console-text-meta);
-      }
-      tr[aria-current='true'] td {
-        background: var(--sl-color-neutral-50);
-      }
-      td a {
-        color: var(--console-link-color);
-        text-decoration: none;
       }
       .menu {
         position: absolute;
         z-index: 20;
         margin-top: 4px;
-        min-width: 240px;
+        box-sizing: border-box;
+        width: max(100%, 240px);
+        overflow-wrap: anywhere;
         padding: 6px;
         background: var(--console-surface-raised, var(--console-surface));
         border: 1px solid var(--console-hairline);
         border-radius: 8px;
+      }
+      .lane:last-child .menu {
+        right: 0;
       }
       .menu button {
         display: block;
@@ -418,6 +438,45 @@ export class HomeMap extends LitElement {
         padding: var(--sl-spacing-large);
         background: var(--console-surface);
         border-radius: 6px;
+        line-height: 1.5;
+      }
+      .empty .link {
+        display: flex;
+        align-items: center;
+        margin-top: var(--sl-spacing-x-small);
+      }
+      @media (max-width: 767px) {
+        .toolbar {
+          gap: var(--sl-spacing-x-small);
+        }
+        .gaps {
+          min-height: 4.2em;
+        }
+        .toolbar select {
+          max-width: 100%;
+        }
+        nav.tabs {
+          margin-top: var(--sl-spacing-small);
+        }
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        nav.tabs a,
+        .scope,
+        .gaps a,
+        .link,
+        .idle,
+        select,
+        .button,
+        .plus {
+          display: inline-flex;
+          box-sizing: border-box;
+          align-items: center;
+          min-height: 44px;
+          min-width: 44px;
+        }
+        .plus {
+          justify-content: center;
+        }
       }
       @media (max-width: 1100px) {
         .lanes {
@@ -436,26 +495,13 @@ export class HomeMap extends LitElement {
         .button {
           min-height: 44px;
         }
-        th.extra,
-        td.extra {
-          display: none;
-        }
-        td .facts {
-          display: block;
-          color: var(--console-meta-color);
-          font-size: var(--console-text-meta);
-        }
-      }
-      @media (min-width: 768px) {
-        td .facts {
-          display: none;
-        }
       }
     `,
   ];
 
   connectedCallback(): void {
     super.connectedCallback();
+    document.title = pageTitle('Map');
     this.abort = new AbortController();
     const media = window.matchMedia(NARROW);
     this.narrow = media.matches;
@@ -465,37 +511,47 @@ export class HomeMap extends LitElement {
     media.addEventListener('change', onMedia);
     this.cleanup.push(() => media.removeEventListener('change', onMedia));
     this.readUrl();
-    const onPop = (): void => this.readUrl(true);
+    const onPop = (): void => {
+      if (location.pathname.replace(/\/$/, '') === '/console/map')
+        this.readUrl(true);
+    };
     window.addEventListener('popstate', onPop);
+    window.addEventListener(LOCATION_CHANGED, onPop);
+    this.cleanup.push(() =>
+      window.removeEventListener(LOCATION_CHANGED, onPop)
+    );
     this.cleanup.push(() => window.removeEventListener('popstate', onPop));
     const cache = currentConsoleSession()?.cache;
-    if (cache)
-      this.cleanup.push(
-        cache.onDispose(() => {
-          this.abort.abort();
-          this.scopeLost = true;
-          this.map = undefined;
-          this.account = this.selected = this.addFor = '';
-          this.extra.clear();
-          this.cursors.clear();
-          this.extraEdges = [];
-          this.slots.clear();
-          this.addActions = [];
-          this.lines = [];
-          this.origin = undefined;
-        })
-      );
+    const clear = (): void => {
+      this.abort.abort();
+      this.scopeLost = true;
+      this.map = undefined;
+      this.account = this.selected = this.addFor = '';
+      this.extra.clear();
+      this.cursors.clear();
+      this.extraEdges = [];
+      this.slots.clear();
+      this.addActions = [];
+      this.lines = [];
+      this.origin = undefined;
+      this.paging.clear();
+      this.retry.clear();
+      this.expanded.clear();
+    };
+    if (cache) this.cleanup.push(cache.onDispose(clear));
     const nav = (): void => {
-      const children = getNavigation()?.children.home;
-      this.hasMapTab = !children || children.includes('map');
+      const mask = getNavigation();
+      if (mask && !mask.children.home?.includes('map')) clear();
     };
     nav();
     this.cleanup.push(subscribeConsolePreferences(nav));
+    if (this.scopeLost) return;
     void this.read();
     void getAccountDetails()
       .then((details: { organization_name?: string | null }) => {
         const name = details?.organization_name?.trim();
-        if (name && this.isConnected && !cache?.disposed) this.account = name;
+        if (name && this.isConnected && !this.scopeLost && !cache?.disposed)
+          this.account = name;
       })
       .catch(() => undefined);
   }
@@ -511,9 +567,8 @@ export class HomeMap extends LitElement {
   protected firstUpdated(): void {
     const page = this.renderRoot.querySelector<HTMLElement>('.page');
     if (page) this.cleanup.push(enterConsolePage(page));
-    this.renderRoot
-      .querySelector<HTMLElement>('h1')
-      ?.focus({ preventScroll: true });
+    const heading = this.renderRoot.querySelector<HTMLElement>('h1');
+    if (heading && !this.selected) focusConsoleHeading(heading);
     this.observer = new ResizeObserver(() => this.scheduleLines());
     const graph = this.renderRoot.querySelector('.page');
     if (graph) this.observer.observe(graph);
@@ -533,9 +588,14 @@ export class HomeMap extends LitElement {
     this.view =
       view === 'table' || view === 'map' ? view : this.narrow ? 'table' : 'map';
     this.evidence = this.filters.evidence;
-    const node = params.get('node') ?? '';
-    if (fromHistory && node !== this.selected) this.selected = node;
-    else if (!fromHistory) this.selected = node;
+    const old = this.selected;
+    this.selected = params.get('node') ?? '';
+    if (this.closing) {
+      this.closing = false;
+      // The first selection may itself have come from a shared URL.
+      if (this.selected) this.clearSelection();
+    }
+    if (fromHistory && old && !this.selected) void this.restoreFocus(old);
     if (
       fromHistory &&
       (previous.window !== this.filters.window ||
@@ -551,25 +611,47 @@ export class HomeMap extends LitElement {
   }
 
   async read(): Promise<void> {
-    if (this.scopeLost) return;
+    if (this.scopeLost || !this.isConnected) return;
     this.abort.abort();
     const abort = (this.abort = new AbortController());
-    const { hit, refresh } = readMap(
+    const filters = this.serverFilters();
+    const key = JSON.stringify(filters);
+    if (this.readKey !== key) {
+      this.map = undefined;
+      this.staleSince = undefined;
+      this.slots = new Map();
+      this.extra = new Map();
+      this.cursors = new Map();
+      this.extraEdges = [];
+      this.expanded = new Set();
+      this.addFor = '';
+      this.readKey = key;
+    }
+    this.paging = new Set();
+    this.retry = new Set();
+    const { hit, savedAt, refresh } = readMap(
       currentConsoleSession()?.cache,
-      this.serverFilters(),
+      filters,
       abort.signal
     );
-    if (hit) this.accept(hit);
+    if (hit) {
+      this.accept(hit);
+      this.refreshedAt = savedAt ?? Date.now();
+    }
     this.failed = false;
-    this.loading = !hit;
     try {
       const map = await refresh;
       if (abort.signal.aborted) return;
+      this.refreshedAt = Date.now();
+      this.staleSince = undefined;
       this.accept(map);
-    } catch {
-      if (!abort.signal.aborted && !this.map) this.failed = true;
-    } finally {
-      if (!abort.signal.aborted) this.loading = false;
+    } catch (error) {
+      if (abort.signal.aborted) return;
+      if (error instanceof MapReadError && [401, 403].includes(error.status)) {
+        this.scopeLost = true;
+        this.map = undefined;
+      } else if (this.map) this.staleSince = this.refreshedAt;
+      else this.failed = true;
     }
   }
 
@@ -609,64 +691,100 @@ export class HomeMap extends LitElement {
     this.placeSlots();
   }
 
-  private go(changes: Parameters<typeof urlWith>[1], push = true): void {
+  private go(changes: Parameters<typeof urlWith>[1]): void {
     const search = urlWith(location.search, changes);
     const url = `${location.pathname}${search}${location.hash}`;
-    if (push) history.pushState(history.state, '', url);
+    if (changes.node)
+      history.pushState(
+        {
+          ...historyStateForNavigation('push'),
+          mapSteps: (history.state?.mapSteps ?? 0) + 1,
+        },
+        '',
+        url
+      );
     else history.replaceState(history.state, '', url);
   }
 
   private setFilter(changes: Partial<MapFilters>): void {
-    this.go(changes, false);
+    this.go(changes);
     const server =
       'window' in changes || 'person' in changes || 'idle' in changes;
     this.filters = { ...this.filters, ...changes };
     if ('evidence' in changes) this.evidence = changes.evidence ?? '';
-    if (server) {
-      this.slots = new Map();
-      void this.read();
-    }
+    if (server) void this.read();
   }
 
   private setView(view: 'map' | 'table'): void {
     this.view = view;
-    this.go({ view }, false);
+    this.go({ view });
   }
 
   /** First activation selects; a second on the same node opens its page. */
-  private activate(event: Event, node: MapNode): void {
+  private activate = (event: MouseEvent, node: MapNode): void => {
+    if (
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.button
+    )
+      return;
     if (this.selected === node.id && node.href) return;
     event.preventDefault();
     this.origin = node.id;
     this.select(node.id);
-  }
+  };
 
   private select(id: string): void {
+    if (this.scopeLost || this.closing || this.selected === id) return;
     this.selected = id;
     this.go({ node: id });
   }
 
   private closeNode(): void {
-    const origin = this.origin ?? this.selected;
+    if (this.closing || !this.selected) return;
+    const depth = history.state?.mapSteps;
+    if (Number.isSafeInteger(depth) && depth > 0 && depth < history.length) {
+      this.closing = true;
+      history.go(-depth);
+      return;
+    }
+    const old = this.selected;
+    this.clearSelection();
+    void this.restoreFocus(old);
+  }
+
+  private clearSelection(): void {
     this.selected = '';
     this.go({ node: '' });
-    void this.updateComplete.then(() => {
-      const target =
-        this.renderRoot.querySelector<HTMLElement>(
-          `[data-node="${CSS.escape(origin)}"]`
-        ) ?? this.renderRoot.querySelector<HTMLElement>('h1');
-      target?.focus();
-    });
+  }
+
+  private async restoreFocus(old: string): Promise<void> {
+    const origin = this.origin ?? old;
+    this.origin = undefined;
+    await this.updateComplete;
+    if (!this.isConnected || this.selected || this.scopeLost) return;
+    const table = this.renderRoot.querySelector('home-map-table');
+    if (table && (await table.focusItem(origin))) return;
+    const target =
+      this.renderRoot.querySelector<HTMLElement>(
+        `[data-node="${CSS.escape(origin)}"]`
+      ) ?? this.renderRoot.querySelector<HTMLElement>('h1');
+    target?.focus();
   }
 
   private async more(kind: MapKind): Promise<void> {
+    if (this.scopeLost || !this.isConnected || this.paging.has(kind)) return;
     const cursor = this.cursors.get(kind);
-    const expanded = new Set(this.expanded);
-    expanded.add(kind);
-    this.expanded = expanded;
+    if (this.view === 'map') this.expanded = new Set(this.expanded).add(kind);
     if (!cursor) return;
     const { signal } = this.abort;
-    const scope = currentConsoleSession()?.cache.scope.scope ?? '';
+    const cache = currentConsoleSession()?.cache;
+    const scope = mapScope(cache);
+    const revision = this.map?.revision;
+    this.paging = new Set(this.paging).add(kind);
+    this.retry.delete(kind);
     try {
       const page = await fetchKindPage(
         kind,
@@ -675,24 +793,44 @@ export class HomeMap extends LitElement {
         scope,
         signal
       );
-      if (signal.aborted || this.cursors.get(kind) !== cursor) return;
+      if (
+        signal.aborted ||
+        revision !== this.map?.revision ||
+        this.cursors.get(kind) !== cursor
+      )
+        return;
+      const edges = page.nodes.length
+        ? await fetchEdges(
+            page.nodes.map((n) => n.id),
+            this.serverFilters(),
+            scope,
+            signal
+          )
+        : [];
+      if (signal.aborted || revision !== this.map?.revision) return;
+      const ids = new Set(this.kindNodes(kind).map((n) => n.id));
       const extra = new Map(this.extra);
-      extra.set(kind, [...(extra.get(kind) ?? []), ...page.nodes]);
+      extra.set(kind, [
+        ...(extra.get(kind) ?? []),
+        ...page.nodes.filter((n) => !ids.has(n.id)),
+      ]);
       this.extra = extra;
       const cursors = new Map(this.cursors);
       cursors.set(kind, page.next_cursor);
       this.cursors = cursors;
       this.placeSlots();
-      const edges = await fetchEdges(
-        page.nodes.map((n) => n.id),
-        this.serverFilters(),
-        scope,
-        signal
-      );
-      if (signal.aborted) return;
       this.extraEdges = [...this.extraEdges, ...edges];
-    } catch {
-      // The group keeps what it has; the button stays to try again.
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error instanceof MapReadError && [401, 403].includes(error.status)) {
+        cache?.dispose();
+        this.scopeLost = true;
+      } else this.retry = new Set(this.retry).add(kind);
+    } finally {
+      if (!signal.aborted) {
+        this.paging.delete(kind);
+        this.paging = new Set(this.paging);
+      }
     }
   }
 
@@ -703,7 +841,9 @@ export class HomeMap extends LitElement {
   }
 
   private openAdd(lane: MapLane): void {
+    if (this.scopeLost) return;
     const ids = LANE_ADD[lane];
+    this.addActions = [];
     this.dispatchEvent(
       new CustomEvent('console-lane-add', {
         bubbles: true,
@@ -713,14 +853,18 @@ export class HomeMap extends LitElement {
           respond: (
             actions: { id: string; label: string; consequence: string }[]
           ) => {
-            this.addActions = actions.filter((a) => ids.includes(a.id));
+            if (!this.scopeLost)
+              this.addActions = actions.filter((a) => ids.includes(a.id));
           },
         },
       })
     );
     this.addFor = this.addFor === lane ? '' : lane;
     void this.updateComplete.then(() =>
-      this.renderRoot.querySelector<HTMLElement>('.menu button')?.focus()
+      (
+        this.renderRoot.querySelector<HTMLElement>('.menu button') ??
+        this.renderRoot.querySelector<HTMLElement>('.menu')
+      )?.focus()
     );
   }
 
@@ -749,16 +893,25 @@ export class HomeMap extends LitElement {
   }
 
   /** Counted nodes after the local kind filter, and the scope total. */
-  private counts(): { matched: number; total: number; exact: boolean } {
+  private counts(): {
+    matched: number;
+    total: number;
+    exact: boolean;
+    matchedExact: boolean;
+  } {
     let matched = 0;
     let total = 0;
     let exact = true;
+    let matchedExact = true;
     for (const page of this.map?.lanes.flatMap((l) => l.kinds) ?? []) {
       total += page.total;
       exact &&= page.exact;
-      if (this.visibleKind(page.kind)) matched += page.total;
+      if (this.visibleKind(page.kind)) {
+        matched += page.total;
+        matchedExact &&= page.exact;
+      }
     }
-    return { matched, total, exact };
+    return { matched, total, exact, matchedExact };
   }
 
   private scheduleLines(): void {
@@ -807,20 +960,60 @@ export class HomeMap extends LitElement {
     if (!same) this.lines = lines;
   }
 
+  /** Vertical arrows stay in a lane, horizontal arrows keep the row if possible. */
+  private moveNode(event: KeyboardEvent): void {
+    if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey)
+      return;
+    const link = event.target as HTMLElement;
+    if (!link.matches('[data-node]')) return;
+    const lanes = [...this.renderRoot.querySelectorAll('.lane')]
+      .map((lane) => [...lane.querySelectorAll<HTMLElement>('[data-node]')])
+      .filter((links) => links.length);
+    const column = lanes.findIndex((links) => links.includes(link));
+    if (column < 0) return;
+    const lane = lanes[column];
+    const index = lane.indexOf(link);
+    let target: HTMLElement | undefined;
+    switch (event.key) {
+      case 'ArrowUp':
+        target = lane[index - 1] ?? lanes[column - 1]?.slice(-1)[0];
+        break;
+      case 'ArrowDown':
+        target = lane[index + 1] ?? lanes[column + 1]?.[0];
+        break;
+      case 'ArrowLeft':
+      case 'ArrowRight': {
+        const other = lanes[column + (event.key === 'ArrowRight' ? 1 : -1)];
+        target = other?.[index] ?? other?.slice(-1)[0];
+        break;
+      }
+      case 'Home':
+        target = lane[0];
+        break;
+      case 'End':
+        target = lane[lane.length - 1];
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    target?.focus();
+  }
+
   private renderNode(node: MapNode): unknown {
     return html`<a
       class="node"
       href=${node.href ?? '#'}
       data-node=${node.id}
       aria-current=${this.selected === node.id ? 'true' : 'false'}
-      aria-label="${node.name}, ${node.state}, ${KIND_TITLES[node.kind]}"
-      @click=${(e: Event) => this.activate(e, node)}
+      aria-label="${mapName(node)}, ${node.state}, ${KIND_TITLES[node.kind]}"
+      @click=${(e: MouseEvent) => this.activate(e, node)}
     >
       <sl-icon name=${KIND_ICON[node.kind]} aria-hidden="true"></sl-icon>
       <span
-        ><b>${node.name}</b
+        ><b>${mapName(node)}</b
         ><span class="meta"
-          >${node.state} · ${connectionWords(node)}</span
+          >${[node.state, connectionWords(node)].filter(Boolean).join(' · ')}</span
         ></span
       >
     </a>`;
@@ -888,10 +1081,13 @@ export class HomeMap extends LitElement {
                   </div>`
                 : nothing
             }
-            ${shown.map((id) =>
-              id === null
-                ? html`<div class="reserved" aria-hidden="true"></div>`
-                : this.renderNode(byId.get(id)!)
+            ${repeat(
+              shown,
+              (id, i) => id ?? i,
+              (id) =>
+                id === null
+                  ? html`<div class="reserved" aria-hidden="true"></div>`
+                  : this.renderNode(byId.get(id)!)
             )}
             ${
               open && this.cursors.get(page.kind) && loaded < page.total
@@ -900,7 +1096,7 @@ export class HomeMap extends LitElement {
                     type="button"
                     @click=${() => void this.more(page.kind)}
                   >
-                    Show ${Math.min(50, page.total - loaded)} more
+                    ${this.retry.has(page.kind) ? 'Retry' : this.paging.has(page.kind) ? 'Loading…' : `Show ${Math.min(50, page.total - loaded)} more`}
                   </button>`
                 : nothing
             }`;
@@ -913,11 +1109,16 @@ export class HomeMap extends LitElement {
     return html`<div
       class="menu"
       role="menu"
+      tabindex="-1"
       @keydown=${(e: KeyboardEvent) => {
         if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
           this.addFor = '';
           (
-            this.renderRoot.querySelector('.plus[aria-expanded]') as HTMLElement
+            this.renderRoot.querySelector(
+              '.plus[aria-expanded="true"]'
+            ) as HTMLElement
           )?.focus();
         }
       }}
@@ -963,88 +1164,45 @@ export class HomeMap extends LitElement {
           (l) => svg`<path class="${l.sign} ${l.evidence}" d=${l.d}></path>`
         )}
       </svg>
-      <div class="lanes" style="--lanes:${lanes.length}">
+      <div
+        class="lanes"
+        style="--lanes:${lanes.length}"
+        @keydown=${this.moveNode}
+      >
         ${lanes.map((lane) => this.renderLane(lane))}
       </div>
     </div>`;
   }
 
   private renderTable(): unknown {
-    const nodes = this.map
-      ? this.map.lanes.flatMap((lane) =>
-          (this.slots.get(lane.lane) ?? [])
-            .filter((id): id is string => Boolean(id))
-            .map(
-              (id) =>
-                allNodes(this.map).find((n) => n.id === id) ??
-                [...this.extra.values()].flat().find((n) => n.id === id)
-            )
-            .filter((n): n is MapNode => Boolean(n))
-            .filter((n) => this.visibleKind(n.kind))
-        )
-      : [];
-    if (!this.map)
-      return html`<div aria-busy="true">
-        ${[0, 1, 2, 3, 4].map(() => html`<div class="slot"></div>`)}
-      </div>`;
-    const more = this.map.lanes
-      .flatMap((l) => l.kinds)
-      .filter(
-        (k) =>
-          this.visibleKind(k.kind) &&
-          this.cursors.get(k.kind) &&
-          this.kindNodes(k.kind).length < k.total
-      );
-    return html`<table>
-        <thead>
-          <tr>
-            <th scope="col">Name</th>
-            <th scope="col">State</th>
-            <th scope="col" class="extra">Type and scope</th>
-            <th scope="col" class="extra">Connection or evidence</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${nodes.map(
-            (n) =>
-              html`<tr
-                aria-current=${this.selected === n.id ? 'true' : 'false'}
-              >
-                <td>
-                  <a
-                    href=${n.href ?? '#'}
-                    data-node=${n.id}
-                    aria-label="${n.name}, ${n.state}, ${KIND_TITLES[n.kind]}"
-                    @click=${(e: Event) => this.activate(e, n)}
-                    >${n.name}</a
-                  >
-                  <span class="facts"
-                    >${KIND_TITLES[n.kind]} · ${this.account || 'This account'}
-                    · ${connectionWords(n)}</span
-                  >
-                </td>
-                <td>${n.state}</td>
-                <td class="extra">
-                  ${KIND_TITLES[n.kind]} · ${this.account || 'This account'}
-                </td>
-                <td class="extra">${connectionWords(n)}</td>
-              </tr>`
-          )}
-        </tbody>
-      </table>
-      ${more.map(
-        (k) =>
-          html`<p>
-            <button
-              class="link"
-              type="button"
-              @click=${() => void this.more(k.kind)}
-            >
-              Show more ${KIND_TITLES[k.kind].toLowerCase()}
-              (${this.kindNodes(k.kind).length} of ${k.total})
-            </button>
-          </p>`
-      )}`;
+    const rows: MapTableRow[] = [];
+    for (const lane of this.map?.lanes ?? []) {
+      for (const page of lane.kinds) {
+        const { kind, total, exact } = page;
+        if (!this.visibleKind(kind) || !total) continue;
+        const group = TABLE_GROUPS[kind];
+        const nodes = this.kindNodes(kind);
+        const count = String(total) + (exact ? '' : '+');
+        rows.push({ id: 'group-' + kind, kind, group, count }, ...nodes);
+        if (this.cursors.get(kind))
+          rows.push({
+            id: 'more-' + kind,
+            kind,
+            more: this.paging.has(kind)
+              ? 'Loading…'
+              : `Show more ${group.toLowerCase()} (${nodes.length} of ${count})`,
+            pending: this.paging.has(kind),
+            failed: this.retry.has(kind),
+          });
+      }
+    }
+    return html`<home-map-table
+      .rows=${rows}
+      .loading=${!this.map}
+      .activate=${this.activate}
+      .selected=${this.selected}
+      .load=${(kind: MapKind) => void this.more(kind)}
+    ></home-map-table>`;
   }
 
   private renderBody(): unknown {
@@ -1057,17 +1215,29 @@ export class HomeMap extends LitElement {
       </div>`;
     if (this.map && !this.map.lanes.length)
       return html`<div class="empty">
-        No readable sources. <a href="/console">Return to Briefing</a>
+        No readable sources.
+        <a href="/console?tab=briefing">Return to Briefing</a>
       </div>`;
     const { total, matched } = this.counts();
-    if (this.map && total === 0)
+    if (
+      this.map &&
+      total === 0 &&
+      !this.filters.kind &&
+      !this.filters.person &&
+      this.filters.idle
+    )
       return html`<div class="empty">
         Connect an agent to see what it reaches.
-        <a href="/console">Return to Briefing</a>
+        <a href="/console?tab=briefing">Return to Briefing</a>
       </div>`;
     if (this.map && matched === 0)
       return html`<div class="empty">
-        No matches.
+        ${
+          hasDevices(this.map) &&
+          (this.filters.kind === 'device' || this.filters.kind === 'expected')
+            ? 'No device reports or expected devices match this scope. Inventory can count fleet devices even if they have no discovery report.'
+            : 'No matches.'
+        }
         <button
           class="link"
           type="button"
@@ -1081,7 +1251,7 @@ export class HomeMap extends LitElement {
   }
 
   private renderToolbar(): unknown {
-    const { matched, total, exact } = this.counts();
+    const { matched, total, exact, matchedExact } = this.counts();
     const people = this.kindNodes('person');
     const kinds = [...new Set(Object.values(KIND_TITLES))].filter((title) =>
       this.map?.lanes.some((l) =>
@@ -1094,9 +1264,13 @@ export class HomeMap extends LitElement {
       )!;
     const reserved = [...this.slots.values()].some((s) => s.includes(null));
     return html`<div class="toolbar" role="group" aria-label="Map filters">
-      <a class="scope" href="/console/settings/account"
-        >${this.account || 'This account'}</a
-      >
+      ${
+        getNavigation()?.children.settings?.includes('account')
+          ? html`<a class="scope" href="/console/settings/account"
+              >${this.account || 'This account'}</a
+            >`
+          : nothing
+      }
       <select
         aria-label="Kind"
         @change=${(e: Event) =>
@@ -1136,9 +1310,12 @@ export class HomeMap extends LitElement {
         )}
       </select>
       ${
-        people.length > 1 || this.filters.person
+        people.length > 1 ||
+        this.filters.person ||
+        (!this.map && getNavigation()?.children.people?.includes('members'))
           ? html`<select
               aria-label="Person"
+              class=${!this.map && !this.filters.person ? 'placeholder' : ''}
               @change=${(e: Event) =>
                 this.setFilter({
                   person: (e.target as HTMLSelectElement).value.replace(
@@ -1189,7 +1366,7 @@ export class HomeMap extends LitElement {
       <span class="meta" role="status" aria-live="polite"
         >${
           this.map
-            ? `${matched}${exact ? '' : '+'} of ${total}${exact ? '' : '+'} nodes`
+            ? `${matched}${matchedExact ? '' : '+'} of ${total}${exact ? '' : '+'} nodes`
             : ''
         }</span
       >
@@ -1238,35 +1415,45 @@ export class HomeMap extends LitElement {
     </button>`;
   }
 
-  render() {
+  render(): unknown {
     if (this.scopeLost)
       return html`<p role="status">
-        Your access changed. <a href="/console">Return to Home</a>
+        Your access changed. <a href="/console?tab=briefing">Return to Home</a>
       </p>`;
     const known = this.selected
       ? (allNodes(this.map).find((n) => n.id === this.selected) ??
         [...this.extra.values()].flat().find((n) => n.id === this.selected))
       : undefined;
-    const devices = getNavigation()?.children.devices?.length;
+    const devices = getNavigation()?.children.devices?.includes('devices');
+    const gaps = gapsSentence(this.map);
     return html`<div class="page">
       <h1 tabindex="-1">Home</h1>
       <div class="state">
-        ${this.account || 'Your account'} · Coverage includes only reporting
-        devices.
+        ${this.account || 'Your account'} · See what agents can reach and where
+        coverage is missing.
       </div>
       <nav class="tabs" aria-label="Home">
-        <a href="/console">Briefing</a>
-        ${
-          this.hasMapTab
-            ? html`<a href="/console/map" aria-current="page">Map</a>`
-            : nothing
-        }
+        <a href="/console?tab=briefing">Briefing</a>
+        <a href="/console/map" aria-current="page">Map</a>
       </nav>
       ${this.renderToolbar()}
       <div class="gaps">
-        <p class="meta">${gapsSentence(this.map)}<br />${LEGEND}</p>
+        <p class="meta">
+          ${gaps}${this.view === 'map' ? html`${gaps ? html`<br />` : nothing}${LEGEND}` : nothing}
+        </p>
         ${devices ? html`<a href="/console/devices">Devices</a>` : nothing}
       </div>
+      ${
+        this.staleSince && this.map
+          ? html`<p role="status">
+              Could not refresh coverage. Showing data from
+              ${new Date(this.staleSince).toLocaleString()}.
+              <button class="link" @click=${() => void this.read()}>
+                Retry
+              </button>
+            </p>`
+          : nothing
+      }
       ${this.renderBody()}
       ${
         this.selected
@@ -1274,7 +1461,7 @@ export class HomeMap extends LitElement {
               .node=${this.selected}
               .known=${known}
               .window=${this.filters.window}
-              scope=${currentConsoleSession()?.cache.scope.scope ?? ''}
+              scope=${mapScope(currentConsoleSession()?.cache)}
               @node-close=${() => this.closeNode()}
               @node-select=${(e: CustomEvent<string>) => this.select(e.detail)}
             ></map-node>`

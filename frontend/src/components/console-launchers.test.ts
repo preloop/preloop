@@ -3,6 +3,7 @@ import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import { Router } from '../router';
 import {
+  WORK_ACTIVITY,
   actionResults,
   catalogueActions,
   roleActions,
@@ -134,6 +135,47 @@ describe('plain-text matching', () => {
     expect(rankFindLabel('person invite', 'Invite a person')).to.equal(3);
     expect(rankFindLabel('zebra', 'Invite a person')).to.equal(NO_MATCH);
     expect(rankFindLabel('', 'Agents')).to.equal(NO_MATCH);
+  });
+
+  it('separates an explicit Briefing visit from Home and the scoped Map', () => {
+    const a = access();
+    const { tree, foot, pages } = launchers(a);
+    const results = pageResults(tree, foot, a, false, true);
+    expect(findGroups('briefing', pages, [])[0].results[0].href).to.equal(
+      '/console?tab=briefing'
+    );
+    expect(findGroups('dashboard', results, [])[0].results[0].href).to.equal(
+      '/console'
+    );
+    expect(findGroups('map', results, [])[0].results[0].href).to.equal(
+      '/console/map'
+    );
+    expect(findGroups('briefing', pageResults([], foot, a), [])).to.be.empty;
+  });
+
+  it('keeps exact titles and exact object names ahead of activity aliases', () => {
+    const a = access();
+    const { tree, foot } = launchers(a);
+    const pages = pageResults(tree, foot, a, false, true);
+    const exact: FindResult = {
+      href: '/console/flows/1',
+      icon: 'diagram-3',
+      detail: 'Flow',
+      kind: 'object',
+      id: 'flow:1',
+      label: 'Fleet map',
+    };
+    const matches = (query: string): string[] =>
+      findGroups(query, pages, [WORK_ACTIVITY], [exact]).flatMap((group) =>
+        group.results.map((r) => r.id)
+      );
+    expect(matches('map')[0]).to.equal('/console/map');
+    expect(matches('Ｆｌｅｅｔ   map')).to.deep.equal([
+      exact.id,
+      WORK_ACTIVITY.id,
+    ]);
+    expect(matches('open fleet map')).to.deep.equal([WORK_ACTIVITY.id]);
+    expect(matches('work activity')).to.deep.equal([WORK_ACTIVITY.id]);
   });
 
   it('offers Map only for a permitted Home with a registered map destination', () => {

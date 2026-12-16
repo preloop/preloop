@@ -1432,6 +1432,143 @@ describe('console frame in the shell', () => {
     await waitUntil(() => el.shadowRoot!.querySelector('slot:not([name])'));
   });
 
+  it('opens the permitted activity overlay from Find after fresh reads and tears it down on access loss', async () => {
+    choice = true;
+    await setViewport({ width: 820, height: 900 });
+    let permitted = true;
+    const nav = fetchStub
+      .withArgs('/api/v1/console/navigation')
+      .callsFake(async () =>
+        json({
+          scope: 'synthetic-scope',
+          permission_revision: permitted ? 'p1' : 'p2',
+          children: permitted
+            ? { home: ['briefing', 'map'], agents: ['agents'] }
+            : { home: ['briefing'] },
+          exists: {},
+          sections: [],
+        })
+      );
+    const catalogue = fetchStub
+      .withArgs('/api/v1/actions')
+      .callsFake(async () =>
+        json({ version: 2, visibility_revision: 'v1', actions: [] })
+      );
+    const outcomes = fetchStub
+      .withArgs('/api/v1/console/outcomes')
+      .callsFake(async () => json({ can_edit: true, landing: 'briefing' }));
+    fetchStub
+      .withArgs(sinon.match(/\/fleet\/code-activity/))
+      .callsFake(async () => json({ flows: [], items: [] }));
+    const graph = fetchStub
+      .withArgs(sinon.match(/\/fleet\/map\?/))
+      .callsFake(async () =>
+        json({
+          nodes: [],
+          edges: [],
+          unavailable: [],
+          clusters: [],
+          truncated: false,
+        })
+      );
+    const shell = await mount();
+    const root = shell.shadowRoot!;
+    const find = root.querySelector('console-find-dialog')!;
+    await waitUntil(() => find.pages.some((result) => result.label === 'Map'));
+    await find.open();
+    const activity = () =>
+      find.actions.find((result) => result.label === 'Work activity map');
+    await waitUntil(() => !!activity());
+    expect(root.querySelector('console-add-menu')!.actions).to.be.empty;
+    expect(graph.called).to.be.false;
+    const input = find.shadowRoot!.querySelector('input')!;
+    input.value = 'fleet map';
+    input.dispatchEvent(new Event('input'));
+    await find.updateComplete;
+    const address = location.href;
+    const reads = [nav.callCount, catalogue.callCount, outcomes.callCount];
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    const overlay = () => root.querySelector('fleet-map-launcher');
+    await waitUntil(() => overlay()?.shadowRoot?.querySelector('fleet-map'));
+    expect(location.href).to.equal(address);
+    expect(overlay()?.shadowRoot?.querySelector('dialog')?.open).to.be.true;
+    expect(graph.calledOnce).to.be.true;
+    [nav, catalogue, outcomes].forEach((read, i) =>
+      expect(read.callCount).to.be.greaterThan(reads[i])
+    );
+    permitted = false;
+    await loadNavigation();
+    await waitUntil(() => !overlay());
+    expect(activity()).to.equal(undefined);
+    expect(find.pages.some((result) => result.label === 'Map')).to.be.false;
+  });
+
+  it('withholds the activity overlay for personal Home, phones, and stale launch authorization', async () => {
+    choice = true;
+    await setViewport({ width: 390, height: 844 });
+    const nav = fetchStub
+      .withArgs('/api/v1/console/navigation')
+      .callsFake(async () =>
+        json({
+          scope: 'synthetic-scope',
+          permission_revision: 'p1',
+          children: { home: ['briefing', 'map'], agents: ['agents'] },
+          exists: {},
+          sections: [],
+        })
+      );
+    const actions = fetchStub
+      .withArgs('/api/v1/actions')
+      .callsFake(async () =>
+        json({ version: 2, visibility_revision: 'v1', actions: [] })
+      );
+    let landing = 'member';
+    const outcomes = fetchStub
+      .withArgs('/api/v1/console/outcomes')
+      .callsFake(async () => json({ can_edit: true, landing }));
+    const graph = fetchStub.withArgs(sinon.match(/\/fleet\/map\?/));
+    const shell = await mount();
+    const find = shell.shadowRoot!.querySelector('console-find-dialog')!;
+    await waitUntil(() => find.pages.some((result) => result.label === 'Map'));
+    const activity = () =>
+      find.actions.find((result) => result.label === 'Work activity map');
+    await find.open();
+    expect(activity()).to.equal(undefined);
+    expect(outcomes.called).to.be.false;
+    find.close();
+    await setViewport({ width: 1280, height: 900 });
+    await find.open();
+    await waitUntil(() => outcomes.called);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(activity()).to.equal(undefined);
+    find.close();
+    landing = 'briefing';
+    await find.open();
+    await waitUntil(() => !!activity());
+    const id = activity()!.id;
+    find.close();
+    actions.callsFake(async () => new Response(null, { status: 500 }));
+    await find.launch!(id);
+    expect(graph.called).to.be.false;
+    actions.callsFake(async () =>
+      json({ version: 2, visibility_revision: 'v2', actions: [] })
+    );
+    nav.callsFake(async () =>
+      json({
+        scope: 'synthetic-scope',
+        permission_revision: 'p2',
+        children: { home: ['briefing'] },
+        exists: {},
+        sections: [],
+      })
+    );
+    await find.launch!(id);
+    expect(graph.called).to.be.false;
+    expect(shell.shadowRoot!.querySelector('fleet-map-launcher')).to.equal(
+      null
+    );
+  });
+
   it('uses the same permitted forms in Find and Add and drops them on access loss', async () => {
     const catalogue = fetchStub.withArgs('/api/v1/actions');
     catalogue.callsFake(async () =>

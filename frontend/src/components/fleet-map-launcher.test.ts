@@ -109,6 +109,29 @@ describe('fleet-map-launcher', () => {
     expect(el.timeRange).to.equal('last-30');
   });
 
+  it('keeps a visible exit when the activity map has no canvas controls', async () => {
+    api = mockApi({
+      routes: [
+        {
+          path: '/api/v1/fleet/map',
+          body: { ...sampleFleetMap(), nodes: [], edges: [] },
+        },
+      ],
+    });
+    const el = await mount();
+    el.activity = true;
+    await el.updateComplete;
+    expect(button(el).textContent!.trim()).to.equal('Work activity map');
+    button(el).click();
+    await waitUntil(() => map(el)?.graph);
+    const close = el.shadowRoot!.querySelector<HTMLElement>('.close-empty');
+    expect(close).to.exist;
+    close!.click();
+    await waitUntil(() => !map(el));
+    expect(el.shadowRoot!.activeElement).to.equal(button(el));
+    expect(document.body.style.overflow).to.equal('');
+  });
+
   it('closes from the exit button too', async () => {
     api = mockApi({
       routes: [{ path: '/api/v1/fleet/map', body: sampleFleetMap() }],
