@@ -22,6 +22,12 @@ class InvitationCreate(BaseModel):
     team_ids: Optional[List[UUID]] = Field(
         default_factory=list, max_length=MAX_INVITATION_IDS
     )
+    # Exact mode: the reviewed tool set applied when the user is created.
+    tool_set_id: Optional[UUID] = None
+    # Explicit "No tools": use (or create) the account's empty deny-all set.
+    no_tools: bool = False
+    # Approver intent: the invitee joins this workflow's approvers.
+    workflow_id: Optional[UUID] = None
 
 
 class InvitationAccept(BaseModel):
@@ -53,13 +59,21 @@ class InvitationResponse(BaseModel):
     created_at: datetime
     accepted_at: Optional[datetime]
     expires_at: datetime
+    accepted_by: Optional[UUID] = None
+    # Planned scope; all None for legacy invitations.
+    tool_set_id: Optional[UUID] = None
+    tool_set_name: Optional[str] = None
+    workflow_id: Optional[UUID] = None
+    workflow_name: Optional[str] = None
+    team_names: List[str] = Field(default_factory=list)
+    scope_digest: Optional[str] = None
 
     @field_serializer("id", "account_id")
     def serialize_uuid(self, value: UUID) -> str:
         """Serialize UUID to string for JSON response."""
         return str(value)
 
-    @field_serializer("invited_by")
+    @field_serializer("invited_by", "accepted_by", "tool_set_id", "workflow_id")
     def serialize_invited_by(self, value: Optional[UUID]) -> Optional[str]:
         """Serialize UUID to string for JSON response."""
         return str(value) if value is not None else None
@@ -81,6 +95,12 @@ class InvitationEmailDelivery(BaseModel):
 
 class InvitationCreated(InvitationResponse, InvitationEmailDelivery):
     """A new invitation and the outcome of its email."""
+
+
+class InvitationResendResult(InvitationEmailDelivery):
+    """The resent invitation, unchanged, and the outcome of its email."""
+
+    id: UUID
 
 
 class InvitationListResponse(BaseModel):

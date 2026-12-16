@@ -110,6 +110,37 @@ class UserInvitation(Base):
         comment="Comma-separated team UUIDs to assign on acceptance",
     )
 
+    # Exact scope. NULL in all three means a legacy invitation. The set
+    # reference blocks deleting the set while pending (NO ACTION) and is
+    # cleared on acceptance, cancellation and expiry. A deleted workflow
+    # nulls its reference, which changes the digest and makes acceptance
+    # fail as stale.
+    tool_set_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("tool_set.id", name="fk_user_invitation_tool_set"),
+        nullable=True,
+        index=True,
+        comment="Reviewed tool set applied at acceptance",
+    )
+
+    workflow_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "approval_workflow.id",
+            name="fk_user_invitation_workflow",
+            ondelete="SET NULL",
+        ),
+        nullable=True,
+        index=True,
+        comment="Approval workflow the invitee joins as approver",
+    )
+
+    scope_digest: Mapped[Optional[str]] = mapped_column(
+        String(64),
+        nullable=True,
+        comment="sha256 of the reviewed scope; NULL for legacy invitations",
+    )
+
     # Timestamps
 
     expires_at: Mapped[datetime] = mapped_column(
