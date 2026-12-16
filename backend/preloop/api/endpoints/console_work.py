@@ -37,6 +37,7 @@ from preloop.schemas import run_groups as rg
 from preloop.schemas import work_selection as ws
 from preloop.models.models.flow_runner import MAX_RUNNER_CONCURRENCY
 from preloop.services import console_groups, runner_impact, work_selection
+from preloop.services.execution_visibility import mask_execution_usage
 from preloop.services.flow_failure_category import failure_category_label
 from preloop.utils.audit import log_config_change
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
@@ -194,6 +195,7 @@ def read_run_groups(
     rows = crud_flow_execution.run_groups(
         db, run_filter=run_filter, by=by, offset=offset, limit=limit + 1
     )
+    cost_visible = work_selection.holds_permission(db, current_user, "view_cost")
     items = [
         rg.RunGroup(
             key=row.key,
@@ -213,8 +215,8 @@ def read_run_groups(
                 if row.latest_id
                 else None
             ),
-            estimated_cost_usd=round(row.estimated_cost, 6),
-            priced_runs=row.priced_runs,
+            estimated_cost_usd=round(row.estimated_cost, 6) if cost_visible else None,
+            priced_runs=row.priced_runs if cost_visible else None,
         )
         for row in rows[:limit]
     ]
@@ -312,6 +314,13 @@ def read_run_group_members(
         project_resume_lineage,
     )
 
+    cost_visible = work_selection.holds_permission(db, current_user, "view_cost")
+    if not cost_visible and any(
+        part.removeprefix("-")
+        in {"cost", "tokens", "tokens-in", "tokens-out", "tokens-cached"}
+        for part in sort.split(",")
+    ):
+        raise HTTPException(403, "Cost access required")
     try:
         position = rg.decode_cursor(cursor)
         if position and position.get("sort", "-started") != sort:
@@ -338,9 +347,14 @@ def read_run_group_members(
     _project_models_used(db, page, account_id=current_user.account_id)
     _project_execution_runners(db, page)
     project_execution_totals(db, page)
-    project_resume_lineage(db, page, account_id=current_user.account_id)
+    project_resume_lineage(
+        db, page, account_id=current_user.account_id, include_totals=cost_visible
+    )
     may_execute = work_selection.holds_permission(db, current_user, "execute_flows")
     items = [_run_member(row, may_execute) for row in page]
+    if not cost_visible:
+        for item in items:
+            mask_execution_usage(item)
     next_cursor = None
     if len(rows) > limit and page:
         last = page[-1]

@@ -383,7 +383,11 @@ def _resume_root_of(execution: Any) -> uuid.UUID | None:
 
 
 def project_resume_lineage(
-    db: Session, executions: List[Any], *, account_id: uuid.UUID
+    db: Session,
+    executions: List[Any],
+    *,
+    account_id: uuid.UUID,
+    include_totals: bool = True,
 ) -> None:
     """Attach ``resume_of`` and chain ``resume_totals`` for list/detail rows.
 
@@ -391,6 +395,12 @@ def project_resume_lineage(
     publishing execution plus every repair whose ``_resume.resume_root``
     points at it. Singleton chains leave ``resume_totals`` unset so the
     console does not invent a second figure for an ordinary run.
+
+    Args:
+        db: Database session.
+        executions: Runs on this page.
+        account_id: Owner of the runs.
+        include_totals: Skip the usage query for readers without cost access.
     """
     if not executions:
         return
@@ -407,6 +417,8 @@ def project_resume_lineage(
                 if isinstance(execution.id, uuid.UUID)
                 else uuid.UUID(str(execution.id))
             )
+    if not include_totals:
+        return
     root_texts = [str(root) for root in roots]
     from preloop.models.crud import crud_flow_execution
 

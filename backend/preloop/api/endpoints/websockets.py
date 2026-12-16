@@ -7,11 +7,13 @@ from typing import Any, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from preloop.api.auth import get_current_active_user
 from preloop.models.crud import execution_realtime as crud_realtime
+from preloop.services import work_selection
 from preloop.services.execution_realtime import (
     lifecycle_event,
     MAX_LIFECYCLE_BYTES,
     LIFECYCLE_TYPES,
 )
+from preloop.services.execution_visibility import without_event_usage
 from sqlalchemy.orm import Session
 from nats.aio.msg import Msg
 
@@ -200,11 +202,24 @@ async def _set_presence_visibility(connection_id: str, user: models.User) -> Non
         logger.warning("Presence websocket authorization failed")
 
 
+async def _cost_visible(user: models.User) -> bool:
+    """Resolve metering access once on authentication, failing closed."""
+    try:
+        allowed = await run_db_async(
+            lambda db: work_selection.holds_permission(db, user, "view_cost")
+        )
+        return allowed is True
+    except Exception:
+        logger.warning("Cost websocket authorization unavailable")
+        return False
+
+
 async def _set_topic_visibility(connection_id: str, user: models.User) -> None:
     """Apply every per-permission topic gate for one authenticated socket."""
     manager.execution_recipients[connection_id] = ExecutionRecipient.from_user(user)
     await _set_approval_visibility(connection_id, user)
     await _set_presence_visibility(connection_id, user)
+    manager.cost_visibility[connection_id] = await _cost_visible(user)
 
 
 @router.websocket("/ws")
@@ -426,6 +441,7 @@ async def flow_execution_websocket(
         f"WebSocket authorized for user {user.username} to access execution {execution_id}"
     )
 
+    cost_visible = await _cost_visible(user)
     # Connect to NATS event bus
     event_bus = EventBus()
     nats_sub = None
@@ -466,26 +482,9 @@ async def flow_execution_websocket(
                         and seq <= snapshot_seq
                     ):
                         return
-                    public = without_execution_cost(data)
-                    if public is not data:
-                        if data.get("account_id") != str(flow_account_id) or data.get(
-                            "flow_id"
-                        ) not in (None, snapshot["flow_id"]):
-                            return
-                        scope = await cost_event_scope(data, str(flow_account_id))
-                        if scope is None or scope.execution_id != str(execution_id):
-                            return
-                        access = await recipient.event_access(scope)
-                        if access is EventAccess.MASKED:
-                            data = public
-                        elif access is not EventAccess.FULL:
-                            return
-                    if stopped or (
-                        revocation_id is not None
-                        and revocation_id not in manager.revocable_connections
-                    ):
-                        return
-                    await websocket.send_json(data)
+                    await websocket.send_json(
+                        data if cost_visible else without_event_usage(data)
+                    )
             except Exception as e:
                 logger.error(
                     f"Error forwarding NATS message to WebSocket: {type(e).__name__}"
@@ -1360,7 +1359,9 @@ async def runtime_session_websocket(
         execution_id=execution_id,
         approvals_visible=decision["approvals_visible"],
     )
-    revocation_id = None
+    manager.cost_visibility[connection_id] = await _cost_visible(user)
+    await audit(SESSION_ATTACH_AUDIT_ATTACHED)
+    revocation_id = manager.watch_user_connection(websocket, user, token)
     try:
         manager.execution_recipients[connection_id] = ExecutionRecipient.from_user(user)
         await audit(SESSION_ATTACH_AUDIT_ATTACHED)

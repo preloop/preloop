@@ -505,6 +505,76 @@ def _ids(rows: list[dict[str, Any]]) -> set[str]:
     return {str(row["id"]) for row in rows}
 
 
+@pytest.mark.parametrize("scoped", [False, True])
+def test_execution_usage_requires_cost_access(
+    client: TestClient, people: People, as_user: Any, scoped: bool
+) -> None:
+    """Check both list routes and the same resume chain on the detail page."""
+    from unittest.mock import patch
+
+    from preloop.services import work_selection
+    from tests.endpoints.test_flow_execution_totals import _gateway_row
+
+    root = people.execution_of(people.dev)
+    repair = crud_flow_execution.create(
+        people.db,
+        FlowExecutionCreate(
+            flow_id=root.flow_id,
+            status="SUCCEEDED",
+            trigger_event_details={"_resume": {"resume_root": str(root.id)}},
+        ),
+    )
+    _gateway_row(people.db, people.dev, root.id, 0.0, flow_id=root.flow_id)
+    _gateway_row(people.db, people.dev, repair.id, 0.04, flow_id=root.flow_id)
+    _gateway_row(people.db, people.dev, repair.id, None, flow_id=root.flow_id)
+    path = f"{API}/flows/executions"
+    params = {"flow_id": str(root.flow_id)} if scoped else {}
+    for user in (people.dev, people.admin):
+        as_user(user)
+        with (
+            patch.object(
+                work_selection,
+                "holds_permission",
+                wraps=work_selection.holds_permission,
+            ) as check,
+            patch.object(
+                crud_flow_execution,
+                "get_resume_chain_cost_totals",
+                wraps=crud_flow_execution.get_resume_chain_cost_totals,
+            ) as totals,
+        ):
+            response = client.get(path, params=params)
+        assert response.status_code == 200
+        assert response.headers["X-Total-Count"] == "2"
+        rows = {item["id"]: item for item in response.json()}
+        assert [c.args[2] for c in check.call_args_list].count("view_cost") == 1
+        assert totals.call_count == (0 if user is people.dev else 1)
+        detail = client.get(f"{path}/{repair.id}").json()
+        original = rows[str(root.id)]
+        resumed = rows[str(repair.id)]
+        assert detail["resume_of"] == resumed["resume_of"] == str(root.id)
+        assert detail["continuation_navigation"]["original_execution_id"] == str(
+            root.id
+        )
+        if user is people.dev:
+            for row in (original, resumed, detail):
+                assert row["estimated_cost"] is row["cost_priced_at"] is None
+                assert row["total_tokens"] is row["token_usage"] is None
+                assert row["resume_totals"] is None
+                assert not row.get("cost_is_partial")
+        else:
+            assert original["estimated_cost"] == 0
+            assert resumed["cost_is_partial"] is True
+            for row in (resumed, detail):
+                assert row["estimated_cost"] == 0.04
+                assert row["cost_priced_at"] is not None
+                assert row["total_tokens"] == row["token_usage"]["total_tokens"] == 30
+                assert row["resume_totals"] == {
+                    "estimated_cost": 0.04,
+                    "total_tokens": 45,
+                }
+
+
 def test_with_the_switch_on_members_see_everyones_work(
     client: TestClient, people: People, as_user: Any
 ) -> None:

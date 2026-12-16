@@ -75,8 +75,10 @@ class RunGroup(BaseModel):
     failed: int
     affected_flows: int
     latest: Optional[RunGroupLatest] = None
-    estimated_cost_usd: float = 0.0
-    priced_runs: int = 0
+    estimated_cost_usd: Optional[float] = Field(
+        0.0, description="Null without view_cost."
+    )
+    priced_runs: Optional[int] = Field(0, description="Null without view_cost.")
 
 
 class RunGroupPage(BaseModel):

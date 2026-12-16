@@ -689,6 +689,8 @@ def test_preset_preview_uses_execution_scope_and_checks_every_target(
         return evaluate(*args, **kwargs)
 
     monkeypatch.setattr(policy_evaluator, "evaluate_policy", observe)
+    # Resolve this test's preset even when the global catalogue is seeded.
+    monkeypatch.setitem(PRESET_SLUGS, TRIAGE_SLUG, f"Triage preset {uuid4()}")
     preset = scope.create(
         models.Flow,
         name=PRESET_SLUGS[TRIAGE_SLUG],
@@ -854,6 +856,7 @@ def test_reviewer_uses_flow_rules_and_provider_target(
         db_obj=scope.tracker,
         obj_in={"tracker_type": "gitlab", "url": "https://example.com"},
     )
+    monkeypatch.setitem(PRESET_SLUGS, REVIEWER_SLUG, f"Review preset {uuid4()}")
     preset = scope.create(
         models.Flow,
         name=PRESET_SLUGS[REVIEWER_SLUG],
