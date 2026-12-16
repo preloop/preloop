@@ -8,7 +8,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy.orm import Session
 
-from preloop.api.endpoints.approval_requests import _check_approval_permission
+from preloop.api.endpoints.approval_requests import (
+    _check_approval_permission,
+    check_global_approval_permission,
+)
 from preloop.api.endpoints.tool_sets import _translate_errors
 from preloop.api.endpoints.upstream_connections import interactive, require_admin
 from preloop.models import crud, models
@@ -86,11 +89,27 @@ def _own_case(
     return target
 
 
+def _check_agent_access(
+    db: Session, actor: models.User, row: models.AccessRequest
+) -> None:
+    """Apply the same switch to the Inbox, direct status and withdrawal."""
+    if row.agent_access:
+        from preloop.services import builtin_conversation as agent
+
+        if (
+            not agent.instance_enabled()
+            or not agent.new_console(db, actor)
+            or not agent.personal(actor)
+        ):
+            raise HTTPException(404, "Request unavailable.")
+
+
 def _status(row: models.AccessRequest) -> dict[str, Any]:
     """Return no other person's identity or call payload."""
     return dict(
         id=row.id,
-        case_id=row.case_id,
+        case_id=None if row.agent_access else row.case_id,
+        agent_access=row.agent_access,
         state=row.state,
         revision=row.revision,
         decision_reason=row.decision_reason,
@@ -115,9 +134,13 @@ def own_access(
         result: dict[str, Any] = dict(
             member_id=user.id, can_manage=tool_sets.can_manage(db, user)
         )
+        if row and row.agent_access:
+            _check_agent_access(db, user, row)
+            return {**result, "request": _status(row)}
         if case_id:
             row = row or requests.latest(db, user, case_id)
             if row:
+                _check_agent_access(db, user, row)
                 result["request"] = _status(row)
             try:
                 target = _own_case(db, user, case_id)
@@ -180,11 +203,11 @@ def status(request_id: UUID, current_user: User, db: Database) -> dict[str, Any]
     """Only the owning membership can read this status."""
     with _translate_errors(db):
         requests.member(db, current_user.account_id, current_user.id)
-        return _status(
-            requests.lookup(
-                db, current_user.account_id, request_id, owner=current_user.id
-            )
+        row = requests.lookup(
+            db, current_user.account_id, request_id, owner=current_user.id
         )
+        _check_agent_access(db, current_user, row)
+        return _status(row)
 
 
 @router.post("/access-requests/{request_id}/withdraw")
@@ -195,6 +218,7 @@ def withdraw(request_id: UUID, current_user: User, db: Database) -> dict[str, An
         row = requests.lookup(
             db, current_user.account_id, request_id, owner=current_user.id, lock=True
         )
+        _check_agent_access(db, current_user, row)
         requests.finish(db, row, current_user.id, "withdrawn")
         result = _status(row)
         db.commit()
@@ -231,12 +255,15 @@ def _exception(
 
 def _compare(
     db: Session, actor: models.User, row: models.AccessRequest, *, lock: bool
-) -> tuple[dict[str, Any], requests.Refusal]:
+) -> tuple[dict[str, Any], requests.Refusal | None]:
     """Recompute the original call without executing it or returning arguments."""
     require_admin(db, actor)
-    _check_approval_permission(
-        "view_approvals", request_id=row.case_id, current_user=actor, db=db
-    )
+    if row.agent_access:
+        check_global_approval_permission("view_approvals", current_user=actor, db=db)
+    else:
+        _check_approval_permission(
+            "view_approvals", request_id=row.case_id, current_user=actor, db=db
+        )
     if not can_view_others_work(db, actor):
         raise HTTPException(403, "Cannot review another member's work.")
     if row.requester_id == actor.id:
@@ -244,6 +271,27 @@ def _compare(
     if row.state != "pending":
         raise ValueError("This request is no longer waiting.")
     user = requests.member(db, actor.account_id, row.requester_id, lock=lock)
+    if row.agent_access:
+        from preloop.services import builtin_conversation as agent
+
+        _check_agent_access(db, actor, row)
+        available = agent.eligibility(db, user)["available"]
+        return dict(
+            agent_access=True,
+            request_id=row.id,
+            name=user.full_name or user.username,
+            reason=row.reason,
+            tool=row.tool_name,
+            can_grant=available,
+            message=(
+                "Access is now available. Confirm to notify the requester."
+                if available
+                else "Check their role and agent availability separately. This request cannot change either."
+            ),
+            revision=requests.digest(
+                row.id, row.revision, user.id, actor.id, available
+            ),
+        ), None
     target = _own_case(db, user, row.case_id, lock=lock)
     if (
         target.server.id if target.server else None
@@ -341,7 +389,12 @@ def decide(
         review, target = _compare(db, current_user, row, lock=True)
         if payload.revision != review["revision"]:
             raise ValueError("Access changed. Review the current limits again.")
-        if payload.approved:
+        if payload.approved and target is None:
+            if not review["can_grant"]:
+                raise ValueError(review["message"])
+            state = "granted"
+        elif payload.approved:
+            assert target is not None
             if not review["can_grant"]:
                 raise ValueError(review["message"])
             requests.apply_binding(

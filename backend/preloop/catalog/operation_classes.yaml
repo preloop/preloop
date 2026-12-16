@@ -4,6 +4,12 @@
   read_agent_hold_api_v1_agent_holds__request_id__get
 - H POST /api/v1/agent/holds/{request_id}
   decide_agent_hold_api_v1_agent_holds__request_id__post
+- H POST /api/v1/agent/holds/{request_id}/preview
+  preview_agent_hold_api_v1_agent_holds__request_id__preview_post
+- H GET /api/v1/agent/access-request
+  agent_access_status_api_v1_agent_access_request_get
+- H POST /api/v1/agent/access-request
+  ask_agent_access_api_v1_agent_access_request_post
 - H GET /api/v1/agent/eligibility
   agent_eligibility_api_v1_agent_eligibility_get
 - H GET /api/v1/agent/conversations/{conversation_id}/events

@@ -229,6 +229,20 @@ describe('Audit evidence in the new console', () => {
     expect(!!panel.shadowRoot!.querySelector('dialog[open]')).to.be.false;
   });
 
+  it('explains a completed reversal without offering Undo again', async () => {
+    const undone = { ...entry, undo_reason: 'This change was already undone.' };
+    fetchStub.callsFake(async (url) =>
+      String(url).includes('/count')
+        ? reply({ matched: 1, total: 1 })
+        : reply({ items: [undone], nextCursor: null, focus_at: instant })
+    );
+    const view = await fixture<AuditView>(html`<audit-view></audit-view>`);
+    await waitUntil(() => !!table(view)?.querySelector('.name a'));
+    const name = table(view)!.querySelector('.name')!;
+    expect(name.textContent).to.contain(undone.undo_reason);
+    expect(name.querySelector('button')).not.to.exist;
+  });
+
   for (const width of [390, 820, 1280, 1440]) {
     it(`links the agent, exposes Undo and restores filters at ${width}px`, async () => {
       await setViewport({ width, height: 844 });

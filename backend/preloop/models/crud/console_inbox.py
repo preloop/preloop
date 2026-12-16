@@ -1170,6 +1170,8 @@ def _access_query(
     since: datetime | None,
 ) -> Any:
     """Read the current outbox event under today's reviewer authority."""
+    from preloop.services import builtin_conversation as agent
+
     if not can_read_access_requests(db, user, access, state):
         return None
     r, n, u = models.AccessRequest, models.AccessNotice, models.User
@@ -1187,6 +1189,12 @@ def _access_query(
         .join(person, person.id == u.person_id)
         .filter(r.account_id == user.account_id)
     )
+    if (
+        not agent.instance_enabled()
+        or not agent.personal(user)
+        or not agent.new_console(db, user)
+    ):
+        query = query.filter(r.agent_access.is_(False))
     if state == WAITING:
         query = query.filter(
             r.state.in_(("pending", "proposed")),
@@ -1275,6 +1283,8 @@ def _access_rows(
                 detail=(
                     "Review future calls. The original decision stays unchanged."
                     if proposal
+                    else "Review access to the Preloop agent."
+                    if row.agent_access
                     else "Review the original refusal."
                 )
                 if waiting
@@ -1284,7 +1294,8 @@ def _access_rows(
                     person=name if waiting else "You",
                     requested=row.tool_name if waiting else None,
                     reason=row.reason if waiting else None,
-                    refused_case_id=str(row.case_id),
+                    agent_access=row.agent_access,
+                    refused_case_id=None if row.agent_access else str(row.case_id),
                     **({"proposal": True} if proposal else {}),
                     state=row.state,
                 ),

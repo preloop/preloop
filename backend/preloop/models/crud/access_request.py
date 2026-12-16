@@ -497,3 +497,69 @@ def signins(
         for s in visible
         if s.account_id == user.account_id and s.status != "disabled"
     ]
+
+
+def agent_revision(db: Session, user: models.User, revision: str, reason: str) -> str:
+    """A closed or withdrawn request cannot be replayed as a new request."""
+    row = models.AccessRequest
+    previous = db.scalar(
+        select(row.id)
+        .where(
+            row.account_id == user.account_id,
+            row.requester_id == user.id,
+            row.agent_access.is_(True),
+            row.state != "pending",
+        )
+        .order_by(row.updated_at.desc(), row.id.desc())
+        .limit(1)
+    )
+    return digest(user.account_id, user.id, revision, reason, previous)
+
+
+def pending_agent(db: Session, user: models.User) -> models.AccessRequest | None:
+    """Find only this active membership's pending panel request."""
+    row = models.AccessRequest
+    return db.scalar(
+        select(row).where(
+            row.account_id == user.account_id,
+            row.requester_id == user.id,
+            row.agent_access.is_(True),
+            row.state == "pending",
+        )
+    )
+
+
+def submit_agent(
+    db: Session, user: models.User, refusal: str, reason: str
+) -> models.AccessRequest:
+    """Record an eligibility refusal and its Inbox notice under the account lock."""
+    from preloop.models.crud import crud_audit_log
+
+    existing = pending_agent(db, user)
+    if existing:
+        if existing.reason != reason:
+            raise ValueError("A request is already waiting. Check its status.")
+        return existing
+    event = crud_audit_log.log_action(
+        db,
+        account_id=user.account_id,
+        user_id=user.id,
+        action="agent.access",
+        resource_type="agent",
+        resource_id="preloop_agent",
+        status="denied",
+        details={"reason": refusal},
+        commit=False,
+    )
+    row = models.AccessRequest(
+        account_id=user.account_id,
+        requester_id=user.id,
+        agent_access=True,
+        case_id=event.id,
+        tool_name="Preloop agent",
+        reason=reason,
+    )
+    db.add(row)
+    db.flush()
+    _notify(db, row, user.id)
+    return row

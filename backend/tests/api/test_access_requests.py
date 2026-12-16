@@ -539,3 +539,38 @@ def test_two_reviewers_cannot_exchange_or_replay_decisions(
         db, owner, console_inbox.InboxAccess(), kind="access", state="decided"
     )
     assert [entry["id"] for entry in decided] == [f"access:{rid}"]
+
+
+def test_agent_access_review_cannot_grant_a_role(
+    db_session: Session,
+    reviewer: models.User,
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reviewers may close a refusal, never apply a tool binding or toggle the agent."""
+    from preloop.models.crud import console_preference
+
+    db = db_session
+    monkeypatch.setenv("PRELOOP_AGENT", "true")
+    user = member(db, reviewer)
+    row = access_request.submit_agent(db, user, "no_access", "Review scheduled work")
+    db.commit()
+    path = f"/api/v1/access-requests/{row.id}"
+    assert client.get(path + "/preview").status_code == 404
+    console_preference.update(
+        db,
+        reviewer,
+        revision=console_preference.get(db, reviewer).revision,
+        changes={"new_console": True},
+    )
+    (item,) = client.get("/api/v1/console/inbox?kind=access").json()["items"]
+    assert item["evidence"]["agent_access"] and not item["evidence"]["refused_case_id"]
+    review = client.get(path + "/preview").json()
+    assert review["agent_access"] and not review["can_grant"]
+    choice = dict(revision=review["revision"], approved=True)
+    assert client.post(path + "/decision", json=choice).status_code == 409
+    choice.update(approved=False, reason="Unavailable")
+    result = client.post(path + "/decision", json=choice)
+    assert result.status_code == 200 and result.json()["state"] == "declined"
+    assert result.json()["case_id"] is None and not user.tool_set_id
+    assert not client.get("/api/v1/console/inbox?kind=access").json()["items"]

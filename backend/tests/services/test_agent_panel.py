@@ -200,6 +200,10 @@ async def test_undo_resumes_once_and_links_a_new_event(panel: Fixture) -> None:
     assert panel.enabled(flow)
     receipt = done.json()
     assert receipt["conversation_id"] == str(row.id)
+    assert receipt["revision"] == review.json()["revision"]
+    assert receipt["undo_of"] == change_id
+    original = action_receipt.get_change(panel.db, row.account_id, UUID(change_id))
+    assert original and receipt["undo_of_audit_id"] == str(original.id)
     line = panel.db.get(models.AuditLog, UUID(receipt["audit_id"]))
     assert line and line.action == "management_undo"
     assert line.user_id == panel.user.id and line.acting_agent_id is None
@@ -329,7 +333,7 @@ async def test_held_invite_needs_the_person_and_undo_cancels_it(
     card = panel.client.get(f"/api/v1/agent/holds/{key}").json()
     decided = panel.client.post(
         f"/api/v1/agent/holds/{key}",
-        json={"digest": card["digest"], "approve": True},
+        json={"digest": card["digest"], "revision": card["revision"], "approve": True},
     )
     assert decided.status_code == 200, decided.text
     (change,) = _events(panel, row).json()["changes"]
@@ -398,3 +402,367 @@ def test_input_source_is_constrained_and_audited(
         )
         panel.db.flush()
     panel.db.rollback()
+
+
+async def _held_invite(panel: Fixture) -> tuple[str, dict[str, Any]]:
+    """Freeze a real single-recipient intent with no external transport."""
+    row = panel.start("Invite member@example.com")
+    key = uuid4()
+    await panel.app.state.dynamic_mcp.management_bridge.invoke(
+        panel.caller(row),
+        "preloop_call",
+        {
+            "operation_id": INVITE,
+            "body": {"email": "member@example.com"},
+            "request_id": str(key),
+        },
+    )
+    path = f"/api/v1/agent/holds/{key}"
+    result = panel.client.get(path)
+    assert result.status_code == 200, result.text
+    return path, result.json()
+
+
+@pytest.mark.asyncio
+async def test_invitee_review_is_not_the_owner_and_cannot_drift(panel: Fixture) -> None:
+    """Preview as the new person, then refuse substitution and stale decisions."""
+    from tests.api.test_effective_access import _server
+    from preloop.api.endpoints.effective_access import sample_schema
+    from fastapi import Response
+
+    server = _server(panel.db, panel.user.account_id, mode="per_member", auth="oauth")
+    path, card = await _held_invite(panel)
+    proposal = card["preview"]
+    assert proposal["subject"] == {"kind": "invitee", "id": "member@example.com"}
+    assert proposal["invitee"]["tool_set_id"] is None
+    samples = proposal["samples"]
+    assert 0 < len(samples) <= 5
+    assert {s["preview"]["outcome"] for s in samples} == {"indeterminate"}
+    assert all(s["preview"]["scope"] == "proposed" for s in samples)
+    tool = f"{server.id}/lookup"
+    schema = sample_schema(Response(), tool, panel.user, panel.db)
+    custom = dict(
+        digest=card["digest"],
+        revision=card["revision"],
+        tool_id=tool,
+        schema_revision=schema.revision,
+        arguments={},
+    )
+    check = path + "/preview"
+    response = panel.client.post(check, json=custom)
+    assert response.status_code == 200, response.text
+    assert response.json()["outcome"] == "indeterminate"
+    assert (
+        panel.client.post(
+            check,
+            json={**custom, "subject": {"kind": "member", "id": str(panel.user.id)}},
+        ).status_code
+        == 422
+    )
+    assert (
+        panel.client.post(check, json={**custom, "revision": "0" * 64}).status_code
+        == 409
+    )
+    decision = {"digest": card["digest"], "approve": True}
+    assert panel.client.post(path, json=decision).status_code == 409
+    assert (
+        panel.client.post(path, json={**decision, "revision": "0" * 64}).status_code
+        == 409
+    )
+    assert not crud_user_invitation.get_by_email(
+        panel.db, email="member@example.com", account_id=panel.user.account_id
+    )
+
+
+@pytest.mark.asyncio
+async def test_audit_marks_reversal_outside_the_selected_page(panel: Fixture) -> None:
+    """A filtered agent page does not include the person's Undo row."""
+    from preloop.models.crud import crud_account
+    from preloop.services.evidence_selection import event_page, EventSelection
+
+    thread, _, change_id = await _paused(panel)
+    _, result = _undo(panel, change_id)
+    assert result.status_code == 200
+    account = crud_account.get(panel.db, id=panel.user.account_id)
+    assert account
+    now = datetime.now(UTC)
+    selection = EventSelection(
+        start=now - timedelta(hours=1),
+        end=now + timedelta(seconds=1),
+        via_agent=True,
+        conversation_id=thread.id,
+    )
+    (item,) = event_page(panel.db, account, panel.user, selection, limit=1)["items"]
+    assert item["change_id"] == change_id
+    assert item["undo_reason"] == "This change was already undone."
+
+
+def test_agent_access_ask_is_self_only_and_idempotent(
+    panel: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A server refusal can create a notice, never a tool grant or a turn."""
+    from preloop.services import builtin_conversation as agent
+
+    path = "/api/v1/agent/access-request"
+    state = panel.state()
+    assert (
+        panel.client.post(
+            path, json={"revision": state["revision"], "reason": "Review work"}
+        ).status_code
+        == 409
+    )
+    monkeypatch.setattr(agent, "rollout", lambda *_: False)
+    denied = panel.state()
+    assert denied["reason"] == "rollout"
+    data = {
+        "revision": panel.client.get(path).json()["revision"],
+        "reason": "Review work",
+    }
+    assert (
+        panel.client.post(path, json={**data, "user_id": str(uuid4())}).status_code
+        == 422
+    )
+    assert panel.client.post(path, json={**data, "reason": " "}).status_code == 422
+    sent = panel.client.post(path, json=data)
+    assert sent.status_code == 200, sent.text
+    receipt = sent.json()
+    assert receipt["state"] == "pending" and receipt["agent_access"]
+    assert receipt["case_id"] is None
+    assert panel.client.post(path, json=data).json() == receipt
+    assert panel.client.get(path).json()["request"] == receipt
+    assert (
+        panel.client.post(path, json={**data, "reason": "Another reason"}).status_code
+        == 409
+    )
+    from preloop.api.endpoints import access_requests
+
+    panel.app.include_router(access_requests.router, prefix="/api/v1")
+    withdrawal = f"/api/v1/access-requests/{receipt['id']}/withdraw"
+    assert panel.client.post(withdrawal).json()["state"] == "withdrawn"
+    assert panel.client.post(path, json=data).status_code == 409
+    assert not panel.client.get(path).json()["request"]
+    monkeypatch.setenv("PRELOOP_AGENT", "false")
+    assert panel.client.post(path, json=data).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_independent_workflow_cannot_be_replaced_by_owner(panel: Fixture) -> None:
+    """A newly required workflow invalidates review and stays independent."""
+    from preloop.models import schemas
+    from preloop.models.crud import crud_tool_configuration
+    from tests.api.test_console_inbox import workflow
+
+    path, card = await _held_invite(panel)
+    assert card["can_approve"] and not card["workflow_required"]
+    route = workflow(panel.db, panel.user, users=[str(uuid4())])
+    crud_tool_configuration.create(
+        panel.db,
+        config_in=schemas.ToolConfigurationCreate(
+            account_id=str(panel.user.account_id),
+            tool_name="preloop_call",
+            tool_source="builtin",
+            approval_workflow_id=route.id,
+        ),
+    )
+    decision = dict(digest=card["digest"], revision=card["revision"], approve=True)
+    updated = panel.client.get(path).json()
+    assert updated["workflow_required"] and not updated["can_approve"]
+    assert updated["revision"] != card["revision"]
+    assert panel.client.post(path, json=decision).status_code == 409
+    decision["approve"] = False
+    assert panel.client.post(path, json=decision).status_code == 409
+    decision.update(revision=updated["revision"], approve=True)
+    assert panel.client.post(path, json=decision).status_code == 409
+    decision.update(approve=False, reason="Cancel this invitation")
+    result = panel.client.post(path, json=decision)
+    assert result.status_code == 200 and result.json()["decision"] == "denied"
+    event = panel.db.get(models.AuditLog, UUID(result.json()["audit_id"]))
+    assert event and event.resource_id == card["request_id"]
+    assert event.details["reason"] == decision["reason"]
+    assert not crud_user_invitation.get_by_email(
+        panel.db, email="member@example.com", account_id=panel.user.account_id
+    )
+    assert panel.client.post(path, json=decision).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_hold_review_loses_authority(
+    panel: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner cannot retain examples or approve with expired permissions."""
+    from preloop.models.crud import tool_sets
+    from tests.api.test_access_requests import member
+
+    path, card = await _held_invite(panel)
+    other = member(panel.db, panel.user)
+    headers = {"Authorization": "Bearer " + create_access_token({"sub": str(other.id)})}
+    decision = dict(digest=card["digest"], revision=card["revision"], approve=True)
+    assert panel.client.get(path, headers=headers).status_code == 404
+    assert panel.client.post(path, json=decision, headers=headers).status_code == 404
+    monkeypatch.setattr(tool_sets, "can_manage", lambda *_: False)
+    redacted = panel.client.get(path).json()
+    assert redacted["preview"] is None and not redacted["can_approve"]
+    check = dict(
+        digest=card["digest"],
+        revision=card["revision"],
+        tool_id="test/read",
+        schema_revision="a" * 64,
+        arguments={},
+    )
+    assert panel.client.post(path + "/preview", json=check).status_code == 403
+    assert panel.client.post(path, json=decision).status_code == 409
+    console_preference.update(
+        panel.db,
+        panel.user,
+        revision=console_preference.get(panel.db, panel.user).revision,
+        changes={"new_console": False},
+    )
+    assert panel.client.get(path).status_code == 404
+    assert panel.client.post(path + "/preview", json=check).status_code == 404
+    assert panel.client.post(path, json=decision).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_invite_samples_use_no_other_history_and_bind_inventory(
+    panel: Fixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bound a large inventory and reject the previous sample revision after drift."""
+    from unittest.mock import Mock
+    from preloop.models.crud import access_samples, crud_mcp_server, crud_mcp_tool
+
+    history = Mock(wraps=access_samples.recent_calls)
+    monkeypatch.setattr(access_samples, "recent_calls", history)
+    before = datetime.now(UTC)
+    for index in range(5):
+        server = crud_mcp_server.create(
+            panel.db,
+            obj_in=dict(
+                account_id=panel.user.account_id,
+                name=f"Service {index}",
+                tool_prefix=f"svc{index}",
+                url=f"https://example.com/{index}",
+            ),
+        )
+        crud_mcp_tool.replace_inventory(
+            panel.db,
+            server_id=server.id,
+            tools=[
+                dict(
+                    name=f"lookup_{i}",
+                    description="Lookup",
+                    input_schema={"type": "object", "properties": {}},
+                    annotations={"readOnlyHint": i % 2 == 0},
+                    discovered_at="2026-12-10",
+                )
+                for i in range(200)
+            ],
+        )
+    panel.db.commit()
+    path, card = await _held_invite(panel)
+    samples = card["preview"]["samples"]
+    assert len(samples) == 5 and all(s["reason"] != "recent" for s in samples)
+    _, account, principals, since = history.call_args.args
+    assert account == panel.user.account_id and principals == []
+    assert before <= since + timedelta(days=30) <= datetime.now(UTC)
+    crud_mcp_tool.replace_inventory(
+        panel.db, server_id=UUID(samples[0]["tool_id"].split("/")[0]), tools=[]
+    )
+    panel.db.commit()
+    assert panel.client.get(path).json()["revision"] != card["revision"]
+    result = panel.client.post(
+        path,
+        json={
+            "approve": True,
+            "digest": card["digest"],
+            "revision": card["revision"],
+        },
+    )
+    assert result.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_owner_consent_veto_is_respected(
+    panel: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ordinary reviewer permissions cannot bypass a scope-specific veto."""
+    from preloop.plugins import account_hooks
+
+    path, card = await _held_invite(panel)
+    monkeypatch.setattr(
+        account_hooks,
+        "_authorizer",
+        lambda _ctx, action, _resource: (
+            account_hooks.Decision("deny") if action == "decide_owner_consent" else None
+        ),
+    )
+    blocked = panel.client.get(path).json()
+    assert not blocked["can_decide"] and not blocked["can_approve"]
+    for approve in (True, False):
+        result = panel.client.post(
+            path,
+            json=dict(
+                approve=approve, revision=card["revision"], digest=card["digest"]
+            ),
+        )
+        assert result.status_code == 403
+
+
+def test_planned_access_preserves_exact_invitation_limits(panel: Fixture) -> None:
+    """An omitted assignment, a set and explicit No tools have distinct effects."""
+    from fastapi import HTTPException
+    from preloop.api.endpoints.agent_review import _invitation
+    from tests.api.test_access_requests import selection
+
+    target = {"email": "recipient@example.com"}
+    group = selection(panel.db, panel.user, "limited")
+    bare, _ = _invitation(panel.db, panel.user, target)
+    limited, scope = _invitation(
+        panel.db, panel.user, {**target, "tool_set_id": str(group.id)}
+    )
+    empty, _ = _invitation(panel.db, panel.user, {**target, "no_tools": True})
+    assert bare.invitee and not bare.invitee.no_tools and not bare.invitee.tool_set_id
+    assert limited.invitee and limited.invitee.tool_set_id == group.id
+    assert empty.invitee and empty.invitee.no_tools and not empty.invitee.tool_set_id
+    group.enabled = False
+    panel.db.commit()
+    _, changed = _invitation(
+        panel.db, panel.user, {**target, "tool_set_id": str(group.id)}
+    )
+    assert changed != scope
+    for extra in (
+        {"tool_set_id": str(group.id), "no_tools": True},
+        {"workflow_id": str(uuid4())},
+        {"role_ids": [str(uuid4())]},
+        {"subject": str(panel.user.id)},
+    ):
+        with pytest.raises(HTTPException) as error:
+            _invitation(panel.db, panel.user, {**target, **extra})
+        assert error.value.status_code == 409
+
+
+def test_role_refusal_must_still_apply_when_asking(
+    panel: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A signed-in member cannot submit after role recovery or with the switch off."""
+    from preloop.services import builtin_conversation as agent
+
+    path = "/api/v1/agent/access-request"
+    assert panel.save().status_code == 200
+    with monkeypatch.context() as change:
+        change.setattr(
+            agent, "user_holds_permission", lambda _db, _user, p: p != "execute_flows"
+        )
+        assert panel.state()["reason"] == "no_access"
+        review = panel.client.get(path)
+        assert review.status_code == 200
+        data = {"reason": "Review work", "revision": review.json()["revision"]}
+    assert panel.client.post(path, json=data).status_code == 409
+    console_preference.update(
+        panel.db,
+        panel.user,
+        revision=console_preference.get(panel.db, panel.user).revision,
+        changes={"new_console": False},
+    )
+    assert panel.client.get(path).status_code == 404
+    assert panel.client.post(path, json=data).status_code == 404

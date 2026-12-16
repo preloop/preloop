@@ -13,9 +13,18 @@
  * view; when two views race, the server admits one and the other draft stays.
  * Held calls and receipts are rendered from server records only.
  */
-import { LitElement, css, html, nothing, type PropertyValues } from 'lit';
+import {
+  LitElement,
+  css,
+  html,
+  nothing,
+  unsafeCSS,
+  type PropertyValues,
+} from 'lit';
+import { repeat } from 'lit/directives/repeat.js';
 import { customElement, property, query, state } from 'lit/decorators.js';
 
+import consoleStyles from '../styles/console-styles.css?inline';
 import { getUserProfile } from '../api';
 import { consolePanelMotion } from '../console-transition';
 import { recordRead } from '../views/authed/record-list';
@@ -30,6 +39,7 @@ import { AgentDictation } from './agent-dictation';
 import { confirmDialog } from './confirm-dialog';
 import { type AgentChange, auditHref } from './agent-receipt';
 import './agent-approval';
+import './access-request-dialog';
 import './agent-dictation';
 import './agent-receipt';
 
@@ -78,6 +88,7 @@ export interface AgentEvents {
   pending_turn: boolean;
   messages: AgentMessage[];
   holds: AgentHold[];
+  review_scope?: string | null;
   changes: AgentChange[];
   revision: string;
 }
@@ -132,10 +143,11 @@ export function unavailableCopy(access: AgentAccess): {
             }
           : undefined,
       };
+    case 'no_access':
     case 'rollout':
       return {
         title: 'Your role cannot start this conversation.',
-        body: 'Ask an admin for access. Find still works.',
+        body: 'An account admin can review your access.',
       };
     case 'emergency_stop':
       return {
@@ -246,6 +258,7 @@ export class PreloopAgentActivity extends LitElement {
   protected updated(changed: PropertyValues<this>): void {
     if (changed.has('conversationId') || changed.has('account')) {
       this.disconnect();
+      this.own = null;
       this.connect();
     }
   }
@@ -287,7 +300,7 @@ export class PreloopAgentActivity extends LitElement {
     } catch (error) {
       if (generation !== this.generation) return;
       const status = (error as { status?: number }).status;
-      if (status === 404 || status === 403) {
+      if (status === 404 || status === 403 || status === 401) {
         // Not a built-in thread, or access was lost: show nothing.
         this.own = null;
         this.disconnect();
@@ -327,19 +340,27 @@ export class PreloopAgentActivity extends LitElement {
       @agent-decided=${this.changed}
       @agent-changed=${this.changed}
     >
-      ${held.map(
+      ${repeat(
+        held,
+        (hold) =>
+          [events.conversation_id, hold.request_id, events.review_scope].join(
+            '/'
+          ),
         (hold) =>
           html`<agent-approval
             request-id=${hold.request_id}
-            person=${this.person}
+            conversation-id=${events.conversation_id}
           ></agent-approval>`
       )}
       ${
         events.changes.length
           ? html`<h3>Changes</h3>
-              ${events.changes.map(
+              ${repeat(
+                events.changes,
+                (change) => change.audit_id,
                 (change) =>
                   html`<agent-receipt
+                    conversation-id=${events.conversation_id}
                     .change=${change}
                     ?can-audit=${this.canAudit}
                   ></agent-receipt>`
@@ -376,6 +397,7 @@ export class PreloopAgentPanel extends LitElement {
   @property() account = '';
 
   @state() open = false;
+  @state() private requestingAccess = false;
   @state() access: AgentAccess | null = null;
   @state() loadError = '';
   @state() events: AgentEvents | null = null;
@@ -405,6 +427,7 @@ export class PreloopAgentPanel extends LitElement {
   private media: MediaQueryList[] = [];
 
   static styles = [
+    unsafeCSS(consoleStyles),
     consolePanelMotion,
     css`
       :host {
@@ -433,6 +456,11 @@ export class PreloopAgentPanel extends LitElement {
       aside[data-layout='full'] {
         width: 100vw;
         border-left: 0;
+      }
+      @starting-style {
+        aside:not([hidden]) {
+          transform: translateX(100%);
+        }
       }
       aside[hidden] {
         display: none;
@@ -482,6 +510,10 @@ export class PreloopAgentPanel extends LitElement {
         overflow-y: auto;
         padding: 12px 16px;
         overscroll-behavior: contain;
+        scroll-padding-bottom: 5rem;
+      }
+      .transcript:has(preloop-agent-activity) {
+        padding-bottom: 0;
       }
       .starter {
         display: block;
@@ -519,10 +551,22 @@ export class PreloopAgentPanel extends LitElement {
         color: var(--console-meta-color);
       }
       .jump {
-        position: sticky;
-        bottom: 0;
-        display: block;
-        margin: 8px auto 0;
+        margin-inline-start: auto;
+        white-space: nowrap;
+      }
+      [data-testid='agent-footer'] {
+        display: flex;
+        align-items: center;
+        gap: var(--sl-spacing-small);
+      }
+      [data-testid='agent-ask-access'] {
+        margin-block: var(--sl-spacing-medium);
+      }
+      header a,
+      button.icon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
       }
       footer {
         padding: 12px 16px;
@@ -559,10 +603,21 @@ export class PreloopAgentPanel extends LitElement {
         margin: 8px 0 0;
         font-size: var(--console-text-meta);
       }
-      @media (pointer: coarse) {
+      @media (max-width: 767px), (pointer: coarse) {
+        sl-button {
+          --sl-input-height-small: 44px;
+        }
         .icon,
-        .starter {
+        .link,
+        header a,
+        .starter,
+        .row a {
           min-height: 44px;
+          min-width: 44px;
+        }
+        .row a {
+          display: inline-flex;
+          align-items: center;
         }
       }
     `,
@@ -627,12 +682,14 @@ export class PreloopAgentPanel extends LitElement {
     void this.loadAccess();
     if (this.conversationId) this.follow();
     await this.updateComplete;
-    this.input?.focus();
+    (
+      this.input ?? this.renderRoot.querySelector<HTMLElement>('.icon')
+    )?.focus();
   }
 
   /** Close keeps the thread and the draft. */
   close(): void {
-    this.open = false;
+    this.open = this.requestingAccess = false;
     this.stopFollowing();
     this.returnFocus?.focus?.();
     this.returnFocus = null;
@@ -647,7 +704,8 @@ export class PreloopAgentPanel extends LitElement {
     this.draft = this.requestId = this.requestText = '';
     this.source = 'typed';
     this.notice = this.loadError = '';
-    this.open = false;
+    this.open = this.requestingAccess = false;
+    this.person = '';
   }
 
   private setPush(on: boolean): void {
@@ -674,9 +732,24 @@ export class PreloopAgentPanel extends LitElement {
           (profile as { full_name?: string; username?: string }).full_name ||
           (profile as { username?: string }).username ||
           '';
+      await this.updateComplete;
+      if (this.shadowRoot?.activeElement?.matches('.icon')) {
+        (
+          this.input ??
+          this.renderRoot.querySelector<HTMLElement>(
+            '[data-testid=agent-ask-access]'
+          )
+        )?.focus();
+      }
     } catch (error) {
       if (generation !== this.generation) return;
       const status = (error as { status?: number }).status;
+      if ([401, 403, 404].includes(status ?? 0)) {
+        this.access = this.events = null;
+        this.conversationId = '';
+        this.stopFollowing();
+        this.requestingAccess = false;
+      }
       this.loadError =
         status === 403
           ? 'Your role cannot start this conversation.'
@@ -725,7 +798,7 @@ export class PreloopAgentPanel extends LitElement {
     } catch (error) {
       if (generation !== this.generation) return;
       const status = (error as { status?: number }).status;
-      if (status === 404 || status === 403) {
+      if (status === 404 || status === 403 || status === 401) {
         // Access lost or thread gone: clear it, keep the draft.
         this.events = null;
         this.conversationId = '';
@@ -826,6 +899,7 @@ export class PreloopAgentPanel extends LitElement {
             : status === 410
               ? message || 'This conversation can no longer continue.'
               : 'Could not verify yet. Check again.';
+      if (status === 403) void this.loadAccess();
       if (status === 409) void this.refresh();
     } finally {
       this.sending = false;
@@ -951,6 +1025,19 @@ export class PreloopAgentPanel extends LitElement {
           ? html`<p><a href=${copy.action.href}>${copy.action.label}</a></p>`
           : nothing
       }
+      ${
+        ['no_access', 'rollout'].includes(access.reason)
+          ? html`
+              <sl-button
+                size="small"
+                variant="primary"
+                data-testid="agent-ask-access"
+                @click=${() => (this.requestingAccess = true)}
+                >Ask for access</sl-button
+              >
+            `
+          : nothing
+      }
       <p class="meta">
         Use Find or ask to open pages and supported actions directly.
       </p>
@@ -1026,19 +1113,6 @@ export class PreloopAgentPanel extends LitElement {
           ? html`<p class="meta" role="status">${events.notice}</p>`
           : nothing
       }
-      ${
-        !this.following
-          ? html`<sl-button
-              class="jump"
-              size="small"
-              @click=${() => {
-                this.following = true;
-                void this.scrollToEnd();
-              }}
-              >Jump to latest</sl-button
-            >`
-          : nothing
-      }
     </div>`;
   }
 
@@ -1111,7 +1185,7 @@ export class PreloopAgentPanel extends LitElement {
             : nothing
         }
         <sl-button
-          variant="primary"
+          variant=${this.events?.holds.some((h) => h.status === 'held') ? 'default' : 'primary'}
           size="small"
           data-testid="agent-send"
           ?disabled=${!this.draft.trim() || !!blocked || ended}
@@ -1128,6 +1202,20 @@ export class PreloopAgentPanel extends LitElement {
         ]
           .filter(Boolean)
           .join(' · ')}
+        ${
+          events && !this.following
+            ? html`<button
+                class="link jump"
+                type="button"
+                @click=${() => {
+                  this.following = true;
+                  void this.scrollToEnd();
+                }}
+              >
+                Jump to latest
+              </button>`
+            : nothing
+        }
       </p>
     </footer>`;
   }
@@ -1159,10 +1247,37 @@ export class PreloopAgentPanel extends LitElement {
         role=${this.layout === 'push' ? 'complementary' : 'dialog'}
         aria-modal=${this.layout === 'push' ? 'false' : 'true'}
         aria-labelledby="agent-panel-title"
+        @keydown=${(event: KeyboardEvent) => {
+          if (
+            event.key === 'Escape' &&
+            !event.defaultPrevented &&
+            !this.requestingAccess
+          ) {
+            event.stopPropagation();
+            this.close();
+          }
+        }}
         ?hidden=${!this.open}
       >
         ${this.open ? html`${this.renderHeader()}${body}` : nothing}
       </aside>
+      ${
+        this.open &&
+        this.requestingAccess &&
+        access &&
+        ['no_access', 'rollout'].includes(access.reason)
+          ? html`<access-request-dialog
+              .launch=${{ agent: true }}
+              @access-close=${() => {
+                this.requestingAccess = false;
+                this.renderRoot
+                  .querySelector<HTMLElement>('[data-testid=agent-ask-access]')
+                  ?.focus();
+                void this.loadAccess();
+              }}
+            ></access-request-dialog>`
+          : nothing
+      }
       <agent-dictation scope=${this.scope}></agent-dictation>`;
   }
 }

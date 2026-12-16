@@ -55,6 +55,24 @@ describe('inbox-access', () => {
     expect(el.shadowRoot!.textContent).not.to.include('Lookup');
   });
 
+  it('reviews an agent request without linking to a tool approval', async () => {
+    const row = {
+      ...access,
+      evidence: {
+        ...access.evidence,
+        agent_access: true,
+        requested: 'Preloop agent',
+        refused_case_id: null,
+      },
+    };
+    const el = await fixture<InboxAccess>(
+      html`<inbox-access .row=${row}></inbox-access>`
+    );
+    expect(el.shadowRoot!.textContent).to.contain('Review access');
+    expect(el.shadowRoot!.textContent).not.to.contain('Give access');
+    expect(el.shadowRoot!.querySelector('a')).not.to.exist;
+  });
+
   it('names the person, the change and its consequence, then hands off', async () => {
     const el = await fixture<InboxAccess>(
       html`<inbox-access .row=${access}></inbox-access>`

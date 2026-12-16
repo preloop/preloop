@@ -32966,6 +32966,90 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/agent/access-request:
+    get:
+      tags:
+      - Preloop agent
+      summary: Agent Access Status
+      description: Read the current refusal and any existing request, including after
+        a timeout.
+      operationId: agent_access_status_api_v1_agent_access_request_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Agent Access Status Api V1 Agent Access Request Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    post:
+      tags:
+      - Preloop agent
+      summary: Ask Agent Access
+      description: Send only the reviewed reason to the existing access Inbox.
+      operationId: ask_agent_access_api_v1_agent_access_request_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentAccessAsk'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Ask Agent Access Api V1 Agent Access Request Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/agent/eligibility:
     get:
       tags:
@@ -33179,6 +33263,56 @@ paths:
                 type: object
                 additionalProperties: true
                 title: Response Decide Agent Hold Api V1 Agent Holds  Request Id  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agent/holds/{request_id}/preview:
+    post:
+      tags:
+      - Preloop agent
+      summary: Preview Agent Hold
+      description: Test one schema-checked example against only this live proposal.
+      operationId: preview_agent_hold_api_v1_agent_holds__request_id__preview_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Example'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PreviewView'
         '422':
           description: Validation Error
           content:
@@ -51718,6 +51852,25 @@ components:
       type: object
       title: AdminUserUpdate
       description: Schema for updating a user.
+    AgentAccessAsk:
+      properties:
+        revision:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Revision
+        reason:
+          type: string
+          maxLength: 500
+          minLength: 1
+          title: Reason
+      additionalProperties: false
+      type: object
+      required:
+      - revision
+      - reason
+      title: AgentAccessAsk
+      description: Ask about the current member's own refusal without sharing the
+        draft.
     AgentApprovalSummary:
       properties:
         agent_kind:
@@ -52358,6 +52511,18 @@ components:
         approve:
           type: boolean
           title: Approve
+        revision:
+          anyOf:
+          - type: string
+            pattern: ^[0-9a-f]{64}$
+          - type: 'null'
+          title: Revision
+        reason:
+          anyOf:
+          - type: string
+            maxLength: 500
+          - type: 'null'
+          title: Reason
       additionalProperties: false
       type: object
       required:
@@ -68727,6 +68892,40 @@ components:
       - events
       title: EvidenceSelection
       description: Period scope must be chosen explicitly and cannot carry event filters.
+    Example:
+      properties:
+        digest:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Digest
+        revision:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Revision
+        tool_id:
+          type: string
+          maxLength: 600
+          minLength: 3
+          title: Tool Id
+        schema_revision:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Schema Revision
+        arguments:
+          additionalProperties: true
+          type: object
+          title: Arguments
+      additionalProperties: false
+      type: object
+      required:
+      - digest
+      - revision
+      - tool_id
+      - schema_revision
+      - arguments
+      title: Example
+      description: Only sample inputs are editable. The held request supplies the
+        identity.
     ExecutionCleanupRequest:
       properties:
         confirmation:
@@ -85393,6 +85592,11 @@ components:
             $ref: '#/components/schemas/PanelHold'
           type: array
           title: Holds
+        review_scope:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Review Scope
         changes:
           items:
             $ref: '#/components/schemas/PanelChange'
@@ -104565,6 +104769,17 @@ components:
           type: string
           format: uuid
           title: Change Id
+        undo_of:
+          type: string
+          format: uuid
+          title: Undo Of
+        undo_of_audit_id:
+          type: string
+          format: uuid
+          title: Undo Of Audit Id
+        revision:
+          type: string
+          title: Revision
         conversation_id:
           anyOf:
           - type: string
@@ -104575,6 +104790,9 @@ components:
       required:
       - audit_id
       - change_id
+      - undo_of
+      - undo_of_audit_id
+      - revision
       - conversation_id
       title: UndoReceipt
       description: The new audit line recorded by the inverse.

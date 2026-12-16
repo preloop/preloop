@@ -67,6 +67,62 @@ describe('access review', () => {
     history.replaceState({}, '', '/');
   });
 
+  it('checks a lost agent request receipt with a read and never repeats the write', async () => {
+    let writes = 0;
+    const receipt = {
+      agent_access: true,
+      case_id: null,
+      id: 'agent-request',
+      state: 'pending',
+    };
+    sinon.stub(window, 'fetch').callsFake(async (_, init) => {
+      if (init?.method === 'POST') {
+        writes++;
+        return json({ ...receipt, id: 'other' });
+      }
+      return json({
+        tool: 'Preloop agent',
+        revision: 'a'.repeat(64),
+        request: writes ? receipt : null,
+      });
+    });
+    const root = await dialog({ agent: true });
+    await waitUntil(
+      () =>
+        !!root.querySelector('textarea') && root.host.matches(':focus-within')
+    );
+    reason(root);
+    await waitUntil(() => !button(root, 'Review').disabled);
+    button(root, 'Review').click();
+    await waitUntil(() => !!button(root, 'Send request'));
+    button(root, 'Send request').click();
+    await waitUntil(() => !!root.querySelector('[role=alert]'));
+    expect(root.textContent).not.to.contain('Waiting for an admin');
+    button(root, 'Check fields again').click();
+    await waitUntil(() => root.textContent!.includes('Waiting for an admin'));
+    expect(writes).to.equal(1);
+    expect(root.querySelector('a')).not.to.exist;
+  });
+
+  it('only confirms agent eligibility the server has already established', async () => {
+    sinon.stub(window, 'fetch').callsFake(async () =>
+      json({
+        agent_access: true,
+        name: 'Member',
+        tool: 'Preloop agent',
+        reason: 'Review work',
+        can_grant: false,
+        message: 'Check the role separately.',
+      })
+    );
+    const root = await dialog({ request: 'agent-request' });
+    await waitUntil(() => !!button(root, 'Confirm access'));
+    expect(button(root, 'Confirm access').disabled).to.be.true;
+    expect(root.querySelector('a,what-this-allows')).not.to.exist;
+    button(root, 'Decline request').click();
+    await waitUntil(() => !!root.querySelector('textarea'));
+  });
+
   it('reads one activity page and one count, preserves the first call and drops it on account change', async () => {
     const calls: string[] = [];
     const first = {

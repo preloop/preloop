@@ -3,6 +3,10 @@ import sinon from 'sinon';
 import { setViewport } from '@web/test-runner-commands';
 
 import { invalidateApiCaches } from '../api';
+import {
+  setNewConsoleForTest,
+  resetConsolePreferencesForTest,
+} from '../utils/console-preferences';
 import { ConsoleReadCache } from '../console-read-cache';
 import { setConsoleSession } from '../console-session';
 import { resetConfirmDialogForTests } from './confirm-dialog';
@@ -16,7 +20,7 @@ import {
 } from './preloop-agent-panel';
 import './preloop-agent-panel';
 import type { AgentApproval } from './agent-approval';
-import type { AgentReceipt } from './agent-receipt';
+import { applyReviewedUndo, type AgentReceipt } from './agent-receipt';
 import { AgentDictation } from './agent-dictation';
 import { resetSessionWindowsForTests } from '../utils/session-window';
 
@@ -89,6 +93,39 @@ function card() {
       },
     ],
     workflows: [] as string[],
+    workflow_required: false,
+    actor: 'Requester',
+    can_audit: true,
+    can_decide: true,
+    can_approve: true,
+    revision: 'b'.repeat(64),
+    preview: {
+      subject: { kind: 'invitee', id: 'member@example.com' },
+      invitee: { team_ids: [], no_tools: false, tool_set_id: null },
+      samples: [
+        {
+          tool_id: 'set/lookup',
+          tool_name: 'lookup',
+          server_name: 'Support',
+          reason: 'read',
+          read_only: true,
+          preview: {
+            outcome: 'indeterminate',
+            scope: 'proposed',
+            controlling: {
+              key: 'credential',
+              outcome: 'unknown',
+              detail: 'Sign in after joining',
+            },
+            stages: [],
+            assignments: [],
+            credential: { upstream: { mode: 'pending_signin' } },
+            approval_route: null,
+            unknowns: [],
+          },
+        },
+      ],
+    },
   };
 }
 
@@ -329,10 +366,17 @@ describe('Preloop agent panel', () => {
     const text = approval.shadowRoot!.textContent!;
     expect(text).to.contain('Invite a person');
     expect(text).to.contain('Invite member@example.com');
-    expect(text).to.contain('Acts as Jane Doe');
+    expect(text).to.contain('Acts as Requester');
+    expect(text).to.contain('What this allows');
+    expect(text).to.contain('Cannot tell yet');
     route = (call) =>
       call.url.endsWith(`/agent/holds/${HOLD}`) && call.method === 'POST'
-        ? json({ status: 'committed' })
+        ? json({
+            ...card(),
+            status: 'committed',
+            decision: 'approved',
+            receipts: [{ object_id: card().changes[0].id, audit_id: CHANGE }],
+          })
         : null;
     (
       approval.shadowRoot!.querySelector(
@@ -349,8 +393,233 @@ describe('Preloop agent panel', () => {
     )!;
     expect(decision.body).to.deep.equal({
       digest: 'a'.repeat(64),
+      revision: 'b'.repeat(64),
       approve: true,
     });
+  });
+
+  it('accepts only a full bound decision receipt and never retries a write', async () => {
+    const el = await fixture<AgentApproval>(
+      html`<agent-approval request-id=${HOLD}></agent-approval>`
+    );
+    await waitUntil(() => q(el, '[data-testid=approval-card]'));
+    route = (call) =>
+      call.method === 'POST'
+        ? json({
+            ...card(),
+            decision: 'approved',
+            status: 'committed',
+            receipts: [{ object_id: 'another', audit_id: CHANGE }],
+          })
+        : null;
+    const button = q<HTMLElement>(el, '[data-testid=approval-approve]')!;
+    button.click();
+    button.click();
+    await waitUntil(() =>
+      el.shadowRoot!.textContent!.includes('Could not verify')
+    );
+    expect(q(el, '[data-testid=approval-decided]')).not.to.exist;
+    expect(q(el, '[data-testid=approval-approve]')).not.to.exist;
+    q<HTMLElement>(el, 'sl-button')!.click();
+    await waitUntil(() => q(el, '[data-testid=approval-card]'));
+    expect(writes()).to.have.length(1);
+  });
+
+  it('scopes denial and focus to the selected hold through reordering', async () => {
+    const held = [HOLD, CHANGE].map((request_id) => ({
+      request_id,
+      status: 'held' as const,
+      expires_at: card().expires_at,
+      audit_ids: [],
+    }));
+    route = (call) =>
+      call.url.includes('/holds/')
+        ? json({
+            ...card(),
+            request_id: call.url.split('/').pop(),
+            workflows: ['separate'],
+            can_audit: false,
+          })
+        : null;
+    const el = await fixture<PreloopAgentActivity>(
+      html`<preloop-agent-activity
+        .events=${events({ holds: held })}
+      ></preloop-agent-activity>`
+    );
+    const [first, second] = el.shadowRoot!.querySelectorAll('agent-approval');
+    await waitUntil(() => q(second, 'textarea'));
+    expect(q(second, 'a')).not.to.exist;
+    const field = q<HTMLTextAreaElement>(second, 'textarea')!;
+    field.value = 'Decline this one';
+    field.dispatchEvent(new Event('input'));
+    el.events = events({ holds: [held[1]] });
+    await el.updateComplete;
+    expect(first.isConnected).to.be.false;
+    expect(q(el, 'agent-approval')).to.equal(second);
+    q<HTMLElement>(second, '[data-testid=approval-deny]')!.click();
+    await waitUntil(() => writes().length === 1);
+    expect(writes()[0].url.endsWith('/holds/' + CHANGE)).to.equal(true);
+    expect(writes()[0].body).to.include({
+      reason: 'Decline this one',
+      approve: false,
+    });
+  });
+
+  it('discards the open editor on a permission change in the same thread', async () => {
+    const holds = [
+      {
+        request_id: HOLD,
+        status: 'held' as const,
+        expires_at: card().expires_at,
+        audit_ids: [],
+      },
+    ];
+    const activity = await fixture<PreloopAgentActivity>(
+      html`<preloop-agent-activity
+        .events=${events({ holds, review_scope: 'initial' })}
+      ></preloop-agent-activity>`
+    );
+    const first = q<HTMLElement>(activity, 'agent-approval')!;
+    await waitUntil(() => q(first, 'effective-access-preview'));
+    route = () => refuse('Lost access', 403);
+    activity.events = events({
+      holds,
+      review_scope: 'changed',
+      revision: 'r2',
+    });
+    await activity.updateComplete;
+    expect(first.isConnected).to.be.false;
+    const second = q<HTMLElement>(activity, 'agent-approval')!;
+    await waitUntil(() =>
+      second.shadowRoot!.textContent!.includes('not a current decider')
+    );
+    expect(q(second, 'effective-access-preview')).not.to.exist;
+    expect(writes()).to.have.length(0);
+  });
+
+  it('removes private controls on denial, expiry and a different thread', async () => {
+    for (const mock of [
+      refuse('Access lost', 403),
+      json({ ...card(), can_decide: false }),
+      json({ ...card(), expires_at: new Date(0).toISOString() }),
+      json({ ...card(), conversation_id: CHANGE }),
+    ]) {
+      route = () => mock;
+      const el = await fixture<AgentApproval>(
+        html`<agent-approval
+          request-id=${HOLD}
+          conversation-id=${THREAD}
+        ></agent-approval>`
+      );
+      await waitUntil(() => !q(el, '[aria-busy]'));
+      expect(q(el, '[data-testid=approval-approve]')).not.to.exist;
+      expect(q(el, 'effective-access-preview')).not.to.exist;
+    }
+  });
+
+  it('custom examples send only typed inputs and the frozen review, then discard a stale card', async () => {
+    setNewConsoleForTest(true);
+    try {
+      route = (call) =>
+        call.url.includes('/choices')
+          ? json({
+              subjects: [],
+              tools: [{ id: 'set/lookup', name: 'lookup', kind: 'mcp' }],
+            })
+          : call.url.includes('/schema?')
+            ? json({
+                fields: [
+                  { name: 'ticket', types: ['integer'], required: true },
+                ],
+                additional: false,
+                requires_secret: false,
+                revision: 'c'.repeat(64),
+              })
+            : call.url.endsWith('/preview')
+              ? refuse('Changed', 409)
+              : null;
+      const el = await fixture<AgentApproval>(
+        html`<agent-approval request-id=${HOLD}></agent-approval>`
+      );
+      await waitUntil(() => q(el, 'effective-access-preview'));
+      const editor = q<HTMLElement>(el, 'effective-access-preview')!;
+      q<HTMLElement>(editor, 'sl-button')!.click();
+      await waitUntil(() => q(editor, 'select'));
+      expect(editor.shadowRoot!.querySelectorAll('select')).to.have.length(1);
+      const tool = q<HTMLSelectElement>(editor, 'select')!;
+      tool.value = 'set/lookup';
+      tool.dispatchEvent(new Event('change'));
+      await waitUntil(() => q(editor, 'input[name=ticket]'));
+      const ticket = q<HTMLInputElement>(editor, 'input[name=ticket]')!;
+      ticket.value = '42';
+      ticket.dispatchEvent(new Event('input'));
+      q<HTMLFormElement>(editor, 'form')!.requestSubmit();
+      await waitUntil(() =>
+        el.shadowRoot!.textContent!.includes('This request changed')
+      );
+      expect(q(el, 'effective-access-preview')).not.to.exist;
+      expect(writes()[0].url).to.contain('/holds/' + HOLD + '/preview');
+      expect(writes()[0].body).to.deep.equal({
+        digest: card().digest,
+        revision: card().revision,
+        tool_id: 'set/lookup',
+        schema_revision: 'c'.repeat(64),
+        arguments: { ticket: 42 },
+      });
+    } finally {
+      resetConsolePreferencesForTest();
+    }
+  });
+
+  it('asks only from a role refusal, keeps the draft private and verifies the Inbox receipt', async () => {
+    state = access({ available: false, reason: 'no_access' });
+    let sent = false;
+    const receipt = {
+      agent_access: true,
+      id: CHANGE,
+      state: 'pending',
+      case_id: null,
+    };
+    route = (call) => {
+      if (!call.url.endsWith('/agent/access-request')) return null;
+      if (call.method === 'POST') {
+        sent = true;
+        return json(receipt);
+      }
+      return json({
+        tool: 'Preloop agent',
+        revision: 'a'.repeat(64),
+        request: sent ? receipt : null,
+      });
+    };
+    const el = await opened('Private draft');
+    const trigger = q<HTMLElement>(el, '[data-testid=agent-ask-access]')!;
+    trigger.click();
+    await waitUntil(() => q(el, 'access-request-dialog'));
+    const dialog = q<HTMLElement>(el, 'access-request-dialog')!;
+    await waitUntil(() => q(dialog, 'textarea'));
+    const reason = q<HTMLTextAreaElement>(dialog, 'textarea')!;
+    reason.value = 'Review calls';
+    reason.dispatchEvent(new Event('input'));
+    const primary = () => q<HTMLElement>(dialog, 'sl-button[variant=primary]')!;
+    await waitUntil(() => !primary().hasAttribute('disabled'));
+    primary().click();
+    await waitUntil(() => primary().textContent!.includes('Send request'));
+    expect(writes()).to.have.length(0);
+    primary().click();
+    await waitUntil(() =>
+      dialog.shadowRoot!.textContent!.includes('Waiting for an admin')
+    );
+    expect(writes()).to.have.length(1);
+    expect(writes()[0].body).to.deep.equal({
+      reason: 'Review calls',
+      revision: 'a'.repeat(64),
+    });
+    expect(q(dialog, 'a')).not.to.exist;
+    expect(el.draft).to.equal('Private draft');
+    dialog.dispatchEvent(new CustomEvent('access-close'));
+    await el.updateComplete;
+    expect(el.shadowRoot!.activeElement).to.equal(trigger);
   });
 
   it('a changed request must be reviewed again', async () => {
@@ -408,10 +677,31 @@ describe('Preloop agent panel', () => {
     );
   });
 
+  it('rejects an Undo receipt from another conversation', async () => {
+    route = () =>
+      json({
+        audit_id: 'a2',
+        change_id: FLOW,
+        undo_of: CHANGE,
+        undo_of_audit_id: 'a1',
+        conversation_id: FLOW,
+        revision: 'f'.repeat(64),
+      });
+    const result = await applyReviewedUndo(
+      CHANGE,
+      'a1',
+      THREAD,
+      'f'.repeat(64)
+    ).catch((error: Error) => error.message);
+    expect(result).to.equal('Could not verify yet. Check again.');
+    expect(writes()).to.have.length(1);
+  });
+
   it('Undo reviews the exact inverse, then reports a new event', async () => {
     const el = await fixture<AgentReceipt>(
       html`<agent-receipt
         can-audit
+        conversation-id=${THREAD}
         .change=${{
           audit_id: 'a1',
           change_id: CHANGE,
@@ -432,7 +722,14 @@ describe('Preloop agent panel', () => {
       call.url.endsWith('/undo/preview')
         ? json({ description: 'Resume Review.', revision: 'f'.repeat(64) })
         : call.url.endsWith('/undo')
-          ? json({ audit_id: 'a2' })
+          ? json({
+              audit_id: 'a2',
+              change_id: FLOW,
+              undo_of: CHANGE,
+              undo_of_audit_id: 'a1',
+              conversation_id: THREAD,
+              revision: 'f'.repeat(64),
+            })
           : null;
     let linked = '';
     el.addEventListener('agent-changed', (e) => {

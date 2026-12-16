@@ -65,6 +65,9 @@ class Decisions:
     requester: UUID | None
     workflows: frozenset[str]
     expires_at: datetime
+    verify_review: Callable[[Session, models.User, models.AgentHold], None] | None = (
+        None
+    )
 
     def covers(self, row: models.AgentHold) -> bool:
         """A requester decision never satisfies an independent workflow."""
@@ -150,6 +153,8 @@ class Mutation:
             raise HTTPException(403, "Missing consent or workflow approval")
         if not self.plan.lock_and_verify(db, self.changes):
             raise HTTPException(412, "The target has changed.")
+        if self.decisions and self.decisions.verify_review:
+            self.decisions.verify_review(db, user, row)
         from preloop.services import action_inverse
 
         agent_hold.stage_receipts(db, row, action_inverse.stamp)
