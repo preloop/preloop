@@ -1377,6 +1377,15 @@ export class FlowView extends LitElement {
               : nothing
           }
           ${this.renderFailingSince()}
+          ${
+            isNewConsole() &&
+            (
+              this.flow.git_clone_config as
+                { review_publication?: { required?: boolean } } | undefined
+            )?.review_publication?.required
+              ? html`<review-cost .flowId=${this.flowId || ''}></review-cost>`
+              : nothing
+          }
           <flow-ci-health-card
             .flowId=${this.flowId || ''}
           ></flow-ci-health-card>

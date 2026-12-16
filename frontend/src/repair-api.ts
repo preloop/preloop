@@ -248,6 +248,37 @@ export function readReviewReceipts(
   );
 }
 
+export type ReviewCost = {
+  days: number;
+  cost: number;
+  attempts: number;
+  posted: number;
+  unpriced_requests: number;
+  complete: boolean;
+  per_review: number | null;
+  first_posted: PostedRef | null;
+  latest_posted: PostedRef | null;
+};
+
+type PostedRef = {
+  execution_id: string;
+  repository: string;
+  pull_request: string;
+  created_at: string | null;
+};
+
+export function readReviewCost(
+  flowId: string,
+  days = 30,
+  signal?: AbortSignal
+): Promise<ReviewCost> {
+  return send(
+    `/flows/${encodeURIComponent(flowId)}/review-cost?days=${days}`,
+    {},
+    signal
+  );
+}
+
 /** A new random id for one confirmed plan or one repository's enable. */
 export function newRequestId(): string {
   return crypto.randomUUID();
