@@ -1,0 +1,161 @@
+import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
+import { customElement, property } from 'lit/decorators.js';
+import '@shoelace-style/shoelace/dist/components/button/button.js';
+import type { InboxRow } from '../console-inbox-item';
+import consoleStyles from '../styles/console-styles.css?inline';
+
+/** An access request from People, as the routed read will project it. */
+export interface AccessEvidence {
+  request_id: string;
+  person: string;
+  role?: string | null;
+  tool_set?: string | null;
+  requested?: string | null;
+  reason?: string | null;
+  refused_case_id?: string | null;
+  preview_revision?: string | null;
+}
+
+/**
+ * Facts for one access request, then Give access through the shared grant
+ * dialog or Deny.
+ *
+ * The grant itself, its What this allows preview and the preview revision
+ * check belong to the People slice. This element names the change and hands
+ * off with the request id; it never writes a grant on its own.
+ */
+@customElement('inbox-access')
+export class InboxAccess extends LitElement {
+  @property({ attribute: false }) row?: InboxRow;
+
+  static styles = [
+    unsafeCSS(consoleStyles),
+    css`
+      /* The one decision action reads as a tint, like the mock, not a paint. */
+      sl-button[variant='success']::part(base) {
+        background: color-mix(
+          in srgb,
+          var(--sl-color-success-500) 16%,
+          transparent
+        );
+        border-color: transparent;
+        color: var(--sl-color-success-800);
+      }
+      sl-button[variant='success']::part(base):hover {
+        background: color-mix(
+          in srgb,
+          var(--sl-color-success-500) 24%,
+          transparent
+        );
+      }
+      :host {
+        display: block;
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      dl {
+        margin: 0;
+      }
+      .fact {
+        padding: var(--sl-spacing-x-small) 0;
+        border-bottom: 1px solid var(--console-hairline);
+      }
+      dd {
+        margin: 2px 0 0;
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+      }
+      p {
+        margin: var(--sl-spacing-medium) 0 var(--sl-spacing-small);
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-x-small) var(--sl-spacing-small);
+        align-items: center;
+      }
+      a {
+        color: var(--console-link-color);
+      }
+      @media (max-width: 767px) {
+        sl-button {
+          --sl-input-height-small: 44px;
+        }
+      }
+    `,
+  ];
+
+  focusDecision(): void {
+    this.renderRoot.querySelector<HTMLElement>('sl-button')?.focus();
+  }
+
+  private give(evidence: AccessEvidence, approved: boolean): void {
+    // The People slice listens and opens the shared grant dialog, which
+    // shows What this allows and rechecks the preview revision.
+    this.dispatchEvent(
+      new CustomEvent('inbox-access-decide', {
+        detail: { requestId: evidence.request_id, approved, row: this.row },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
+  render(): unknown {
+    const evidence = this.row?.evidence as unknown as
+      AccessEvidence | undefined;
+    if (!evidence) return nothing;
+    const tool = evidence.requested ?? 'more tools';
+    return html`<dl>
+        <div class="fact">
+          <dt>Person</dt>
+          <dd>
+            ${evidence.person}${evidence.role ? ` · ${evidence.role}` : ''}${
+              evidence.tool_set ? ` · ${evidence.tool_set}` : ''
+            }
+          </dd>
+        </div>
+        <div class="fact">
+          <dt>Asks for</dt>
+          <dd>${tool}</dd>
+        </div>
+        ${
+          evidence.reason
+            ? html`<div class="fact">
+                <dt>Reason</dt>
+                <dd>${evidence.reason}</dd>
+              </div>`
+            : nothing
+        }
+      </dl>
+      <p>
+        ${evidence.person} will be able to use ${tool} with their own sign-in
+        under the shared rules.
+      </p>
+      <div class="actions">
+        <sl-button
+          size="small"
+          variant="success"
+          @click=${() => this.give(evidence, true)}
+          >Give access</sl-button
+        >
+        <sl-button size="small" @click=${() => this.give(evidence, false)}
+          >Deny</sl-button
+        >
+        ${
+          evidence.refused_case_id
+            ? html`<a
+                href=${`/console/approvals/${encodeURIComponent(evidence.refused_case_id)}`}
+                >Open refused case</a
+              >`
+            : nothing
+        }
+      </div>`;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'inbox-access': InboxAccess;
+  }
+}

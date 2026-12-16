@@ -9,6 +9,10 @@ import { formatCount, formatCountExact } from '../../utils/count-format';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { replaceListFilters } from '../../utils/list-filter-url';
 import { html, css, nothing, unsafeCSS } from 'lit';
+import {
+  unifiedInboxChosen,
+  unifiedInboxKnownOff,
+} from '../../console-inbox-item';
 import { customElement, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { Router } from '../../router';
@@ -617,8 +621,22 @@ export class ApprovalsView extends AuthedElement {
   private readonly onKeyDown = (event: KeyboardEvent) =>
     this.handleKeyDown(event);
 
+  /** True once the new console hands this address to the unified Inbox. */
+  @state() private unified = false;
+  @state() private choosing = false;
+
   async connectedCallback() {
     super.connectedCallback();
+    if (!unifiedInboxKnownOff()) {
+      // Cold load in the new frame: wait for the frame before any read.
+      this.choosing = true;
+      const unified = await unifiedInboxChosen();
+      if (!this.isConnected) return;
+      if (unified) await import('./inbox-view');
+      this.choosing = false;
+      this.unified = unified;
+      if (unified) return;
+    }
     this.readFilterLocation();
     window.addEventListener('popstate', this.onFilterPopState);
     this.addEventListener('keydown', this.onKeyDown);
@@ -1802,6 +1820,13 @@ export class ApprovalsView extends AuthedElement {
   }
 
   render() {
+    if (this.unified) {
+      // The unified Inbox owns the page's padding and width.
+      this.style.padding = '0';
+      this.style.maxWidth = 'none';
+      return html`<inbox-view></inbox-view>`;
+    }
+    if (this.choosing) return nothing;
     if (this.loading) {
       return html`
         <view-header headerText="Approval requests" width="wide"></view-header>

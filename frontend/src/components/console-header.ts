@@ -47,6 +47,8 @@ import {
   type AttentionSummary,
 } from '../utils/attention-summary';
 import { debugLog } from '../utils/debug';
+import { isNewConsole } from '../utils/console-preferences';
+import { refreshInboxCount } from '../console-inbox-item';
 import { showToast } from './confirm-dialog';
 
 /** The sentence for a failed bell decision: the server's words when it sent any. */
@@ -784,6 +786,12 @@ export class ConsoleHeader extends LitElement {
    * second approval fetch in the shell.
    */
   private publishPendingApprovalsCount(count: number): void {
+    // The new console badges the routed queue, not every pending approval:
+    // the same count as Inbox and Home, read from the server.
+    if (isNewConsole()) {
+      void refreshInboxCount();
+      return;
+    }
     window.dispatchEvent(
       new CustomEvent<number>(PENDING_APPROVALS_EVENT, { detail: count })
     );
