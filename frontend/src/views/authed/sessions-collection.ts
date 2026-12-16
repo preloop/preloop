@@ -14,6 +14,7 @@ import {
   type RunnerSessionStarted,
 } from '../../api';
 import { Router } from '../../router';
+import { pageTitle } from '../../utils/page-title';
 import { randomUuid } from '../../utils/random-uuid';
 import { type ConsoleSession } from '../../console-session';
 import { ConsolePager, type CursorPage } from '../../console-paging';
@@ -98,6 +99,7 @@ export class SessionsCollection extends LitElement {
   @state() private runners?: RunnerRecord[];
   @state() private runnerError = '';
   @state() private starting = false;
+  private runnerRead?: AbortController;
   private saved = false;
   private missing = false;
   private pager?: ConsolePager<SessionRow>;
@@ -123,6 +125,12 @@ export class SessionsCollection extends LitElement {
       hasPermission(this.session.permissions, 'view_runtime_sessions')
     );
   }
+  private get canStartSession(): boolean {
+    return (
+      this.allowed &&
+      hasPermission(this.session.permissions, 'control_managed_agent')
+    );
+  }
   private get modified(): boolean {
     return (
       !!this.selected &&
@@ -138,6 +146,8 @@ export class SessionsCollection extends LitElement {
           this.session?.cache)
     ) {
       this.reset();
+      if (this.session?.enabled && !this.session.cache.disposed)
+        document.title = pageTitle('Sessions');
       if (!this.allowed) return;
       const { cache, permissions } = this.session;
       // Only a random reference travels in browser history. The search words,
@@ -160,7 +170,13 @@ export class SessionsCollection extends LitElement {
       }
       if (here) {
         const url = new URL(location.href);
+        url.pathname = '/console/sessions';
+        if (url.searchParams.get('dialog') === 'new-session') {
+          url.searchParams.delete('dialog');
+          void this.startSession();
+        }
         url.searchParams.delete('q');
+        url.searchParams.delete('searchRef');
         history.replaceState(
           { ...history.state, sessionsVisit: this.visit },
           '',
@@ -233,6 +249,8 @@ export class SessionsCollection extends LitElement {
     this.pager?.disconnect();
     this.pager = undefined;
     this.sourceRows = undefined;
+    this.runnerRead?.abort();
+    this.starting = false;
     this.rows = [];
     this.visit = undefined;
     this.runners = this.selected = this.anchor = undefined;
@@ -436,26 +454,42 @@ export class SessionsCollection extends LitElement {
     else this.timer = window.setTimeout(() => this.load(), 200);
   }
 
-  private async startSession(): Promise<void> {
-    if (this.starting || !this.allowed) return;
+  /** Open the same authorized picker from this page or Find. */
+  async startSession(): Promise<void> {
+    if (this.starting || this.runners || !this.canStartSession) return;
+    this.runnerRead = new AbortController();
+    const { signal } = this.runnerRead;
     this.starting = true;
     this.runnerError = '';
     const { cache } = this.session;
     try {
-      const runners = (await getRunners('sessions')).filter(
+      const runners = (await getRunners('sessions', signal)).filter(
         (r) => !r.ephemeral
       );
-      if (!this.isConnected || cache.disposed || cache !== this.session.cache)
+      if (
+        signal.aborted ||
+        !this.isConnected ||
+        cache !== this.session.cache ||
+        !this.canStartSession
+      )
         return;
       if (runners.length) this.runners = runners;
       else
         this.runnerError =
           'No runner is registered. Choose a managed agent in Agents.';
     } catch {
+      if (signal.aborted || cache.disposed) return;
       this.runnerError = 'Could not load runners. Try New session again.';
     } finally {
-      this.starting = false;
+      if (!signal.aborted) this.starting = false;
     }
+  }
+
+  private async closeRunnerDialog(): Promise<void> {
+    this.runners = undefined;
+    await this.updateComplete;
+    if (!this.isConnected || !this.allowed) return;
+    this.renderRoot.querySelector<HTMLButtonElement>('.new-session')?.focus();
   }
 
   private renderCount(): unknown {
@@ -550,7 +584,7 @@ export class SessionsCollection extends LitElement {
           <div class="meta">${sessionsShape.state}</div>
         </div>
         <div class="actions">
-          ${hasPermission(this.session.permissions, 'control_managed_agent') ? html`<button @click=${this.startSession} ?disabled=${this.starting}>${this.starting ? 'Loading runners…' : 'New session'}</button>` : nothing}
+          ${this.canStartSession ? html`<button class="new-session" @click=${this.startSession} ?disabled=${this.starting}>${this.starting ? 'Loading runners…' : 'New session'}</button>` : nothing}
           <a class="button" href="/console/sessions/worker-results"
             >Worker results</a
           >
@@ -638,12 +672,12 @@ export class SessionsCollection extends LitElement {
         ></session-views>`
       )}
       ${
-        this.runners
+        this.runners && this.canStartSession
           ? html`<new-runner-session-dialog
               collection
               open
               .runners=${this.runners}
-              @runner-session-dialog-hide=${() => (this.runners = undefined)}
+              @runner-session-dialog-hide=${this.closeRunnerDialog}
               @runner-session-started=${(e: CustomEvent<RunnerSessionStarted>) => Router.go(sessionHref(e.detail.session_id))}
             ></new-runner-session-dialog>`
           : nothing

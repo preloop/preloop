@@ -472,6 +472,107 @@ describe('console-find-dialog', () => {
     );
   }
 
+  it('only includes session titles for explicitly submitted words', async () => {
+    const el = await render();
+    let finish!: (rows: FindResult[]) => void;
+    const search = sinon
+      .stub()
+      .callsFake(
+        () => new Promise<FindResult[]>((resolve) => (finish = resolve))
+      );
+    el.sessionSearch = search;
+    await el.open();
+    const button = () =>
+      root(el).querySelector<HTMLButtonElement>('.search-sessions')!;
+    expect(root(el).textContent).to.contain('Session searches are logged.');
+    expect(button().disabled).to.be.true;
+    for (const words of ['invite a member', 'reader@example.com', '   ']) {
+      await type(el, words);
+      expect(button().disabled).to.be.true;
+    }
+    await type(el, 'Build');
+    expect(search.called).to.be.false;
+    button().click();
+    expect(search.calledOnceWith('build')).to.be.true;
+    expect(root(el).activeElement).to.equal(input(el));
+    const signal = search.firstCall.args[1] as AbortSignal;
+    await type(el, 'Rules');
+    expect(signal.aborted).to.be.true;
+    finish([
+      {
+        kind: 'object',
+        label: 'Rules',
+        group: 'Sessions',
+        detail: 'Session',
+        icon: 'chat',
+        id: 'old',
+        href: '/console/sessions/old',
+      },
+    ]);
+    await sleep(FIND_DEBOUNCE_MS + 20);
+    expect(search.calledOnce).to.be.true;
+    expect(root(el).querySelector('[data-kind=object]')).to.equal(null);
+    expect(options(el)[0].dataset.href).to.equal('/console/rules');
+    expect(button().disabled).to.be.false;
+    button().click();
+    el.scope = 'other';
+    await el.updateComplete;
+    expect(search.lastCall.args[1].aborted).to.be.true;
+    expect(input(el).value).to.equal('');
+    expect(button().disabled).to.be.true;
+  });
+
+  it('keeps exact objects and the chosen result when an explicit session read fails or arrives late', async () => {
+    const exact: FindResult = {
+      kind: 'object',
+      label: 'Compile',
+      group: 'Flows',
+      detail: 'Flow',
+      icon: 'diagram-2',
+      id: 'flow',
+      href: '/console/flows/example',
+    };
+    const el = await render(async () => [
+      exact,
+      {
+        ...exact,
+        label: 'Compile logs',
+        id: 'second',
+        href: '/console/flows/second',
+      },
+    ]);
+    const search = sinon.stub();
+    search.onFirstCall().rejects(new Error('Unavailable'));
+    search.onSecondCall().resolves([
+      {
+        ...exact,
+        id: 'session',
+        group: 'Sessions',
+        href: '/console/sessions/example?mode=replay',
+      },
+    ]);
+    el.sessionSearch = search;
+    await el.open();
+    await type(el, 'compile');
+    await waitUntil(() => options(el).length === 2);
+    const button =
+      root(el).querySelector<HTMLButtonElement>('.search-sessions')!;
+    button.click();
+    await waitUntil(() =>
+      root(el).textContent!.includes('Session search failed')
+    );
+    expect(options(el)[0].dataset.href).to.equal(exact.href);
+    key(el, 'ArrowDown');
+    button.click();
+    await waitUntil(() => options(el).length === 3);
+    expect(
+      root(el).querySelector<HTMLElement>('[aria-selected=true]')?.dataset.href
+    ).to.equal('/console/flows/second');
+    expect(button.disabled).to.be.true;
+    key(el, 'Enter');
+    expect(go.calledOnceWith('/console/flows/second')).to.be.true;
+  });
+
   it('only opens a mounted, enabled support assistant and never navigates', async () => {
     const el = await render();
     await el.open();

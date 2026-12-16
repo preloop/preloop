@@ -1,7 +1,11 @@
 /** Opt-in Sessions reads. Import this client from the new console only. */
 import { fetchWithAuth } from './api';
 import { REST_API_PREFIX } from './api-path';
-import type { SessionSearchResponse, TerminalLocation } from './types';
+import type {
+  AccountRuntimeSessionListResponse,
+  SessionSearchResponse,
+  TerminalLocation,
+} from './types';
 import type { CaseRecord } from './work-case-api';
 
 export type SessionState = 'live' | 'idle' | 'ended';
@@ -189,6 +193,22 @@ export function resolveSession(
     '/sessions/resolve?' + new URLSearchParams({ session_id: id }),
     signal
   );
+}
+
+/** Read facts for already visible rows. Only an intentional search uses Find. */
+export function readSessionFacts(
+  ids: string[],
+  startDate: string,
+  related: boolean,
+  signal: AbortSignal
+): Promise<AccountRuntimeSessionListResponse> {
+  const params = new URLSearchParams({
+    start_date: startDate,
+    limit: String(ids.length),
+  });
+  for (const id of ids) params.append('session_ids', id);
+  if (related) params.set('include_related', 'true');
+  return request('/runtime-sessions?' + params, signal);
 }
 
 /** The "In this case" blocks of a session or hosted thread. */

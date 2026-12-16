@@ -1488,6 +1488,231 @@ describe('console frame in the shell', () => {
     expect(find()).to.equal(null);
   });
 
+  it('rechecks the catalogue before routing, including offline and late decisions', async () => {
+    choice = true;
+    const actions = fetchStub.withArgs('/api/v1/actions');
+    const allowed = {
+      version: 2,
+      visibility_revision: 'a',
+      actions: [
+        {
+          id: 'model.add',
+          title: 'Add a model',
+          aliases: ['model.create'],
+          phrases: [],
+          addable: true,
+        },
+      ],
+    };
+    actions.callsFake(async () => json(allowed));
+    const el = await mount();
+    const add = el.shadowRoot!.querySelector('console-add-menu')!;
+    await waitUntil(() => add.actions.length === 1);
+    const navigate = sinon.stub(router, 'render').resolves();
+    try {
+      actions.callsFake(async () => new Response(null, { status: 503 }));
+      await add.launch!('model.add');
+      expect(navigate.called).to.be.false;
+      actions.callsFake(async () => json({ ...allowed, actions: [] }));
+      await add.launch!('model.add');
+      expect(navigate.called).to.be.false;
+      await waitUntil(() => add.actions.length === 0);
+      actions.callsFake(async () => json(allowed));
+      await el['_refreshActions']();
+      let resolve!: (value: Response) => void;
+      actions.callsFake(
+        () => new Promise<Response>((done) => (resolve = done))
+      );
+      const pending = add.launch!('model.add');
+      await waitUntil(() => !!resolve);
+      await setNewConsole(false);
+      resolve(json(allowed));
+      await pending;
+      expect(navigate.called).to.be.false;
+    } finally {
+      navigate.restore();
+    }
+  });
+
+  it('finds pages and New session without searching the session history', async () => {
+    choice = true;
+    const names = fetchStub
+      .withArgs('/api/v1/console/search')
+      .callsFake(async () => json([]));
+    const el = await mount();
+    const find = el.shadowRoot!.querySelector('console-find-dialog')!;
+    await find.open();
+    const root = find.shadowRoot!;
+    const input = root.querySelector('input')!;
+    for (const [i, words] of ['rules', 'new session'].entries()) {
+      input.value = words;
+      input.dispatchEvent(new Event('input'));
+      await waitUntil(() => names.callCount === i + 1);
+      expect(
+        root.querySelector('[aria-selected=true]')?.textContent?.toLowerCase()
+      ).to.include(words);
+      expect(fetchStub.withArgs('/api/v1/sessions/query').called).to.be.false;
+      expect(location.href).not.to.include('new%20session');
+    }
+    const launch = sinon.stub().resolves();
+    find.launch = launch;
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    expect(launch.calledOnceWith('session.start')).to.be.true;
+  });
+
+  it('requires control for New session and rechecks access before opening it', async () => {
+    choice = true;
+    const el = await mount();
+    const find = el.shadowRoot!.querySelector('console-find-dialog')!;
+    await find.open();
+    const root = find.shadowRoot!;
+    const input = root.querySelector('input')!;
+    input.value = 'new session';
+    input.dispatchEvent(new Event('input'));
+    await find.updateComplete;
+    expect(root.querySelector('[data-kind=action]')).to.exist;
+    const navigate = sinon.stub(router, 'render').resolves();
+    try {
+      await find.launch!('session.start');
+      expect(navigate.calledOnceWith('/console/sessions?dialog=new-session')).to
+        .be.true;
+      fetchStub.withArgs('/api/v1/console/navigation').callsFake(async () =>
+        json({
+          scope: 'synthetic-scope',
+          permission_revision: 'p2',
+          children: { home: ['briefing'] },
+          exists: {},
+          sections: [],
+        })
+      );
+      await find.launch!('session.start');
+      expect(navigate.calledOnce).to.be.true;
+      await waitUntil(() => !find.sessionSearch);
+      expect(root.querySelector('.search-sessions')).to.equal(null);
+      expect(root.querySelector('[data-kind=action]')).to.equal(null);
+    } finally {
+      navigate.restore();
+    }
+  });
+
+  it('reopens New session in the mounted collection without rerunning its search', async () => {
+    choice = true;
+    await import('./runtime-sessions-view');
+    const { SessionsCollection } = await import('./sessions-collection');
+    const open = sinon
+      .stub(SessionsCollection.prototype, 'startSession')
+      .resolves();
+    const navigate = sinon.stub(router, 'render').resolves();
+    try {
+      history.replaceState({}, '', '/console/sessions?status=ended');
+      const reads = fetchStub
+        .withArgs('/api/v1/sessions/query')
+        .callsFake(async () =>
+          json({ items: [], total: 0, next_cursor: null })
+        );
+      const el = await fixture<ConsoleShell>(html`
+        <console-shell
+          ><runtime-sessions-view></runtime-sessions-view
+        ></console-shell>
+      `);
+      await waitUntil(() => reads.called);
+      const count = reads.callCount;
+      const find = el.shadowRoot!.querySelector('console-find-dialog')!;
+      await find.launch!('session.start');
+      await find.launch!('session.start');
+      expect(open.calledTwice).to.be.true;
+      expect(navigate.called).to.be.false;
+      expect(reads.callCount).to.equal(count);
+      expect(location.search).to.equal('?status=ended');
+    } finally {
+      open.restore();
+      navigate.restore();
+    }
+  });
+
+  it('offers session search without New session to a reader', async () => {
+    history.replaceState({}, '', '/console/sessions');
+    choice = true;
+    fetchStub.withArgs(sinon.match(/auth\/users\/me$/)).callsFake(async () =>
+      json({
+        id: 'member-1',
+        account_id: 'account-1',
+        permissions: ['view_runtime_sessions'],
+      })
+    );
+    const el = await mount();
+    const find = el.shadowRoot!.querySelector('console-find-dialog')!;
+    await find.open();
+    const root = find.shadowRoot!;
+    const input = root.querySelector('input')!;
+    input.value = 'new session';
+    input.dispatchEvent(new Event('input'));
+    await find.updateComplete;
+    expect(root.querySelector('.search-sessions')).to.exist;
+    expect(root.querySelector('[data-kind=action]')).to.equal(null);
+  });
+
+  it('keeps equally named sessions distinct during a partial search failure', async () => {
+    choice = true;
+    fetchStub.withArgs('/api/v1/sessions/query').callsFake(async () =>
+      json({
+        items: ['first', 'second'].map((id) => ({
+          id: 'session-' + id,
+          runtime_session_id: 'session-' + id,
+          display_title: 'Same title',
+          agent_name: 'Checks',
+          state: 'idle',
+          last_activity_at: '2026-10-12T08:03:00Z',
+        })),
+      })
+    );
+    fetchStub
+      .withArgs('/api/v1/console/search')
+      .callsFake(async () => new Response(null, { status: 503 }));
+    const shell = await mount();
+    const find = shell.shadowRoot!.querySelector('console-find-dialog')!;
+    await find.open();
+    const root = find.shadowRoot!;
+    const input = root.querySelector('input')!;
+    input.value = 'Same title';
+    input.dispatchEvent(new Event('input'));
+    await find.updateComplete;
+    root.querySelector<HTMLButtonElement>('.search-sessions')!.click();
+    await waitUntil(() =>
+      root.querySelector('[data-testid=find-server-error]')
+    );
+    const matches = [...root.querySelectorAll('[data-kind=object]')];
+    expect(matches).to.have.length(2);
+    expect(matches[0].textContent).not.to.equal(matches[1].textContent);
+    expect(root.textContent).not.to.contain('No matches.');
+    const link = root.querySelector<HTMLAnchorElement>('.session-window')!;
+    const id = new URL(link.href).pathname.split('/').pop();
+    expect(id).to.match(/^session-(first|second)$/);
+    expect(find.account).not.to.equal('');
+    const popup = sinon.stub(window, 'open').returns(null);
+    try {
+      const focus = sinon.spy();
+      const media = sinon
+        .stub(window, 'matchMedia')
+        .returns({ matches: false } as MediaQueryList);
+      try {
+        popup.returns({ focus, closed: true } as unknown as Window);
+        link.click();
+        expect(popup.firstCall.args.slice(0, 2)).to.eql([
+          '/console/sessions/' + id + '?window=1&mode=live',
+          'preloop-session-' + find.account + '-' + id,
+        ]);
+        expect(focus.calledOnce).to.equal(true);
+        expect(find.isOpen).to.equal(false);
+      } finally {
+        media.restore();
+      }
+    } finally {
+      popup.restore();
+      find.close();
+    }
+  });
+
   it('limits Find to scoped session titles and cancels reads on permission changes', async () => {
     choice = true;
     const sessions = fetchStub.withArgs('/api/v1/sessions/query');
@@ -1518,6 +1743,10 @@ describe('console frame in the shell', () => {
     const input = find.shadowRoot!.querySelector('input')!;
     input.value = 'build';
     input.dispatchEvent(new Event('input'));
+    await find.updateComplete;
+    find
+      .shadowRoot!.querySelector<HTMLButtonElement>('.search-sessions')!
+      .click();
     const links = () => [
       ...find.shadowRoot!.querySelectorAll<HTMLElement>('[data-kind="object"]'),
     ];
@@ -1550,6 +1779,10 @@ describe('console frame in the shell', () => {
     );
     input.value = 'builds';
     input.dispatchEvent(new Event('input'));
+    await find.updateComplete;
+    find
+      .shadowRoot!.querySelector<HTMLButtonElement>('.search-sessions')!
+      .click();
     await waitUntil(() => sessions.callCount === 2);
     const signal = sessions.lastCall.args[1].signal;
     fetchStub.withArgs('/api/v1/console/navigation').callsFake(async () =>

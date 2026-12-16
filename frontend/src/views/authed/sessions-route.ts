@@ -89,6 +89,7 @@ export class SessionsRoute implements ReactiveController {
     }
     params.delete('sessionId');
     params.delete('q');
+    params.delete('searchRef');
     return (
       '/console/flow-conversations/' +
       thread[1] +

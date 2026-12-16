@@ -4289,6 +4289,9 @@ async def list_account_runtime_sessions(
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0),
     include_related: bool = Query(False),
+    session_ids: list[UUID] | None = Query(
+        None, min_length=1, max_length=50, description="Limit to these runtime sessions"
+    ),
     sort: Literal["last_activity", "started", "cost", "requests"] = Query(
         "last_activity", description="Descending order across all matching sessions"
     ),
@@ -4339,7 +4342,9 @@ async def list_account_runtime_sessions(
         ),
     ),
 ) -> AccountRuntimeSessionListResponse:
-    """List sessions. Without cost access, cost sorting uses last activity."""
+    """List runtime sessions for the current account."""
+    if session_ids and query is not None:
+        raise HTTPException(422, "Exact session lookups cannot include search words")
     if has_artifacts is not None and has_artifacts != "any":
         if has_artifacts not in ARTIFACT_KINDS:
             raise HTTPException(
@@ -4360,14 +4365,16 @@ async def list_account_runtime_sessions(
             query=query,
             include_opening_prompts=_include_opening_prompts(db, current_user, query),
             include_related=include_related,
+            session_ids=[str(value) for value in session_ids] if session_ids else None,
             session_source_type=session_source_type,
             status=status,
             start_date=start_date,
             end_date=end_date,
             limit=limit,
             offset=offset,
-            sort="last_activity" if sort == "cost" and not allowed else sort,
-            background_tasks=background_tasks,
+            sort=sort,
+            # Opening filters or row details must not schedule title generation.
+            background_tasks=None if session_ids else background_tasks,
             agent=str(agent_id) if agent_id is not None else agent,
             agent_kind=agent_kind,
             alias=alias,
