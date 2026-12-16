@@ -1,3 +1,5 @@
+import { Router } from '../../router';
+import { SessionsRoute } from './sessions-route';
 import { consoleHref } from '../../console-route-aliases';
 import { isNewConsole } from '../../utils/console-preferences';
 import { takeSessionSearch } from '../../utils/session-search-context';
@@ -360,7 +362,14 @@ export class RuntimeSessionsView extends LitElement {
     const value = window.history.state?.sessionQuery;
     return typeof value === 'string' ? value : '';
   }
-  private onPopState = () => this.applyLocation();
+  private onPopState = () => {
+    if (
+      isNewConsole() &&
+      !new URLSearchParams(location.search).has('sessionId')
+    )
+      return;
+    this.applyLocation();
+  };
 
   static styles = [
     unsafeCSS(consoleStyles),
@@ -991,9 +1000,13 @@ export class RuntimeSessionsView extends LitElement {
     `,
   ];
 
-  connectedCallback() {
-    super.connectedCallback();
+  private readonly route = new SessionsRoute(
+    this,
+    () => this.startReader(),
+    () => this.stopReader()
+  );
 
+  private startReader(): void {
     if (!this.initialized) {
       if (this.selectedRange !== 'custom') {
         this.applyPresetDates(this.selectedRange);
@@ -1019,8 +1032,9 @@ export class RuntimeSessionsView extends LitElement {
     }
   }
 
-  disconnectedCallback(): void {
-    super.disconnectedCallback();
+  private stopReader(): void {
+    this.initialized = false;
+    this.loadSequence++;
     this.unsubscribeRealtime?.();
     if (this.refreshTimer !== null) {
       window.clearTimeout(this.refreshTimer);
@@ -1035,7 +1049,7 @@ export class RuntimeSessionsView extends LitElement {
 
   /** Reused routes do not reconnect or emit popstate on in-page links. */
   onAfterEnter(): void {
-    this.applyLocation();
+    if (this.route.enter()) this.applyLocation();
   }
 
   /** Whether the page is answering a content query rather than listing. */
@@ -2087,6 +2101,10 @@ export class RuntimeSessionsView extends LitElement {
   private resultOrigin: HTMLElement | null = null;
 
   private backToList(restoreFocus = true): void {
+    if (isNewConsole()) {
+      Router.go('/console/sessions');
+      return;
+    }
     this.selectedSessionId = null;
     this.focusTurnId = null;
     this.focusArtifactId = null;
@@ -3842,6 +3860,8 @@ export class RuntimeSessionsView extends LitElement {
   }
 
   render() {
+    const collection = this.route.render();
+    if (collection !== null) return collection;
     const filters = this.extraFilters;
     const selected =
       this.selectedSessionId &&

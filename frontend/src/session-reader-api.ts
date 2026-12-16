@@ -230,13 +230,15 @@ export const sessionViews = {
   run(
     id: string,
     cursor?: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    offset = 0
   ): Promise<{
     saved_search: SavedSessionView;
     search: SessionPage | SessionSearchResponse;
   }> {
     return request(viewPath(id) + '/run', signal, 'POST', {
       cursor,
+      ...(offset ? { offset } : {}),
       limit: 50,
     });
   },

@@ -136,6 +136,36 @@ export class NewRunnerSessionDialog extends LitElement {
           --sl-input-height-medium: 44px;
         }
       }
+      @media (max-width: 767px), (pointer: coarse) {
+        :host([collection]) {
+          --sl-input-height-medium: 44px;
+        }
+        :host([collection]) sl-dialog::part(close-button) {
+          min-width: 44px;
+          min-height: 44px;
+        }
+      }
+      @media (max-width: 767px) {
+        :host([collection]) sl-dialog::part(panel) {
+          width: 100vw;
+          max-width: 100vw;
+          height: 100dvh;
+          max-height: 100dvh;
+          border-radius: 0;
+        }
+        :host([collection]) .workspace-kind::part(button-group__base) {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        :host([collection]) sl-radio-button::part(button) {
+          width: 100%;
+        }
+        :host([collection]) sl-radio-button::part(label) {
+          white-space: normal;
+          line-height: 1.25;
+          padding-inline: var(--sl-spacing-x-small);
+        }
+      }
     `,
   ];
 

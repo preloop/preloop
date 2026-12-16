@@ -12,6 +12,7 @@ import {
 import { legacyConsolePath } from './console-route-aliases';
 import { currentConsoleSession } from './console-session';
 import { Router, type LoadingRenderer, type LoadingSlot } from './router';
+import { sessionsShape, sessionsPath } from './views/authed/sessions-route';
 import { flowsRoute } from './views/authed/flows-route';
 
 export function trackerRoute(path: string): ConsoleRouteShape | undefined {
@@ -56,14 +57,16 @@ function opted(slot: LoadingSlot): LoadingRenderer | null {
   const session = currentConsoleSession();
   const path = slot.pathname;
   if (!session?.enabled || !path || slot.atOutlet) return null;
-  const legacy = legacyConsolePath(path);
-  const tracker = trackerRoute(legacy);
-  if (tracker)
+  if (sessionsPath(path)) {
+    // Fetch the collection alongside the route host. A failed import will
+    // be retried by the host, which owns the in-place retry UI.
+    void import('./views/authed/sessions-collection').catch(() => undefined);
     return consoleLoadingRenderer(
-      () => tracker,
+      () => sessionsShape,
       () => Router.go(path)
     );
-  if (legacy !== '/console/flows') return null;
+  }
+  if (legacyConsolePath(path) !== '/console/flows') return null;
   return consoleLoadingRenderer(
     () => flowsRoute({ permissions: session.permissions }),
     () => Router.go(path)

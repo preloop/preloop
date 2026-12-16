@@ -283,7 +283,7 @@ export class ConsoleWindowedList<
     );
   }
 
-  private handleScroll(): void {
+  protected handleScroll(): void {
     this.windowRows();
     const body = this.scroller!;
     if (
@@ -293,7 +293,7 @@ export class ConsoleWindowedList<
       this.requestMore();
   }
 
-  private requestMore(event?: MouseEvent): void {
+  protected requestMore(event?: MouseEvent): void {
     if (!this.more || this.fetching) return;
     if (event?.detail === 0) this.focusAfterLoad = this.rows.length;
     this.dispatchEvent(new CustomEvent('load-more'));
@@ -317,6 +317,40 @@ export class ConsoleWindowedList<
         this.pinned = undefined;
       }}
     >
+      ${this.renderCells(row, index, open, detailId)}
+    </tr>`;
+  }
+
+  /** Specialized tables can supply cells while keeping row identity and focus. */
+  protected renderCells(
+    row: ConsoleRow,
+    _index: number,
+    open: boolean,
+    detailId: string
+  ): unknown {
+    return html`
+      <td class="name">
+        <a
+          href=${row.href}
+          @pointerenter=${row.warm ?? nothing}
+          @focus=${row.warm ?? nothing}
+          >${row.name}</a
+        >
+      </td>
+      ${row.facts.map((value, i) => html`<td class="fact ${this.columns[i + 1]?.numeric ? 'number' : ''}"><span class="label">${this.columns[i + 1]?.label} · </span>${value}</td>`)}
+      <td class="action">
+        <button
+          type="button"
+          aria-expanded=${open}
+          aria-controls=${ifDefined(open ? detailId : undefined)}
+          aria-label=${'Actions and details for ' + row.name}
+          @click=${() => {
+            this.expanded = open ? undefined : row.id;
+          }}
+        >
+          •••
+        </button>
+      </td>
       ${
         row.content !== undefined
           ? html`<td class="compound" colspan=${this.columns.length + 1}>
@@ -354,10 +388,10 @@ export class ConsoleWindowedList<
                   : nothing
               } `
       }
-    </tr>`;
+    `;
   }
 
-  private renderBody(): unknown {
+  protected renderBody(): unknown {
     if (this.loading)
       return Array.from(
         { length: 16 },
