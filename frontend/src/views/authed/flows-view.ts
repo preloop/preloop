@@ -1,5 +1,5 @@
 import { PagedFlows } from './paged-flows';
-import type { FlowListSession } from './flows-route';
+import { flowListSession, type FlowListSession } from './flows-route';
 import {
   getConsoleSnapshotScope,
   readConsoleSnapshot,
@@ -969,6 +969,8 @@ export class FlowsView extends LitElement {
 
   async connectedCallback() {
     super.connectedCallback();
+    // The frame publishes the person's choice and scoped cache before mount.
+    this.consoleSession ??= flowListSession();
     if (this.consoleSession?.enabled) {
       this.isLoading = false;
       this.paged = new PagedFlows(this, this.consoleSession, (busy) => {

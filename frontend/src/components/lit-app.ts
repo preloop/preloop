@@ -16,7 +16,7 @@ import {
 import { loadCapabilities, NO_CAPABILITIES } from '../capabilities';
 import { consoleRouteLoaders } from './console-route-loaders';
 import { publicRouteLoaders } from './public-route-loaders';
-import { routeLoadingRenderer } from './route-loading';
+import { consoleRouteLoadingRenderer } from '../console-loading';
 import { getBrandConfig, isSaaS, isSelfHosted } from '../brand-config';
 import {
   pagesFromRuntimeConfig,
@@ -378,7 +378,7 @@ export class LitApp extends LitElement {
     router.setOutlet(outlet);
     // Route chunks are fetched on demand, so the router needs somewhere to say
     // "still loading" and somewhere to offer a retry when a chunk never lands.
-    router.setLoadingRenderer(routeLoadingRenderer);
+    router.setLoadingRenderer(consoleRouteLoadingRenderer);
 
     // Note: Page view tracking is handled in main.ts to avoid duplication
     // and ensure all navigation methods are tracked

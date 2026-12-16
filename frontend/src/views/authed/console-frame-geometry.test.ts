@@ -13,11 +13,12 @@ import {
 } from '../../components/console-navigation';
 import {
   isNewConsole,
-  resetConsolePreferencesForTest,
+  setConsoleFramesAvailable,
   setNewConsole,
 } from '../../utils/console-preferences';
 import './console-shell';
 import { newFrameOffset, type ConsoleShell } from './console-shell';
+import { currentConsoleSession } from '../../console-session';
 import { resetPricingContentForTests } from '../../utils/pricing-content';
 
 function json(body: unknown): Response {
@@ -162,9 +163,15 @@ describe('console navigation tree', () => {
 describe('console frame in the shell', () => {
   let fetchStub: sinon.SinonStub;
 
-  beforeEach(() => {
+  // The person's saved choice on the synthetic server (GET/PATCH /console/me).
+  let choice: boolean | null;
+  let revision: number;
+
+  beforeEach(async () => {
     resetPricingContentForTests();
-    resetConsolePreferencesForTest();
+    await setConsoleFramesAvailable(false);
+    choice = null;
+    revision = 0;
     (window as any).BRAND_CONFIG = {
       name: 'Preloop',
       domain: 'example.com',
@@ -182,34 +189,62 @@ describe('console frame in the shell', () => {
     invalidateApiCaches();
     localStorage.setItem('accessToken', 'test-access-token');
     fetchStub = sinon.stub(window, 'fetch');
-    fetchStub.callsFake(async (input: RequestInfo | URL) => {
-      const url = typeof input === 'string' ? input : input.toString();
-      if (url.endsWith('/api/v1/features')) {
-        return json({ plugins: [], features: { policies_console: true } });
+    fetchStub.callsFake(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.endsWith('/api/v1/console/me')) {
+          if (init?.method === 'PATCH') {
+            const patch = JSON.parse(String(init.body));
+            if ('new_console' in patch) choice = patch.new_console;
+            revision++;
+          }
+          return json({
+            scope: 'synthetic-scope',
+            revision: String(revision),
+            impersonating: false,
+            new_console: choice,
+            revealed: [],
+            show_everything: false,
+            sections: {},
+            home_tab: null,
+          });
+        }
+        if (url.endsWith('/api/v1/console/navigation')) {
+          return json({
+            scope: 'synthetic-scope',
+            permission_revision: 'p1',
+            children: {},
+            exists: {},
+            sections: [],
+          });
+        }
+        if (url.endsWith('/api/v1/features')) {
+          return json({ plugins: [], features: { policies_console: true } });
+        }
+        if (url.endsWith('/api/v1/auth/users/me')) {
+          return json({
+            username: 'test',
+            email: 'test@example.com',
+            email_verified: true,
+            permissions: null,
+          });
+        }
+        if (
+          url.startsWith('/api/v1/flows/executions') ||
+          url.startsWith('/api/v1/approval-requests') ||
+          url.endsWith('/api/v1/trackers')
+        ) {
+          return json([]);
+        }
+        return json({});
       }
-      if (url.endsWith('/api/v1/auth/users/me')) {
-        return json({
-          username: 'test',
-          email: 'test@example.com',
-          email_verified: true,
-          permissions: null,
-        });
-      }
-      if (
-        url.startsWith('/api/v1/flows/executions') ||
-        url.startsWith('/api/v1/approval-requests') ||
-        url.endsWith('/api/v1/trackers')
-      ) {
-        return json([]);
-      }
-      return json({});
-    });
+    );
     window.history.replaceState({}, '', '/console/rules');
   });
 
   afterEach(async () => {
+    await setConsoleFramesAvailable(false);
     fetchStub.restore();
-    resetConsolePreferencesForTest();
     localStorage.removeItem('accessToken');
     window.history.replaceState({}, '', '/');
     await setViewport({ width: 1280, height: 800 });
@@ -223,6 +258,7 @@ describe('console frame in the shell', () => {
       () => el.shadowRoot!.querySelector('slot:not([name])'),
       'outlet ready'
     );
+    await el.updateComplete;
     return el;
   }
 
@@ -253,7 +289,7 @@ describe('console frame in the shell', () => {
   ] as const) {
     it(`lays out the new frame at ${width} px`, async () => {
       await setViewport({ width, height: 800 });
-      setNewConsole(true);
+      choice = true;
       const el = await mount();
       const navigation = nav(el);
       await navigation.updateComplete;
@@ -291,7 +327,7 @@ describe('console frame in the shell', () => {
   }
 
   it('marks the current owner and prints only headed sections', async () => {
-    setNewConsole(true);
+    choice = true;
     const el = await mount();
     const root = nav(el).shadowRoot!;
     await nav(el).updateComplete;
@@ -314,12 +350,12 @@ describe('console frame in the shell', () => {
     const el = await mount();
     const child = el.querySelector('.routed-child');
     const main = el.shadowRoot!.querySelector('#console-main');
-    setNewConsole(true);
+    await setNewConsole(true);
     await el.updateComplete;
     expect(nav(el)).to.exist;
     expect(el.querySelector('.routed-child')).to.equal(child);
     expect(el.shadowRoot!.querySelector('#console-main')).to.equal(main);
-    setNewConsole(false);
+    await setNewConsole(false);
     await el.updateComplete;
     expect(nav(el)).to.equal(null);
     expect(el.querySelector('.routed-child')).to.equal(child);
@@ -328,7 +364,7 @@ describe('console frame in the shell', () => {
 
   it('opens the drawer, makes the page inert, and returns focus on Escape', async () => {
     await setViewport({ width: 820, height: 800 });
-    setNewConsole(true);
+    choice = true;
     const el = await mount();
     const navigation = nav(el);
     await navigation.updateComplete;
@@ -365,7 +401,7 @@ describe('console frame in the shell', () => {
   });
 
   it('shows the routed waiting count on Inbox', async () => {
-    setNewConsole(true);
+    choice = true;
     const el = await mount();
     window.dispatchEvent(
       new CustomEvent(PENDING_APPROVALS_EVENT, { detail: 3 })
@@ -379,7 +415,7 @@ describe('console frame in the shell', () => {
   });
 
   it('keeps the skip link, the main target and the banners', async () => {
-    setNewConsole(true);
+    choice = true;
     const el = await mount();
     const root = el.shadowRoot!;
     expect(root.querySelector('a.skip-link')).to.exist;
@@ -398,7 +434,7 @@ describe('console frame in the shell', () => {
   });
 
   it('draws no navigation in window mode', async () => {
-    setNewConsole(true);
+    choice = true;
     window.history.replaceState({}, '', '/console/sessions?window=1');
     const el = await mount();
     expect(nav(el)).to.equal(null);
@@ -406,23 +442,51 @@ describe('console frame in the shell', () => {
   });
 
   it('gates a new path by the page it mounts', async () => {
-    fetchStub.callsFake(async (input: RequestInfo | URL) => {
-      const url = typeof input === 'string' ? input : input.toString();
-      if (url.endsWith('/api/v1/features')) {
-        return json({ plugins: [], features: { policies_console: true } });
+    fetchStub.callsFake(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.endsWith('/api/v1/console/me')) {
+          if (init?.method === 'PATCH') {
+            const patch = JSON.parse(String(init.body));
+            if ('new_console' in patch) choice = patch.new_console;
+            revision++;
+          }
+          return json({
+            scope: 'synthetic-scope',
+            revision: String(revision),
+            impersonating: false,
+            new_console: choice,
+            revealed: [],
+            show_everything: false,
+            sections: {},
+            home_tab: null,
+          });
+        }
+        if (url.endsWith('/api/v1/console/navigation')) {
+          return json({
+            scope: 'synthetic-scope',
+            permission_revision: 'p1',
+            children: {},
+            exists: {},
+            sections: [],
+          });
+        }
+        if (url.endsWith('/api/v1/features')) {
+          return json({ plugins: [], features: { policies_console: true } });
+        }
+        if (url.endsWith('/api/v1/auth/users/me')) {
+          return json({
+            username: 'test',
+            email: 'test@example.com',
+            email_verified: true,
+            permissions: ['view_agents'],
+          });
+        }
+        return json([]);
       }
-      if (url.endsWith('/api/v1/auth/users/me')) {
-        return json({
-          username: 'test',
-          email: 'test@example.com',
-          email_verified: true,
-          permissions: ['view_agents'],
-        });
-      }
-      return json([]);
-    });
+    );
     window.history.replaceState({}, '', '/console/spend');
-    setNewConsole(true);
+    choice = true;
     const el = await fixture<ConsoleShell>(
       html`<console-shell><div>child</div></console-shell>`
     );
@@ -433,5 +497,59 @@ describe('console frame in the shell', () => {
     window.history.replaceState({}, '', '/console/agents');
     window.dispatchEvent(new Event(LOCATION_CHANGED));
     await waitUntil(() => el.shadowRoot!.querySelector('slot:not([name])'));
+  });
+
+  it('publishes a scoped session for the new frame and disposes it on leave', async () => {
+    choice = true;
+    const el = await mount();
+    await waitUntil(() => currentConsoleSession()?.enabled, 'session');
+    const session = currentConsoleSession()!;
+    expect(session.cache.scope.scope).to.equal('synthetic-scope');
+    await setNewConsole(false);
+    await el.updateComplete;
+    // Same scope: the cache is kept, only the choice changes.
+    expect(currentConsoleSession()?.cache).to.equal(session.cache);
+    expect(currentConsoleSession()?.enabled).to.equal(false);
+    el.remove();
+    expect(session.cache.disposed).to.equal(true);
+    expect(currentConsoleSession()).to.equal(null);
+  });
+
+  it('cross-fades a newly routed page only in the new frame', async () => {
+    choice = true;
+    const el = await mount();
+    const page = document.createElement('div');
+    const animate = sinon.spy(page, 'animate');
+    el.replaceChildren(page);
+    window.history.replaceState({}, '', '/console/agents');
+    window.dispatchEvent(new Event(LOCATION_CHANGED));
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    expect(animate.called).to.equal(!reduced);
+    await setNewConsole(false);
+    animate.resetHistory();
+    window.dispatchEvent(new Event(LOCATION_CHANGED));
+    expect(animate.called).to.equal(false);
+  });
+
+  it('warms the Flows list on navigation-link intent in the new frame', async () => {
+    choice = true;
+    const el = await mount();
+    await waitUntil(() => currentConsoleSession()?.enabled, 'session');
+    const navigation = nav(el);
+    await navigation.updateComplete;
+    const link = navigation.shadowRoot!.querySelector<HTMLElement>(
+      'aside.static a[href="/console/flows"]'
+    );
+    expect(link, 'Flows link').to.exist;
+    link!.dispatchEvent(new Event('pointerenter'));
+    await waitUntil(
+      () =>
+        fetchStub
+          .getCalls()
+          .some((call) =>
+            String(call.args[0]).includes('/api/v1/flows/summary?skip=0')
+          ),
+      'first page warmed'
+    );
   });
 });

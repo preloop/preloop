@@ -48,7 +48,6 @@ import {
 } from '../utils/attention-summary';
 import { debugLog } from '../utils/debug';
 import { showToast } from './confirm-dialog';
-import { isNewConsole, setNewConsole } from '../utils/console-preferences';
 
 /** The sentence for a failed bell decision: the server's words when it sent any. */
 function decisionErrorMessage(
@@ -114,14 +113,6 @@ export class ConsoleHeader extends LitElement {
   /** Drawn as the new frame's 56 px top bar (find and add slots). */
   @property({ type: Boolean, reflect: true, attribute: 'new-frame' })
   newFrame = false;
-
-  /**
-   * Try the new console / Switch back. Commits the person's choice; the
-   * shell changes its chrome in place, the page underneath stays.
-   */
-  private toggleConsoleFrame = () => {
-    setNewConsole(!isNewConsole());
-  };
 
   @state() private approvalsCheck: BellCheck = 'checking';
   @state() private runsCheck: BellCheck = 'checking';
@@ -354,11 +345,6 @@ export class ConsoleHeader extends LitElement {
       :host([new-frame]) ::slotted([slot='find']) {
         display: none;
       }
-    }
-    .frame-hint {
-      display: block;
-      font-size: var(--sl-font-size-x-small);
-      color: var(--console-meta-color);
     }
     .nav-toggle {
       display: flex;
@@ -1963,14 +1949,6 @@ export class ConsoleHeader extends LitElement {
               >
                 <sl-icon name="bell" slot="prefix"></sl-icon>
                 Notification preferences
-              </sl-menu-item>
-              <sl-menu-item
-                data-testid="console-frame-switch"
-                @click=${this.toggleConsoleFrame}
-              >
-                <sl-icon name="layout-sidebar" slot="prefix"></sl-icon>
-                ${this.newFrame ? 'Switch back' : 'Try the new console'}
-                <span class="frame-hint">Only your view changes.</span>
               </sl-menu-item>
               <sl-divider></sl-divider>
               <console-frame-switch

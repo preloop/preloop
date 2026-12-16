@@ -4,6 +4,7 @@ import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '../components/logo-component';
 import { Router } from '../router';
 import { legacyConsolePath } from '../console-route-aliases';
+import { consolePanelMotion } from '../console-transition';
 
 /**
  * The new console frame: sidebar (232 px), icon rail (64 px, 768 to
@@ -578,6 +579,8 @@ export class ConsoleNavigation extends LitElement {
   @property({ type: Number }) waiting = 0;
   @property({ type: Boolean, reflect: true }) open = false;
   @property({ type: Boolean }) loading = false;
+  /** Called on a link's focus or pointer intent (passive warming only). */
+  @property({ attribute: false }) warm?: (href: string) => void;
 
   @state() private _moreOpen = false;
 
@@ -585,6 +588,7 @@ export class ConsoleNavigation extends LitElement {
 
   static styles = [
     frameStyles,
+    consolePanelMotion,
     css`
       :host {
         display: contents;
@@ -695,7 +699,7 @@ export class ConsoleNavigation extends LitElement {
       }
       @media (prefers-reduced-motion: no-preference) {
         .vnav {
-          animation: drawer-in 220ms var(--ease-out, ease-out);
+          animation: drawer-in var(--console-panel-duration) ease-out;
         }
         @keyframes drawer-in {
           from {
@@ -797,6 +801,8 @@ export class ConsoleNavigation extends LitElement {
       data-entry=${entry.id}
       title=${entry.label}
       aria-current=${current ? 'page' : nothing}
+      @focus=${() => this.warm?.(entry.href)}
+      @pointerenter=${() => this.warm?.(entry.href)}
       @click=${(e: MouseEvent) => this._follow(e, entry.href)}
       ><sl-icon name=${entry.icon} aria-hidden="true"></sl-icon
       ><span class="label">${entry.label}</span>${extra}</a
@@ -857,6 +863,8 @@ export class ConsoleNavigation extends LitElement {
                       (link) =>
                         html`<a
                           href=${link.href}
+                          @focus=${() => this.warm?.(link.href)}
+                          @pointerenter=${() => this.warm?.(link.href)}
                           @click=${(e: MouseEvent) => this._follow(e, link.href)}
                           >${link.label}</a
                         >`
@@ -870,6 +878,7 @@ export class ConsoleNavigation extends LitElement {
   private _side(popup: boolean): TemplateResult {
     return html`<aside
       class="side ${popup ? 'vnav' : 'static'}"
+      data-console-panel=${popup ? '' : nothing}
       role=${popup ? 'dialog' : nothing}
       aria-modal=${popup ? 'true' : nothing}
       aria-label=${popup ? 'Menu' : nothing}
