@@ -1,0 +1,525 @@
+/**
+ * Typed client for the grouped Work reads (runs, flows and runners) and for
+ * the work selections that apply one action to many of them.
+ *
+ * Every list read is server paged with an opaque cursor and its counts come
+ * from separate count calls. Run reads share one filter snapshot: the first
+ * groups read returns `as_of` and every later read of the same view echoes it,
+ * so counts and pages agree while new runs arrive.
+ */
+import { ApiError, fetchWithAuth } from './api';
+import { REST_API_PREFIX } from './api-path';
+
+export interface CursorList<T> {
+  items: T[];
+  next_cursor: string | null;
+}
+
+type Param = string | number | boolean | readonly string[] | null | undefined;
+
+/** Encode a query, repeating array values and dropping empty ones. */
+export function queryString(params: Readonly<Record<string, Param>>): string {
+  const search = new URLSearchParams();
+  for (const [name, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === '') continue;
+    if (Array.isArray(value)) {
+      for (const item of value as readonly string[]) search.append(name, item);
+    } else search.set(name, String(value));
+  }
+  const text = search.toString();
+  return text ? '?' + text : '';
+}
+
+function detailOf(body: unknown, fallback: string): string {
+  const detail = (body as { detail?: unknown } | null)?.detail;
+  return typeof detail === 'string' && detail ? detail : fallback;
+}
+
+async function call<T>(
+  path: string,
+  fallback: string,
+  init: { signal?: AbortSignal; method?: string; body?: unknown } = {}
+): Promise<T> {
+  const write = init.method && init.method !== 'GET';
+  const response = await fetchWithAuth(REST_API_PREFIX + path, {
+    signal: init.signal,
+    method: init.method,
+    passive: !write,
+    headers:
+      init.body === undefined
+        ? undefined
+        : { 'Content-Type': 'application/json' },
+    body: init.body === undefined ? undefined : JSON.stringify(init.body),
+  });
+  const body = await response.json().catch(() => null);
+  if (!response.ok)
+    throw new ApiError(
+      detailOf(body, fallback),
+      response.status,
+      undefined,
+      (body as Record<string, unknown> | null) ?? undefined
+    );
+  return body as T;
+}
+
+const seg = encodeURIComponent;
+
+// ---------------------------------------------------------------- Runs
+
+export type RunGroupBy = 'flow' | 'outcome' | 'cause';
+export type RunOutcome =
+  'waiting' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'skipped';
+export const RUN_OUTCOMES: readonly RunOutcome[] = [
+  'waiting',
+  'running',
+  'failed',
+  'cancelled',
+  'succeeded',
+  'skipped',
+];
+
+export interface RunFilters {
+  search?: string;
+  runner_id?: string;
+  tracker_id?: string;
+  status?: readonly RunOutcome[];
+  include_skipped?: boolean;
+  started_after?: string;
+  started_before?: string;
+  as_of?: string;
+}
+
+export interface RunLatest {
+  id: string;
+  flow_id: string;
+  flow_name: string;
+  subject: string | null;
+  subject_url: string | null;
+  start_time: string | null;
+}
+
+export interface RunGroup {
+  key: string;
+  label: string;
+  runs: number;
+  failed: number;
+  affected_flows: number;
+  latest: RunLatest | null;
+  estimated_cost_usd: number | null;
+  priced_runs: number;
+}
+
+export interface RunGroupPage extends CursorList<RunGroup> {
+  as_of: string;
+}
+
+export interface RunCount {
+  matched: number;
+  total: number;
+  groups: Record<RunGroupBy, number>;
+}
+
+export interface RunRow {
+  id: string;
+  flow_id: string;
+  flow_name: string;
+  status: string;
+  outcome: RunOutcome;
+  failure_category: string | null;
+  cause_label: string | null;
+  start_time: string | null;
+  end_time: string | null;
+  subject: string | null;
+  subject_url: string | null;
+  estimated_cost_usd: number | null;
+  runner_name: string | null;
+  can_stop: boolean;
+  can_retry: boolean;
+}
+
+function runParams(filters: RunFilters): Record<string, Param> {
+  return { ...filters };
+}
+
+export function runGroups(
+  by: RunGroupBy,
+  filters: RunFilters,
+  cursor: string | null,
+  limit: number,
+  signal?: AbortSignal
+): Promise<RunGroupPage> {
+  return call(
+    '/runs/groups' + queryString({ by, ...runParams(filters), cursor, limit }),
+    'Run groups could not refresh.',
+    { signal }
+  );
+}
+
+export function runCount(
+  filters: RunFilters,
+  signal?: AbortSignal
+): Promise<RunCount> {
+  return call(
+    '/runs/count' + queryString(runParams(filters)),
+    'Could not count runs.',
+    { signal }
+  );
+}
+
+export function groupRuns(
+  by: RunGroupBy,
+  key: string,
+  filters: RunFilters,
+  cursor: string | null,
+  limit: number,
+  signal?: AbortSignal
+): Promise<CursorList<RunRow>> {
+  return call(
+    `/runs/groups/${seg(by)}/${seg(key)}/runs` +
+      queryString({ ...runParams(filters), cursor, limit }),
+    'Could not load the runs of this group.',
+    { signal }
+  );
+}
+
+export function groupRunCount(
+  by: RunGroupBy,
+  key: string,
+  filters: RunFilters,
+  signal?: AbortSignal
+): Promise<{ matched: number }> {
+  return call(
+    `/runs/groups/${seg(by)}/${seg(key)}/count` +
+      queryString(runParams(filters)),
+    'Could not count the runs of this group.',
+    { signal }
+  );
+}
+
+// ---------------------------------------------------------------- Flows
+
+export type FlowGroupBy = 'preset' | 'tracker' | 'pool' | 'state';
+export type FlowState = 'enabled' | 'paused' | 'retired';
+
+export interface FlowFilters {
+  search?: string;
+  state?: FlowState;
+  tracker_id?: string;
+  pool?: string;
+  last_run_before?: string;
+  never_run?: boolean;
+  include_retired?: boolean;
+}
+
+export interface FlowGroup {
+  key: string;
+  label: string;
+  detail: string | null;
+  flows: number;
+  paused: number;
+  retired: number;
+  latest_status: string | null;
+  latest_run_at: string | null;
+}
+
+export interface FlowItem {
+  id: string;
+  name: string;
+  is_enabled: boolean;
+  retired_at: string | null;
+  config_revision: number | null;
+  trigger_event_source: string | null;
+  trigger_event_types: string[] | null;
+  schedule_state?: unknown;
+  last_run: { id: string; status: string; start_time: string | null } | null;
+  total_runs: number | null;
+}
+
+export function flowGroups(
+  by: FlowGroupBy,
+  filters: FlowFilters,
+  cursor: string | null,
+  limit: number,
+  signal?: AbortSignal
+): Promise<CursorList<FlowGroup>> {
+  return call(
+    '/flows/groups' + queryString({ by, ...filters, cursor, limit }),
+    'Could not refresh flows.',
+    { signal }
+  );
+}
+
+export function flowCount(
+  filters: FlowFilters,
+  signal?: AbortSignal
+): Promise<{ matched: number; total: number }> {
+  return call(
+    '/flows/count' + queryString({ ...filters }),
+    'Could not count flows.',
+    {
+      signal,
+    }
+  );
+}
+
+export function groupFlows(
+  by: FlowGroupBy,
+  key: string,
+  filters: FlowFilters,
+  cursor: string | null,
+  limit: number,
+  signal?: AbortSignal
+): Promise<CursorList<FlowItem>> {
+  return call(
+    `/flows/groups/${seg(by)}/${seg(key)}/flows` +
+      queryString({ ...filters, cursor, limit }),
+    'Could not load the flows of this group.',
+    { signal }
+  );
+}
+
+export interface FlowLifecycle {
+  id: string;
+  is_enabled: boolean;
+  retired_at: string | null;
+}
+
+export function retireFlow(
+  id: string,
+  configRevision?: number | null
+): Promise<FlowLifecycle> {
+  return call(`/flows/${seg(id)}/retire`, 'Could not retire this flow.', {
+    method: 'POST',
+    body: configRevision == null ? {} : { config_revision: configRevision },
+  });
+}
+
+export function restoreFlow(
+  id: string,
+  configRevision?: number | null
+): Promise<FlowLifecycle> {
+  return call(`/flows/${seg(id)}/restore`, 'Could not restore this flow.', {
+    method: 'POST',
+    body: configRevision == null ? {} : { config_revision: configRevision },
+  });
+}
+
+// ---------------------------------------------------------------- Runners
+
+export type RunnerGroupBy = 'pool' | 'owner';
+
+export interface RunnerFilters {
+  search?: string;
+  state?: 'online' | 'offline' | 'paused' | 'retired';
+  pool?: string;
+  owner_id?: string;
+  include_retired?: boolean;
+}
+
+export interface RunnerGroup {
+  key: string;
+  label: string;
+  detail: string | null;
+  runners: number;
+  online: number;
+  busy: number;
+  paused: number;
+  available: number;
+  retired: number;
+}
+
+export interface RunnerItem {
+  id: string;
+  name: string;
+  owner_name: string | null;
+  owner_id: string | null;
+  status: string;
+  paused: boolean;
+  retired_at: string | null;
+  capacity: number | null;
+  concurrency: number | null;
+  reported_concurrency: number | null;
+  running: number;
+  last_heartbeat: string | null;
+  flow_execution_consent: string | null;
+  labels: string[];
+  is_owner: boolean;
+}
+
+export function runnerGroups(
+  by: RunnerGroupBy,
+  filters: RunnerFilters,
+  cursor: string | null,
+  limit: number,
+  signal?: AbortSignal
+): Promise<CursorList<RunnerGroup>> {
+  return call(
+    '/runners/groups' + queryString({ by, ...filters, cursor, limit }),
+    'Runner inventory unavailable.',
+    { signal }
+  );
+}
+
+export function runnerCount(
+  filters: RunnerFilters,
+  signal?: AbortSignal
+): Promise<{ matched: number; total: number; pools: number }> {
+  return call(
+    '/runners/count' + queryString({ ...filters }),
+    'Could not count runners.',
+    { signal }
+  );
+}
+
+export function groupRunners(
+  by: RunnerGroupBy,
+  key: string,
+  filters: RunnerFilters,
+  cursor: string | null,
+  limit: number,
+  signal?: AbortSignal
+): Promise<CursorList<RunnerItem>> {
+  return call(
+    `/runners/groups/${seg(by)}/${seg(key)}/runners` +
+      queryString({ ...filters, cursor, limit }),
+    'Could not load the runners of this group.',
+    { signal }
+  );
+}
+
+export function retireRunner(id: string): Promise<unknown> {
+  return call(`/runners/${seg(id)}/retire`, 'Could not retire this runner.', {
+    method: 'POST',
+  });
+}
+
+// ---------------------------------------------------------------- Selections
+
+export type WorkKind = 'run' | 'flow' | 'runner';
+export type WorkAction = 'stop' | 'pause' | 'resume' | 'retire' | 'restore';
+
+export type WorkScope =
+  | { type: 'ids'; ids: string[] }
+  | {
+      type: 'query';
+      filters: Record<string, unknown>;
+      group: { by: string; key: string } | null;
+      as_of?: string;
+    };
+
+export interface WorkSelectionRequest {
+  kind: WorkKind;
+  action: WorkAction;
+  scope: WorkScope;
+  exclude_ids: string[];
+}
+
+export type WorkItemOutcome =
+  | 'eligible'
+  | 'already'
+  | 'blocked'
+  | 'applied'
+  | 'changed'
+  | 'failed'
+  | 'rejected';
+
+export interface WorkItem {
+  target_id: string;
+  name: string;
+  subject?: string | null;
+  outcome: WorkItemOutcome;
+  reason: string | null;
+}
+
+export interface WorkPreview {
+  id: string;
+  kind: WorkKind;
+  action: WorkAction;
+  expires_at: string;
+  query_hash: string;
+  eligible_count: number;
+  already_count: number;
+  blocked_count: number;
+  changed_count: number;
+  items_preview: WorkItem[];
+  next_cursor: string | null;
+}
+
+export interface WorkProgress {
+  id: string;
+  kind?: WorkKind;
+  action?: WorkAction;
+  state: 'previewed' | 'applying' | 'applied' | 'expired';
+  counts: {
+    eligible: number;
+    applied: number;
+    already: number;
+    changed: number;
+    failed: number;
+    rejected: number;
+    blocked: number;
+  };
+  expires_at?: string;
+}
+
+/** The selection was reviewed too long ago; the person must review it again. */
+export class SelectionExpiredError extends Error {
+  constructor() {
+    super('expired');
+    this.name = 'SelectionExpiredError';
+  }
+}
+
+export function previewSelection(
+  request: WorkSelectionRequest
+): Promise<WorkPreview> {
+  return call('/work-selections/preview', 'Could not review this selection.', {
+    method: 'POST',
+    body: request,
+  });
+}
+
+export function selectionItems(
+  id: string,
+  cursor: string | null,
+  outcome?: WorkItemOutcome,
+  limit = 50,
+  signal?: AbortSignal
+): Promise<CursorList<WorkItem>> {
+  return call(
+    `/work-selections/${seg(id)}/items` +
+      queryString({ cursor, limit, outcome }),
+    'Could not load the selection.',
+    { signal }
+  );
+}
+
+export async function applySelection(
+  id: string,
+  idempotencyKey: string
+): Promise<WorkProgress> {
+  try {
+    return await call<WorkProgress>(
+      `/work-selections/${seg(id)}/apply`,
+      'Could not apply this change.',
+      { method: 'POST', body: { idempotency_key: idempotencyKey } }
+    );
+  } catch (error) {
+    if (
+      error instanceof ApiError &&
+      error.status === 409 &&
+      error.message === 'expired'
+    )
+      throw new SelectionExpiredError();
+    throw error;
+  }
+}
+
+export function selectionProgress(
+  id: string,
+  signal?: AbortSignal
+): Promise<WorkProgress> {
+  return call(`/work-selections/${seg(id)}`, 'Could not check progress.', {
+    signal,
+  });
+}

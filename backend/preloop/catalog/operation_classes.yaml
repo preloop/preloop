@@ -998,6 +998,16 @@
   preview_flow_schedule_api_v1_flows_schedule_preview_post
 - R GET /api/v1/flows/summary
   read_flow_summaries_api_v1_flows_summary_get
+- R GET /api/v1/flows/count
+  read_flow_count_api_v1_flows_count_get
+- R GET /api/v1/flows/groups
+  read_flow_groups_api_v1_flows_groups_get
+- R GET /api/v1/flows/groups/{by}/{key}/flows
+  read_flow_group_members_api_v1_flows_groups__by___key__flows_get
+- P POST /api/v1/flows/{flow_id}/restore
+  restore_flow_api_v1_flows__flow_id__restore_post
+- P POST /api/v1/flows/{flow_id}/retire
+  retire_flow_api_v1_flows__flow_id__retire_post
 - R GET /api/v1/guide/me
   read_guide_preference_api_v1_guide_me_get
 - W PATCH /api/v1/guide/me
@@ -1310,6 +1320,24 @@
   runner_fleet_summary_api_v1_runners_fleet_summary_get
 - P POST /api/v1/runners/register
   register_runner_api_v1_runners_register_post
+- R GET /api/v1/runners/count
+  read_runner_count_api_v1_runners_count_get
+- R GET /api/v1/runners/groups
+  read_runner_groups_api_v1_runners_groups_get
+- R GET /api/v1/runners/groups/{by}/{key}/runners
+  read_runner_group_members_api_v1_runners_groups__by___key__runners_get
+- R GET /api/v1/runners/{runner_id}/impact
+  read_runner_impact_api_v1_runners__runner_id__impact_get
+- P POST /api/v1/runners/{runner_id}/retire
+  retire_runner_api_v1_runners__runner_id__retire_post
+- R GET /api/v1/runs/count
+  read_run_count_api_v1_runs_count_get
+- R GET /api/v1/runs/groups
+  read_run_groups_api_v1_runs_groups_get
+- R GET /api/v1/runs/groups/{by}/{key}/count
+  read_run_group_count_api_v1_runs_groups__by___key__count_get
+- R GET /api/v1/runs/groups/{by}/{key}/runs
+  read_run_group_members_api_v1_runs_groups__by___key__runs_get
 - R GET /api/v1/runtime-sessions
   list_account_runtime_sessions_api_v1_runtime_sessions_get
 - R POST /api/v1/runtime-sessions
@@ -1602,6 +1630,14 @@
   get_weekly_report_preferences_api_v1_weekly_report_preferences_get
 - W PUT /api/v1/weekly-report/preferences
   put_weekly_report_preferences_api_v1_weekly_report_preferences_put
+- P POST /api/v1/work-selections/preview
+  preview_work_selection_api_v1_work_selections_preview_post
+- R GET /api/v1/work-selections/{selection_id}
+  read_work_selection_api_v1_work_selections__selection_id__get
+- P POST /api/v1/work-selections/{selection_id}/apply
+  apply_work_selection_api_v1_work_selections__selection_id__apply_post
+- R GET /api/v1/work-selections/{selection_id}/items
+  read_work_selection_items_api_v1_work_selections__selection_id__items_get
 - P PATCH /api/v1/work/compliance/{issue_id}
   apply_wording_api_v1_work_compliance__issue_id__patch
 - R GET /api/v1/work/installations/{installation_id}/projects
