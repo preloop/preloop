@@ -7,6 +7,7 @@ from sqlalchemy import ColumnElement, String, case, cast, func, select, true, tu
 from sqlalchemy.orm import Session, defer
 
 from preloop.models import models
+from preloop.models.crud.ci_subscription import endpoint_read_projection
 
 Row = TypeVar("Row", bound=models.Base)
 
@@ -55,10 +56,7 @@ def newest(
     if model is models.WebhookDelivery:
         query = query.options(defer(models.WebhookDelivery.payload))
     if model is models.WebhookEndpoint:
-        query = query.options(
-            defer(models.WebhookEndpoint.secret_encrypted),
-            defer(models.WebhookEndpoint.dispatch_token_encrypted),
-        )
+        query = query.options(endpoint_read_projection())
     return list(
         db.scalars(
             query.order_by(model.created_at.desc(), model.id.desc()).limit(limit)

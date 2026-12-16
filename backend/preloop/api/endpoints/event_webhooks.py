@@ -28,7 +28,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
@@ -153,8 +153,12 @@ def _to_read(endpoint: models.WebhookEndpoint) -> WebhookEndpointRead:
         created_at=getattr(endpoint, "created_at", None),
         delivery_kind=getattr(endpoint, "delivery_kind", None) or "http",
         dispatch_event_type=getattr(endpoint, "dispatch_event_type", None),
-        dispatch_credential_configured=bool(
-            getattr(endpoint, "dispatch_token_encrypted", None)
+        # For projected reads, ck_webhook_endpoint_dispatch_settings guarantees
+        # that exactly the GitHub dispatch rows have a stored credential.
+        dispatch_credential_configured=(
+            is_github_dispatch(endpoint)
+            if "dispatch_token_encrypted" in inspect(endpoint).unloaded
+            else bool(endpoint.dispatch_token_encrypted)
         ),
     )
 
