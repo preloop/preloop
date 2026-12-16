@@ -251,8 +251,9 @@ export class InboxNeedsYou extends LitElement {
       case 'discoveries':
         return html`<inbox-discovery .row=${row}></inbox-discovery>`;
       default:
-        if (row.evidence.source === 'mcp')
+        if (row.evidence.source === 'mcp' || row.evidence.source === 'agent')
           return html`<inbox-notice
+            compact
             .row=${row}
             .permissions=${currentConsoleSession()?.permissions}
           ></inbox-notice>`;

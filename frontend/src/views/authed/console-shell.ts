@@ -1234,7 +1234,7 @@ export class ConsoleShell extends LitElement {
     return async (query, signal) => {
       const sources = await Promise.allSettled([
         kinds.length ? searchNames(scope, kinds, query, signal) : [],
-        sessions ? searchSessions(sessions, query, signal) : [],
+        sessions ? searchSessions(sessions, scope, query, signal) : [],
       ]);
       const matches = sources.flatMap((source) =>
         source.status === 'fulfilled' ? source.value : []
@@ -2796,6 +2796,8 @@ export class ConsoleShell extends LitElement {
   private _renderNewTopBarSlots(): TemplateResult {
     const access = this._navAccess();
     const { tree, foot, actions, findActions } = this._forms(this._catalogue);
+    const navigation = this._scope ? getNavigation() : null;
+    const mapAvailable = navigation?.children.home?.includes('map') ?? false;
     return html`<button
         class="frame-menu"
         slot="nav-toggle"
@@ -2811,9 +2813,9 @@ export class ConsoleShell extends LitElement {
         @find-open=${(event: CustomEvent<string>) => {
           this._findTarget = event.detail;
         }}
-        .pages=${pageResults(tree, foot, access)}
-        .actions=${actionResults(actions)}
-        .search=${nameSearch(access)}
+        .pages=${pageResults(tree, foot, access, navigation?.preview_access, mapAvailable)}
+        .actions=${findActions}
+        .supportEnabled=${!!navigation && access.feature('cloud_support')}
         .warm=${this._warmLink}
         .scope=${this._scope}
       ></console-find-dialog>

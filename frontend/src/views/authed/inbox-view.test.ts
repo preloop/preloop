@@ -3,6 +3,7 @@ import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import { invalidateApiCaches } from '../../api';
 import {
+  inboxBadge,
   inboxFilters,
   inboxHref,
   inboxRoutes,
@@ -186,6 +187,100 @@ describe('Inbox, the routed queue', () => {
     expect(root(view).querySelector('.count')!.textContent).to.contain(
       '3 of 3'
     );
+  });
+
+  it('keeps Decided status and full tool choices in the URL, page and count', async () => {
+    counts = { ...counts, decided: 1, tools: ['publish', 'export'] };
+    const search = '?state=decided&status=declined&tool=export';
+    const view = await mount('/console/inbox/approvals', search);
+    await ready(view);
+    expect(document.title).to.match(/^Inbox/);
+    const tool = root(view).querySelector<HTMLSelectElement>(
+      '[aria-label="Tool"]'
+    )!;
+    await waitUntil(() => tool?.options.length === 3);
+    expect(tool.value).to.equal('export');
+    expect(
+      root(view).querySelector<HTMLSelectElement>('[aria-label="Status"]')!
+        .value
+    ).to.equal('declined');
+    for (const path of ['/console/inbox', '/console/inbox/count']) {
+      const params = requests.find((u) =>
+        u.pathname.endsWith(path)
+      )!.searchParams;
+      expect(params.get('status')).to.equal('declined');
+      expect(params.get('tool')).to.equal('export');
+      expect(params.get('kind')).to.equal('approvals');
+    }
+    const next = root(view).querySelector<HTMLAnchorElement>('nav a')!;
+    expect(next.href).not.to.contain('status=');
+    expect(
+      inboxHref(inboxFilters('/console/inbox/approvals', search))
+    ).to.equal('/console/inbox/approvals' + search);
+  });
+
+  it('shows an incomplete agent with a quoted repair command and scoped actions', async () => {
+    pages = () =>
+      json({
+        items: [
+          {
+            ...failure,
+            id: 'agent:one',
+            title: "Build's worker",
+            detail: 'Setup incomplete',
+            evidence: {
+              source: 'agent',
+              agent_id: 'one',
+              agent_kind: 'codex',
+              onboarding_state: 'incomplete',
+              can_manage: true,
+            },
+          },
+        ],
+        next_cursor: null,
+      });
+    const view = await mount();
+    await ready(view);
+    const notice = root(view).querySelector('inbox-notice')!;
+    await notice.updateComplete;
+    const body = notice.shadowRoot!;
+    expect(body.textContent).to.include(
+      "preloop agents onboard 'Build'\\''s worker'"
+    );
+    expect(body.querySelector('a')!.getAttribute('href')).to.equal(
+      '/console/agents/one'
+    );
+    expect(body.querySelector('sl-copy-button')).to.exist;
+    expect(body.textContent).to.contain('Snooze 7 days');
+  });
+
+  it('never publishes a search or Decided count over the current scoped badge', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'current',
+      account: 'team',
+      person: 'member',
+      effectivePerson: 'member',
+      accessRevision: '1',
+    });
+    setConsoleSession({ enabled: true, cache, permissions: null });
+    try {
+      const first = await mount();
+      await ready(first);
+      await waitUntil(() => inboxBadge(cache)?.waiting === 3);
+      counts = { ...counts, waiting: 1 };
+      const next = await mount(
+        '/console/inbox',
+        '?state=decided&q=publish&status=approved'
+      );
+      await waitUntil(() => next['counts']?.waiting === 1);
+      expect(inboxBadge(cache)?.waiting).to.equal(3);
+      counts = { ...counts, scope: 'elsewhere', waiting: 9 };
+      await mount('/console/inbox', '?q=other');
+      await waitUntil(() => cache.disposed);
+      expect(inboxBadge(cache)).to.equal(undefined);
+    } finally {
+      setConsoleSession(null);
+    }
   });
 
   it('orders the tabs Waiting then Decided and keeps filters in the URL', async () => {
@@ -385,6 +480,79 @@ describe('Inbox, the routed queue', () => {
     ).to.equal('All approvals');
   });
 
+  it('selects the approvals alias from More without losing Decided filters', async () => {
+    await setViewport({ width: 390, height: 844 });
+    const old = location.href;
+    try {
+      const view = await mount(
+        '/console/inbox',
+        '?state=decided&status=declined'
+      );
+      await ready(view);
+      const menu = root(view).querySelector('header sl-menu')!;
+      expect(menu).to.exist;
+      menu.dispatchEvent(
+        new CustomEvent('sl-select', {
+          detail: { item: menu.querySelector('sl-menu-item') },
+        })
+      );
+      await view.updateComplete;
+      expect(location.pathname + location.search).to.equal(
+        '/console/inbox/approvals?state=decided&status=declined'
+      );
+      expect(
+        inboxFilters('/console/approvals', '?status=denied').status
+      ).to.equal('declined');
+      expect(
+        inboxFilters('/console/approvals', '?status=unknown').state
+      ).to.equal('waiting');
+    } finally {
+      history.replaceState(null, '', old);
+      await setViewport({ width: 1280, height: 800 });
+    }
+  });
+
+  it('returns to the same decision on a warm mount and rejects a different scope', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'current',
+      account: 'team',
+      person: 'member',
+      effectivePerson: 'member',
+      accessRevision: '1',
+    });
+    setConsoleSession({ enabled: true, cache, permissions: null });
+    const old = history.state;
+    try {
+      const first = await mount();
+      await ready(first);
+      root(first).querySelectorAll<HTMLButtonElement>('.row')[1].click();
+      await first.updateComplete;
+      const decision = root(first).querySelectorAll('inbox-decision')[1];
+      await decision.updateComplete;
+      const link =
+        decision.shadowRoot!.querySelector<HTMLAnchorElement>('[data-case]')!;
+      link.addEventListener('click', (event) => event.preventDefault());
+      link.click();
+      first.remove();
+      const back = await mount();
+      await waitUntil(
+        () =>
+          root(back).activeElement?.closest('article')?.dataset.id ===
+          'approval:req-2'
+      );
+      pages = () =>
+        json({ scope: 'other', items: [approval(99)], next_cursor: null });
+      const other = await mount('/console/inbox', '?q=other');
+      await waitUntil(() => cache.disposed);
+      await other.updateComplete;
+      expect(root(back).querySelector('article')).not.to.exist;
+      expect(root(other).querySelector('article')).not.to.exist;
+    } finally {
+      history.replaceState(old, '');
+      setConsoleSession(null);
+    }
+  });
+
   it('reads the approvals alias as the approvals kind', async () => {
     for (const path of ['/console/approvals', '/console/inbox/approvals']) {
       requests.length = 0;
@@ -477,10 +645,73 @@ describe('Inbox, the routed queue', () => {
     await Promise.all(animations.map((animation) => animation.finished));
     const top = offset();
     root(view).querySelector<HTMLElement>('.more sl-button')!.click();
-    await waitUntil(() => root(view).querySelectorAll('article').length === 51);
+    await waitUntil(() => view['pager']?.rows.length === 51);
+    expect(root(view).querySelectorAll('article').length).to.be.lessThan(51);
     expect(offset()).to.equal(top);
     const second = requests.filter((u) => u.searchParams.get('cursor'));
     expect(second[0].searchParams.get('cursor')).to.equal('c1');
+  });
+
+  it('follows the shell scroll port even if it mounts after the list', async () => {
+    pages = () =>
+      json({
+        items: Array.from({ length: 50 }, (_, i) => approval(i)),
+        next_cursor: null,
+      });
+    const host = await fixture<HTMLElement>(
+      html`<div><inbox-view></inbox-view></div>`
+    );
+    const view = host.querySelector('inbox-view') as InboxView;
+    await ready(view);
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML =
+      '<div class="main-content" style="overflow:auto;height:540px"><slot></slot></div>';
+    const port = shadow.querySelector<HTMLElement>('.main-content')!;
+    await nextFrame();
+    await nextFrame();
+    await waitUntil(() => view['scroller'] === port);
+    port.scrollTop = port.scrollHeight;
+    await waitUntil(() =>
+      root(view).querySelector('article[data-id="approval:req-49"]')
+    );
+    expect(root(view).querySelectorAll('article').length).to.be.lessThan(25);
+  });
+
+  it('reads the next cursor on scroll without taking focus or losing the anchor', async () => {
+    pages = (url) => {
+      const start = Number(url.searchParams.get('cursor') || 0);
+      return json({
+        items: Array.from({ length: 50 }, (_, i) => approval(start + i)),
+        next_cursor: start < 100 ? String(start + 50) : null,
+      });
+    };
+    const view = await mount();
+    await ready(view);
+    const previous = window.scrollY;
+    try {
+      for (const size of [100, 150]) {
+        const end = root(view)
+          .querySelector('.list')!
+          .getBoundingClientRect().bottom;
+        window.scrollBy(0, end - window.innerHeight - 30);
+        await waitUntil(() => view['pager']?.rows.length === size);
+        await nextFrame();
+        await nextFrame();
+        const article = root(view).querySelector(
+          `article[data-id="approval:req-${size - 51}"]`
+        )!;
+        expect(article).to.exist;
+        expect(
+          Math.abs(article.getBoundingClientRect().bottom - window.innerHeight)
+        ).to.be.lessThan(120);
+        expect(root(view).activeElement?.tagName).to.equal('H1');
+        expect(root(view).querySelectorAll('article').length).to.be.lessThan(
+          40
+        );
+      }
+    } finally {
+      window.scrollTo(0, previous);
+    }
   });
 
   it('keeps at most two pages live and restores the previous window', async () => {
@@ -496,14 +727,15 @@ describe('Inbox, the routed queue', () => {
     const buttons = () =>
       root(view).querySelectorAll<HTMLElement>('.more sl-button');
     buttons()[0].click();
-    await waitUntil(
-      () => root(view).querySelectorAll('article').length === 100
-    );
+    await waitUntil(() => view['pager']?.rows.length === 100);
     buttons()[0].click();
     await waitUntil(() => root(view).textContent!.includes('Previous 50'));
-    expect(root(view).querySelectorAll('article').length).to.equal(100);
-    expect(root(view).querySelector('article .title')!.textContent).to.contain(
-      'refund 50'
+    expect(root(view).querySelectorAll('article').length).to.be.lessThan(40);
+    expect(view['windowStart']).to.equal(50);
+    await waitUntil(
+      () =>
+        root(view).activeElement?.closest('article')?.dataset.id ===
+        'approval:req-100'
     );
     buttons()[0].click();
     await waitUntil(() =>
@@ -511,7 +743,7 @@ describe('Inbox, the routed queue', () => {
         .querySelector('article .title')!
         .textContent!.includes('refund 0')
     );
-    expect(root(view).querySelectorAll('article').length).to.equal(100);
+    expect(root(view).querySelectorAll('article').length).to.be.lessThan(40);
   });
 
   it('opens a directly linked item', async () => {

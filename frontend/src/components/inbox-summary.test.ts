@@ -1,5 +1,7 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { ConsoleReadCache } from '../console-read-cache';
+import { setConsoleSession } from '../console-session';
 import './inbox-summary';
 import {
   averageResponse,
@@ -72,6 +74,37 @@ describe('inbox-summary', () => {
     expect(words).to.contain('97 timed out');
     expect(words).to.contain('100 auto-approved');
     expect(words).to.contain('avg response 4m');
+  });
+
+  it('clears the strip and cached statistics on a membership switch', async () => {
+    const select = (scope: string) =>
+      setConsoleSession({
+        enabled: true,
+        permissions: null,
+        cache: new ConsoleReadCache({
+          scope,
+          account: scope,
+          person: 'member',
+          effectivePerson: 'member',
+          accessRevision: '1',
+        }),
+      });
+    try {
+      select('a');
+      const first = await fixture<InboxSummary>(
+        html`<inbox-summary mode="decided"></inbox-summary>`
+      );
+      await waitUntil(() => text(first).includes('800 approved'));
+      stats = { ...STATS, approved: 130, human_approved: 30 };
+      select('b');
+      const next = await fixture<InboxSummary>(
+        html`<inbox-summary mode="decided"></inbox-summary>`
+      );
+      await waitUntil(() => text(next).includes('30 approved'));
+      expect(text(first)).not.to.include('800 approved');
+    } finally {
+      setConsoleSession(null);
+    }
   });
 
   it('shows nothing without approval access', async () => {

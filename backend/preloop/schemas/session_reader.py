@@ -68,6 +68,12 @@ class SessionQuery(BaseModel):
     cursor: str | None = Field(None, max_length=2048)
     count_only: bool = False
     include_snippet_text: bool = True
+    find_scope: str | None = Field(
+        None,
+        min_length=64,
+        max_length=64,
+        description="Console Find scope. Match session names only and rank exact titles first.",
+    )
 
 
 class SessionControl(BaseModel):

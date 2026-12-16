@@ -21547,6 +21547,30 @@ paths:
             type: string
           - type: 'null'
           title: Kind
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - pending
+            - approved
+            - declined
+            - expired
+            - cancelled
+            type: string
+          - type: 'null'
+          title: Status
+      - name: tool
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 255
+          - type: 'null'
+          title: Tool
       - name: q
         in: query
         required: false
@@ -21616,6 +21640,56 @@ paths:
       security:
       - bearerAuth: []
       parameters:
+      - name: state
+        in: query
+        required: false
+        schema:
+          enum:
+          - waiting
+          - decided
+          type: string
+          default: waiting
+          title: State
+      - name: kind
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - approvals
+            - questions
+            - access
+            - discoveries
+            - failures
+            - limits
+            - assignments
+            type: string
+          - type: 'null'
+          title: Kind
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - pending
+            - approved
+            - declined
+            - expired
+            - cancelled
+            type: string
+          - type: 'null'
+          title: Status
+      - name: tool
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 255
+          - type: 'null'
+          title: Tool
       - name: q
         in: query
         required: false
@@ -76979,16 +77053,31 @@ components:
             type: integer
           type: object
           title: By Kind
+        tools:
+          items:
+            type: string
+          type: array
+          title: Tools
+        mine_by_kind:
+          additionalProperties:
+            type: integer
+          type: object
+          title: Mine By Kind
       type: object
       required:
       - waiting
       - decided
       - mine
       - by_kind
+      - tools
+      - mine_by_kind
       title: InboxCount
       description: Independent counts; ``waiting`` is what the badge and Home show.
     InboxDismissed:
       properties:
+        scope:
+          type: string
+          title: Scope
         items:
           items:
             additionalProperties: true
@@ -76997,11 +77086,15 @@ components:
           title: Items
       type: object
       required:
+      - scope
       - items
       title: InboxDismissed
       description: Advisory rows hidden by a dismissal that still matches.
     InboxPage:
       properties:
+        scope:
+          type: string
+          title: Scope
         items:
           items:
             additionalProperties: true
@@ -77015,6 +77108,7 @@ components:
           title: Next Cursor
       type: object
       required:
+      - scope
       - items
       - next_cursor
       title: InboxPage
@@ -95572,6 +95666,15 @@ components:
           type: boolean
           title: Include Snippet Text
           default: true
+        find_scope:
+          anyOf:
+          - type: string
+            maxLength: 64
+            minLength: 64
+          - type: 'null'
+          title: Find Scope
+          description: Console Find scope. Match session names only and rank exact
+            titles first.
       additionalProperties: false
       type: object
       title: SessionQuery

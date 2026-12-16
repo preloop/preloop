@@ -1,3 +1,4 @@
+import { pageTitle } from '../../utils/page-title';
 import { consoleHref } from '../../console-route-aliases';
 import { isNewConsole } from '../../utils/console-preferences';
 import '../../components/work-case';
@@ -46,6 +47,7 @@ import {
   formatApprovalSource,
   getApprovalRepository,
   getApprovalSource,
+  visibleApprovalArguments,
   withoutApprovalMetadata,
 } from '../../utils/approval-identity';
 import {
@@ -745,6 +747,8 @@ export class ApprovalView extends AuthedElement {
 
   connectedCallback() {
     super.connectedCallback();
+    if (isNewConsole() && !this.publicOnly)
+      document.title = pageTitle('Approval case');
     // Extract requestId from URL if not set. The console route
     // (/console/approval/:id), its new navigation path
     // (/console/approvals/:id) and the legacy top-level link (/approval/:id,
@@ -1831,9 +1835,11 @@ export class ApprovalView extends AuthedElement {
     const expiringSoon =
       isPending && !stopped && isExpiringSoon(request, this.nowMs);
 
-    const toolArgs = this.formatToolArgs(
-      withoutApprovalMetadata(request.tool_args)
-    );
+    const storedArgs =
+      isNewConsole() && !this.publicOnly
+        ? visibleApprovalArguments(request.tool_args)
+        : withoutApprovalMetadata(request.tool_args);
+    const toolArgs = this.formatToolArgs(storedArgs);
     const source = formatApprovalSource(getApprovalSource(request.tool_args));
     const requester = approvalRequesterName(request);
 
@@ -1844,7 +1850,6 @@ export class ApprovalView extends AuthedElement {
     const target = approvalTarget(request);
     const modelHold = target?.startsWith('model.');
     const content = this.isLive ? this.heldContent : null;
-    const storedArgs = withoutApprovalMetadata(request.tool_args);
     const isReference = request.rule_context?.reference_only === true;
     const argumentsToShow =
       content ?? (target || isReference ? undefined : storedArgs);
@@ -1936,10 +1941,7 @@ export class ApprovalView extends AuthedElement {
           <div class="content-section">
             <details class="runner-flow-ids">
               <summary>Request ids</summary>
-              <args-diff
-                .args=${withoutApprovalMetadata(request.tool_args)}
-                .raw=${toolArgs}
-              ></args-diff>
+              <args-diff .args=${storedArgs} .raw=${toolArgs}></args-diff>
             </details>
           </div>
         `
@@ -2487,9 +2489,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
           )}
         </ul>`
       : nothing;
-    const args = Object.entries(
-      withoutApprovalMetadata(request.tool_args) ?? {}
-    )
+    const args = Object.entries(visibleApprovalArguments(request.tool_args))
       .filter(([, value]) =>
         ['string', 'number', 'boolean'].includes(typeof value)
       )

@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -175,4 +176,37 @@ def test_api_dismissed_list(
 ) -> None:
     """The dismissed list is readable through the console API."""
     response = client.get("/api/v1/console/inbox/dismissed")
-    assert response.status_code == 200 and response.json() == {"items": []}
+    assert response.status_code == 200 and response.json()["items"] == []
+    assert (
+        response.json()["scope"]
+        == client.get("/api/v1/console/inbox/count").json()["scope"]
+    )
+
+
+def test_failure_visibility_applies_before_grouping(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Resource denials and own-work restrictions affect rows and badges."""
+    from preloop.plugins import account_hooks
+    from preloop.services import member_scope
+
+    own = flow(db_session, test_user)
+    fail(db_session, own, "tool_error")
+    hidden = models.Flow(
+        account_id=test_user.account_id,
+        name="Unassigned",
+        prompt_template="test",
+        agent_config={},
+    )
+    db_session.add(hidden)
+    db_session.flush()
+    fail(db_session, hidden, "tool_error")
+    monkeypatch.setattr(member_scope, "own_work_user_id", lambda *_: test_user.id)
+    assert [row["evidence"]["flow_id"] for row in items(db_session, test_user)] == [
+        str(own.id)
+    ]
+    monkeypatch.setattr(
+        account_hooks, "_authorizer", lambda *_: account_hooks.Decision("deny")
+    )
+    assert not items(db_session, test_user)
+    assert crud.read_counts(db_session, test_user, ADVISORY)["by_kind"]["failures"] == 0
