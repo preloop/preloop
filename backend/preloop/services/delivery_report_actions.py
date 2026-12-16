@@ -295,6 +295,12 @@ def _project_for_follow_up(ctx: ActionContext, follow_up: Mapping[str, Any]) -> 
     if "#" in ref and ref.split("#", 1)[0]:
         names.append(ref.split("#", 1)[0])
     projects = report_work_projects(ctx.report)
+    if projects and any(
+        name.lower() not in {p.lower() for p in projects} for name in names
+    ):
+        raise ReportActionError(
+            "scope", "Choose an item in this report’s project.", 403
+        )
     if len(projects) == 1:
         names.append(projects[0])
     for name in names:
@@ -310,11 +316,14 @@ def _project_for_follow_up(ctx: ActionContext, follow_up: Mapping[str, Any]) -> 
     )
 
 
-async def open_follow_up(ctx: ActionContext, index: int) -> Dict[str, Any]:
+async def open_follow_up(
+    ctx: ActionContext, index: int, *, title: str | None = None
+) -> Dict[str, Any]:
     """Open the proposed follow-up at ``index`` as a labelled tracker issue.
 
     Args:
         ctx: The run and the person clicking.
+        title: Optional reviewed title for the new issue.
         index: The follow-up's position in the report's ``follow_ups``.
 
     Returns:
@@ -332,7 +341,7 @@ async def open_follow_up(ctx: ActionContext, index: int) -> Dict[str, Any]:
         raise ReportActionError(
             "already_decided", "The run already opened this follow-up.", 409
         )
-    title = str(follow_up.get("title") or "").strip()
+    title = (title if title is not None else str(follow_up.get("title") or "")).strip()
     if not title:
         raise ReportActionError("not_found", "The follow-up has no title.", 422)
     key = follow_up_key(index)
@@ -431,7 +440,9 @@ def _reopen_request(
     return request, closed
 
 
-async def reopen_issue(ctx: ActionContext, ref: str) -> Dict[str, Any]:
+async def reopen_issue(
+    ctx: ActionContext, ref: str, *, reason: str | None = None
+) -> Dict[str, Any]:
     """Reopen the issue a reopen request names and post the unmet criteria.
 
     Refused when the request went stale since the assessed revision: the
@@ -440,6 +451,7 @@ async def reopen_issue(ctx: ActionContext, ref: str) -> Dict[str, Any]:
     Args:
         ctx: The run and the person clicking.
         ref: The issue ref the reopen request names.
+        reason: Optional reviewer note from the confirmed update.
 
     Returns:
         The stored decision.
@@ -487,6 +499,11 @@ async def reopen_issue(ctx: ActionContext, ref: str) -> Dict[str, Any]:
         raise ReportActionError(
             "not_found", "The issue is not synced from its tracker.", 404
         )
+    if "#" in ref and ref.split("#", 1)[0].lower() not in {
+        str(getattr(issue.project, "slug", "")).lower(),
+        str(issue.project.identifier).lower(),
+    }:
+        raise ReportActionError("scope", "This issue belongs to another project.", 403)
     key = reopen_key(ref)
     base = {
         "kind": "reopen",
@@ -504,6 +521,9 @@ async def reopen_issue(ctx: ActionContext, ref: str) -> Dict[str, Any]:
         )
         payload = IssueUpdate.model_validate({"status": "open"})
         comment = reopen_comment(request, closed, execution_id=ctx.execution.id)
+        if reason and reason.strip():
+            comment += "\n\n" + reason.strip()
+            base["reason"] = reason.strip()
         request_started = True
         await client.update_issue(target, payload)
         await client.add_comment(target, comment)

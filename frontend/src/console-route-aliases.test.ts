@@ -1,3 +1,4 @@
+import { mockApi, signInForTest } from './test-helpers/capability-api';
 import { expect } from '@open-wc/testing';
 import {
   resetConsolePreferencesForTest,
@@ -238,13 +239,38 @@ describe('console route aliases', () => {
     expect(outlet.firstElementChild?.localName).to.equal('not-found-view');
   });
 
-  it('serves ordinary Access before the hierarchy extension is reported', async () => {
-    await router.render(
-      '/console/people/access?request=approval:example#request'
-    );
-    expect(leaf().localName).to.equal('access-grants-view');
-    expect(router.location!.search).to.equal('?request=approval:example');
-    expect(router.location!.hash).to.equal('#request');
+  it('keeps report email actions and explains missing review on the Rules page', async () => {
+    signInForTest();
+    const api = mockApi();
+    try {
+      for (const base of [
+        '/console/governance',
+        '/console/reports/weekly-review',
+      ]) {
+        await router.render(base + '?kind=policy_notices#week');
+        expect(leaf().localName).to.equal('weekly-report-list');
+        expect(router.location!.hash).to.equal('#week');
+        await router.render(base + '?unsubscribe=weekly-report');
+        expect(leaf().localName).to.equal('governance-view');
+      }
+      await router.render(
+        '/console/reports/weekly-review/findings/f-1#evidence'
+      );
+      expect(router.location!.pathname).to.equal('/console/rules');
+      expect(router.location!.search).to.include('weekly=unavailable');
+      expect(router.location!.hash).to.equal('#evidence');
+      expect(api.callsTo('/api/v1/weekly-report/preferences', 'PUT')).to.be
+        .empty;
+    } finally {
+      api.restore();
+      localStorage.removeItem('accessToken');
+      localStorage.removeItem('refreshToken');
+    }
+  });
+
+  it('withholds a disabled extension and serves it once reported', async () => {
+    await router.render('/console/people/access');
+    expect(leaf().localName).to.equal('not-found-view');
     await router.render('/console/devices');
     // Like the old path: the console home without the fleet capability.
     expect(router.location!.pathname).to.equal('/console');

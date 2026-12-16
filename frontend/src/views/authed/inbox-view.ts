@@ -1358,6 +1358,12 @@ export class InboxView extends LitElement {
 
   private renderAdvisory(row: InboxRow): unknown {
     const evidence = row.evidence as Record<string, unknown>;
+    if (row.kind === 'assignments' && evidence.report_id) {
+      return html`<a
+        href=${'/console/reports/delivery/' + encodeURIComponent(String(evidence.report_id))}
+        >Open delivery report</a
+      >`;
+    }
     if (row.kind === 'failures') {
       const flowId = encodeURIComponent(String(evidence.flow_id ?? ''));
       const newest = evidence.newest_at as string | undefined;

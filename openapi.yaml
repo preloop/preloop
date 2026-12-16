@@ -27733,6 +27733,403 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/compliance-checks:
+    post:
+      tags:
+      - Reports
+      summary: Run Check
+      description: Take a snapshot without running any external analysis.
+      operationId: run_check_api_v1_compliance_checks_post
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CheckDraft'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Run Check Api V1 Compliance Checks Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    get:
+      tags:
+      - Reports
+      summary: Current Check
+      description: Return facts, assigned checks and bounded history.
+      operationId: current_check_api_v1_compliance_checks_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: check
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Check
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Current Check Api V1 Compliance Checks Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/compliance-checks/page:
+    post:
+      tags:
+      - Reports
+      summary: Control Page
+      description: Return a page of controls or device gaps.
+      operationId: control_page_api_v1_compliance_checks_page_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CheckFilter'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Control Page Api V1 Compliance Checks Page Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/compliance-checks/count:
+    post:
+      tags:
+      - Reports
+      summary: Control Count
+      description: Count controls independently of the visible window.
+      operationId: control_count_api_v1_compliance_checks_count_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CheckFilter'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  type: integer
+                type: object
+                title: Response Control Count Api V1 Compliance Checks Count Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/compliance-checks/{check}/export:
+    get:
+      tags:
+      - Reports
+      summary: Export Check
+      description: Export a particular account check, retaining its original rule
+        revisions.
+      operationId: export_check_api_v1_compliance_checks__check__export_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: check
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Check
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Export Check Api V1 Compliance Checks  Check  Export
+                  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/weekly-findings/page:
+    post:
+      tags:
+      - Reports
+      summary: Findings
+      description: Page plugin findings, leaving evidence on the focused read.
+      operationId: findings_api_v1_weekly_findings_page_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FindingFilter'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Findings Api V1 Weekly Findings Page Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/weekly-findings/count:
+    post:
+      tags:
+      - Reports
+      summary: Count Findings
+      description: Return counts in the caller's access scope.
+      operationId: count_findings_api_v1_weekly_findings_count_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FindingFilter'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  type: integer
+                type: object
+                title: Response Count Findings Api V1 Weekly Findings Count Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/weekly-findings/{finding_id}:
+    get:
+      tags:
+      - Reports
+      summary: Finding Detail
+      description: Never include restricted excerpts, ids, amounts or session links.
+      operationId: finding_detail_api_v1_weekly_findings__finding_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: finding_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Finding Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Finding Detail Api V1 Weekly Findings  Finding Id  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/weekly-findings/{finding_id}/decisions:
+    post:
+      tags:
+      - Reports
+      summary: Decide Finding
+      description: Record a reason without changing the underlying rule.
+      operationId: decide_finding_api_v1_weekly_findings__finding_id__decisions_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: finding_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Finding Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FindingDecision'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Decide Finding Api V1 Weekly Findings  Finding Id  Decisions
+                  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/delivery-reports:
     get:
       tags:
@@ -27819,6 +28216,335 @@ paths:
           description: Credential verification unavailable
       security:
       - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/delivery-reports/schedules:
+    get:
+      tags:
+      - Delivery Reports
+      - Delivery Reports
+      summary: Schedule Status
+      description: Only show the owner failures for other recipients.
+      operationId: schedule_status_api_v1_delivery_reports_schedules_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: search
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Search
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Schedule Status Api V1 Delivery Reports Schedules
+                  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    post:
+      tags:
+      - Delivery Reports
+      - Delivery Reports
+      summary: Schedule Report
+      description: Preview first. Re-evaluate the exact scope at confirmation and
+        on each tick.
+      operationId: schedule_report_api_v1_delivery_reports_schedules_post
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ScheduleDraft'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Schedule Report Api V1 Delivery Reports Schedules
+                  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/delivery-reports/page:
+    post:
+      tags:
+      - Delivery Reports
+      - Delivery Reports
+      summary: Week Page
+      description: Return one week window with no spend fields for a non-cost reader.
+      operationId: week_page_api_v1_delivery_reports_page_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportFilter'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Week Page Api V1 Delivery Reports Page Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/delivery-reports/count:
+    post:
+      tags:
+      - Delivery Reports
+      - Delivery Reports
+      summary: Week Count
+      description: Count weeks independently, without loading rows.
+      operationId: week_count_api_v1_delivery_reports_count_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportFilter'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  type: integer
+                type: object
+                title: Response Week Count Api V1 Delivery Reports Count Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/delivery-reports/{execution_id}/work/count:
+    post:
+      tags:
+      - Delivery Reports
+      - Delivery Reports
+      summary: Work Count
+      description: Count the selected section of the stored report.
+      operationId: work_count_api_v1_delivery_reports__execution_id__work_count_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: execution_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Execution Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkFilter'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: integer
+                title: Response Work Count Api V1 Delivery Reports  Execution Id  Work
+                  Count Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/delivery-reports/{execution_id}/work/page:
+    post:
+      tags:
+      - Delivery Reports
+      - Delivery Reports
+      summary: Work Page
+      description: Return only visible work and the runs behind its cost.
+      operationId: work_page_api_v1_delivery_reports__execution_id__work_page_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: execution_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Execution Id
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkFilter'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Work Page Api V1 Delivery Reports  Execution Id  Work
+                  Page Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/delivery-reports/{execution_id}/summary:
+    get:
+      tags:
+      - Delivery Reports
+      - Delivery Reports
+      summary: Week Summary
+      description: Return header facts without unbounded work collections.
+      operationId: week_summary_api_v1_delivery_reports__execution_id__summary_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: execution_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Execution Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Week Summary Api V1 Delivery Reports  Execution Id  Summary
+                  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
       x-restricted-ci: deny
   /api/v1/delivery-reports/{execution_id}:
     get:
@@ -56528,6 +57254,43 @@ components:
       - reason
       title: ChatDeliveryFailure
       description: Pending approvals that could not be posted to a chat provider.
+    CheckDraft:
+      properties:
+        rules:
+          additionalProperties:
+            type: integer
+          type: object
+          maxProperties: 100
+          minProperties: 1
+          title: Rules
+      type: object
+      required:
+      - rules
+      title: CheckDraft
+      description: Selected checks and the revisions that the person reviewed.
+    CheckFilter:
+      properties:
+        check:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Check
+        q:
+          type: string
+          title: Q
+          default: ''
+        state:
+          type: string
+          title: State
+          default: ''
+        control:
+          type: string
+          title: Control
+          default: ''
+      type: object
+      title: CheckFilter
+      description: A control selection, or the gaps in one control.
     CheckMatch:
       properties:
         rule:
@@ -62193,6 +62956,12 @@ components:
           - dismiss
           - close
           title: Kind
+        title:
+          anyOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Title
         index:
           anyOf:
           - type: integer
@@ -67396,6 +68165,72 @@ components:
       - path
       title: FileSource
       description: Local marketplace catalog or directory.
+    FindingDecision:
+      properties:
+        revision:
+          type: string
+          title: Revision
+        decision:
+          type: string
+          enum:
+          - acknowledge
+          - reopen
+          - dismiss
+          - restore
+          title: Decision
+        reason:
+          type: string
+          maxLength: 2000
+          minLength: 1
+          title: Reason
+      type: object
+      required:
+      - revision
+      - decision
+      - reason
+      title: FindingDecision
+      description: A decision applies only to the reviewed revision.
+    FindingFilter:
+      properties:
+        q:
+          type: string
+          title: Q
+          default: ''
+        run_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Run Id
+        user_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: User Id
+        severity:
+          type: string
+          title: Severity
+          default: ''
+        kind:
+          type: string
+          title: Kind
+          default: ''
+        category:
+          type: string
+          title: Category
+          default: ''
+        state:
+          type: string
+          title: State
+          default: ''
+        sort:
+          type: string
+          title: Sort
+          default: ''
+      type: object
+      title: FindingFilter
+      description: Scoped search across weekly runs.
     FleetAgentIdentity:
       properties:
         id:
@@ -85427,53 +86262,35 @@ components:
       title: RenderedOverlay
       description: Exact UTF-8 artifact plus review metadata, suitable for offline
         CLI export.
-    RepairApplyRequest:
+    ReportFilter:
       properties:
-        request_id:
-          type: string
-          format: uuid
-          title: Request Id
-        plan_digest:
-          type: string
-          maxLength: 64
-          minLength: 64
-          title: Plan Digest
-        revision:
-          type: integer
-          title: Revision
-        changes:
-          $ref: '#/components/schemas/RepairChanges'
-      type: object
-      required:
-      - request_id
-      - plan_digest
-      - revision
-      title: RepairApplyRequest
-      description: A confirmed repair plan, bound to the preview it came from.
-    RepairChanges:
-      properties:
-        prompt_template:
+        since:
           anyOf:
           - type: string
-            maxLength: 200000
+            format: date-time
           - type: 'null'
-          title: Prompt Template
-        ai_model_id:
+          title: Since
+        until:
           anyOf:
           - type: string
-            format: uuid
+            format: date-time
           - type: 'null'
-          title: Ai Model Id
+          title: Until
+        q:
+          type: string
+          title: Q
+          default: ''
+        project:
+          type: string
+          title: Project
+          default: ''
+        state:
+          type: string
+          title: State
+          default: ''
       type: object
-      title: RepairChanges
-      description: Fields a repair saves to the flow before the new attempt.
-    RepairPreviewRequest:
-      properties:
-        changes:
-          $ref: '#/components/schemas/RepairChanges'
-      type: object
-      title: RepairPreviewRequest
-      description: Draft of a repair, previewed without writing anything.
+      title: ReportFilter
+      description: Server filters shared by the independent week and count calls.
     ReportPublication:
       properties:
         enabled:
@@ -91378,6 +92195,57 @@ components:
       - release_key
       title: ScanIngestRequest
       description: Trusted controller ingest. Missing product/release is unsupported.
+    ScheduleDraft:
+      properties:
+        project:
+          type: string
+          maxLength: 512
+          minLength: 1
+          title: Project
+        recipients:
+          items:
+            type: string
+            format: uuid
+          type: array
+          maxItems: 50
+          minItems: 1
+          title: Recipients
+        weekday:
+          type: integer
+          maximum: 6.0
+          minimum: 0.0
+          title: Weekday
+          default: 0
+        at:
+          type: string
+          pattern: ^([01]\d|2[0-3]):[0-5]\d$
+          title: At
+          default: 09:00
+        zone:
+          type: string
+          title: Zone
+          default: UTC
+        email:
+          type: boolean
+          title: Email
+          default: false
+        review:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Review
+        sample_project:
+          anyOf:
+          - type: string
+            maxLength: 512
+          - type: 'null'
+          title: Sample Project
+      type: object
+      required:
+      - project
+      - recipients
+      title: ScheduleDraft
+      description: The same input is evaluated for the preview and the confirmed write.
     SchedulePreviewRequest:
       properties:
         schedule_config:
@@ -101065,6 +101933,30 @@ components:
       - at
       title: WeeklySchedule
       description: 'Friendly schedule form: run on selected weekdays at a fixed time.'
+    WorkFilter:
+      properties:
+        section:
+          type: string
+          enum:
+          - shipped
+          - closed_issues
+          - open_past_window
+          - open_questions
+          - follow_ups
+          - reopen_requests
+          title: Section
+          default: shipped
+        q:
+          type: string
+          title: Q
+          default: ''
+        anchor:
+          type: string
+          title: Anchor
+          default: ''
+      type: object
+      title: WorkFilter
+      description: One bounded slice of the existing run document.
     WorkItemCostReport:
       properties:
         period_start:
