@@ -608,6 +608,12 @@ export class DashboardView extends AuthedElement {
    * Next steps checklist so nothing to do goes missing.
    */
   @property({ type: Boolean, attribute: 'plan-shown' }) planShown = false;
+  /**
+   * Home's six sections replace the operator cards. In this mode the view
+   * keeps only what Home has no other home for: Next steps (when no plan
+   * step shows), its dialogs, and the header facts (Fleet map, freshness).
+   */
+  @property({ type: Boolean, attribute: 'steps-only' }) stepsOnly = false;
   private readonly accessibilityStatus = new ConsoleStatus(this);
   @state() private loading = true;
   @state() private inboxReady = false;
@@ -1931,6 +1937,12 @@ export class DashboardView extends AuthedElement {
 
   connectedCallback() {
     super.connectedCallback();
+    if (this.briefing && this.stepsOnly && this.planShown) {
+      // The launcher needs the profile. A saved plan replaces the checklist
+      // and requires no Overview requests or realtime subscription.
+      void this.fetchAdminStatus();
+      return;
+    }
     this.loadDismissedState();
     this.snapshotScope = getConsoleSnapshotScope();
     this.unsubscribeSnapshotReset = onApiCachesInvalidated(() => {
@@ -2480,6 +2492,15 @@ export class DashboardView extends AuthedElement {
           },
         })
       );
+    if (this.stepsOnly && this.briefing) {
+      const shown = !!this.shadowRoot?.querySelector('next-steps-card');
+      if (shown !== this.stepsShown) {
+        this.stepsShown = shown;
+        this.dispatchEvent(
+          new CustomEvent('briefing-steps', { detail: shown })
+        );
+      }
+    }
     if (this.shadowRoot?.querySelector('next-steps-card')) {
       this.scheduleNextStepsPaint();
     }
@@ -5937,6 +5958,29 @@ export class DashboardView extends AuthedElement {
     `;
   }
 
+  /** Next steps and the dialogs its steps open, without the operator cards. */
+  private stepsShown?: boolean;
+  private renderStepsOnly() {
+    if (this.planShown) return nothing;
+    return html`${this.renderNextStepsCard(this.nextStepsView)}
+      <mcp-setup-dialog
+        ?open=${this.showSetupDialog}
+        @close=${() => (this.showSetupDialog = false)}
+      ></mcp-setup-dialog>
+      <budget-limits-dialog
+        ?open=${this.showBudgetDialog}
+        billingEnabled
+        @budget-limits-hide=${() => (this.showBudgetDialog = false)}
+        @budget-policies-changed=${this.handleBudgetPoliciesChanged}
+      ></budget-limits-dialog>
+      <preloop-invite-dialog
+        ?open=${this.isInviteDialogOpen}
+        @close=${() => {
+          this.isInviteDialogOpen = false;
+        }}
+      ></preloop-invite-dialog>`;
+  }
+
   private pendingSection() {
     return html`<div class="preparing" aria-hidden="true">
       ${Array.from({ length: 5 }, () => html`<sl-skeleton></sl-skeleton>`)}
@@ -5965,7 +6009,9 @@ export class DashboardView extends AuthedElement {
     const modern = isNewConsole();
     if (this.briefing)
       return html`${
-        this.error
+        // Each Home section reports its own failure; a legacy read error
+        // behind Next steps must not paint a page-wide alert.
+        this.error && !this.stepsOnly
           ? html`<sl-alert variant="danger" open>${this.error}</sl-alert>`
           : nothing
       }${this.renderOverview(modern)}`;
@@ -6016,6 +6062,7 @@ export class DashboardView extends AuthedElement {
   }
 
   private renderOverview(modern: boolean) {
+    if (this.briefing && this.stepsOnly) return this.renderStepsOnly();
     // The strip and dashboard read independently. Keep the first fill in
     // skeletons until either one answers, so a slow queue can't block Home.
     if (

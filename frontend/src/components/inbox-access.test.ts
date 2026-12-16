@@ -1,4 +1,4 @@
-import { expect, fixture, html } from '@open-wc/testing';
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import type { LitElement } from 'lit';
 import { setViewport } from '@web/test-runner-commands';
@@ -274,5 +274,63 @@ describe('inbox-needs-you on Home', () => {
     )!;
     expect(link.getAttribute('href')).to.equal('/console/inbox');
     expect(needsYouLabel(3, 3)).to.equal('3 waiting');
+  });
+
+  it('keeps actionable price facts on one compact line on wide screens', async () => {
+    await setViewport({ width: 1440, height: 900 });
+    await loadShoelaceTokens();
+    waiting = 3;
+    items = [1, 2, 3].map((i) => ({
+      ...approval(i),
+      kind: 'limits',
+      title: 'Example model needs a price',
+      detail: 'Review unpriced requests',
+      evidence: { price_gap: true, requests: 17 },
+    }));
+    const el = await mount();
+    expect(el.shadowRoot!.textContent).to.contain('17 unpriced requests');
+    expect(el.offsetHeight).to.be.at.most(180);
+  });
+
+  it('reserves the compact notice height once counts arrive ahead of the rows', async () => {
+    await setViewport({ width: 820, height: 900 });
+    await loadShoelaceTokens();
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    (window.fetch as sinon.SinonStub).callsFake(async (input) => {
+      if (String(input).includes('/inbox/count'))
+        return json({
+          waiting: 41,
+          by_kind: { limits: 41 },
+          decided: 0,
+          mine: 0,
+        });
+      await pending;
+      return json({
+        items: [1, 2, 3].map((i) => ({
+          ...approval(i),
+          kind: 'limits',
+          title: 'Example model needs a price',
+          detail: 'Review unpriced requests',
+          evidence: { price_gap: true, requests: 34 },
+        })),
+        next_cursor: null,
+      });
+    });
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you style="width: 760px"></inbox-needs-you>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(
+      () => root.querySelectorAll('.reserved article.notice').length === 3
+    );
+    const reserved = el.offsetHeight;
+    finish();
+    await waitUntil(() => root.querySelector('.count'));
+    expect(reserved).to.be.at.most(180);
+    expect(el.offsetHeight).to.equal(reserved);
+    expect(root.querySelector('.count')!.textContent).to.contain('3 of 41');
   });
 });

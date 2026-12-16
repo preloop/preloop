@@ -1,5 +1,3 @@
-import '../../components/rule-directory';
-import { focusFormTitle, type FormRequest } from '../../services/console-form';
 import { consoleHref, consolePanel } from '../../console-route-aliases';
 import {
   currentConsoleSession,
@@ -15,6 +13,7 @@ import {
   isNewConsole,
   subscribeConsolePreferences,
 } from '../../utils/console-preferences';
+import { toolSetRequest, type MemberAccess } from '../../services/tool-sets';
 import '../../components/approval-readiness';
 import { REST_API_PREFIX } from '../../api-path';
 import { ConsoleStatus } from '../../controllers/console-status';
@@ -4790,10 +4789,10 @@ export class ToolsView extends LitElement {
           this._openMcpServerForm();
           break;
         case 'import':
-          this._triggerImport();
+          if (this.can('manage_policies')) this._triggerImport();
           break;
         case 'export':
-          void this._exportPolicies();
+          if (this.can('view_policies')) void this._exportPolicies();
           break;
       }
     };
@@ -4819,8 +4818,20 @@ export class ToolsView extends LitElement {
               ? html`<sl-menu-item value="add">Add MCP server</sl-menu-item>`
               : nothing
           }
-          <sl-menu-item value="import">Import configuration</sl-menu-item>
-          <sl-menu-item value="export">Export configuration</sl-menu-item>
+          ${
+            this.can('manage_policies')
+              ? html`<sl-menu-item value="import"
+                  >Import configuration</sl-menu-item
+                >`
+              : nothing
+          }
+          ${
+            this.can('view_policies')
+              ? html`<sl-menu-item value="export"
+                  >Export configuration</sl-menu-item
+                >`
+              : nothing
+          }
         </sl-menu>
       </sl-dropdown>
     </div>`;
@@ -5233,32 +5244,35 @@ export class ToolsView extends LitElement {
           }
           ${retry}
           ${
-            this.selectedToolSet?.enabled === false
-              ? html`<p role="status">
-                  This tool set is disabled. Choose an enabled set or All tools
-                  to connect an agent.
-                </p>`
+            !this.detailId && this.assignments.length
+              ? html` <section aria-label="Your tool sets">
+                  <strong>Your tool sets</strong>
+                  ${this.assignments.map((a) => html`<div>${a.name} · ${a.source === 'team' ? 'Team ' + a.label : 'Direct assignment'}${a.enabled ? '' : ' · Disabled'}</div>`)}
+                  <p>
+                    Only tools in every assigned set are available. Account
+                    rules and upstream permissions still apply.
+                  </p>
+                  ${
+                    this.can('view_tools')
+                      ? html`<sl-button
+                          size="small"
+                          data-catalogue
+                          aria-pressed=${this.fullCatalogue}
+                          @click=${() => {
+                            this.fullCatalogue = !this.fullCatalogue;
+                            this._clearFilters();
+                          }}
+                          >${this.fullCatalogue ? 'Show what you can call' : 'View full account catalogue'}</sl-button
+                        >`
+                      : nothing
+                  }
+                </section>`
               : nothing
           }
-          ${
-            this.lostToolSet && !this.setupError
-              ? html`<p role="alert">
-                  The selected tool set is no longer available for setup.
-                  <sl-button
-                    size="small"
-                    ?loading=${this.refreshing}
-                    @click=${this.reviewToolSet}
-                    >${this.memberAccess ? 'Continue without a direct tool set' : 'Refresh tool set access'}</sl-button
-                  >
-                </p>`
-              : nothing
-          }
-          ${this._renderMcpSetup()}
           ${
             !this.detailId &&
-            (!isNewConsole() ||
-              sets ||
-              new URLSearchParams(location.search).get('setup') === 'access')
+            this.memberAccess?.can_manage &&
+            (!isNewConsole() || sets)
               ? html`<div
                   id="mcp-setup-tool-sets"
                   tabindex="-1"

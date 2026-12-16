@@ -114,7 +114,6 @@ describe('Shared rule page', () => {
   }
   afterEach(() => {
     resetConsolePreferencesForTest();
-    resetConfirmDialogForTests();
     fetch.restore();
     go.restore();
     localStorage.clear();
@@ -263,11 +262,9 @@ describe('Shared rule page', () => {
         setNewConsoleForTest(modern);
         overrides['auth/users/me'] = {
           id: 'member',
-          account_id: 'account',
           permissions: [
             'manage_tools',
             'view_tools',
-            'manage_policies',
             ...(allowed ? ['manage_approval_workflows'] : []),
           ],
         };

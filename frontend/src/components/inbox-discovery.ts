@@ -181,6 +181,14 @@ export class InboxDiscovery extends LitElement {
         margin-inline-start: auto;
       }
 
+      @media (max-width: 767px), (pointer: coarse) {
+        :host([compact]) .links a {
+          display: inline-flex;
+          align-items: center;
+          min-height: 44px;
+          min-width: 44px;
+        }
+      }
       @container (min-width: 52rem) {
         :host([compact]) .actions {
           grid-column: 2;

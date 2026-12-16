@@ -94,6 +94,24 @@ describe('pulse-histogram', () => {
     ).to.equal(null);
   });
 
+  it('distinguishes an unmeasured bucket from a measured zero', async () => {
+    const el = await chart();
+    el.series = [
+      { name: 'Calls', values: [null, 0, 1], color: '--sl-color-primary-500' },
+    ];
+    await el.updateComplete;
+    const frame = el.shadowRoot!.querySelector('.frame')!;
+    frame.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home' }));
+    await el.updateComplete;
+    const tooltip = () =>
+      el.shadowRoot!.querySelector('[data-testid="histogram-tooltip"]')!
+        .textContent!;
+    expect(tooltip()).to.include('Not measured');
+    frame.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+    await el.updateComplete;
+    expect(tooltip()).not.to.include('Not measured');
+  });
+
   it('reads bucket by bucket from the keyboard', async () => {
     const el = await chart();
     const frame = el.shadowRoot!.querySelector('.frame') as HTMLElement;

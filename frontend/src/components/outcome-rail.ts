@@ -18,6 +18,7 @@ import {
 } from '../utils/plan-catalogue';
 
 const OPEN_KEY = 'preloop.console.rail.closed';
+const EXPANDED_KEY = 'preloop.console.rail.expanded';
 const DONE_KEY = 'preloop.console.rail.dismissed';
 
 function stored(key: string): string[] {
@@ -58,6 +59,7 @@ export class OutcomeRailView extends LitElement {
   /** A title for the personal plan, which has no outcome. */
   @property() heading = '';
   @property({ type: Boolean }) resume = false;
+  @property({ type: Boolean }) compact = false;
   @state() private closed = false;
   @state() private dismissed = false;
 
@@ -78,6 +80,45 @@ export class OutcomeRailView extends LitElement {
         align-items: baseline;
         gap: var(--sl-spacing-medium);
         padding: var(--sl-spacing-medium) var(--sl-spacing-large);
+      }
+      .head.compact {
+        padding-block: var(--sl-spacing-x-small);
+        min-height: 44px;
+        box-sizing: border-box;
+        align-items: center;
+        font-size: var(--console-text-body);
+      }
+      .head.compact .next {
+        white-space: normal;
+        overflow-wrap: anywhere;
+      }
+      @media (max-width: 767px) {
+        .head.compact {
+          display: grid;
+          grid-template-columns: minmax(0, 1fr) auto;
+          gap: 0 var(--sl-spacing-small);
+          padding-block: 0;
+        }
+        .head.compact .summary {
+          grid-column: 1/-1;
+          grid-row: 2;
+        }
+        .head.compact .link {
+          grid-column: 2;
+          grid-row: 1;
+          min-height: 44px;
+        }
+        .head.compact:has(.next) .summary {
+          grid-column: 1;
+          grid-row: 2;
+          padding-bottom: var(--sl-spacing-x-small);
+        }
+        .head.compact .next {
+          grid-column: 2;
+          grid-row: 2;
+          justify-self: end;
+          max-width: 8rem;
+        }
       }
       .head + .body {
         border-top: 1px solid var(--console-hairline);
@@ -173,21 +214,36 @@ export class OutcomeRailView extends LitElement {
   }
 
   protected willUpdate(changed: Map<string, unknown>): void {
-    if (changed.has('rail') || changed.has('scope')) {
-      if (
-        changed.has('scope') ||
-        !changed.get('rail') ||
-        (changed.get('rail') as OutcomeRail).outcome !== this.rail?.outcome
-      )
-        this.closed = !this.resume && stored(OPEN_KEY).includes(this.key);
+    if (
+      changed.has('rail') ||
+      changed.has('scope') ||
+      changed.has('compact') ||
+      changed.has('resume')
+    ) {
+      this.closed =
+        !this.resume &&
+        (stored(OPEN_KEY).includes(this.key) ||
+          (this.compact && !stored(EXPANDED_KEY).includes(this.key)));
       this.dismissed = stored(DONE_KEY).includes(this.key);
     }
+    const progress = this.rail?.progress;
+    this.hidden = !!(
+      this.dismissed &&
+      !this.resume &&
+      progress?.total &&
+      progress.total === progress.verified
+    );
   }
 
   private toggle(): void {
     this.closed = !this.closed;
-    const rest = stored(OPEN_KEY).filter((key) => key !== this.key);
-    store(OPEN_KEY, this.closed ? [...rest, this.key] : rest);
+    for (const [key, active] of [
+      [OPEN_KEY, this.closed],
+      [EXPANDED_KEY, !this.closed],
+    ] as const) {
+      const rest = stored(key).filter((value) => value !== this.key);
+      store(key, active ? [...rest, this.key] : rest);
+    }
   }
 
   private dismiss(): void {
@@ -274,11 +330,23 @@ export class OutcomeRailView extends LitElement {
       this.heading ? 'connected' : 'steps complete'
     }${next ? ` · ${stepWords(next).title} next` : ''}`;
     return html`<section aria-label="Your plan">
-      <div class="head">
+      <div class="head ${this.closed && this.compact ? 'compact' : ''}">
         <h2>Your plan</h2>
         <span class="summary"
-          >${this.closed ? summary : this.heading ? `${verified} of ${total} connected` : ''}</span
+          >${this.closed ? (this.compact ? `${title} · ${verified} of ${total} steps complete${next?.owner?.name ? ' · ' + next.owner.name : ''}` : summary) : this.heading ? `${verified} of ${total} connected` : ''}</span
         >
+        ${
+          this.closed && this.compact && next
+            ? next.state === 'unknown' ||
+              (next.state === 'waiting' && !next.href)
+              ? html`<span class="next"
+                  >${STATE_LABEL[next.state]} · ${stepWords(next).title}</span
+                >`
+              : html`<a class="next" href=${stepAction(next).href}
+                  >${stepWords(next).title}</a
+                >`
+            : nothing
+        }
         <button
           class="link"
           aria-expanded=${this.closed ? 'false' : 'true'}

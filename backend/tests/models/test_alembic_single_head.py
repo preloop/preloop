@@ -890,45 +890,17 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert codex_managed_scope.down_revision == zero_priced.revision
     set_rules = script.get_revision("20270217_tool_set_rules")
     assert set_rules.down_revision == codex_managed_scope.revision
+    proposals = script.get_revision("20270218_policy_proposals")
+    assert proposals.down_revision == set_rules.revision
+    set_presets = script.get_revision("20270219_set_presets")
+    assert set_presets.down_revision == proposals.revision
     # protects=per-person console preferences extend the published chain;
     # fails_when=the new revision forks the graph or has the wrong parent;
     # no_claim=revision graph only, PostgreSQL DDL is tested separately.
     console_preference = script.get_revision("20270218_console_preference")
-    assert console_preference.down_revision == set_rules.revision
-    holds = script.get_revision("agent_holds")
-    assert holds.down_revision == set_rules.revision
-    sessions = script.get_revision("work_16")
-    assert sessions.down_revision == set_rules.revision
-    console_merge = script.get_revision("20270218_console_merge")
-    assert console_merge.down_revision == sessions.revision
-    reader_revisions = script.get_revision("20270219_reader_revisions")
-    assert reader_revisions.down_revision == console_merge.revision
-    invitation_exact_scope = script.get_revision("20270219_invitation_exact_scope")
-    assert invitation_exact_scope.down_revision == reader_revisions.revision
-    work_07 = script.get_revision("work_07")
-    assert work_07.down_revision == invitation_exact_scope.revision
-    work_28 = script.get_revision("work_28")
-    assert work_28.down_revision == work_07.revision
-    action_receipts = script.get_revision("action_receipts")
-    assert action_receipts.down_revision == work_28.revision
-    evidence_job = script.get_revision("evidence_job")
-    assert evidence_job.down_revision == action_receipts.revision
-    parent = evidence_job.revision
-    for name in (
-        "work_09",
-        "work_36",
-        "work_37",
-        "work_39",
-        "agent_settings",
-        "agent_reservation",
-        "20270219_console_outcome",
-        "20270219_console_plan",
-        "20270220_access_request",
-        "work_13",
-        "work_31",
-        "message_source",
-        "agent_access_request",
-    ):
-        assert script.get_revision(name).down_revision == parent
-        parent = name
-    assert script.get_heads() == [parent]
+    assert console_preference.down_revision == set_presets.revision
+    repair = script.get_revision("20270218_console_policy_repair")
+    assert repair.down_revision == console_preference.revision
+    set_repair = script.get_revision("20270219_console_set_repair")
+    assert set_repair.down_revision == repair.revision
+    assert script.get_heads() == [set_repair.revision]
