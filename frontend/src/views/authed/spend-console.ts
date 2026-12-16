@@ -128,20 +128,22 @@ export function fixPriceHref(gap: SpendPriceGap, back: string): string {
   return consoleHref(url.pathname + url.search);
 }
 
-function shortDate(iso: string, narrow: boolean): string {
+function shortDate(iso: string): string {
   const date = new Date(iso + 'T00:00:00Z');
   return date.toLocaleDateString('en-GB', {
     day: 'numeric',
-    month: narrow ? undefined : 'short',
+    month: 'short',
     timeZone: 'UTC',
   });
 }
 
-function niceCeiling(value: number): number {
-  if (value <= 0) return 1;
-  const magnitude = 10 ** Math.floor(Math.log10(value));
+/** A round axis step so `steps` of it cover `value`: 1, 2, 2.5 or 5 × 10^k. */
+export function niceStep(value: number, steps: number): number {
+  const raw = value / steps;
+  if (!(raw > 0)) return 1;
+  const magnitude = 10 ** Math.floor(Math.log10(raw));
   for (const step of [1, 2, 2.5, 5, 10]) {
-    if (step * magnitude >= value) return step * magnitude;
+    if (step * magnitude >= raw) return step * magnitude;
   }
   return 10 * magnitude;
 }
@@ -354,9 +356,10 @@ export class SpendConsole extends LitElement {
         white-space: nowrap;
       }
       td {
-        padding: var(--sl-spacing-small) var(--sl-spacing-medium);
+        padding: var(--sl-spacing-x-small) var(--sl-spacing-medium);
         border-bottom: 1px solid var(--sl-color-neutral-200);
-        height: 2.75rem;
+        height: 2.875rem;
+        box-sizing: border-box;
       }
       .num {
         text-align: right;
@@ -527,6 +530,13 @@ export class SpendConsole extends LitElement {
           grid-row: 1;
           grid-column: 2;
           text-align: right;
+        }
+        tbody tr.group .narrow-line strong {
+          color: var(--sl-color-neutral-900);
+          margin-right: var(--sl-spacing-small);
+        }
+        tbody tr.group .narrow-trend {
+          float: right;
         }
         tbody tr.group .narrow-line {
           display: block;
@@ -827,7 +837,8 @@ export class SpendConsole extends LitElement {
     const today = new Date().toISOString().slice(0, 10);
     const from = since ?? series?.window.start.slice(0, 10) ?? today;
     const limit = new Date(Date.parse(from + 'T00:00:00Z'));
-    limit.setUTCDate(limit.getUTCDate() + REPRICE_MAX_DAYS);
+    // Inclusive of both dates, so the default never exceeds the server cap.
+    limit.setUTCDate(limit.getUTCDate() + REPRICE_MAX_DAYS - 1);
     const until =
       limit.toISOString().slice(0, 10) < today
         ? limit.toISOString().slice(0, 10)
@@ -839,6 +850,8 @@ export class SpendConsole extends LitElement {
     this.repriceResult = null;
     this.repriceError = '';
     this.repriceOpen = true;
+    // The dry run only reads, so the review opens with its numbers.
+    if (this.canManageBudgets) void this.previewReprice();
   }
 
   private repriceBody(dryRun: boolean): Parameters<typeof repricePastUsage>[0] {
@@ -1046,10 +1059,11 @@ export class SpendConsole extends LitElement {
     const bottom = 22;
     const values = series.points.map((p) => p.cumulative);
     const limit = series.limit?.limit_usd ?? 0;
-    const top = niceCeiling(
-      Math.max(limit, ...values.map((v) => v ?? 0), 0.01)
-    );
-    const steps = 3;
+    const peak = Math.max(limit, ...values.map((v) => v ?? 0), 0.01);
+    const step = niceStep(peak, 3);
+    // As few round steps as cover the peak, so a limit sits on the top line.
+    const steps = Math.max(1, Math.ceil(peak / step - 1e-9));
+    const top = step * steps;
     const n = Math.max(series.points.length - 1, 1);
     const x = (index: number): number => left + ((width - left) * index) / n;
     const y = (amount: number): number =>
@@ -1128,8 +1142,8 @@ export class SpendConsole extends LitElement {
       ${[...ticks].map(
         (index) =>
           html`<span
-            style="position:absolute;bottom:0;left:${(x(index) / width) * 100}%;transform:translateX(${index === 0 ? '0' : index === n ? '-100%' : '-50%'});font-size:12px;color:var(--console-meta-color)"
-            >${shortDate(series.points[index]?.date ?? '', this.narrow)}</span
+            style="position:absolute;bottom:0;left:${(x(index) / width) * 100}%;transform:translateX(${index === 0 ? '0' : index === n ? '-100%' : '-50%'});font-size:12px;white-space:nowrap;color:var(--console-meta-color)"
+            >${shortDate(series.points[index]?.date ?? '')}</span
           >`
       )}
       ${
@@ -1138,7 +1152,7 @@ export class SpendConsole extends LitElement {
               class="tip"
               role="status"
               style="left:${(x(active!) / width) * 100}%"
-              >${shortDate(activePoint.date, false)} ·
+              >${shortDate(activePoint.date)} ·
               ${
                 activePoint.cumulative === null
                   ? 'No data yet'
@@ -1198,7 +1212,7 @@ export class SpendConsole extends LitElement {
             .map(
               (p) =>
                 html`<tr>
-                  <td>${shortDate(p.date, false)}</td>
+                  <td>${shortDate(p.date)}</td>
                   <td class="num">${formatUsd(p.amount ?? 0)}</td>
                   <td class="num">${formatUsd(p.cumulative ?? 0)}</td>
                   <td class="num">
@@ -1384,17 +1398,27 @@ export class SpendConsole extends LitElement {
           >
             ${group.label}
           </button>
-          ${group.note ? html`<small>${group.note}</small>` : nothing}
+          ${
+            group.note && group.state !== 'Partial'
+              ? html`<small>${group.note}</small>`
+              : nothing
+          }
           <span class="narrow-line"
-            >${amount} · ${share} ·
-            <span title=${group.trend_note ?? ''}>${trend}</span></span
+            ><strong>${amount}${group.amount === null ? '' : ' est.'}</strong>
+            Share ${share}
+            <span class="narrow-trend" title=${group.trend_note ?? ''}
+              >${trend}</span
+            ></span
           >
         </td>
         <td class="num amount col-amount">${amount}</td>
         <td class="num col-share">${share}</td>
         <td class="num col-trend" title=${group.trend_note ?? ''}>${trend}</td>
         <td class="col-state">
-          <sl-badge class="chip" variant=${stateVariant(group.state)}
+          <sl-badge
+            class="chip"
+            variant=${stateVariant(group.state)}
+            title=${group.state === 'Partial' ? (group.note ?? '') : ''}
             >${group.state}</sl-badge
           >
         </td>

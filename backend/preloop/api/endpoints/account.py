@@ -83,7 +83,12 @@ from preloop.schemas.attention import (
     AttentionDismissalUpsertRequest,
 )
 from preloop.schemas.resource_share import SharedResourceRead
-from preloop.schemas.spend import TrafficCoverageResponse
+from preloop.schemas.spend import (
+    TrafficCountResponse,
+    TrafficCoverageResponse,
+    TrafficPageResponse,
+    TrafficRequest,
+)
 from preloop.schemas.weekly_report import (
     WeeklyReportPreferences,
     WeeklyReportPreferencesUpdate,
@@ -1916,6 +1921,112 @@ def get_account_gateway_coverage(
         account_id=str(account.id),
         start=restricted_start,
         end=restricted_end,
+    )
+
+
+TrafficResultFilter = Optional[Literal["allowed", "failed", "rate_limited", "unpriced"]]
+
+
+def _traffic_window(
+    db: Session,
+    account: Account,
+    start_date: Optional[datetime],
+    end_date: Optional[datetime],
+) -> tuple[datetime, datetime]:
+    """Resolve and clamp the Gateway traffic window to the history allowance."""
+    from preloop.services.analytics_history import restrict_history_window
+    from preloop.services.model_gateway_usage import normalize_usage_period
+
+    start, end = normalize_usage_period(start_date, end_date)
+    restricted_start, restricted_end = restrict_history_window(
+        db, account=account, start_date=start, end_date=end
+    )
+    assert restricted_start is not None and restricted_end is not None
+    return restricted_start, restricted_end
+
+
+@router.get("/account/gateway-usage/requests", response_model=TrafficPageResponse)
+@heavy_route
+@require_permission("view_cost")
+def list_account_gateway_requests(
+    account: Annotated[Account, Depends(get_account_for_user)],
+    current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+    start_date: Optional[datetime] = Query(None),
+    end_date: Optional[datetime] = Query(None),
+    search: Optional[str] = Query(None, min_length=1, max_length=200),
+    result: TrafficResultFilter = Query(None),
+    model_alias: Optional[str] = Query(None),
+    provider_name: Optional[str] = Query(None),
+    api_key_id: Optional[str] = Query(None),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+) -> TrafficPageResponse:
+    """Every gateway request in the window, newest first, without content.
+
+    Reads the usage rows, so requests whose content was never captured are
+    listed too. Search matches model, provider, agent, flow, key name or the
+    request id; captured content stays on the interaction search.
+    """
+    from preloop.models.crud import spend_groups
+
+    start, end = _traffic_window(db, account, start_date, end_date)
+    items, has_more = spend_groups.list_traffic(
+        db,
+        account_id=str(account.id),
+        start=start,
+        end=end,
+        search=search,
+        result=result,
+        model_alias=model_alias,
+        provider_name=provider_name,
+        api_key_id=api_key_id,
+        limit=limit,
+        offset=offset,
+    )
+    return TrafficPageResponse(
+        period_start=start,
+        period_end=end,
+        items=[TrafficRequest(**item) for item in items],
+        offset=offset,
+        limit=limit,
+        has_more=has_more,
+    )
+
+
+@router.get(
+    "/account/gateway-usage/requests/count", response_model=TrafficCountResponse
+)
+@heavy_route
+@require_permission("view_cost")
+def count_account_gateway_requests(
+    account: Annotated[Account, Depends(get_account_for_user)],
+    current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+    start_date: Optional[datetime] = Query(None),
+    end_date: Optional[datetime] = Query(None),
+    search: Optional[str] = Query(None, min_length=1, max_length=200),
+    result: TrafficResultFilter = Query(None),
+    model_alias: Optional[str] = Query(None),
+    provider_name: Optional[str] = Query(None),
+    api_key_id: Optional[str] = Query(None),
+) -> TrafficCountResponse:
+    """Count the requests of a Gateway traffic selection, as its own read."""
+    from preloop.models.crud import spend_groups
+
+    start, end = _traffic_window(db, account, start_date, end_date)
+    return TrafficCountResponse(
+        count=spend_groups.count_traffic(
+            db,
+            account_id=str(account.id),
+            start=start,
+            end=end,
+            search=search,
+            result=result,
+            model_alias=model_alias,
+            provider_name=provider_name,
+            api_key_id=api_key_id,
+        )
     )
 
 

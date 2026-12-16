@@ -507,6 +507,10 @@ export class CostView extends AuthedElement {
           gap: var(--sl-spacing-large);
         }
 
+        .page.console-page-body {
+          gap: var(--sl-spacing-medium);
+        }
+
         .console-breakdowns > summary {
           cursor: pointer;
           color: var(--console-meta-color);
@@ -5221,7 +5225,7 @@ export class CostView extends AuthedElement {
       location.hash.startsWith('#panel-');
     const canBudget = this.editPermissions.allows('manage_budgets');
     return html`
-      <div class="page">
+      <div class="page console-page-body">
         <view-header headerText="Spend" description="Estimated spend in USD.">
           <sl-button
             slot="main-column"

@@ -245,6 +245,10 @@ export class ApiUsageView extends LitElement {
         gap: var(--sl-spacing-large);
       }
 
+      .page.console-page-body {
+        gap: var(--sl-spacing-medium);
+      }
+
       .console-more > summary {
         cursor: pointer;
         color: var(--console-meta-color);
@@ -2288,7 +2292,7 @@ export class ApiUsageView extends LitElement {
       }
     `;
     if (isNewConsole())
-      return html`<div class="page">
+      return html`<div class="page console-page-body">
         <view-header
           headerText="Gateway traffic"
           description=${this.trafficHeadline || 'Model requests, results and cost.'}

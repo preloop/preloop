@@ -178,3 +178,47 @@ class TrafficCoverageResponse(BaseModel):
     free: int
     price_gaps: list[SpendPriceGap] = Field(default_factory=list)
     headline: str
+
+
+class TrafficRequest(BaseModel):
+    """One gateway request of Gateway traffic, without content."""
+
+    api_usage_id: str
+    ai_model_id: Optional[str] = None
+    timestamp: datetime
+    status_code: int
+    error_class: Optional[str] = None
+    provider_name: Optional[str] = None
+    model_alias: Optional[str] = None
+    flow_id: Optional[str] = None
+    flow_name: Optional[str] = None
+    flow_execution_id: Optional[str] = None
+    runtime_session_id: Optional[str] = None
+    runtime_principal_type: Optional[str] = None
+    runtime_principal_name: Optional[str] = None
+    api_key_id: Optional[str] = None
+    api_key_name: Optional[str] = None
+    estimated_cost: Optional[float] = None
+    rate_source: Optional[str] = Field(
+        default=None, description="Where the cost came from (cost_source)."
+    )
+    unpriced: bool = Field(
+        default=False, description="A success that used tokens and has no rate."
+    )
+
+
+class TrafficPageResponse(BaseModel):
+    """One page of requests, newest first; the count is its own read."""
+
+    period_start: datetime
+    period_end: datetime
+    items: list[TrafficRequest]
+    offset: int
+    limit: int
+    has_more: bool
+
+
+class TrafficCountResponse(BaseModel):
+    """Requests matching the same selection."""
+
+    count: int

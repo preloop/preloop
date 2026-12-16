@@ -6,6 +6,7 @@ import {
   type SpendConsole,
   fixPriceHref,
   lineRuns,
+  niceStep,
   rangeLabel,
   readSelection,
   stateVariant,
@@ -352,7 +353,7 @@ describe('spend-console', () => {
     const row = element.shadowRoot!.querySelector('tr.group')!;
     expect(
       row.querySelector('.narrow-line')!.textContent!.replace(/\s+/g, ' ')
-    ).to.contain('$100.00 · 1.00% · ▲ 18%');
+    ).to.contain('$100.00 est. Share 1.00% ▲ 18%');
     expect(row.querySelector('sl-badge')!.textContent).to.equal('Estimated');
   });
 
@@ -478,8 +479,7 @@ describe('spend-console', () => {
     );
     const primary = () =>
       dialog.querySelector<HTMLElement>('sl-button[variant="primary"]')!;
-    expect(primary().textContent!.trim()).to.equal('Review');
-    primary().click();
+    // The dry run only reads, so it runs as the review opens.
     await waitUntil(() => dialog.querySelector('dl.facts'));
     expect(dialog.textContent).to.contain('Before');
     expect(primary().textContent!.trim()).to.equal('Apply to past usage');
@@ -512,7 +512,6 @@ describe('spend-console', () => {
     )!;
     const primary = () =>
       dialog.querySelector<HTMLElement>('sl-button[variant="primary"]')!;
-    primary().click();
     await waitUntil(
       () => primary().textContent!.trim() === 'Apply to past usage'
     );
@@ -525,12 +524,21 @@ describe('spend-console', () => {
 
   it('refuses a window over 92 days before calling the server', async () => {
     history.replaceState({}, '', '/console/spend?reprice=2026-01-01');
+    const days: number[] = [];
     let called = false;
-    routes['/cost/reprice'] = () => {
+    routes['/cost/reprice'] = (_url, init) => {
+      const body = JSON.parse(String(init!.body));
+      days.push(
+        (Date.parse(body.end_date) - Date.parse(body.start_date)) / 86_400_000
+      );
       called = true;
-      return json({});
+      return json({ dry_run: true, preview_token: 't' });
     };
     const element = await mount();
+    // The default window holds exactly 92 days, inclusive.
+    await waitUntil(() => days.length === 1);
+    expect(days[0]).to.equal(92);
+    called = false;
     const dialog = element.shadowRoot!.querySelector(
       'sl-dialog[label="Apply to past usage"]'
     )!;
@@ -557,6 +565,13 @@ describe('spend-console', () => {
 });
 
 describe('spend-console helpers', () => {
+  it('picks round axis steps', () => {
+    expect(niceStep(1000, 3)).to.equal(500);
+    expect(niceStep(1284, 3)).to.equal(500);
+    expect(niceStep(60, 3)).to.equal(20);
+    expect(niceStep(0, 3)).to.equal(1);
+  });
+
   it('splits a series at missing values', () => {
     expect(lineRuns([1, 2, null, 3, null, null, 4, 5])).to.deep.equal([
       { start: 0, values: [1, 2] },

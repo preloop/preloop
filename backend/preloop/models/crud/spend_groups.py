@@ -469,3 +469,206 @@ def price_revision(db: Session, *, account_id: str) -> tuple[Any, ...]:
         int(ai_models[0] or 0),
         ai_models[1].isoformat() if ai_models[1] else None,
     )
+
+
+TrafficResult = Literal["allowed", "failed", "rate_limited", "unpriced"]
+
+
+def _traffic_query(
+    db: Session,
+    *,
+    account_id: str,
+    start: datetime,
+    end: datetime,
+    search: Optional[str],
+    result: Optional[TrafficResult],
+    model_alias: Optional[str],
+    provider_name: Optional[str],
+    api_key_id: Optional[str],
+    columns: list[Any],
+) -> Any:
+    """Build the filtered request query shared by the page and its count."""
+    usage = models.ApiUsage
+    flow = models.Flow
+    key = models.ApiKey
+    query = (
+        db.query(*columns)
+        .select_from(usage)
+        .outerjoin(flow, flow.id == usage.flow_id)
+        .outerjoin(key, key.id == usage.api_key_id)
+        .filter(
+            gateway_action_condition(),
+            usage.account_id == account_id,
+            exclude_customer_overhead_condition(),
+            usage.timestamp >= _naive(start),
+            usage.timestamp < _naive(end),
+        )
+    )
+    if result == "rate_limited":
+        query = query.filter(usage.status_code == 429)
+    elif result == "failed":
+        query = query.filter(usage.status_code >= 400, usage.status_code != 429)
+    elif result == "unpriced":
+        query = query.filter(
+            usage.status_code < 400,
+            usage.estimated_cost.is_(None),
+            usage.total_tokens > 0,
+        )
+    elif result == "allowed":
+        query = query.filter(usage.status_code < 400)
+    if model_alias:
+        query = query.filter(usage.model_alias == model_alias)
+    if provider_name:
+        query = query.filter(usage.provider_name == provider_name)
+    if api_key_id:
+        query = query.filter(cast(usage.api_key_id, String) == api_key_id)
+    if search:
+        escaped = search.replace("\\", "\\\\").replace("%", "\\%")
+        pattern = "%" + escaped.replace("_", "\\_") + "%"
+        query = query.filter(
+            or_(
+                usage.model_alias.ilike(pattern),
+                usage.provider_name.ilike(pattern),
+                usage.runtime_principal_name.ilike(pattern),
+                flow.name.ilike(pattern),
+                key.name.ilike(pattern),
+                cast(usage.id, String).ilike(pattern),
+            )
+        )
+    return query
+
+
+def list_traffic(
+    db: Session,
+    *,
+    account_id: str,
+    start: datetime,
+    end: datetime,
+    search: Optional[str] = None,
+    result: Optional[TrafficResult] = None,
+    model_alias: Optional[str] = None,
+    provider_name: Optional[str] = None,
+    api_key_id: Optional[str] = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[dict[str, Any]], bool]:
+    """List every gateway request in a window, newest first.
+
+    Unlike the interaction search this reads the usage rows themselves, so
+    requests whose content was never captured are listed too.
+
+    Args:
+        db: Database session.
+        account_id: Account whose requests are read.
+        start: Inclusive window start.
+        end: Exclusive window end.
+        search: Case-insensitive match on model, provider, agent, flow, key
+            name or request id.
+        result: Only allowed, failed, rate-limited or unpriced requests.
+        model_alias: Only this model.
+        provider_name: Only this provider.
+        api_key_id: Only this key.
+        limit: Page size.
+        offset: Rows skipped.
+
+    Returns:
+        The page and whether another page follows.
+    """
+    usage = models.ApiUsage
+    rows = (
+        _traffic_query(
+            db,
+            account_id=account_id,
+            start=start,
+            end=end,
+            search=search,
+            result=result,
+            model_alias=model_alias,
+            provider_name=provider_name,
+            api_key_id=api_key_id,
+            columns=[
+                usage.id,
+                usage.ai_model_id,
+                usage.timestamp,
+                usage.status_code,
+                usage.error_class,
+                usage.provider_name,
+                usage.model_alias,
+                usage.flow_id,
+                models.Flow.name.label("flow_name"),
+                usage.flow_execution_id,
+                usage.runtime_session_id,
+                usage.runtime_principal_type,
+                usage.runtime_principal_name,
+                usage.api_key_id,
+                models.ApiKey.name.label("api_key_name"),
+                usage.estimated_cost,
+                usage.cost_source,
+                usage.total_tokens,
+            ],
+        )
+        .order_by(usage.timestamp.desc(), usage.id.desc())
+        .limit(limit + 1)
+        .offset(offset)
+        .all()
+    )
+    items = [
+        {
+            "api_usage_id": str(row.id),
+            "ai_model_id": str(row.ai_model_id) if row.ai_model_id else None,
+            "timestamp": row.timestamp,
+            "status_code": row.status_code,
+            "error_class": row.error_class,
+            "provider_name": row.provider_name,
+            "model_alias": row.model_alias,
+            "flow_id": str(row.flow_id) if row.flow_id else None,
+            "flow_name": row.flow_name,
+            "flow_execution_id": (
+                str(row.flow_execution_id) if row.flow_execution_id else None
+            ),
+            "runtime_session_id": (
+                str(row.runtime_session_id) if row.runtime_session_id else None
+            ),
+            "runtime_principal_type": row.runtime_principal_type,
+            "runtime_principal_name": row.runtime_principal_name,
+            "api_key_id": str(row.api_key_id) if row.api_key_id else None,
+            "api_key_name": row.api_key_name,
+            "estimated_cost": row.estimated_cost,
+            "rate_source": row.cost_source,
+            "unpriced": row.estimated_cost is None
+            and int(row.total_tokens or 0) > 0
+            and row.status_code < 400,
+        }
+        for row in rows[:limit]
+    ]
+    return items, len(rows) > limit
+
+
+def count_traffic(
+    db: Session,
+    *,
+    account_id: str,
+    start: datetime,
+    end: datetime,
+    search: Optional[str] = None,
+    result: Optional[TrafficResult] = None,
+    model_alias: Optional[str] = None,
+    provider_name: Optional[str] = None,
+    api_key_id: Optional[str] = None,
+) -> int:
+    """Count the requests of the same selection as :func:`list_traffic`."""
+    return int(
+        _traffic_query(
+            db,
+            account_id=account_id,
+            start=start,
+            end=end,
+            search=search,
+            result=result,
+            model_alias=model_alias,
+            provider_name=provider_name,
+            api_key_id=api_key_id,
+            columns=[func.count(models.ApiUsage.id)],
+        ).scalar()
+        or 0
+    )

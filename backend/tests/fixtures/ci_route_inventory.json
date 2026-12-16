@@ -73,6 +73,8 @@
   "GET /api/v1/account/gateway-usage/coverage": "deny",
   "GET /api/v1/account/gateway-usage/export": "deny",
   "GET /api/v1/account/gateway-usage/rate-limits": "deny",
+  "GET /api/v1/account/gateway-usage/requests": "deny",
+  "GET /api/v1/account/gateway-usage/requests/count": "deny",
   "GET /api/v1/account/gateway-usage/search": "deny",
   "GET /api/v1/account/gateway-usage/summary": "deny",
   "GET /api/v1/account/governance-defaults": "deny",

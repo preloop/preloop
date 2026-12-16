@@ -327,7 +327,6 @@ export interface TrafficRequest {
   ai_model_id: string | null;
   timestamp: string;
   status_code: number;
-  outcome: string;
   error_class: string | null;
   provider_name: string | null;
   model_alias: string | null;
@@ -335,12 +334,11 @@ export interface TrafficRequest {
   flow_name: string | null;
   flow_execution_id: string | null;
   runtime_session_id: string | null;
-  session_reference: string | null;
   runtime_principal_type: string | null;
   runtime_principal_name: string | null;
   api_key_id: string | null;
   api_key_name: string | null;
-  estimated_cost: number;
+  estimated_cost: number | null;
   rate_source?: string | null;
   unpriced?: boolean;
 }
@@ -348,7 +346,6 @@ export interface TrafficRequest {
 export interface TrafficPage {
   period_start: string | null;
   period_end: string | null;
-  total: number | null;
   has_more: boolean;
   limit: number;
   offset: number;
@@ -365,25 +362,41 @@ export interface TrafficQuery {
   apiKeyId?: string;
   offset?: number;
   limit?: number;
-  /** Count every match; the page reads the count on its own. */
-  includeTotal?: boolean;
 }
 
-export function searchGatewayTraffic(
-  value: TrafficQuery,
-  signal?: AbortSignal
-): Promise<TrafficPage> {
+function trafficParams(value: TrafficQuery): URLSearchParams {
   const params = new URLSearchParams({
     start_date: value.start,
     end_date: value.end,
-    limit: String(value.limit ?? 50),
-    include_total: value.includeTotal ? 'true' : 'false',
   });
-  if (value.query) params.set('query', value.query);
+  if (value.query) params.set('search', value.query);
   if (value.result) params.set('result', value.result);
   if (value.providerName) params.set('provider_name', value.providerName);
   if (value.modelAlias) params.set('model_alias', value.modelAlias);
   if (value.apiKeyId) params.set('api_key_id', value.apiKeyId);
+  return params;
+}
+
+/** Every gateway request of the selection, newest first, without content. */
+export function listGatewayRequests(
+  value: TrafficQuery,
+  signal?: AbortSignal
+): Promise<TrafficPage> {
+  const params = trafficParams(value);
+  params.set('limit', String(value.limit ?? 50));
   if (value.offset) params.set('offset', String(value.offset));
-  return read('/account/gateway-usage/search', params, signal);
+  return read('/account/gateway-usage/requests', params, signal);
+}
+
+/** The count of the same selection, read on its own. */
+export async function countGatewayRequests(
+  value: TrafficQuery,
+  signal?: AbortSignal
+): Promise<number> {
+  const body = await read<{ count: number }>(
+    '/account/gateway-usage/requests/count',
+    trafficParams(value),
+    signal
+  );
+  return body.count;
 }

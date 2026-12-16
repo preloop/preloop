@@ -416,3 +416,68 @@ def test_gateway_search_filters_by_result_and_names_the_rate_source(
     assert by_id[str(rows["allowed"].id)]["rate_source"] == "catalog"
     assert by_id[str(rows["unpriced"].id)]["unpriced"] is True
     assert by_id[str(rows["rate_limited"].id)]["unpriced"] is False
+
+
+def test_gateway_requests_list_every_request_with_its_own_count(
+    client: Any, db_session: Any, test_user: Any
+) -> None:
+    """Requests without captured content are listed; filters and count agree."""
+    day = NOW - timedelta(hours=1)
+    allowed = _log(db_session, test_user, when=day, cost=1.0, cost_source="catalog")
+    limited = _log(db_session, test_user, when=day, cost=None, status=429, tokens=0)
+    failed = _log(db_session, test_user, when=day, cost=None, status=500, tokens=0)
+    unpriced = _log(db_session, test_user, when=day, cost=None, model="needs-rate")
+    expected = {
+        None: {allowed, limited, failed, unpriced},
+        "allowed": {allowed, unpriced},
+        "rate_limited": {limited},
+        "failed": {failed},
+        "unpriced": {unpriced},
+    }
+    for result, rows in expected.items():
+        params = {"result": result} if result else {}
+        page = client.get("/api/v1/account/gateway-usage/requests", params=params)
+        assert page.status_code == 200, page.text
+        ids = {item["api_usage_id"] for item in page.json()["items"]}
+        assert ids == {str(row.id) for row in rows}, result
+        count = client.get(
+            "/api/v1/account/gateway-usage/requests/count", params=params
+        ).json()["count"]
+        assert count == len(rows), result
+    items = client.get("/api/v1/account/gateway-usage/requests").json()["items"]
+    by_id = {item["api_usage_id"]: item for item in items}
+    assert by_id[str(allowed.id)]["rate_source"] == "catalog"
+    assert by_id[str(unpriced.id)]["unpriced"] is True
+    # A rate-limited request has no billed cost and is not a price gap.
+    assert by_id[str(limited.id)]["unpriced"] is False
+    searched = client.get(
+        "/api/v1/account/gateway-usage/requests", params={"search": "NEEDS-RA"}
+    ).json()["items"]
+    assert [item["api_usage_id"] for item in searched] == [str(unpriced.id)]
+    literal = client.get(
+        "/api/v1/account/gateway-usage/requests", params={"search": "%"}
+    ).json()["items"]
+    assert literal == []
+
+
+def test_gateway_requests_page_newest_first_without_repeats(
+    client: Any, db_session: Any, test_user: Any
+) -> None:
+    """Paging walks every request once in time order."""
+    for minute in range(7):
+        _log(db_session, test_user, when=NOW - timedelta(minutes=minute + 1), cost=1.0)
+    seen: list[str] = []
+    stamps: list[str] = []
+    offset = 0
+    while True:
+        body = client.get(
+            "/api/v1/account/gateway-usage/requests",
+            params={"limit": 3, "offset": offset},
+        ).json()
+        seen += [item["api_usage_id"] for item in body["items"]]
+        stamps += [item["timestamp"] for item in body["items"]]
+        if not body["has_more"]:
+            break
+        offset += 3
+    assert len(seen) == 7 == len(set(seen))
+    assert stamps == sorted(stamps, reverse=True)

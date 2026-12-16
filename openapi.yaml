@@ -6770,6 +6770,220 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/account/gateway-usage/requests:
+    get:
+      tags:
+      - Account
+      summary: List Account Gateway Requests
+      description: 'Every gateway request in the window, newest first, without content.
+
+
+        Reads the usage rows, so requests whose content was never captured are
+
+        listed too. Search matches model, provider, agent, flow, key name or the
+
+        request id; captured content stays on the interaction search.'
+      operationId: list_account_gateway_requests_api_v1_account_gateway_usage_requests_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: start_date
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Start Date
+      - name: end_date
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: End Date
+      - name: search
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 200
+          - type: 'null'
+          title: Search
+      - name: result
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - allowed
+            - failed
+            - rate_limited
+            - unpriced
+            type: string
+          - type: 'null'
+          title: Result
+      - name: model_alias
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model Alias
+      - name: provider_name
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Provider Name
+      - name: api_key_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Api Key Id
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrafficPageResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/account/gateway-usage/requests/count:
+    get:
+      tags:
+      - Account
+      summary: Count Account Gateway Requests
+      description: Count the requests of a Gateway traffic selection, as its own read.
+      operationId: count_account_gateway_requests_api_v1_account_gateway_usage_requests_count_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: start_date
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Start Date
+      - name: end_date
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: End Date
+      - name: search
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 200
+          - type: 'null'
+          title: Search
+      - name: result
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - allowed
+            - failed
+            - rate_limited
+            - unpriced
+            type: string
+          - type: 'null'
+          title: Result
+      - name: model_alias
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model Alias
+      - name: provider_name
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Provider Name
+      - name: api_key_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Api Key Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrafficCountResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/account/gateway-usage/rate-limits:
     get:
       tags:
@@ -86036,6 +86250,16 @@ components:
         on that account. Closing is never done by the report, so ``close`` only
 
         accepts ``deny``.'
+    TrafficCountResponse:
+      properties:
+        count:
+          type: integer
+          title: Count
+      type: object
+      required:
+      - count
+      title: TrafficCountResponse
+      description: Requests matching the same selection.
     TrafficCoverageResponse:
       properties:
         period_start:
@@ -86093,6 +86317,135 @@ components:
       - headline
       title: TrafficCoverageResponse
       description: Request, failure, rate-limit and price coverage for a window.
+    TrafficPageResponse:
+      properties:
+        period_start:
+          type: string
+          format: date-time
+          title: Period Start
+        period_end:
+          type: string
+          format: date-time
+          title: Period End
+        items:
+          items:
+            $ref: '#/components/schemas/TrafficRequest'
+          type: array
+          title: Items
+        offset:
+          type: integer
+          title: Offset
+        limit:
+          type: integer
+          title: Limit
+        has_more:
+          type: boolean
+          title: Has More
+      type: object
+      required:
+      - period_start
+      - period_end
+      - items
+      - offset
+      - limit
+      - has_more
+      title: TrafficPageResponse
+      description: One page of requests, newest first; the count is its own read.
+    TrafficRequest:
+      properties:
+        api_usage_id:
+          type: string
+          title: Api Usage Id
+        ai_model_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ai Model Id
+        timestamp:
+          type: string
+          format: date-time
+          title: Timestamp
+        status_code:
+          type: integer
+          title: Status Code
+        error_class:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error Class
+        provider_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Provider Name
+        model_alias:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model Alias
+        flow_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Flow Id
+        flow_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Flow Name
+        flow_execution_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Flow Execution Id
+        runtime_session_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runtime Session Id
+        runtime_principal_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runtime Principal Type
+        runtime_principal_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runtime Principal Name
+        api_key_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Api Key Id
+        api_key_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Api Key Name
+        estimated_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Estimated Cost
+        rate_source:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Rate Source
+          description: Where the cost came from (cost_source).
+        unpriced:
+          type: boolean
+          title: Unpriced
+          description: A success that used tokens and has no rate.
+          default: false
+      type: object
+      required:
+      - api_usage_id
+      - timestamp
+      - status_code
+      title: TrafficRequest
+      description: One gateway request of Gateway traffic, without content.
     TransferredSpawn:
       properties:
         id:
