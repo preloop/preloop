@@ -8,6 +8,7 @@ import {
 } from '../../console-session';
 import { hasPermission } from '../../permissions';
 import './agent-inventory';
+import '../../components/extension-directory';
 import type { AgentInventory } from './agent-inventory';
 import {
   isNewConsole,
@@ -1723,7 +1724,7 @@ export class AgentsView extends LitElement {
     window.history.replaceState(window.history.state, '', url);
   }
 
-  onBeforeLeave() {
+  async onBeforeLeave(target?: { pathname: string }): Promise<void> {
     if (
       window.location.pathname === '/console/agents' ||
       !window.location.pathname.startsWith('/console/')
@@ -1746,6 +1747,18 @@ export class AgentsView extends LitElement {
         composed: true,
       })
     );
+    // Both routes use this host. Let the pressed tab paint before swapping
+    // out its header and constructing the inventory window.
+    if (
+      target?.pathname === '/console/agents/extensions' &&
+      this.inventorySession?.enabled &&
+      !this.inlineExtensions &&
+      !document.hidden
+    ) {
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => window.setTimeout(resolve, 0))
+      );
+    }
   }
 
   private connectRealtime(): void {
@@ -5477,7 +5490,31 @@ export class AgentsView extends LitElement {
   }
 
   render() {
+    if (
+      this.resolving &&
+      this.inlineExtensions &&
+      !consoleSessionResolving() &&
+      !currentConsoleSession()
+    ) {
+      return html`<p role="alert">
+        You cannot review discoveries here. An account admin can review your
+        access.
+        <a href="/console">Home</a>
+      </p>`;
+    }
     if (this.resolving) return html`<sl-skeleton effect="none"></sl-skeleton>`;
+    if (this.inlineExtensions && this.inventorySession) {
+      return html`<extension-directory
+        .session=${this.inventorySession}
+        .address=${this.directoryAddress}
+        .features=${this.featureFlags}
+        @agents-action=${(event: CustomEvent<string>) => {
+          if (event.detail === 'onboard')
+            Router.go('/console/agents?dialog=onboard');
+          else this.directoryAction(event.detail);
+        }}
+      ></extension-directory>`;
+    }
     if (this.inlineExtensions) {
       return html`<view-header
           headerText="Extensions"

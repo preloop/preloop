@@ -34,6 +34,7 @@ from .claude_org_connection import ClaudeOrgConnection
 from .claude_org_device import ClaudeOrgDevice
 from .claude_org_plugin_install import ClaudeOrgPluginInstallFailure
 from .extension_load_evidence import ExtensionLoadEvidence
+from .extension_load_link import ExtensionLoadLink
 from .ci_principal import CiPrincipal
 from .execution_result_grant import ExecutionResultGrant
 from .review_publication_receipt import ReviewPublicationReceipt
@@ -387,6 +388,7 @@ __all__ = [
     "ClaudeOrgDevice",
     "ClaudeOrgPluginInstallFailure",
     "ExtensionLoadEvidence",
+    "ExtensionLoadLink",
     "CiPrincipal",
     "ApiUsage",
     "ApiTrafficEvent",

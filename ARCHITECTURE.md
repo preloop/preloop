@@ -116,6 +116,12 @@ Installed extension inventory, including standalone MCP servers, uses bounded v5
 metadata with a derived capability list per row. A separate content pass uploads
 redacted text under account, device and per-extension opt-outs, shared by manual
 reports and resident runners.
+The console groups installations by account, agent kind, extension kind and id.
+Seat reports remain separate from authenticated agent, device and session links.
+Review reads only metadata. A save checks the decision revision and observed
+evidence under the discovery writer lock, then records the chosen hashes, pin
+changes and replay receipt in the same transaction. Device settings receipts
+and subsequent runtime outcomes remain separate evidence.
 An audited account setting gates inventory and content ingress for CLI and runner
 collectors. Switching it off leaves existing data under its retention rules.
 Content is encrypted per account and hash; reads require approval permission and

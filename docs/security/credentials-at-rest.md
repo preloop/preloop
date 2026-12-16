@@ -186,6 +186,7 @@ tracked as follow-up work.
 | `desktop_view.token_expires_at` | Not a secret: count, type or timestamp | `20261011_desktop_views` |
 | `exception_digest_state.exception_key` | Not a secret: identifier, dedupe or lookup key | `20261121_exception_digest` |
 | `exception_digest_week.synthesis_tokens` | Not a secret: count, type or timestamp | `20261121_exception_digest` |
+| `extension_decision_event.request_key` | Plaintext retry UUID scoped to the account and reviewer. The request digest must match before the original receipt can be returned. | `extension_decision_revision` |
 | `fleet_finding.subject_key` | Not a secret: identifier, dedupe or lookup key | `20261021_device_fleet` |
 | `fleet_finding.device_key` | Not a secret: identifier, dedupe or lookup key | `20261021_device_fleet` |
 | `flow.webhook_secret_rotated_at` | Not a secret: rotation timestamp | `20261210_flow_webhook_rotation` |

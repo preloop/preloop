@@ -21,14 +21,14 @@ from .extension_approval import (
     approval_join,
     crud_extension_approval,
     decode_cursor,
-    approval_mode as mode_of,
     effective_state,
     effective_state_sql,
+    encode_cursor,
     is_preloop_managed_hook,
     legacy_any_version_sql,
-    encode_cursor,
     preloop_managed_sql,
 )
+from .extension_approval import approval_mode as mode_of
 
 CONTENT_HASH_BUCKETS = 20
 
@@ -233,7 +233,12 @@ class CRUDDiscoveredExtension:
             db.flush()
 
     def coverage(
-        self, db: Session, *, account_id: UUID, fingerprint: str | None = None
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        fingerprint: str | None = None,
+        fingerprints: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Return coverage facts from each device's latest account-local report."""
         model = models.DiscoveryObservation
@@ -242,6 +247,8 @@ class CRUDDiscoveredExtension:
         )
         if fingerprint:
             query = query.where(model.workstation_fingerprint == fingerprint)
+        if fingerprints is not None:
+            query = query.where(model.workstation_fingerprint.in_(fingerprints))
         latest = (
             query.distinct(model.workstation_fingerprint)
             .order_by(
