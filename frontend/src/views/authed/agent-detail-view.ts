@@ -189,6 +189,13 @@ import {
 } from '../../utils/agent-setup';
 import { hasPermission } from '../../permissions';
 import {
+  AgentAccessError,
+  previewAgentOwner,
+  readSavedAgentAccess,
+  type AgentAccessComparison,
+} from '../../services/agent-access';
+import { outcomeLabel } from '../../components/what-this-allows';
+import {
   type DesktopEndpoint,
   canTakeDesktopControl,
   listOnlineDesktopEndpoints,
@@ -381,6 +388,20 @@ export class AgentDetailView extends LitElement {
 
   @state()
   private selectedOwnerUserId = '';
+  /**
+   * New console: the owner change compared with saved access before it is
+   * saved. Discarded on cancel; nothing is written until Confirm.
+   */
+  @state() private ownerReview: {
+    owner: string;
+    loading: boolean;
+    revision: string;
+    rows: AgentAccessComparison[];
+    error: string;
+    /** The comparison itself is not permitted: say so, keep the old save. */
+    unavailable: boolean;
+  } | null = null;
+  private ownerReviewRead?: AbortController;
 
   @state()
   private editableDisplayName = '';
@@ -1094,6 +1115,24 @@ export class AgentDetailView extends LitElement {
       .ap-count {
         color: var(--console-meta-color);
         font-weight: 400;
+      }
+      .owner-dialog .ap-meta {
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+      }
+      .ap-owner-compare {
+        list-style: none;
+        margin: var(--sl-spacing-small) 0 0;
+        padding: 0;
+      }
+      .ap-owner-compare li {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: var(--sl-spacing-x-small) var(--sl-spacing-small);
+        padding-block: var(--sl-spacing-x-small);
+        border-bottom: 1px solid var(--console-hairline);
+        overflow-wrap: anywhere;
       }
       .ap-panel-head {
         display: flex;
@@ -2930,9 +2969,14 @@ export class AgentDetailView extends LitElement {
     if (!this.agentId) return;
     this.actionLoading = true;
     try {
+      const review = this.ownerReview;
       await updateAccountAgent(this.agentId, {
         owner_user_id: this.selectedOwnerUserId || null,
+        ...(review?.revision && review.owner === this.selectedOwnerUserId
+          ? { access_revision: review.revision }
+          : {}),
       });
+      this.discardOwnerReview();
       await this.loadData();
     } catch (error) {
       console.error('Failed to update owner:', error);
@@ -2955,6 +2999,119 @@ export class AgentDetailView extends LitElement {
         ? this.availableUsers[0].id
         : '';
     this.changeOwnerDialogOpen = true;
+    void this.reviewOwner();
+  }
+
+  private get comparesOwner(): boolean {
+    return isNewConsole() && !!currentConsoleSession()?.enabled;
+  }
+
+  private discardOwnerReview(): void {
+    this.ownerReviewRead?.abort();
+    this.ownerReviewRead = undefined;
+    this.ownerReview = null;
+  }
+
+  /**
+   * Compare the agent's saved access with the chosen owner. Stale replies
+   * are dropped; the reviewed revision goes with the save.
+   */
+  private async reviewOwner(): Promise<void> {
+    if (!this.comparesOwner || !this.agentId) return;
+    this.ownerReviewRead?.abort();
+    const read = new AbortController();
+    this.ownerReviewRead = read;
+    const owner = this.selectedOwnerUserId;
+    const agentId = this.agentId;
+    this.ownerReview = {
+      owner,
+      loading: true,
+      revision: '',
+      rows: [],
+      error: '',
+      unavailable: false,
+    };
+    if (!owner) {
+      this.ownerReview = { ...this.ownerReview, loading: false };
+      return;
+    }
+    try {
+      const saved = await readSavedAgentAccess(agentId, read.signal);
+      const projected = await previewAgentOwner(
+        agentId,
+        saved.revision,
+        owner,
+        read.signal
+      );
+      if (read.signal.aborted || agentId !== this.agentId) return;
+      this.ownerReview = {
+        owner,
+        loading: false,
+        revision: projected.revision,
+        rows: projected.samples,
+        error: '',
+        unavailable: false,
+      };
+    } catch (error) {
+      if (read.signal.aborted || agentId !== this.agentId) return;
+      const status = error instanceof AgentAccessError ? error.status : 0;
+      this.ownerReview = {
+        owner,
+        loading: false,
+        revision: '',
+        rows: [],
+        error:
+          status === 403 || status === 404
+            ? ''
+            : error instanceof Error
+              ? error.message
+              : 'Could not load a reliable preview.',
+        unavailable: status === 403 || status === 404,
+      };
+    }
+  }
+
+  private renderOwnerReview(): TemplateResult | typeof nothing {
+    const review = this.ownerReview;
+    if (!this.comparesOwner || !review) return nothing;
+    if (review.loading)
+      return html`<div aria-busy="true" data-owner-review>
+        <sl-skeleton effect="none"></sl-skeleton>
+      </div>`;
+    if (review.unavailable)
+      return html`<p class="ap-meta" data-owner-review>
+        Cannot tell yet how access changes. This agent will use the new owner’s
+        limits and must obtain any missing consent.
+      </p>`;
+    if (review.error)
+      return html`<p role="alert" data-owner-review>
+        ${review.error}
+        <sl-button size="small" @click=${() => this.reviewOwner()}
+          >Check again</sl-button
+        >
+      </p>`;
+    return html`<div data-owner-review>
+      <p>
+        This agent will use the new owner’s limits and must obtain any missing
+        consent.
+      </p>
+      ${
+        review.rows.length
+          ? html`<ul class="ap-owner-compare">
+              ${review.rows.map(
+                (row) =>
+                  html`<li>
+                    <span>${row.tool_id.split('/').slice(1).join('/')}</span>
+                    <span class="ap-meta"
+                      >Saved ${outcomeLabel(row.before.outcome)} · Proposed
+                      ${outcomeLabel(row.preview.outcome)}</span
+                    >
+                  </li>`
+              )}
+            </ul>`
+          : html`<p class="ap-meta">No tool calls to compare yet.</p>`
+      }
+    </div>`;
   }
 
   private async saveDisplayName(): Promise<void> {
@@ -6580,6 +6737,7 @@ export class AgentDetailView extends LitElement {
         @sl-after-hide=${(e: Event) => {
           if (e.target === e.currentTarget) {
             this.changeOwnerDialogOpen = false;
+            if (!this.actionLoading) this.discardOwnerReview();
           }
         }}
       >
@@ -6588,6 +6746,7 @@ export class AgentDetailView extends LitElement {
           value=${this.selectedOwnerUserId || ''}
           @sl-change=${(e: any) => {
             this.selectedOwnerUserId = e.target.value;
+            void this.reviewOwner();
           }}
           hoist
         >
@@ -6597,9 +6756,17 @@ export class AgentDetailView extends LitElement {
             `
           )}
         </sl-select>
+        ${this.renderOwnerReview()}
         <div slot="footer">
           <sl-button
             variant="primary"
+            data-owner-confirm
+            ?disabled=${
+              this.comparesOwner &&
+              (!this.ownerReview ||
+                this.ownerReview.loading ||
+                !!this.ownerReview.error)
+            }
             @click=${() => {
               this.saveOwnerAssignment();
               this.changeOwnerDialogOpen = false;
@@ -6609,6 +6776,7 @@ export class AgentDetailView extends LitElement {
           <sl-button
             @click=${() => {
               this.changeOwnerDialogOpen = false;
+              this.discardOwnerReview();
             }}
             >Cancel</sl-button
           >
