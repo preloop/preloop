@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"crypto/rand"
 	"os"
+	"path/filepath"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -44,4 +46,44 @@ func privateHookACL(sd *windows.SECURITY_DESCRIPTOR, user *windows.SID) bool {
 		}
 	}
 	return true
+}
+
+// Set the owner explicitly because an elevated process can default to the
+// Administrators group. Never expose credential bytes under an inherited ACL.
+func writePrivateHookFile(path string, data []byte) error {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return err
+	}
+	sid := user.User.Sid.String()
+	sd, err := windows.SecurityDescriptorFromString("O:" + sid + "D:P(A;;FA;;;" + sid + ")")
+	if err != nil {
+		return err
+	}
+	sa := windows.SecurityAttributes{SecurityDescriptor: sd}
+	sa.Length = uint32(unsafe.Sizeof(sa))
+	tmp := filepath.Join(filepath.Dir(path), ".hook-"+rand.Text())
+	name, err := windows.UTF16PtrFromString(tmp)
+	if err != nil {
+		return err
+	}
+	handle, err := windows.CreateFile(name, windows.GENERIC_WRITE, 0, &sa,
+		windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		return err
+	}
+	file := os.NewFile(uintptr(handle), tmp)
+	if _, err = file.Write(data); err == nil {
+		err = file.Sync()
+	}
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = replaceUnattendedConfig(tmp, path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+	}
+	return err
 }
