@@ -232,8 +232,14 @@
   list_agent_decisions_api_v1_agents_agent_decisions_get
 - R GET /api/v1/agents/agent-inventory
   get_agent_inventory_api_v1_agents_agent_inventory_get
+- R GET /api/v1/agents/connections
+  list_agent_connections_api_v1_agents_connections_get
+- R GET /api/v1/agents/connections/setup
+  connection_setup_api_v1_agents_connections_setup_get
 - R GET /api/v1/agents/control
   list_account_controllable_agents_api_v1_agents_control_get
+- R GET /api/v1/agents/directory
+  agent_directory_page_api_v1_agents_directory_get
 - R GET /api/v1/agents/discovery-candidates
   list_discovery_candidates_api_v1_agents_discovery_candidates_get
 - W PATCH /api/v1/agents/discovery-candidates/{candidate_id}
@@ -258,6 +264,8 @@
   create_discovery_report_api_v1_agents_discovery_reports_post
 - P GET /api/v1/agents/discovery-salt
   get_discovery_salt_api_v1_agents_discovery_salt_get
+- R GET /api/v1/agents/discovery-summary
+  discovery_summary_api_v1_agents_discovery_summary_get
 - P POST /api/v1/agents/enrollment/applied
   applied_api_v1_agents_enrollment_applied_post
 - P POST /api/v1/agents/enrollment/authorities
@@ -696,6 +704,10 @@
   create_subscription_api_v1_ci_identities__principal_id__subscriptions_post
 - R GET /api/v1/ci-identities/capabilities
   capabilities_api_v1_ci_identities_capabilities_get
+- R GET /api/v1/ci-identities/directory
+  list_ci_directory_api_v1_ci_identities_directory_get
+- P POST /api/v1/ci-identities/directory
+  create_ci_binding_api_v1_ci_identities_directory_post
 - R POST /api/v1/ci-identities/preview
   preview_api_v1_ci_identities_preview_post
 - R GET /api/v1/ci-identities/shared-flows/{flow_id}

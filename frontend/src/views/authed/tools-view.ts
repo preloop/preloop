@@ -2,6 +2,16 @@ import '../../components/rule-directory';
 import { focusFormTitle, type FormRequest } from '../../services/console-form';
 import { consoleHref, consolePanel } from '../../console-route-aliases';
 import {
+  currentConsoleSession,
+  consoleSessionReady,
+  consoleSessionResolving,
+  type ConsoleSession,
+} from '../../console-session';
+import '../../components/server-inventory';
+import './connections-view';
+import type { ConnectionsView } from './connections-view';
+import type { ServerInventory } from '../../components/server-inventory';
+import {
   isNewConsole,
   subscribeConsolePreferences,
 } from '../../utils/console-preferences';
@@ -991,18 +1001,23 @@ export class ToolsView extends LitElement {
   };
 
   /** Launcher handoff. Opening the form never contacts the chosen provider. */
-  async openConsoleForm({
-    id,
-    signal,
-  }: {
-    id: string;
-    signal: AbortSignal;
-  }): Promise<void> {
-    if (id !== 'server.connect' || signal.aborted) return;
+  async openConsoleForm({ id, signal }: FormRequest): Promise<void> {
+    if (!['agent.connect', 'server.connect'].includes(id) || signal.aborted)
+      return;
     await consoleSessionReady();
     this.routeTools();
     await this.updateComplete;
-    if (!this.isConnected || signal.aborted || !this.directorySession?.enabled)
+    if (signal.aborted || !this.isConnected) return;
+    if (id === 'agent.connect') {
+      await this.renderRoot
+        .querySelector<ConnectionsView>('connections-view')
+        ?.openForm(signal);
+      return;
+    }
+    if (this.directorySession?.enabled) {
+      await this.renderRoot
+        .querySelector<ServerInventory>('server-inventory')
+        ?.openForm(signal);
       return;
     await this.renderRoot
       .querySelector<ServerInventory>('server-inventory')
@@ -4831,53 +4846,32 @@ export class ToolsView extends LitElement {
       consolePanel(location.pathname, new URLSearchParams(location.search)) ===
         'clients'
     )
-      return html` <view-header
-          headerText="Connections"
-          description="See how apps reach the gateway and whose provider sign-in they use."
-          width="extra-wide"
-        >
-          <div slot="main-column">
-            <sl-dropdown placement="bottom-end" hoist>
-              <sl-button slot="trigger" size="small" caret>More</sl-button>
-              <sl-menu
-                @sl-select=${(event: CustomEvent) => {
-                  const action = event.detail.item.value;
-                  if (action === 'setup') Router.go('/console/tools?setup=mcp');
-                  if (action === 'connect')
-                    Router.go('/console/tools?dialog=connect');
-                  if (action === 'import') this._triggerImport();
-                  if (action === 'export') void this._exportPolicies();
-                }}
-              >
-                <sl-menu-item value="setup">Connection setup</sl-menu-item>
-                ${hasPermission(this.directorySession.permissions, 'create_mcp_servers') ? html`<sl-menu-item value="connect">Connect a server</sl-menu-item>` : nothing}
-                ${hasPermission(this.directorySession.permissions, 'manage_tools') ? html`<sl-menu-item value="import">Import</sl-menu-item>` : nothing}
-                <sl-menu-item value="export" ?disabled=${this.isExporting}
-                  >Export</sl-menu-item
-                >
-              </sl-menu>
-            </sl-dropdown>
-            <sl-button
-              variant="primary"
-              size="small"
-              @click=${() => (this.showSetupDialog = true)}
-              >Connect an agent</sl-button
-            >
-          </div>
-        </view-header>
-        ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
-        <connected-mcp-clients></connected-mcp-clients>
-        ${this.showSetupDialog ? html`<mcp-setup-dialog open @close=${() => (this.showSetupDialog = false)}></mcp-setup-dialog>` : nothing}`;
-    if (this.directorySession) {
-      const url = new URL(this.directoryAddress);
-      const panel = consolePanel(url.pathname, url.searchParams);
-      if (panel === 'native' || panel === 'workflows')
-        return html`<rule-directory
+      return html`<connections-view
           .session=${this.directorySession}
           .address=${this.directoryAddress}
-          .kind=${panel}
-        ></rule-directory>`;
-    }
+        >
+          <sl-dropdown slot="more" placement="bottom-end" hoist>
+            <sl-button slot="trigger" size="small" caret>More</sl-button>
+            <sl-menu
+              @sl-select=${(event: CustomEvent) => {
+                const action = event.detail.item.value;
+                if (action === 'setup') Router.go('/console/tools?setup=mcp');
+                if (action === 'connect')
+                  Router.go('/console/tools?dialog=connect');
+                if (action === 'import') this._triggerImport();
+                if (action === 'export') void this._exportPolicies();
+              }}
+            >
+              <sl-menu-item value="setup">Connection setup</sl-menu-item>
+              ${hasPermission(this.directorySession.permissions, 'create_mcp_servers') ? html`<sl-menu-item value="connect">Connect a server</sl-menu-item>` : nothing}
+              ${hasPermission(this.directorySession.permissions, 'manage_tools') ? html`<sl-menu-item value="import">Import</sl-menu-item>` : nothing}
+              <sl-menu-item value="export" ?disabled=${this.isExporting}
+                >Export</sl-menu-item
+              >
+            </sl-menu>
+          </sl-dropdown>
+        </connections-view>
+        ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
     if (this.directorySession)
       return html` ${
         sets

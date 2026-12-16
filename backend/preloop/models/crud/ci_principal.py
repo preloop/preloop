@@ -422,6 +422,41 @@ class CRUDCiPrincipal:
         db.flush()
         return key, token
 
+    def _new_identity(
+        self, db: Session, *, actor: models.User, name: str, grant: CiGrant
+    ) -> models.CiPrincipal:
+        """Create the immutable repository binding inside the caller's transaction."""
+        tracker_id, identifier, repository_binding = self._binding(
+            db, account_id=actor.account_id, grant=grant
+        )
+        principal = models.CiPrincipal(
+            name=name,
+            account_id=actor.account_id,
+            administered_by_user_id=actor.id,
+            is_active=True,
+            credential_version=1,
+            project_id=grant.project_id,
+            flow_id=grant.flow_id,
+            tracker_id=tracker_id,
+            repository_identifier=identifier,
+            repository_binding=repository_binding,
+            grant=grant.model_dump(mode="json"),
+        )
+        db.add(principal)
+        db.flush()
+        return principal
+
+    def provision_identity(
+        self, db: Session, *, actor: models.User, name: str, grant: CiGrant
+    ) -> models.CiPrincipal:
+        """Reserve a human-reviewed binding without generating any credentials."""
+        if not name.strip() or len(name) > 100:
+            raise ValueError("Invalid CI identity name")
+        self._authorize(db, actor=actor, operation="provision", grant=grant)
+        principal = self._new_identity(db, actor=actor, name=name, grant=grant)
+        self._audit(db, actor=actor, principal=principal, operation="provision")
+        return principal
+
     def provision(
         self,
         db: Session,
@@ -441,25 +476,8 @@ class CRUDCiPrincipal:
         actions = grant.actions if key_actions is None else key_actions
         if not actions or not set(actions) <= set(grant.actions):
             raise ValueError("Invalid key action ceiling")
-        tracker_id, identifier, repository_binding = self._binding(
-            db, account_id=actor.account_id, grant=grant
-        )
         try:
-            principal = models.CiPrincipal(
-                name=name,
-                account_id=actor.account_id,
-                administered_by_user_id=actor.id,
-                is_active=True,
-                credential_version=1,
-                project_id=grant.project_id,
-                flow_id=grant.flow_id,
-                tracker_id=tracker_id,
-                repository_identifier=identifier,
-                repository_binding=repository_binding,
-                grant=grant.model_dump(mode="json"),
-            )
-            db.add(principal)
-            db.flush()
+            principal = self._new_identity(db, actor=actor, name=name, grant=grant)
             key, token = self._issue_key(
                 db,
                 actor=actor,

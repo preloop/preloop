@@ -36,8 +36,16 @@ export class ViewHeader extends LitElement {
     trackInputModality();
     // Only the routed view participates. An embedded view may also use a
     // header, but it does not own the page title or the section links.
-    const shell = this.routedShell();
-    if (shell) {
+    const root = this.getRootNode();
+    let shell = root instanceof ShadowRoot ? root.host.parentElement : null;
+    // Directory pages delegate their routed surface to a single collection.
+    if (this.hasAttribute('directory') && root instanceof ShadowRoot) {
+      const parent = root.host.getRootNode();
+      shell =
+        root.host.closest('console-shell') ??
+        (parent instanceof ShadowRoot ? parent.host.parentElement : null);
+    }
+    if (shell?.localName === 'console-shell') {
       this.shell = shell as ConsoleShell;
       this.shell.addEventListener('console-page-changed', this.readPage);
       this.readPage();
