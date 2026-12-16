@@ -160,6 +160,47 @@ def test_scoped_counts_and_membership(scope: SimpleNamespace) -> None:
         assert exc.value.status_code == 404
 
 
+def test_read_and_managed_authorization_are_distinct(
+    scope: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep the saved grant separate from validation and delivery evidence."""
+    from unittest.mock import Mock
+
+    from preloop.api.endpoints import trackers
+
+    crud.crud_tracker.update(
+        scope.db,
+        db_obj=scope.tracker,
+        obj_in={
+            "auth_type": "managed_oauth",
+            "tracker_type": "bitbucket",
+            "connection_details": {"workspace": "example"},
+            "is_valid": True,
+        },
+    )
+    grants = Mock(return_value={scope.tracker.id: "invalidated"})
+    monkeypatch.setattr(trackers.crud_managed_oauth, "grant_statuses", grants)
+    monkeypatch.setattr(
+        trackers,
+        "get_plugin_manager",
+        lambda: SimpleNamespace(
+            get_enabled_features=lambda: {"features": {"bitbucket_cloud_oauth": True}}
+        ),
+    )
+    page = trackers.tracker_inventory(
+        db=scope.db, current_user=scope.user, cursor=0, limit=50, sort="validation"
+    )
+    item = next(i for i in page["items"] if i["id"] == scope.tracker.id)
+    assert item["authorization_state"] == "reconnect_required"
+    assert item["is_valid"] and item["created_at"] and item["state"] == "pending"
+    assert not (
+        {"connection_details", "managed_bound", "managed_disconnected"} & item.keys()
+    )
+    grants.assert_called_once_with(
+        scope.db, account_id=scope.user.account_id, tracker_ids=[scope.tracker.id]
+    )
+
+
 @pytest.mark.asyncio
 async def test_hooks_and_signed_replay(
     scope: SimpleNamespace, monkeypatch: pytest.MonkeyPatch

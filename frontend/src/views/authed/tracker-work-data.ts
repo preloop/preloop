@@ -27,6 +27,8 @@ export interface WorkItem {
   name: string;
   state: string;
   host?: string;
+  created_at?: string;
+  authorization_state?: string;
   tracker_id: string;
   tracker_type: string;
   tracker: string;

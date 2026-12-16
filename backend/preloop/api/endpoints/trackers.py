@@ -1206,51 +1206,52 @@ async def register_tracker(
         )
 
 
+def _managed_states(
+    db: Session, account_id: UUID, trackers: list[Any]
+) -> dict[UUID, str]:
+    """Project saved grants once per page independently of sync validation."""
+    managed = [tracker for tracker in trackers if is_managed_tracker(tracker)]
+    if not managed:
+        return {}
+    grants = crud_managed_oauth.grant_statuses(
+        db, account_id=account_id, tracker_ids=[tracker.id for tracker in managed]
+    )
+    features = get_plugin_manager().get_enabled_features().get("features", {})
+    states = {}
+    for tracker in managed:
+        provider = tracker.tracker_type
+        grant = grants.get(tracker.id)
+        if isinstance(tracker, models.Tracker):
+            details = tracker.connection_details or {}
+            bound = details.get("cloud_id" if provider == "jira" else "workspace")
+            disconnected = details.get("managed_state") == "disconnected"
+        else:
+            bound = tracker.managed_bound
+            disconnected = tracker.managed_disconnected
+        if not features.get(managed_feature_flag(provider), False):
+            state = "unavailable"
+        elif grant == "active":
+            state = (
+                "connected"
+                if bound
+                else ("site_required" if provider == "jira" else "workspace_required")
+            )
+        elif grant != "invalidated" and disconnected:
+            state = "disconnected"
+        else:
+            state = "reconnect_required"
+        states[tracker.id] = state
+    return states
+
+
 def _tracker_responses(db: Session, trackers: List[Tracker]) -> List[TrackerResponse]:
     """Project authorization separately from validation without provider requests."""
-    managed = [tracker for tracker in trackers if is_managed_tracker(tracker)]
-    states = (
-        crud_managed_oauth.grant_statuses(
-            db,
-            account_id=managed[0].account_id,
-            tracker_ids=[tracker.id for tracker in managed],
-        )
-        if managed
-        else {}
-    )
-    features = (
-        get_plugin_manager().get_enabled_features().get("features", {})
-        if managed
-        else {}
-    )
+    states = _managed_states(db, trackers[0].account_id, trackers) if trackers else {}
     result = []
     for tracker in trackers:
         payload = TrackerResponse.model_validate(tracker)
-        if is_managed_tracker(tracker):
-            details = tracker.connection_details or {}
-            grant = states.get(tracker.id)
-            if not features.get(managed_feature_flag(tracker.tracker_type), False):
-                state = "unavailable"
-            elif grant == "active":
-                binding = "cloud_id" if tracker.tracker_type == "jira" else "workspace"
-                state = (
-                    "connected"
-                    if details.get(binding)
-                    else (
-                        "site_required"
-                        if binding == "cloud_id"
-                        else "workspace_required"
-                    )
-                )
-            elif grant == "invalidated":
-                state = "reconnect_required"
-            else:
-                state = (
-                    "disconnected"
-                    if details.get("managed_state") == "disconnected"
-                    else "reconnect_required"
-                )
-            payload.authorization_state = state
+        if tracker.id in states:
+            payload.authorization_state = states[tracker.id]
         result.append(payload)
     return result
 
@@ -1989,6 +1990,11 @@ def tracker_inventory(
     if count:
         return result
     items = []
+    states = (
+        {}
+        if projects
+        else _managed_states(db, current_user.account_id, result["items"])
+    )
     hide_counts = projects and not has_permission(current_user, "view_issues", db)
     for row in result["items"]:
         item = dict(row._mapping)
@@ -1999,7 +2005,10 @@ def tracker_inventory(
             except ValueError:
                 item["host"] = None
         if not projects:
-            if item.get("auth_type") == "managed_oauth":
+            item.pop("managed_bound", None)
+            item.pop("managed_disconnected", None)
+            if row.id in states:
+                item["authorization_state"] = states[row.id]
                 item.pop("token_expires_at", None)
             expiry = classify_token_expiry(item.get("token_expires_at"))
             if expiry:

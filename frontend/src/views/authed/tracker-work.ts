@@ -36,6 +36,10 @@ import { enterConsolePage } from '../../console-transition';
 import { consoleSessionReady, isHistoryTraversal } from '../../console-session';
 import { readStatus, type ConsoleReadCache } from '../../console-read-cache';
 import { Router } from '../../router';
+import {
+  authorizationStatus,
+  validationStatus,
+} from '../../utils/tracker-status';
 import { formatRelativeTime, formatLocalDateTime } from '../../utils/date';
 import type { CompliancePromptMetadata } from '../../types';
 import consoleStyles from '../../styles/console-styles.css?inline';
@@ -565,6 +569,32 @@ function chip(value: string): TemplateResult {
   return html`<sl-badge class="chip" pill variant="neutral"
     >${label}</sl-badge
   >`;
+}
+
+function needsReconnect(row?: WorkItem): boolean {
+  return (
+    !!row &&
+    (row.state === 'disconnected' ||
+      row.token_expiry_status === 'expired' ||
+      (row.is_valid === false && !!row.last_validation) ||
+      [
+        'disconnected',
+        'reconnect_required',
+        'site_required',
+        'workspace_required',
+      ].includes(row.authorization_state || ''))
+  );
+}
+
+function connectionStatus(row: WorkItem): string {
+  return [
+    row.authorization_state &&
+      authorizationStatus(row.authorization_state).text,
+    validationStatus({ ...row, is_valid: !!row.is_valid }).text,
+    row.token_expiry_status === 'expired' && 'Token expired',
+  ]
+    .filter(Boolean)
+    .join(' · ');
 }
 
 function time(value?: string): unknown {
@@ -1710,8 +1740,7 @@ export class TrackerWork extends LitElement {
               class="primary"
               ?disabled=${!this.detail || this.busy}
               @click=${() =>
-                this.detail?.state === 'disconnected' ||
-                this.detail?.token_expiry_status === 'expired'
+                needsReconnect(this.detail)
                   ? this.edit(this.tracker)
                   : this.run(async () => {
                       await syncTracker(this.tracker);
@@ -1720,7 +1749,7 @@ export class TrackerWork extends LitElement {
                       this.refresh();
                     })}
             >
-              ${this.detail?.state === 'disconnected' || this.detail?.token_expiry_status === 'expired' ? 'Reconnect' : 'Sync now'}
+              ${needsReconnect(this.detail) ? 'Reconnect' : 'Sync now'}
             </button>
             <button
               aria-label="More"
@@ -1754,8 +1783,8 @@ export class TrackerWork extends LitElement {
                   ${row.tracker}`
                 : this.tracker && row
                   ? html`${chip(row.state)} ·
-                    ${row.host || providers[row.tracker_type]} · Last sync
-                    ${time(row.synced)} ·
+                    ${needsReconnect(row) ? connectionStatus(row) + ' · ' : nothing}${row.host || providers[row.tracker_type]}
+                    · Last sync ${time(row.synced)} ·
                     ${row.delivered_at ? html`Last event ${time(row.delivered_at)}` : 'No hook receipt yet.'}`
                   : sub || html`<span class="stroke"></span>`
             }
@@ -1913,7 +1942,7 @@ export class TrackerWork extends LitElement {
                           this.change();
                         }}
                       >
-                        ${selectable({ name: 'Name', '-name': 'Name descending', state: 'State', ...(trackers ? { provider: 'Provider', '-sync': 'Last sync', '-checked': 'Last checked', '-projects': 'Most projects' } : this.listing === 'projects' ? { group: 'Organization and group', '-sync': 'Last sync' } : { '-updated': 'Latest first' }) }, this.sort || (trackers || this.listing === 'projects' ? 'name' : '-updated'))}
+                        ${selectable({ name: 'Name', '-name': 'Name descending', state: 'State', ...(trackers ? { provider: 'Provider', '-provider': 'Provider descending', validation: 'Failed checks first', '-validation': 'Passed checks first', '-sync': 'Last sync', sync: 'Oldest sync', '-checked': 'Last checked', checked: 'Oldest check', '-projects': 'Most projects', projects: 'Fewest projects' } : this.listing === 'projects' ? { group: 'Organization and group', '-sync': 'Last sync' } : { '-updated': 'Latest first' }) }, this.sort || (trackers || this.listing === 'projects' ? 'name' : '-updated'))}
                       </select>
                       <button @click=${() => this.clear()}>
                         Clear filters
@@ -2009,7 +2038,7 @@ export class TrackerWork extends LitElement {
             @focus=${() => this.warm(row.id)}
             ><span class="name">${name}</span>
             <span class="sub"
-              >${row.example || row.host || 'Waiting for sync'}
+              >${needsReconnect(row) ? 'Reconnect · ' : nothing}${row.example || row.host || 'Waiting for sync'}
               ${reference ? ' · ' + reference.slice(0, 8) : ''}<span
                 class="meta"
               >
@@ -2034,9 +2063,13 @@ export class TrackerWork extends LitElement {
         open
           ? html`<div class="expanded stack">
               <p>
-                ${row.host} · ${row.projects} projects · Last check
-                ${time(row.last_validation)} · Hook check
-                ${time(row.checked_at)} · Last event ${time(row.delivered_at)}
+                ${row.host} · ${row.projects} projects · Created
+                ${time(row.created_at)}
+              </p>
+              <p>
+                ${connectionStatus(row)} · ${time(row.last_validation)} · Hook
+                check ${time(row.checked_at)} · Last event
+                ${time(row.delivered_at)}
               </p>
               ${row.token_expires_at ? html`<p>Token expiry · ${row.token_expires_at}</p>` : nothing}
               ${this.actions(row.id)}
@@ -2484,10 +2517,10 @@ export class TrackerWork extends LitElement {
           row
             ? html`<p>
                   ${providers[row.tracker_type]} · ${row.host} ·
-                  ${row.auth_type.replace(/_/g, ' ')}
+                  ${row.auth_type?.replace(/_/g, ' ') || 'Sign-in unknown'}
                 </p>
                 <p>
-                  ${row.projects} projects · Last read check
+                  ${row.projects} projects · ${connectionStatus(row)} ·
                   ${time(row.last_validation)}
                 </p>
                 <p>
