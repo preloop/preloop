@@ -11,8 +11,10 @@ from preloop.models import models
 from preloop.models.crud import (
     crud_claude_org_device,
     crud_discovery_device,
+    discovery_progress,
     discovery_review,
     discovery_rule,
+    extension_receipt,
 )
 from preloop.schemas.discovery_rule import Assignment
 
@@ -101,23 +103,24 @@ def read(
 ) -> dict[str, Any]:
     """Return settings, fresh inventory and unmatched runtime as separate facts."""
     account = user.account_id
-    expected = models.ExpectedDevice
-    missing = (
-        roster
-        and db.scalar(
-            select(expected.id).where(
-                expected.account_id == account,
-                expected.device_ref_hash == device,
-                expected.last_reported_at.is_(None),
-            )
-        )
-        is not None
+    blocked = (
+        crud_claude_org_device.verified_block_fingerprints(db, account_id=account)
+        if hashes
+        else set()
     )
-    if not missing and not crud_discovery_device.known(
+    device_row = discovery_progress.device_facts(
+        db, user, device, roster=roster, hashes=hashes, blocked=blocked
+    )
+    if not device_row and not crud_discovery_device.known(
         db, account_id=account, fingerprint=device
     ):
         raise LookupError("Device not found")
-    d, o = models.ExtensionPolicyDelivery, models.DiscoveryObservation
+    missing = bool(
+        device_row
+        and device_row.expected
+        and device_row.state not in discovery_progress.REPORTING
+    )
+    d = models.ExtensionPolicyDelivery
     receipt = db.scalar(
         select(d)
         .where(
@@ -127,17 +130,7 @@ def read(
         )
         .execution_options(populate_existing=True)
     )
-    query = (
-        select(o.ended_at, o.received_at, o.evidence["completeness"].as_string())
-        .where(o.account_id == account, o.workstation_fingerprint == device)
-        .order_by(o.ended_at.desc(), o.received_at.desc(), o.id.desc())
-        .limit(1)
-    )
-    latest = db.execute(query).first()
-    complete = db.execute(
-        query.where(o.evidence["completeness"].as_string() == "complete")
-    ).first()
-    event = models.DiscoveryReceipt
+    event = models.ExtensionReceipt
     receipts = list(
         db.scalars(
             select(event)
@@ -155,14 +148,8 @@ def read(
             status = "failed"
         elif receipt.state == "removed":
             status = "removed"
-        elif device in crud_claude_org_device.verified_block_fingerprints(
-            db, account_id=account
-        ):
-            status = "unverified"
-        elif wanted and receipt.policy_revision_hash == wanted:
-            status = "current"
-        elif wanted:
-            status = "stale"
+        elif device_row and device_row.settings in ("current", "stale"):
+            status = device_row.settings
         if status == "failed" or (wanted and status in ("removed", "stale")):
             gaps.append(status)
     a, c = models.AgentApproval, models.DiscoveredAgentCandidate
@@ -199,12 +186,6 @@ def read(
         if manage and (gaps or open_rows)
         else []
     )
-    labels = models.DiscoveryDevice
-    label = db.scalar(
-        select(labels.label).where(
-            labels.account_id == account, labels.workstation_fingerprint == device
-        )
-    )
     history = [
         dict(
             platform=row.platform,
@@ -224,7 +205,10 @@ def read(
     facts = dict(
         history=history,
         pins=pins,
-        label=label,
+        label=device_row.label if device_row else None,
+        verified=bool(device_row and device_row.settings == "current"),
+        receipt_source=device_row.receipt_source if device_row else None,
+        inventory_state=device_row.state if device_row else "unverified",
         fingerprint=device,
         revision=revision,
         status=status,
@@ -232,10 +216,10 @@ def read(
         expected=wanted,
         received=receipt.policy_revision_hash if receipt else None,
         reported_at=receipt.reported_at if receipt else None,
-        observed_at=latest[0] if latest else None,
-        received_at=latest[1] if latest else None,
-        completeness=latest[2] if latest else None,
-        complete_at=complete[0] if complete else None,
+        observed_at=device_row.observed_at if device_row else None,
+        received_at=device_row.received_at if device_row else None,
+        completeness=device_row.completeness if device_row else None,
+        complete_at=device_row.complete_at if device_row else None,
         runtime=None,
         gaps=gaps,
         mismatches=mismatches,
@@ -331,12 +315,26 @@ def received(
     device: str,
     *,
     receipt: models.ExtensionPolicyDelivery | None = None,
-    observed_at: datetime | None = None,
     revision: int | None = None,
     current: str | None = None,
     observation: models.DiscoveryObservation | None = None,
 ) -> None:
     """Keep assignment open on stale, unrelated, partial or failed responses."""
+    applied_at = None
+    if receipt and receipt.receipt_id:
+        r, d = models.ExtensionReceipt, models.ExtensionPolicyDelivery
+        applied_at = db.scalar(
+            select(r.observed_at)
+            .join(d, extension_receipt.snapshot_match())
+            .where(
+                r.id == receipt.receipt_id,
+                r.account_id == account,
+                r.workstation_fingerprint == device,
+                r.result == "delivered",
+                r.policy_revision_hash == current,
+                extension_receipt.runner_match(),
+            )
+        )
     for row in _open(db, account, device):
         reason = row.facts["reason"]
         if (
@@ -350,7 +348,8 @@ def received(
             and revision == row.revision
             and current
             and receipt.policy_revision_hash == row.facts["expected"] == current
-            and (observed_at or receipt.reported_at) > row.opened_at
+            and applied_at is not None
+            and applied_at > row.opened_at
         ):
             discovery_review.close(row, "decided")
         if (

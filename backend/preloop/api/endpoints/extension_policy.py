@@ -327,7 +327,7 @@ def _record(
     rule = discovery_rule.get(db, account.id)
     history = bool(payload.event_id or revision is not None or (rule and rule.enabled))
     try:
-        row = deliveries.record(
+        _, advanced = receipts.append(
             db,
             account_id=account.id,
             source_ref=source if history else None,
@@ -344,6 +344,20 @@ def _record(
             reason=payload.reason,
             target_path=payload.target_path,
         )
+        row = deliveries.latest(
+            db, account_id=account.id, agent_kind=agent_kind, workstation_fingerprint=fp
+        )
+        if row is None:
+            raise ValueError("Delivery is no longer available.")
+        if advanced and runner and revision is not None:
+            device_evidence.received(
+                db,
+                account.id,
+                fp,
+                receipt=row,
+                current=current,
+                revision=revision,
+            )
     except ValueError as exc:
         db.rollback()
         raise HTTPException(409, str(exc)) from exc
@@ -527,6 +541,7 @@ def receipt_page(
     items = []
     for row in rows:
         item = DeviceReceipt.model_validate(row)
+        item.reason = receipts.safe_reason(row.reason)
         item.current = (
             row.result == "delivered"
             and row.policy_revision_hash is not None

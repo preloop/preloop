@@ -1,9 +1,13 @@
 """Append-only device receipts; callers own transactions."""
 
+import hashlib
+import json
+import re
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select, tuple_
+from sqlalchemy import and_, func, literal, select, tuple_
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -11,6 +15,49 @@ from preloop.models.crud import extension_policy_delivery as deliveries
 
 #: Upper bound on one page of receipts.
 MAX_PAGE = 200
+
+
+LOCKED = (
+    r"(^|[^a-z])(locked|needs administrator|permission denied|read.only|"
+    r"access is denied)($|[^a-z])"
+)
+
+
+def snapshot_match() -> Any:
+    """Bind the latest delivery to the same account, device, outcome and bytes."""
+    r, d = models.ExtensionReceipt, models.ExtensionPolicyDelivery
+    return and_(
+        r.id == d.receipt_id,
+        r.account_id == d.account_id,
+        r.workstation_fingerprint == d.workstation_fingerprint,
+        r.agent_kind == d.agent_kind,
+        r.platform == d.platform,
+        r.result == d.state,
+        r.policy_revision_hash.is_not_distinct_from(d.policy_revision_hash),
+        r.received_at == d.reported_at,
+    )
+
+
+def runner_match() -> Any:
+    """Require the runner principal to belong to the same tenant and workstation."""
+    r, runner = models.ExtensionReceipt, models.FlowRunner
+    return and_(
+        r.source == "runner",
+        select(runner.id)
+        .where(
+            runner.id == r.runner_id,
+            runner.account_id == r.account_id,
+            runner.workstation_fingerprint == r.workstation_fingerprint,
+        )
+        .exists(),
+    )
+
+
+def safe_reason(reason: str | None) -> str | None:
+    """Retain a repair category without copying paths or device error text."""
+    if not reason:
+        return None
+    return "locked" if re.search(LOCKED, reason, re.IGNORECASE) else "unavailable"
 
 
 def append(
@@ -75,7 +122,7 @@ def append(
         platform=platform,
         result=result,
         policy_revision_hash=policy_revision_hash,
-        reason=reason,
+        reason=safe_reason(reason),
         observed_at=observed,
         received_at=received,
     )
@@ -144,7 +191,9 @@ def page(
         query = query.where(model.workstation_fingerprint == workstation_fingerprint)
     if before is not None:
         at, ident = before
-        query = query.where(tuple_(model.observed_at, model.id) < tuple_(at, ident))
+        query = query.where(
+            tuple_(model.observed_at, model.id) < tuple_(literal(at), literal(ident))
+        )
     limit = max(1, min(limit, MAX_PAGE))
     return list(
         db.scalars(

@@ -3151,11 +3151,13 @@ def get_managed_agent_credential_first_use(
 async def create_account_managed_agent_credential(
     agent_id: str,
     payload: ManagedAgentCredentialCreateRequest,
+    response: Response,
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ):
     """Create a durable credential for one managed agent."""
+    response.headers["Cache-Control"] = "no-store"
     await run_db_off_loop(
         lambda: ensure_permission_in_oss(db, current_user, "manage_own_agents")
     )
@@ -4337,6 +4339,7 @@ def rollback_account_managed_agent_onboarding(
 )
 @require_permission("view_agents")
 def get_account_managed_agent_manual_setup(
+    response: Response,
     agent_id: str,
     account: Annotated[Account, Depends(get_account_for_user)],
     request: Request,
@@ -4351,6 +4354,7 @@ def get_account_managed_agent_manual_setup(
     URL; other kinds have none. Secrets are always the placeholder
     ``<AGENT_KEY>``.
     """
+    response.headers["Cache-Control"] = "no-store"
     account_id = str(account.id)
     _require_managed_agent_view(
         db, current_user, account_id=account_id, agent_id=agent_id

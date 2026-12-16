@@ -349,7 +349,9 @@ class CRUDDiscoveredExtension:
         )
         return int(db.scalar(select(func.count()).select_from(identities)) or 0)
 
-    def count_by_decision(self, db: Session, *, account_id: UUID) -> dict[str, Any]:
+    def count_by_decision(
+        self, db: Session, *, account_id: UUID, require_evidence: bool = False
+    ) -> dict[str, Any]:
         """Count distinct present identities by account decision.
 
         An identity with no decision row counts as ``unknown``.
@@ -357,6 +359,7 @@ class CRUDDiscoveredExtension:
         Args:
             db: Active session.
             account_id: Account to count.
+            require_evidence: Require readable hashes for exact approvals.
 
         Returns:
             ``approved``, ``unapproved``, ``unknown`` and ``total`` counts, and
@@ -389,11 +392,20 @@ class CRUDDiscoveredExtension:
         return {
             **counts,
             "total": sum(counts.values()),
-            "verdicts": self._count_by_verdict(db, account_id=account_id),
+            "verdicts": self._count_by_verdict(
+                db, account_id=account_id, require_evidence=require_evidence
+            ),
             "legacy_any_version": self._count_legacy(db, account_id=account_id),
         }
 
-    def device_counts(self, db: Session, *, account_id: UUID) -> list[dict[str, Any]]:
+    def device_counts(
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        fingerprints: list[str] | None = None,
+        require_evidence: bool = False,
+    ) -> list[dict[str, Any]]:
         """Count each device's present extensions by Compliance verdict.
 
         One grouped statement for the whole account, so a fleet list never
@@ -404,6 +416,8 @@ class CRUDDiscoveredExtension:
         Args:
             db: Active session.
             account_id: Account to count.
+            require_evidence: Require readable hashes for exact approvals.
+            fingerprints: Only count the devices in this page when supplied.
 
         Returns:
             One dict per device with present extensions: ``fingerprint``,
@@ -412,7 +426,7 @@ class CRUDDiscoveredExtension:
             approval, also counted in ``needs_decision``).
         """
         model = models.DiscoveredExtension
-        state = effective_state_sql()
+        state = effective_state_sql(require_evidence=require_evidence)
         query = (
             select(
                 model.workstation_fingerprint,
@@ -428,6 +442,8 @@ class CRUDDiscoveredExtension:
             .group_by(model.workstation_fingerprint)
             .order_by(model.workstation_fingerprint)
         )
+        if fingerprints is not None:
+            query = query.where(model.workstation_fingerprint.in_(fingerprints))
         return [
             {
                 "fingerprint": fingerprint,
@@ -457,14 +473,18 @@ class CRUDDiscoveredExtension:
         )
         return int(db.scalar(select(func.count()).select_from(keys)) or 0)
 
-    def _count_by_verdict(self, db: Session, *, account_id: UUID) -> dict[str, int]:
+    def _count_by_verdict(
+        self, db: Session, *, account_id: UUID, require_evidence: bool = False
+    ) -> dict[str, int]:
         """Count identities with any present device in each verdict.
 
         Matches the Compliance tabs: needs a decision covers ``unknown``,
         ``content_changed`` and ``content_unverified``.
         """
         model = models.DiscoveredExtension
-        state = effective_state_sql(identity_preloop_managed())
+        state = effective_state_sql(
+            identity_preloop_managed(), require_evidence=require_evidence
+        )
         verdict = case(
             (state == "approved", literal("approved")),
             (state == "unapproved", literal("not_allowed")),

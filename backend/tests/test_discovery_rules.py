@@ -389,7 +389,7 @@ def test_missing_bytes_still_need_evidence(
 
 def test_device_work(db_session: Session, test_user: models.User) -> None:
     """Assignment is idempotent and only the exact receipt closes a repair."""
-    from preloop.models.crud import device_evidence
+    from preloop.models.crud import device_evidence, crud_flow_runner, extension_receipt
     from preloop.models.crud import extension_policy_delivery as deliveries
     from preloop.schemas.discovery_rule import Assignment
 
@@ -397,19 +397,37 @@ def test_device_work(db_session: Session, test_user: models.User) -> None:
     account = test_user.account_id
     fp = "a" * 64
 
+    runner = crud_flow_runner.create(
+        db,
+        obj_in={
+            "account_id": account,
+            "registered_by_user_id": test_user.id,
+            "name": "reporter",
+            "token_hash": uuid4().hex,
+            "workstation_fingerprint": fp,
+        },
+    )
+
     def delivery(state: str, content: str) -> None:
-        deliveries.record(
+        extension_receipt.append(
             db,
             account_id=account,
             agent_kind="claude_code",
             workstation_fingerprint=fp,
             platform="macos",
-            state=state,
-            current="a" * 64,
-            revision=3,
+            result=state,
             policy_revision_hash=content * 64,
             reason="locked",
             target_path=None,
+            runner_id=runner.id,
+            source="runner",
+            observed_at=datetime.now(UTC),
+        )
+        receipt = deliveries.latest(
+            db, account_id=account, agent_kind="claude_code", workstation_fingerprint=fp
+        )
+        device_evidence.received(
+            db, account, fp, receipt=receipt, current="a" * 64, revision=3
         )
 
     def facts() -> dict[str, Any]:
@@ -436,6 +454,21 @@ def test_device_work(db_session: Session, test_user: models.User) -> None:
     assert (
         len(console_inbox.read_page(db, test_user, MANAGER, kind="discoveries")[0]) == 1
     )
+    legacy = deliveries.record(
+        db,
+        account_id=account,
+        agent_kind="claude_code",
+        workstation_fingerprint=fp,
+        platform="macos",
+        state="delivered",
+        policy_revision_hash="a" * 64,
+        reason=None,
+        target_path=None,
+    )
+    device_evidence.received(
+        db, account, fp, receipt=legacy, current="a" * 64, revision=3
+    )
+    assert facts()["status"] == "unverified" and row.state == "waiting"
     delivery("delivered", "b")
     assert facts()["status"] == "stale" and row.state == "waiting"
     with pytest.raises(ValueError):
