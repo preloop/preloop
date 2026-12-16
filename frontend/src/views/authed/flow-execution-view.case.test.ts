@@ -1,6 +1,9 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
+import { invalidateApiCaches } from '../../api';
 import './flow-execution-view';
 import type { FlowExecutionView } from './flow-execution-view';
 import type { WorkCase } from '../../components/work-case';
@@ -130,7 +133,8 @@ describe('FlowExecutionView in the new console', () => {
   function stubFetch(
     exec: Record<string, unknown>,
     data: RunCase | number,
-    gateway?: Promise<Response>
+    gateway?: Promise<Response>,
+    permissions: string[] | null = null
   ): void {
     retries = 0;
     fetchStub = sinon
@@ -158,7 +162,7 @@ describe('FlowExecutionView in the new console', () => {
             token_usage: {},
             estimated_cost: 0.04,
           });
-        if (url.includes('/auth/users/me')) return json({ permissions: null });
+        if (url.includes('/auth/users/me')) return json({ permissions });
         return json({ detail: 'not stubbed' }, 404);
       });
   }
@@ -191,11 +195,64 @@ describe('FlowExecutionView in the new console', () => {
   });
 
   afterEach(() => {
+    setConsoleSession(null);
     fetchStub?.restore();
+    invalidateApiCaches();
     stubs.forEach((stub) => stub.restore());
     resetConsolePreferencesForTest();
     localStorage.clear();
     history.replaceState(null, '', '/');
+  });
+
+  it('makes no metrics request or unmetered claim for a restricted case', async () => {
+    stubFetch(
+      execution({ estimated_cost: null }),
+      { ...runCase(), cost: null },
+      undefined,
+      ['view_flows']
+    );
+    const { view, frame } = await mount();
+    expect(
+      fetchStub.getCalls().some((c) => String(c.args[0]).endsWith('/metrics'))
+    ).to.equal(false);
+    expect(text(frame.shadowRoot) + text(view.shadowRoot)).not.to.match(
+      /not metered|Open Spend|\$0\.00/i
+    );
+    expect(text(frame.shadowRoot)).to.contain('Calls');
+  });
+
+  it('drops the old cost and reloads a still-visible run after revocation', async () => {
+    const activate = (accessRevision: string, permissions: string[]) => {
+      const cache = new ConsoleReadCache({
+        person: 'viewer',
+        effectivePerson: 'viewer',
+        scope: 'account',
+        account: 'one',
+        accessRevision,
+      });
+      setConsoleSession({ enabled: true, cache, permissions });
+    };
+    activate('1', ['view_flows', 'view_cost']);
+    stubFetch(execution(), runCase());
+    const { view, frame } = await mount();
+    await waitUntil(() => text(frame.shadowRoot).includes('Open Spend'));
+    fetchStub.resetHistory();
+    activate('2', ['view_flows']);
+    await waitUntil(() =>
+      fetchStub
+        .getCalls()
+        .some((c) => String(c.args[0]).endsWith('/cases/run/exec-1'))
+    );
+    await waitUntil(() => view.shadowRoot!.querySelector('work-case')?.heading);
+    const fresh = view.shadowRoot!.querySelector('work-case')!;
+    await fresh.updateComplete;
+    expect(text(fresh.shadowRoot)).to.contain('Calls');
+    expect(text(fresh.shadowRoot) + text(view.shadowRoot)).not.to.match(
+      /not metered|Open Spend|\$0\.04/i
+    );
+    expect(
+      fetchStub.getCalls().some((c) => String(c.args[0]).endsWith('/metrics'))
+    ).to.equal(false);
   });
 
   it('keeps visible activity in place while the gateway read is pending', async () => {
@@ -290,12 +347,26 @@ describe('FlowExecutionView in the new console', () => {
     expect(retries).to.equal(0);
   });
 
+  it('reports an authorized metered zero with full coverage', async () => {
+    stubFetch(
+      execution({ estimated_cost: 0 }),
+      runCase({ cost: { ...runCase().cost!, estimated_cost: 0 } })
+    );
+    const { frame } = await mount();
+    expect(
+      text(frame.shadowRoot!.querySelector('[data-step="cost"]'))
+    ).to.include('$0.00');
+    expect(
+      fetchStub.getCalls().filter((c) => String(c.args[0]).endsWith('/metrics'))
+    ).to.have.length(1);
+  });
+
   it('marks a partial price and never says posted without a receipt', async () => {
     stubFetch(
       execution({ status: 'SUCCEEDED', error_message: null }),
       runCase({
         status: 'SUCCEEDED',
-        cost: { ...runCase().cost, partial: true, unpriced_requests: 2 },
+        cost: { ...runCase().cost!, partial: true, unpriced_requests: 2 },
       })
     );
     const { frame } = await mount();

@@ -51,6 +51,12 @@ import '../../components/permission-denied';
 import '../../components/route-loading';
 import { ConsoleReadCache, sameScope } from '../../console-read-cache';
 import {
+  ActionCatalogueStore,
+  type ActionCatalogue,
+} from '../../services/action-catalogue';
+import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
+import { SessionReads } from '../../session-reader-data';
+import {
   beginConsoleSession,
   currentConsoleSession,
   inboxTotal,
@@ -908,7 +914,13 @@ export class ConsoleShell extends LitElement {
     } else {
       this._applyProfile(profile);
     }
+    const previousCache = currentConsoleSession()?.cache;
     this._refreshSession();
+    if (
+      previousCache !== currentConsoleSession()?.cache &&
+      this.firstElementChild instanceof LitElement
+    )
+      this.firstElementChild.requestUpdate();
     if (this._newFrame && this._profile) this._loadNavigation();
   }
 
@@ -1580,6 +1592,7 @@ export class ConsoleShell extends LitElement {
       const recheck = !!this._accessRevision;
       this._accessRevision = revision;
       if (recheck) {
+        unifiedWebSocketManager.refreshPermissions();
         this._permissions = [];
         this._profileUnavailable = true;
         this._scope = '';

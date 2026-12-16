@@ -130,7 +130,7 @@ export interface RunCase {
     unpriced_requests: number;
     metered: boolean;
     spend_href: string;
-  };
+  } | null;
   publications: {
     provider: string;
     repository: string;

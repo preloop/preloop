@@ -47,6 +47,12 @@ export class UnifiedWebSocketManager {
     if (this.state === ConnectionState.CONNECTED) this.authenticate();
   };
 
+  /** Renew topic permissions after a navigation access revision. */
+  refreshPermissions(): void {
+    this.authenticatedSubject = null;
+    if (this.state === ConnectionState.CONNECTED) this.authenticate();
+  }
+
   private authenticate(): void {
     const token = localStorage.getItem('accessToken');
     if (token && this.send({ type: 'authenticate', token })) {
@@ -302,7 +308,13 @@ export class UnifiedWebSocketManager {
       // Check before routing, including wildcard and classic subscribers.
       if (
         (message.topic === 'approvals' ||
-          message.type?.startsWith('approval_')) &&
+          message.type?.startsWith('approval_') ||
+          message.type === 'model_gateway_call' ||
+          message.type === 'token_usage_update' ||
+          message.type === 'budget_update' ||
+          message.type === 'budget_health_updated' ||
+          (message.type === 'milestone' &&
+            message.payload?.milestone === 'tree_stopped')) &&
         (!this.authenticatedSubject ||
           this.authenticatedSubject !==
             tokenSubject(localStorage.getItem('accessToken')))

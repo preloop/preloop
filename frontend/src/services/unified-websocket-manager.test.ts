@@ -27,9 +27,14 @@ describe('approval stream identity', () => {
         })
       );
     };
+    manager.subscribe('flow_executions', () => seen.push('execution'));
     manager.subscribe('approvals', () => seen.push('approval'));
     manager.subscribe('*', (event) => {
-      if (event.type.startsWith('approval_')) seen.push('wildcard');
+      if (
+        event.type === 'model_gateway_call' ||
+        event.type.startsWith('approval_')
+      )
+        seen.push('wildcard');
     });
     try {
       manager['ws'] = socket as unknown as WebSocket;
@@ -38,6 +43,15 @@ describe('approval stream identity', () => {
       deliver('authenticated', 'first');
       deliver('approval_created');
       expect(seen.splice(0)).to.deep.equal(['approval', 'wildcard']);
+      deliver('model_gateway_call');
+      expect(seen.splice(0)).to.deep.equal(['execution', 'wildcard']);
+      manager.refreshPermissions();
+      deliver('model_gateway_call');
+      deliver('approval_created');
+      expect(seen).to.be.empty;
+      deliver('authenticated', 'first');
+      deliver('model_gateway_call');
+      expect(seen.splice(0)).to.deep.equal(['execution', 'wildcard']);
       change('first', true);
       deliver('approval_approved');
       expect(seen.splice(0)).to.deep.equal(['approval', 'wildcard']);

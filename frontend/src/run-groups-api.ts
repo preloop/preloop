@@ -116,7 +116,7 @@ export interface RunGroup {
   affected_flows: number;
   latest: RunLatest | null;
   estimated_cost_usd: number | null;
-  priced_runs: number;
+  priced_runs: number | null;
 }
 
 export interface RunGroupPage extends CursorList<RunGroup> {

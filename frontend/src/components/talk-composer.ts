@@ -396,6 +396,9 @@ export class TalkComposer extends LitElement {
   @property({ type: Boolean, reflect: true })
   docked = false;
 
+  /** Keep control and draft state mounted without sizing a hidden input. */
+  @property({ attribute: false }) dockHidden = false;
+
   @property({ type: Boolean }) herdr = false;
   @property({ attribute: false }) sessionMode: string | null = null;
   @property({ type: Number }) queuedCount = 0;
@@ -2752,8 +2755,8 @@ export class TalkComposer extends LitElement {
       <div class="input-row">
         <sl-textarea
           data-testid="composer-input"
-          resize="auto"
-          rows=${this.docked ? 1 : 2}
+          resize=${this.dockHidden ? 'none' : 'auto'}
+          rows=${this.docked && !this.dockHidden ? 1 : 2}
           label=${`Message ${this.transportLabel || this.agent?.display_name || 'agent'}`}
           placeholder=${
             this.sendMessage && this.transportPlaceholder

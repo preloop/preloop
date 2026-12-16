@@ -216,7 +216,8 @@ async def _cost_visible(user: models.User) -> bool:
 
 async def _set_topic_visibility(connection_id: str, user: models.User) -> None:
     """Apply every per-permission topic gate for one authenticated socket."""
-    manager.execution_recipients[connection_id] = ExecutionRecipient.from_user(user)
+    # Withdraw the previous grant before any asynchronous topic checks.
+    manager.cost_visibility[connection_id] = False
     await _set_approval_visibility(connection_id, user)
     await _set_presence_visibility(connection_id, user)
     manager.cost_visibility[connection_id] = await _cost_visible(user)

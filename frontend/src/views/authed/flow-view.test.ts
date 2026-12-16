@@ -922,6 +922,7 @@ describe('FlowView summary strip (F-02)', () => {
   it('states runs, spend and how the recent runs went, sample named', async () => {
     await getUserProfile();
     const element = document.createElement('flow-view') as any;
+    element.profileCostAccess = true;
     element.flowReady = true;
     element.isNew = false;
     element.isEditing = false;

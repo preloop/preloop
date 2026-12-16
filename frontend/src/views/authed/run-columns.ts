@@ -44,7 +44,8 @@ export function runTime(run: RunRow): unknown {
 /** Keep the per-person column identifiers and token split used by the flat list. */
 export function runColumns(
   status: (row: RunRow) => unknown,
-  remember: (event: MouseEvent, row: RunRow) => void
+  remember: (event: MouseEvent, row: RunRow) => void,
+  canViewCost: () => boolean
 ): ListColumn<RunRow>[] {
   const cached = (row: RunRow) => cacheSplitOf(row.token_usage ?? null);
   const columns: ListColumn<RunRow>[] = [
@@ -172,6 +173,10 @@ export function runColumns(
   ];
   return columns.map((column) => ({
     ...column,
+    available:
+      column.id === 'cost' || column.group === 'Tokens'
+        ? canViewCost
+        : undefined,
     headerTitle: 'Sort runs in this group',
   }));
 }

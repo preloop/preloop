@@ -397,18 +397,6 @@ export class SessionCaseView extends LitElement {
         padding-block: 8px;
         z-index: 1;
       }
-      /* Keep the auto-sized textarea at its Live width while it is inert.
-         Measuring it at zero on mode changes loses its draft height. */
-      .dock[hidden] {
-        display: block !important;
-        visibility: hidden;
-        position: absolute;
-        inset: 0 0 auto;
-        height: 0;
-        overflow: hidden;
-        padding: 0;
-        border: 0;
-      }
       button.link {
         font: inherit;
         color: var(--sl-color-primary-600);
@@ -1288,6 +1276,7 @@ export class SessionCaseView extends LitElement {
             >
               <talk-composer
                 docked
+                .dockHidden=${!live}
                 .agent=${this.agent}
                 .herdr=${!!row.control.herdr}
                 .sessionMode=${row.control.mode}

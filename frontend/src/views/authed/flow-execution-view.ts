@@ -247,12 +247,10 @@ interface FlowExecution {
   refinalization?: { at: string; user_name: string } | null;
   mcp_usage_logs?: any[];
   tool_calls_count?: number;
-  total_tokens?: number;
+  total_tokens?: number | null;
   /** The in/out/cache split behind `total_tokens`, when the server attributes one. */
   token_usage?: GatewayTokenUsage | null;
   estimated_cost?: number | null;
-  cost_withheld?: boolean;
-  cost_is_partial?: boolean;
   /**
    * When the usage rows behind `estimated_cost` were last priced or
    * repriced. Absent when the run has no attributed gateway usage.
@@ -509,6 +507,17 @@ const TIMELINE_ROWS_STEP = 100;
  */
 function isModelGatewayCall(event: FlowGatewayEvent): boolean {
   return (event.type || '').includes('model_gateway_call');
+}
+
+function casePrice(cost: NonNullable<RunCase['cost']>): string {
+  if (
+    cost.estimated_cost === 0 &&
+    cost.metered &&
+    !cost.partial &&
+    !cost.unpriced_requests
+  )
+    return '$0.00';
+  return formatEstimatedCost(cost.estimated_cost);
 }
 
 function shortenIdentifier(value: string, length = 8): string {
@@ -1738,56 +1747,61 @@ export class FlowExecutionView extends LitElement {
   @state() private canEditFlows = false;
   @state() private canEditTrackers = false;
 
-  connectedCallback() {
-    super.connectedCallback();
-    void getUserProfile()
-      .then((profile) => {
-        this.canViewSessions =
-          !!profile &&
-          hasPermission(profile.permissions, 'view_runtime_sessions');
-        this.canEditFlows = hasPermission(profile?.permissions, 'edit_flows');
-        this.canEditTrackers =
-          !!profile && hasPermission(profile.permissions, 'edit_trackers');
+  @state() private canViewCost = false;
+  private accessReady?: Promise<void>;
+  private scope = currentConsoleSession()?.cache;
+  private removeScopeListener?: () => void;
+
+  private resolveAccess(): void {
+    const session = currentConsoleSession();
+    const scope = (this.scope = session?.cache);
+    this.removeScopeListener?.();
+    this.removeScopeListener = scope?.onDispose(() => {
+      this.invalidateExecutionRequests();
+      this.runCaseAbort?.abort();
+      this.runCase = null;
+      this.runCaseKey = '';
+      this.runCaseError = false;
+      this.execution = null;
+      this.hostSessions = null;
+      this.gatewayEvents = [];
+      this.transcriptEvents = [];
+      this.tokenUsage = null;
+      this.totalTokens = this.budgetUsed = 0;
+      this.hasPricing = this.canViewCost = false;
+      this.canViewSessions = this.canEditFlows = this.canEditTrackers = false;
+      this.unsubscribe?.();
+      this.unsubscribe = undefined;
+      this.unsubscribeState?.();
+      this.unsubscribeState = undefined;
+      this.requestUpdate();
+    });
+    const profile = session ? Promise.resolve(session) : getUserProfile();
+    this.accessReady = profile
+      .then((user) => {
+        if (
+          !this.isConnected ||
+          scope?.disposed ||
+          this.scope !== scope ||
+          !user
+        )
+          return;
+        this.canViewSessions = hasPermission(
+          user.permissions,
+          'view_runtime_sessions'
+        );
+        this.canEditFlows = hasPermission(user.permissions, 'edit_flows');
+        this.canEditTrackers = hasPermission(user.permissions, 'edit_trackers');
+        this.canViewCost = hasPermission(user.permissions, 'view_cost');
       })
       .catch(() => {
-        this.canEditFlows = false;
+        this.canEditFlows = this.canViewCost = false;
       });
-    };
-    let unbind = session?.cache.onDispose(replaced);
-    signal.addEventListener(
-      'abort',
-      () => {
-        stopProfile();
-        unbind?.();
-      },
-      { once: true }
-    );
   }
 
-  connectedCallback(): void {
+  connectedCallback() {
     super.connectedCallback();
-    const reconnect = !!this.access;
-    this.access = new AbortController();
-    const { signal } = this.access;
-    const login = getConsoleReaderIdentity();
-    const unbindApi = onApiCachesInvalidated((reason) => {
-      if (reason !== 'refresh' || login !== getConsoleReaderIdentity())
-        this.withdrawAccess();
-    });
-    const unbindPreferences = subscribeConsolePreferences((reason) => {
-      if (reason === 'revoked') this.withdrawAccess();
-    });
-    signal.addEventListener(
-      'abort',
-      () => {
-        unbindApi();
-        unbindPreferences();
-      },
-      { once: true }
-    );
-    this.accessReady = this.resolveAccess(signal);
-    if (reconnect && this.executionId)
-      this.requestUpdate('executionId', undefined);
+    this.resolveAccess();
     // A deep link wins over the remembered tab, so a shared "?tab=logs" URL
     // opens on logs for whoever receives it.
     this.activeTab = this.resolveInitialTab();
@@ -1796,7 +1810,11 @@ export class FlowExecutionView extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    this.withdrawAccess();
+    this.removeScopeListener?.();
+    this.runCaseAbort?.abort();
+    this.invalidateExecutionRequests();
+    this.wsConnected = false;
+    // Stop the elapsed-duration ticker
     this.stopDurationTicker();
   }
 
@@ -1876,11 +1894,10 @@ export class FlowExecutionView extends LitElement {
     }
 
     // When executionId property changes, fetch execution data
-    if (
-      changedProperties.has('executionId') &&
-      this.executionId &&
-      !this.access?.signal.aborted
-    ) {
+    const renewed = this.scope?.disposed && !!currentConsoleSession();
+    if (renewed && this.isConnected) this.resolveAccess();
+    if (this.scope?.disposed) return;
+    if ((renewed || changedProperties.has('executionId')) && this.executionId) {
       this.invalidateExecutionRequests();
       this.unsubscribe?.();
       this.unsubscribe = undefined;
@@ -2848,42 +2865,18 @@ export class FlowExecutionView extends LitElement {
     const detail = this.execution;
     const active = (): boolean => current() && usage === this.usageRevision;
     try {
-      const metrics = await getFlowExecutionMetrics(executionId, signal);
-      if (!active() || !this.showCost || !this.execution) return;
-      if (Number.isFinite(metrics.tool_calls))
-        this.toolCalls = Math.max(this.toolCalls, metrics.tool_calls);
-      if (metrics.cost_withheld) {
-        this.setExecution({
-          ...this.execution,
-          cost_withheld: true,
-          total_tokens: metrics.token_usage?.total_tokens,
-          token_usage: metrics.token_usage as GatewayTokenUsage,
-        });
-        return;
-      }
-      if (!sameUsage(detail, this.execution)) return;
-      if (
-        typeof metrics.estimated_cost === 'number' &&
-        Number.isFinite(metrics.estimated_cost)
-      ) {
-        this.budgetUsed =
-          this.settledServerCost() ??
-          Math.max(this.budgetUsed, metrics.estimated_cost);
-        this.measuredZeroTokens =
-          metrics.estimated_cost === 0 &&
-          metrics.has_pricing === true &&
-          !this.execution.cost_is_partial &&
-          !('cost_is_partial' in metrics && metrics.cost_is_partial)
-            ? (metrics.token_usage?.total_tokens ?? this.totalTokens)
-            : undefined;
-        this.hasPricing ||=
-          metrics.has_pricing === true && metrics.estimated_cost > 0;
-      }
-      if (Number.isFinite(metrics.token_usage?.total_tokens))
-        this.totalTokens = Math.max(
-          this.totalTokens,
-          metrics.token_usage.total_tokens
-        );
+      await this.accessReady;
+      if (!current() || !this.canViewCost) return;
+      const metrics = await getFlowExecutionMetrics(executionId);
+      if (!current() || !this.canViewCost) return;
+      this.toolCalls = Math.max(this.toolCalls, metrics.tool_calls);
+      const settled = this.settledServerCost();
+      this.budgetUsed =
+        settled ?? Math.max(this.budgetUsed, metrics.estimated_cost);
+      this.totalTokens = Math.max(
+        this.totalTokens,
+        metrics.token_usage.total_tokens
+      );
       this.tokenUsage = this.pickRicherUsage(
         this.tokenUsage,
         metrics.token_usage as GatewayTokenUsage
@@ -4971,56 +4964,54 @@ ${execution.resolved_input_prompt}</pre>
         ${this.renderEffortSentStripItem(execution)}
         ${this.renderUpstreamStripItem(execution)}
         ${
-          this.tokensWithheld
-            ? nothing
-            : html`<div class="strip-item">
-                <span class="strip-label">Tokens</span>
-                <!-- Keep the exact count in the title and show the split
-                     only when the run has attributed usage. -->
-                <span
-                  class="strip-value"
-                  data-testid="strip-tokens"
-                  title=${
-                    this.hasTokenSplit()
-                      ? tokenFiguresTitle(this.tokenUsage)
-                      : this.totalTokens > 0
-                        ? `${this.totalTokens.toLocaleString()} tokens`
-                        : 'No token usage recorded for this run'
-                  }
-                  >${
-                    this.hasTokenSplit()
-                      ? html`<token-figures
-                          expanded
-                          data-testid="strip-token-figures"
-                          .usage=${this.tokenUsage}
-                        ></token-figures>`
-                      : this.totalTokens > 0
-                        ? formatTokenCount(this.totalTokens)
-                        : // The same absence the token figures component prints,
-                          // drawn the same way on the same page.
-                          '-'
-                  }${tokenCeiling}</span
-                >
-              </div>`
-        }
-        ${
-          this.showCost
+          this.canViewCost
             ? html`<div class="strip-item">
-                <span class="strip-label">$ est.</span>
-                <span
-                  class="strip-value"
-                  data-testid="strip-cost"
-                  title=${
-                    'Estimated model cost from usage records. Hosted credit spend can differ because it uses the hosted tariff and includes charged retries.' +
-                    (execution.cost_priced_at
-                      ? ` Priced at ${parseUTCDate(execution.cost_priced_at).toLocaleString()}`
-                      : '')
-                  }
-                  >${costText}${costCeiling}${this.renderRepricedNote(
-                    execution
-                  )}</span
-                >
-              </div>`
+                  <span class="strip-label">Tokens</span>
+                  <!-- Compact at console scale: "1.4M" is the figure to compare,
+               and the exact count stays in the title. When the run has an
+               attributable split, state input and output separately and say
+               how much of the input the cache served. -->
+                  <span
+                    class="strip-value"
+                    data-testid="strip-tokens"
+                    title=${
+                      this.hasTokenSplit()
+                        ? tokenFiguresTitle(this.tokenUsage)
+                        : this.totalTokens > 0
+                          ? `${this.totalTokens.toLocaleString()} tokens`
+                          : 'No token usage recorded for this run'
+                    }
+                    >${
+                      this.hasTokenSplit()
+                        ? html`<token-figures
+                            expanded
+                            data-testid="strip-token-figures"
+                            .usage=${this.tokenUsage}
+                          ></token-figures>`
+                        : this.totalTokens > 0
+                          ? formatTokenCount(this.totalTokens)
+                          : // The same absence the token figures component prints,
+                            // drawn the same way on the same page.
+                            '-'
+                    }${tokenCeiling}</span
+                  >
+                </div>
+                <div class="strip-item">
+                  <span class="strip-label">$ est.</span>
+                  <span
+                    class="strip-value"
+                    data-testid="strip-cost"
+                    title=${
+                      'Estimated model cost from usage records. Hosted credit spend can differ because it uses the hosted tariff and includes charged retries.' +
+                      (execution.cost_priced_at
+                        ? ` Priced at ${parseUTCDate(execution.cost_priced_at).toLocaleString()}`
+                        : '')
+                    }
+                    >${costText}${costCeiling}${this.renderRepricedNote(
+                      execution
+                    )}</span
+                  >
+                </div>`
             : nothing
         }
         <div class="strip-item">
@@ -5089,7 +5080,7 @@ ${execution.resolved_input_prompt}</pre>
     options: { asDescriptionSlot?: boolean } = {}
   ) {
     const resumeOf = execution.resume_of;
-    const totals = execution.resume_totals;
+    const totals = this.canViewCost ? execution.resume_totals : null;
     if (!resumeOf && !totals) return '';
     const chain = totals
       ? html`${
@@ -5776,7 +5767,7 @@ ${execution.resolved_input_prompt}</pre>
           ? html` · ${renderExecutionRunner(execution.runner)}`
           : nothing
       }`;
-    const cost = data?.cost;
+    const cost = this.canViewCost ? data?.cost : null;
     const tokens = cost
       ? [
           cost.input_tokens != null
@@ -5816,21 +5807,22 @@ ${execution.resolved_input_prompt}</pre>
             : execution.status === 'FAILED'
               ? 'Cause unknown. Inspect the call.'
               : 'No result was reported.');
-    const costText = !data
-      ? stroke
-      : !cost?.metered
-        ? 'Cost not metered.'
-        : html`Est. ${formatEstimatedCost(cost.estimated_cost)} for this
-            attempt${
-              cost.partial
-                ? html` <span class="meta"
-                    >(partial: ${cost.unpriced_requests} requests
-                    unpriced)</span
-                  >`
-                : nothing
-            }
-            · ${flowName}${data.owner ? ` · ${data.owner}` : ''} ·
-            <a href=${consoleHref(cost.spend_href)}>Open Spend</a>`;
+    const costText =
+      !data || !cost
+        ? stroke
+        : !cost.metered
+          ? 'Cost not metered.'
+          : html`Est. ${casePrice(cost)} for this
+              attempt${
+                cost.partial
+                  ? html` <span class="meta"
+                      >(partial: ${cost.unpriced_requests} requests
+                      unpriced)</span
+                    >`
+                  : nothing
+              }
+              · ${flowName}${data.owner ? ` · ${data.owner}` : ''} ·
+              <a href=${consoleHref(cost.spend_href)}>Open Spend</a>`;
     return [
       { id: 'triggered', label: 'Triggered by', body: triggered },
       { id: 'flow', label: 'Flow', body: flowStep },
@@ -5847,7 +5839,9 @@ ${execution.resolved_input_prompt}</pre>
         body: result,
         tone: errorLine ? 'bad' : published.length ? 'ok' : undefined,
       },
-      { id: 'cost', label: 'Cost', body: costText },
+      ...(this.canViewCost && (!data || cost)
+        ? [{ id: 'cost', label: 'Cost', body: costText }]
+        : []),
     ];
   }
 
@@ -5909,15 +5903,15 @@ ${execution.resolved_input_prompt}</pre>
     const flowName = this.flow?.name || execution.flow_name || 'This flow';
     const chip = this.runCaseChip(execution.status);
     const verified = !!data?.publication_verified;
-    const cost = data?.cost;
+    const cost = this.canViewCost ? data?.cost : null;
     const facts = [
       execution.start_time ? formatRelativeTime(execution.start_time) : '',
       this.renderDurationText(),
-      !data
+      !cost
         ? ''
-        : !cost?.metered
+        : !cost.metered
           ? 'cost not metered'
-          : `est. ${formatEstimatedCost(cost.estimated_cost)}${cost.partial ? ' (partial)' : ''}`,
+          : `est. ${casePrice(cost)}${cost.partial ? ' (partial)' : ''}`,
     ].filter((fact) => fact && fact !== '-');
     const tabs: CaseTab[] = [
       { id: 'timeline', label: 'Timeline' },
@@ -6070,7 +6064,7 @@ ${execution.resolved_input_prompt}</pre>
                       >
                         ${attempt.relation === 'this' ? 'This attempt' : attempt.relation === 'retried' ? 'Earlier attempt' : 'Later attempt'}
                         · ${executionStatusLabel(attempt.status)}
-                        ${attempt.estimated_cost ? html`· ${formatEstimatedCost(attempt.estimated_cost)}` : nothing}
+                        ${this.canViewCost && attempt.estimated_cost != null ? html`· ${formatEstimatedCost(attempt.estimated_cost)}` : nothing}
                       </a>`
                   )}
                 </div>`

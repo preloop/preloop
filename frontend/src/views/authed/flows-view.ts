@@ -355,7 +355,6 @@ export interface FlowListRow {
    */
   tokenUsage: GatewayTokenUsage | null;
   cost: number | null;
-  unpricedRequests?: number | null;
   /** True when runs, failed and cost all come from the server's window. */
   countsFromServer: boolean;
   source: FlowListItem;
@@ -1172,16 +1171,37 @@ export class FlowsView extends LitElement {
     this.startList(session);
   }
 
+  private get canViewCost(): boolean {
+    return (
+      !this.consoleSession?.cache.disposed &&
+      hasPermission(this.consoleSession?.permissions, 'view_cost')
+    );
+  }
+
+  private get availableColumns(): Array<ListColumn<FlowListRow>> {
+    return this.table.columns.filter((column) => column.available?.() ?? true);
+  }
+
+  private get allowedSorting() {
+    const columns = this.availableColumns;
+    return this.table.sorting.filter(({ id }) =>
+      columns.some((column) => column.id === id)
+    );
+  }
+
   private get query(): FlowQuery {
     return {
       filters: this.filters,
       range: this.range,
-      sort: this.table.sorting.map(({ id, desc }) => (desc ? '-' : '') + id),
+      sort: this.allowedSorting.map(({ id, desc }) => (desc ? '-' : '') + id),
     };
   }
 
   private startList(session?: FlowListSession): void {
     this.consoleSession = session;
+    if (!this.canViewCost) {
+      this.table.setSorting(this.allowedSorting);
+    }
     for (const column of this.table.columns)
       column.headerTitle = session?.enabled
         ? 'Sort all matching flows. Shift-click to add a secondary sort.'
@@ -1883,10 +1903,16 @@ export class FlowsView extends LitElement {
       // figure next to "No run in the last 30d" is how the list came to
       // contradict itself.
       const rowCost =
-        countsFromServer && rowRuns > 0 ? Number(stats?.cost || 0) : 0;
+        !this.canViewCost || stats?.cost === null
+          ? null
+          : countsFromServer && rowRuns > 0
+            ? (stats?.cost ?? null)
+            : 0;
       // The same rule for tokens: only a measured window can state them.
       const rowTokens =
-        countsFromServer && rowRuns > 0 ? stats?.token_usage || null : null;
+        this.canViewCost && countsFromServer && rowRuns > 0
+          ? stats?.token_usage || null
+          : null;
       const trigger =
         this.paged && flow.trigger_event_source === 'manual'
           ? { label: 'Manual', title: 'This flow runs when someone starts it.' }
@@ -2469,12 +2495,16 @@ export class FlowsView extends LitElement {
       'cost',
     ];
     // Keep details reachable when there is no room for all eight columns.
-    const all = this.table.columns;
+    const all = this.availableColumns;
     const ids =
       this.phone || this.currentView === 'cards'
         ? order.slice(0, 4)
         : order
-            .filter((id) => this.table.isVisible(id))
+            .filter(
+              (id) =>
+                all.some((column) => column.id === id) &&
+                this.table.isVisible(id)
+            )
             .slice(
               0,
               this.paneWidth >= 940
@@ -2597,7 +2627,7 @@ export class FlowsView extends LitElement {
                       ]);
                     }}
                   >
-                    ${this.table.columns.map(
+                    ${this.availableColumns.map(
                       (column) =>
                         html` <option
                             value=${column.id}
@@ -2746,7 +2776,7 @@ export class FlowsView extends LitElement {
               ${modelHealthMarker(detail.source)}
               ${this.renderScheduleStat(detail.source)}
               <dl>
-                ${this.table.columns.slice(1).map(
+                ${this.availableColumns.slice(1).map(
                   (column) =>
                     html`<dt>${column.pickerLabel || column.header}</dt>
                       <dd>${this.statCell(detail, column)}</dd>`
@@ -2902,7 +2932,7 @@ export class FlowsView extends LitElement {
               <div class="metadata">
                 ${this.phone ? nothing : row.triggerLabel}
                 ${this.renderScheduleStat(row.source)}
-                ${this.table.columns.filter((c) => c.numeric).map((column) => html`<span>${column.header} ${this.statCell(row, column)}</span>`)}
+                ${this.availableColumns.filter((c) => c.numeric).map((column) => html`<span>${column.header} ${this.statCell(row, column)}</span>`)}
                 ${row.source.execution_stats?.running_execs ? html`<span>${row.source.execution_stats.running_execs} running</span>` : nothing}
               </div>
             </td>`
@@ -3404,8 +3434,13 @@ export class FlowsView extends LitElement {
         searchText: () => '',
         cellTitle: () => `Estimated spend, last ${this.rangeLabel}`,
         cell: (row) =>
-          row.cost !== null || row.unpricedRequests
-            ? flowPrice(row.cost, row.unpricedRequests, true)
+          this.canViewCost &&
+          row.cost != null &&
+          row.countsFromServer &&
+          row.runs > 0
+            ? html`<span title=${formatUsdExact(row.cost)}
+                >${formatUsd(row.cost)}</span
+              >`
             : html`<span class="muted-cell">-</span>`,
       },
     ];
@@ -3556,18 +3591,10 @@ export class FlowsView extends LitElement {
           ${this.renderScheduleStat(row.source)}
           ${modelHealthMarker(row.source)}
           ${
-            row.runs === null
-              ? nothing
-              : html`<span
-                  class="stat-item"
-                  title=${`In the last ${this.rangeLabel}${this.sampleNote}`}
-                >
-                  <sl-icon name="play-circle"></sl-icon>${row.runs}
-                  runs${row.failed ? `, ${row.failed} failed` : ''}
-                </span>`
-          }
-          ${
-            row.cost !== null || row.unpricedRequests
+            this.canViewCost &&
+            row.cost != null &&
+            row.countsFromServer &&
+            row.runs > 0
               ? html`<span class="stat-item"
                   >${flowPrice(row.cost, row.unpricedRequests)}</span
                 >`

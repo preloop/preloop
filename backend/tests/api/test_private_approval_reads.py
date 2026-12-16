@@ -218,8 +218,8 @@ async def test_consent_update_is_private(
     ):
         peer_key = await sockets.connect_with_account(peer_socket, account_id)
         key = await sockets.connect_with_account(owner_socket, account_id)
-        await websockets._set_approval_visibility(peer_key, peer)
-        await websockets._set_approval_visibility(key, test_user)
+        await websockets._set_topic_visibility(peer_key, peer)
+        await websockets._set_topic_visibility(key, test_user)
         await sockets.broadcast_json(event, account_id)
         owner_socket.send_text.assert_awaited_once()
         peer_socket.send_text.assert_not_awaited()
@@ -229,7 +229,7 @@ async def test_consent_update_is_private(
             context_data={"flow_execution_id": str(uuid4())}
         )
         try:
-            await websockets._set_approval_visibility(key, test_user)
+            await websockets._set_topic_visibility(key, test_user)
             await sockets.broadcast_json(event, account_id)
             owner_socket.send_text.assert_awaited_once()
         finally:
