@@ -1,0 +1,435 @@
+"""Authorized model, tool and budget facts shared by Usage and Gateway."""
+
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import and_, case, func, or_, select, true
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import aliased
+
+from preloop.models import models
+from preloop.models.crud import budget
+from preloop.models.crud import overview_pulse as pulse
+from preloop.models.crud.api_usage import (
+    crud_api_usage,
+    exclude_customer_overhead_condition,
+    gateway_action_condition,
+)
+from preloop.models.crud.console_briefing import Read, Result
+
+USAGE = models.ApiUsage
+AUDIT = models.AuditLog
+ERRORS = (*pulse.ERROR_STATUSES, "failure", "error", "denied", "blocked")
+
+
+def model_scope(read: Read, window: pulse.Window) -> Any:
+    """Match the customer gateway's reporting scope, excluding internal usage."""
+    return and_(
+        USAGE.account_id == read.account,
+        gateway_action_condition(),
+        exclude_customer_overhead_condition(),
+        USAGE.timestamp >= window.since,
+        USAGE.timestamp < window.until,
+    )
+
+
+def priced() -> Any:
+    """A measured zero is priced. Never mix currencies or stale estimates."""
+    return and_(
+        USAGE.estimated_cost.is_not(None),
+        USAGE.cost_source.is_distinct_from("unpriced"),
+        or_(USAGE.currency.is_(None), USAGE.currency == "USD"),
+    )
+
+
+def tokens() -> Any:
+    """Preserve unknown counts and the gateway's input plus output floor."""
+    parts = case(
+        (
+            or_(USAGE.prompt_tokens.is_not(None), USAGE.completion_tokens.is_not(None)),
+            func.coalesce(USAGE.prompt_tokens, 0)
+            + func.coalesce(USAGE.completion_tokens, 0),
+        )
+    )
+    return func.greatest(USAGE.total_tokens, parts)
+
+
+def _models(read: Read, w: pulse.Window) -> dict[str, Any]:
+    at = func.date_trunc(w.granularity, USAGE.timestamp)
+    rows = (
+        read.db.execute(
+            select(
+                at.label("bucket"),
+                func.count().label("requests"),
+                func.count().filter(USAGE.status_code >= 400).label("failed"),
+                func.count().filter(USAGE.status_code == 429).label("rate_limited"),
+                func.sum(tokens()).label("tokens"),
+                func.sum(USAGE.prompt_tokens).label("input"),
+                func.sum(USAGE.completion_tokens).label("output"),
+                func.sum(USAGE.cache_read_tokens).label("cache_read"),
+                func.sum(USAGE.cache_creation_tokens).label("cache_creation"),
+                func.sum(USAGE.reasoning_tokens).label("reasoning"),
+                func.sum(USAGE.estimated_cost).filter(priced()).label("dollars"),
+                func.count().filter(~priced()).label("unpriced"),
+                func.count().filter(tokens().is_(None)).label("missing_tokens"),
+                func.count()
+                .filter(priced() & (USAGE.estimated_cost == 0))
+                .label("zero_priced"),
+            )
+            .where(model_scope(read, w))
+            .group_by(at)
+        )
+        .mappings()
+        .all()
+    )
+    facts: dict[str, Any] = {}
+    for key in (
+        "requests",
+        "failed",
+        "rate_limited",
+        "unpriced",
+        "zero_priced",
+        "missing_tokens",
+    ):
+        facts[key] = sum(row[key] for row in rows)
+    for key in (
+        "input",
+        "output",
+        "cache_read",
+        "cache_creation",
+        "reasoning",
+        "tokens",
+        "dollars",
+    ):
+        known = [row[key] for row in rows if row[key] is not None]
+        facts[key] = sum(known) if known else None
+    by_time = {row["bucket"]: row for row in rows}
+    for key, gap in (
+        ("requests", None),
+        ("dollars", "unpriced"),
+        ("tokens", "missing_tokens"),
+    ):
+        facts[key + "_series"] = [
+            by_time[t][key]
+            if t in by_time and (not gap or not by_time[t][gap])
+            else None
+            for t in w.starts
+        ]
+    return facts
+
+
+def tool_status(window: pulse.Window) -> Any:
+    """Classify a held call by its recorded resolution inside this read."""
+    outcome = aliased(models.AuditLog)
+    related = or_(
+        *(
+            func.nullif(AUDIT.details[key].astext, "") == outcome.details[key].astext
+            for key in ("correlation_id", "approval_id")
+        )
+    )
+    # Some clients knew only a correlation id when the call was held.
+    created = aliased(models.AuditLog)
+    linked = (
+        select(created.id)
+        .where(
+            created.account_id == AUDIT.account_id,
+            created.action == "approval_created",
+            created.timestamp < window.until,
+            func.nullif(AUDIT.details["correlation_id"].astext, "")
+            == created.details["correlation_id"].astext,
+            func.nullif(outcome.details["approval_id"].astext, "")
+            == created.details["approval_id"].astext,
+        )
+        .correlate(AUDIT, outcome)
+        .exists()
+    )
+    status = case(
+        (outcome.action == "approval_denied", "declined"),
+        (outcome.action == "approval_expired", "expired"),
+        else_=outcome.status,
+    )
+    result = (
+        select(status)
+        .where(
+            outcome.account_id == AUDIT.account_id,
+            outcome.action.in_(
+                ("approval_tool_executed", "approval_denied", "approval_expired")
+            ),
+            outcome.timestamp >= AUDIT.timestamp,
+            outcome.timestamp < window.until,
+            or_(related, linked),
+        )
+        .order_by(outcome.timestamp.desc(), outcome.id.desc())
+        .correlate(AUDIT)
+        .limit(1)
+        .scalar_subquery()
+    )
+    return case(
+        (
+            and_(AUDIT.action == "tool_call", AUDIT.status == pulse.HELD_STATUS),
+            func.coalesce(result, AUDIT.status),
+        ),
+        else_=AUDIT.status,
+    )
+
+
+def _tools(read: Read, w: pulse.Window) -> dict[str, Any]:
+    bucket = func.date_trunc(w.granularity, AUDIT.timestamp)
+    rows = read.db.execute(
+        select(
+            bucket.label("at"),
+            func.count().label("calls"),
+            func.count().filter(tool_status(w).in_(ERRORS)).label("failed"),
+        )
+        .where(
+            AUDIT.account_id == read.account,
+            AUDIT.action == "tool_call",
+            AUDIT.timestamp >= w.since,
+            AUDIT.timestamp < w.until,
+        )
+        .group_by(bucket)
+    ).all()
+    found = {row.at: row.calls for row in rows}
+    return {
+        "requests": sum(row.calls for row in rows),
+        "failed": sum(row.failed for row in rows),
+        "requests_series": [found.get(t) for t in w.starts],
+    }
+
+
+def forecast(
+    spend: float | None, start: datetime | None, end: datetime | None, now: datetime
+) -> float | None:
+    """Project only a positive observation at least a tenth into a finite period."""
+    if not start or not end or not spend or spend <= 0 or not start <= now < end:
+        return None
+    fraction = (now - start) / (end - start)
+    return spend / fraction if fraction >= 0.1 else None
+
+
+def balances(read: Read, agents_only: bool = False) -> list[dict[str, Any]]:
+    """Read current rollups in batches. Global and account share one bucket."""
+    policy = models.BudgetPolicy
+    query = select(policy).where(policy.account_id == read.account)
+    if agents_only:
+        query = query.where(
+            policy.subject_type.in_(("managed_agent", "managed_agents")),
+            policy.subject_id.in_(select(models.ManagedAgent.id).where(read.agents())),
+        )
+    else:
+        query = query.where(
+            policy.subject_type.in_(("account", "global")),
+            policy.subject_id.is_(None),
+            or_(policy.model_alias.is_(None), policy.model_alias == ""),
+        )
+    rows = read.db.scalars(query.order_by(policy.period, policy.id)).all()
+    facts = []
+    for offset in range(0, len(rows), 100):
+        batch = rows[offset : offset + 100]
+        buckets = []
+        for row in batch:
+            kind, subject, alias = budget.spend_bucket_for_policy(row)
+            start = budget.get_period_start(read.now, row.period)
+            buckets.append(
+                (
+                    budget.normalize_budget_subject_type(kind),
+                    subject,
+                    alias or None,
+                    row.period,
+                    start,
+                )
+            )
+        amounts = budget.crud_budget_spend.get_spend_multi(
+            read.db, read.account, list(dict.fromkeys(buckets))
+        )
+        for row, key in zip(batch, buckets, strict=True):
+            start = key[-1]
+            end = budget.get_period_end(read.now, row.period)
+            amount = amounts.get(key)
+            facts.append(
+                {
+                    "id": row.id,
+                    "subject_id": row.subject_id,
+                    "period": models.BudgetPeriod(row.period).value,
+                    "start": start,
+                    "end": end,
+                    "soft": row.soft_limit_usd,
+                    "hard": row.hard_limit_usd,
+                    "spend": amount,
+                    "forecast": forecast(amount, start, end, read.now),
+                    "matches_range": start == read.window.since_utc
+                    and end == read.window.until_utc,
+                }
+            )
+    return facts
+
+
+def usage(read: Read, unit: str) -> Result:
+    """Give each unit its own observed prior and sparse series."""
+    result = Result(unit)
+    if "cost" not in read.rights:
+        return result
+    current = _models(read, read.window)
+    prior = _models(read, read.previous)
+    result.details = {
+        "source": "model_gateway",
+        "scope": "account",
+        "current": current,
+        "prior": prior if prior["requests"] else None,
+        "can_manage": read.inbox.manage_budgets,
+    }
+    if "audit" in read.rights:
+        result.details["tool_calls"] = read.db.scalar(
+            select(func.count(AUDIT.id)).where(
+                AUDIT.account_id == read.account,
+                AUDIT.action == "tool_call",
+                AUDIT.timestamp >= read.window.since,
+                AUDIT.timestamp < read.window.until,
+            )
+        )
+    result.coverage = {
+        "unpriced": current["unpriced"],
+        "missing_tokens": current["missing_tokens"],
+    }
+    result.visible = bool(current["requests"])
+    gap = "unpriced" if unit == "dollars" else "missing_tokens"
+    result.headline = current[unit]
+    result.series = current[unit + "_series"]
+    if not current[gap] and not prior[gap] and current[unit] is not None:
+        result.prior = prior[unit]
+    policy = models.BudgetPolicy
+    try:
+        with read.db.begin_nested():
+            limits = balances(read)
+            scoped = read.db.scalar(
+                select(func.count())
+                .select_from(policy)
+                .where(
+                    policy.account_id == read.account,
+                    or_(
+                        ~policy.subject_type.in_(("global", "account")),
+                        policy.subject_id.is_not(None),
+                        func.coalesce(policy.model_alias, "") != "",
+                    ),
+                )
+            )
+            result.details.update(budgets=limits[:50], scoped_budgets=scoped)
+            result.visible |= bool(limits or scoped)
+    except SQLAlchemyError:
+        result.coverage["budgets"] = "unavailable"
+    return result
+
+
+def _rates(read: Read) -> list[dict[str, Any]]:
+    """Last numeric headers per provider and model. Never return raw headers."""
+    fields = (
+        "requests_limit",
+        "requests_remaining",
+        "tokens_limit",
+        "tokens_remaining",
+    )
+    rows = crud_api_usage.get_latest_rate_limit_snapshots(
+        read.db, account_id=str(read.account), limit=50
+    )
+    limits = []
+    for row in rows:
+        at = pulse.naive_utc(row["observed_at"])
+        snapshot = row["rate_limit"]
+        if not read.window.since <= at < read.window.until or not isinstance(
+            snapshot, dict
+        ):
+            continue
+        numeric = {
+            k: snapshot[k]
+            for k in fields
+            if type(snapshot.get(k)) is int and 0 <= snapshot[k] <= 2**53 - 1
+        }
+        if numeric:
+            limits.append(
+                {
+                    "provider": row["provider_name"],
+                    "model": row["model_alias"],
+                    "at": pulse.aware(at),
+                    **numeric,
+                }
+            )
+    return limits
+
+
+def gateway(read: Read) -> Result:
+    """Each plane needs its own permission, including an idle plane."""
+    result = Result("requests")
+    planes = {}
+    if "cost" in read.rights:
+        facts = _models(read, read.window)
+        planes["model"] = {
+            k: facts[k]
+            for k in ("requests", "failed", "rate_limited", "requests_series")
+        }
+        planes["model"].update(
+            endpoints=["/openai/v1", "/anthropic/v1", "/google/v1"],
+            docs="/guide/ai-proxy",
+        )
+        try:
+            with read.db.begin_nested():
+                planes["model"]["limits"] = _rates(read)
+        except SQLAlchemyError:
+            result.coverage["limits"] = "unavailable"
+    if "audit" in read.rights:
+        planes["tool"] = {
+            **_tools(read, read.window),
+            "endpoints": ["/mcp"],
+            "docs": "/guide/mcp-server",
+        }
+    if not planes:
+        return result
+    key = models.ApiKey
+    active = read.db.scalar(
+        select(func.count(key.id)).where(
+            key.account_id == read.account,
+            key.user_id == read.user.id,
+            key.is_active.is_(True),
+            key.credential_type == "legacy",
+            key.credential_version.is_(None),
+            key.ci_principal_id.is_(None),
+            key.ci_actions.is_(None),
+            or_(key.expires_at.is_(None), key.expires_at > read.window.until),
+        )
+    )
+    token = models.OAuthMCPAccessToken
+    connected = read.db.scalar(
+        select(token.id)
+        .where(
+            token.account_id == read.account,
+            token.user_id == read.user.id
+            if "agents" not in read.rights or read.owner
+            else true(),
+            token.is_revoked.is_(False),
+            or_(
+                token.expires_at.is_(None),
+                token.expires_at > int(read.now.timestamp()),
+            ),
+        )
+        .limit(1)
+    )
+    primary = (
+        "model"
+        if "model" in planes
+        and (planes["model"]["requests"] or not planes.get("tool", {}).get("requests"))
+        else "tool"
+    )
+    for plane in planes.values():
+        plane["served"] = bool(plane["requests"])
+    result.unit = "requests" if primary == "model" else "calls"
+    result.visible = bool(
+        active or connected or any(p["served"] for p in planes.values())
+    )
+    result.headline = planes[primary]["requests"]
+    result.series = planes[primary]["requests_series"]
+    result.details = {
+        "planes": planes,
+        "scope": "account",
+        "active_keys": active,
+        "manage_keys": "/console/settings/api-keys",
+    }
+    return result

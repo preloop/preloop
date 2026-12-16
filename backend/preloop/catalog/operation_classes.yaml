@@ -716,6 +716,26 @@
   list_clients_api_v1_connected_mcp_clients_get
 - P DELETE /api/v1/connected-mcp-clients/{user_id}/{client_id}
   revoke_client_api_v1_connected_mcp_clients__user_id___client_id__delete
+- R GET /api/v1/console/briefing/activity
+  briefing_activity_page_api_v1_console_briefing_activity_get
+- R GET /api/v1/console/briefing/compliance
+  briefing_compliance_api_v1_console_briefing_compliance_get
+- R GET /api/v1/console/briefing/delivery
+  briefing_delivery_page_api_v1_console_briefing_delivery_get
+- R GET /api/v1/console/briefing/gateway
+  briefing_gateway_api_v1_console_briefing_gateway_get
+- R GET /api/v1/console/briefing/inventory
+  briefing_inventory_counts_api_v1_console_briefing_inventory_get
+- R GET /api/v1/console/briefing/inventory/page
+  briefing_inventory_page_api_v1_console_briefing_inventory_page_get
+- R GET /api/v1/console/briefing/usage
+  briefing_usage_api_v1_console_briefing_usage_get
+- R GET /api/v1/console/inbox
+  read_inbox_api_v1_console_inbox_get
+- R GET /api/v1/console/inbox/count
+  read_inbox_count_api_v1_console_inbox_count_get
+- R GET /api/v1/console/inbox/dismissed
+  read_inbox_dismissed_api_v1_console_inbox_dismissed_get
 - R GET /api/v1/console/me
   read_preferences_api_v1_console_me_get
 - H PATCH /api/v1/console/me

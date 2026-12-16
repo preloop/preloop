@@ -156,6 +156,7 @@ from .approval_request import (
 from .approval_event import ApprovalEvent
 from .tool_access_rule import ToolAccessRule
 from .notification_preferences import NotificationPreferences
+from .briefing_snapshot import BriefingSnapshot
 from .console_preference import ConsoleAccountPreference, ConsolePreference
 from .console_outcome import OUTCOME_CHOICES, ConsoleOutcome
 from .console_plan import PLAN_STEP_KEYS, ConsolePlanStep
@@ -470,6 +471,7 @@ __all__ = [
     "ApprovalEvent",
     "ToolAccessRule",
     "NotificationPreferences",
+    "BriefingSnapshot",
     "ConsoleAccountPreference",
     "ConsolePreference",
     "WorkSelection",
