@@ -287,10 +287,35 @@ def test_inspection_follows_argument_visibility(
         db_session, test_user, workflow(db_session, test_user), rule_context=context
     )
     evidence = page(db_session, test_user)[0]["evidence"]
+    assert evidence["arguments_complete"] is (hidden is None)
     if hidden:
         assert "inspection" not in evidence
     else:
         assert evidence["inspection"] == reading
+
+
+def test_only_complete_inputs_can_be_decided_inline(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Distinguish a no-argument call from unavailable or protected input."""
+    from preloop.services.sensitive_data.reference import (
+        REFERENCE_MARKER,
+        SEALED_ARGS_KEY,
+    )
+
+    flow = workflow(db_session, test_user)
+    for name, args in [
+        ("empty", {}),
+        ("missing", None),
+        ("reference", {REFERENCE_MARKER: True}),
+        ("sealed", {SEALED_ARGS_KEY: "withheld"}),
+    ]:
+        request(db_session, test_user, flow, tool_name=name, tool_args=args)
+    rows = {r["evidence"]["tool"]: r["evidence"] for r in page(db_session, test_user)}
+    assert rows["empty"]["arguments_complete"] is True
+    assert rows["sealed"]["arguments"] == {}
+    for name in ("missing", "reference", "sealed"):
+        assert rows[name]["arguments_complete"] is False
 
 
 def test_search_and_bad_cursor(db_session: Session, test_user: models.User) -> None:

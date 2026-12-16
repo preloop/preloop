@@ -1,5 +1,6 @@
 import { SessionsRoute } from './sessions-route';
 import { consoleHref } from '../../console-route-aliases';
+import { pageTitle } from '../../utils/page-title';
 import { isNewConsole } from '../../utils/console-preferences';
 import '../../components/view-header';
 /**
@@ -129,7 +130,10 @@ export class AgentSessionsView extends LitElement {
     `,
   ];
 
-  private readonly route = new SessionsRoute(this, () => void this.load());
+  private readonly route = new SessionsRoute(this, () => {
+    document.title = pageTitle('Resume conversations');
+    void this.load();
+  });
 
   onAfterEnter(): void {
     this.route.enter();

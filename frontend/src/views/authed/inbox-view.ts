@@ -22,7 +22,7 @@ import {
 } from '../../api';
 import { readLinkedFinding, type LinkedFinding } from '../../mcp-findings-api';
 import { LOCATION_CHANGED } from '../../router';
-import { confirmBulkAction } from '../../components/list-selection';
+import { confirmDialog } from '../../components/confirm-dialog';
 import '../../components/inbox-access';
 import '../../components/inbox-notice';
 import type { NoticeDismissDetail } from '../../components/inbox-notice';
@@ -70,6 +70,9 @@ import { ConsoleReadCache } from '../../console-read-cache';
 import { pageTitle } from '../../utils/page-title';
 import '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
 import '@shoelace-style/shoelace/dist/components/menu/menu.js';
+import '@shoelace-style/shoelace/dist/components/select/select.js';
+import type SlSelect from '@shoelace-style/shoelace/dist/components/select/select.js';
+import '@shoelace-style/shoelace/dist/components/option/option.js';
 import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
 import { currentConsoleSession } from '../../console-session';
 import { enterConsolePage } from '../../console-transition';
@@ -121,10 +124,18 @@ export function registerInboxPinCheck(
   pinCheck = check;
 }
 
-const returnRows = new WeakMap<
-  ConsoleReadCache,
-  { href: string; id: string; marker: string }
->();
+interface InboxReturn {
+  href: string;
+  id: string;
+  marker: string;
+  link: string;
+  top: number;
+  start: number;
+  expanded: string[];
+  filtersOpen: boolean;
+}
+
+const returnRows = new WeakMap<ConsoleReadCache, InboxReturn>();
 
 /** A readable name for a filtered Inbox, for Pin view. */
 export function inboxViewName(filters: InboxFilters): string {
@@ -199,6 +210,7 @@ export class InboxView extends LitElement {
 
   @state() private filters: InboxFilters = inboxFilters('/console/inbox', '');
   @state() private counts?: InboxCounts;
+  @state() private filtersOpen = false;
   @state() private countFailed = false;
   @state() private expanded = new Set<string>();
   @state() private dismissed: DismissedRow[] = [];
@@ -211,6 +223,7 @@ export class InboxView extends LitElement {
   @state() private tick = 0;
   /** Rows picked for a bulk decision, by id; kept across a partial failure. */
   @state() private selected = new Map<string, InboxRow>();
+  private confirmation?: AbortController;
   @state() private bulkBusy = false;
   @state() private bulkResult = '';
   /** Waiting rows that arrived since the last visit: one dot each, once. */
@@ -226,9 +239,11 @@ export class InboxView extends LitElement {
   private liveTimer?: number;
   private searchTimer?: number;
   private openedFor = '';
+  private lastLinked: string | null = null;
   private transitioned = false;
   private markedFresh = false;
   private returning = false;
+  private returnAbort?: AbortController;
   private dismissedRead?: AbortController;
   @state() private firstVisible = 0;
   @state() private lastVisible = 18;
@@ -367,12 +382,16 @@ export class InboxView extends LitElement {
         min-height: 1.5em;
         min-inline-size: min(21ch, 100%);
       }
+      header > div:first-child {
+        flex: 1;
+      }
+      /* Reserve the right edge for the secondary link while the first
+         page determines whether there is a primary action. */
       .header-actions {
-        min-height: 40px;
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: var(--sl-spacing-medium);
+        display: contents;
+      }
+      .header-actions > * {
+        flex-shrink: 0;
       }
       .header-actions sl-dropdown {
         display: none;
@@ -380,7 +399,7 @@ export class InboxView extends LitElement {
       header a {
         display: inline-flex;
         align-items: center;
-        min-height: 32px;
+        min-height: var(--sl-input-height-medium);
         color: var(--console-link-color);
       }
       @media (max-width: 767px), (pointer: coarse) {
@@ -417,17 +436,31 @@ export class InboxView extends LitElement {
         gap: var(--sl-spacing-small);
         margin: var(--sl-spacing-medium) 0;
       }
-      .filters select {
-        max-inline-size: min(100%, 16rem);
+      .filter-toggle {
+        display: none;
+      }
+      .choices {
+        display: contents;
+      }
+      .filters sl-select {
+        inline-size: 9rem;
         min-inline-size: 0;
-        text-overflow: ellipsis;
+      }
+      .filters sl-select[aria-label='Range'] {
+        inline-size: 6rem;
+      }
+      .filters sl-select[aria-label='Kind'],
+      .filters sl-select[aria-label='Tool'] {
+        inline-size: 12rem;
+      }
+      sl-option {
+        overflow-wrap: anywhere;
       }
       .filters input[type='search'] {
         flex: 1 1 12rem;
         min-width: 0;
       }
-      .filters input,
-      .filters select {
+      .filters input {
         font: inherit;
         color: inherit;
         background: var(--console-surface);
@@ -636,11 +669,10 @@ export class InboxView extends LitElement {
           padding: 0 0 var(--sl-spacing-x-large);
         }
         header {
-          flex-direction: column;
-          gap: var(--sl-spacing-small);
+          gap: var(--sl-spacing-x-small);
         }
-        .header-actions {
-          gap: var(--sl-spacing-small);
+        .state {
+          min-inline-size: 0;
         }
         .header-actions sl-dropdown {
           display: inline-block;
@@ -655,15 +687,60 @@ export class InboxView extends LitElement {
         nav.tabs {
           margin-top: var(--sl-spacing-small);
         }
-        .filters select {
-          flex: 1 1 40%;
-          max-inline-size: 100%;
+        .filters {
+          margin: var(--sl-spacing-small) 0;
+          gap: var(--sl-spacing-x-small);
         }
         .filters input[type='search'] {
+          flex-basis: 8rem;
+        }
+        .filter-toggle {
+          display: inline-block;
+        }
+        .choices {
+          display: none;
+        }
+        .choices.open {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: var(--sl-spacing-x-small);
           flex-basis: 100%;
         }
+        .filters .choices sl-select[aria-label] {
+          inline-size: 100%;
+        }
+        .count {
+          flex-basis: 100%;
+        }
+        .bulk .hint {
+          display: none;
+        }
+        .list {
+          padding: var(--sl-spacing-x-small) var(--sl-spacing-medium);
+        }
+        .row {
+          grid-template-columns: minmax(0, 1fr) auto 16px;
+        }
+        .row > sl-icon:first-child {
+          display: none;
+        }
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        .filters sl-select {
+          --sl-input-height-small: 44px;
+        }
+        sl-option::part(base),
+        sl-menu-item::part(base),
+        sl-button::part(base),
+        .empty a,
+        details.dismissed summary {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          min-height: 44px;
+          min-width: 44px;
+        }
         .filters input,
-        .filters select,
         .row,
         .bulk .pick-all {
           min-height: 44px;
@@ -677,17 +754,6 @@ export class InboxView extends LitElement {
         .pick-all input {
           inline-size: 20px;
           block-size: 20px;
-        }
-        .bulk .hint {
-          display: none;
-        }
-        .filters sl-button::part(base),
-        .bulk sl-button::part(base) {
-          min-height: 44px;
-          align-items: center;
-        }
-        .list {
-          padding: var(--sl-spacing-x-small) var(--sl-spacing-medium);
         }
       }
     `,
@@ -714,8 +780,21 @@ export class InboxView extends LitElement {
     }
     const saved = returnRows.get(this.cache);
     this.returning = !!saved && saved.marker === history.state?.inboxReturn;
+    if (this.returning) {
+      // A slow cache miss must not undo newer keyboard, touch or scroll intent.
+      const controller = (this.returnAbort = new AbortController());
+      const cancel = () => controller.abort();
+      for (const event of ['keydown', 'pointerdown', 'touchstart', 'wheel'])
+        window.addEventListener(event, cancel, {
+          signal: controller.signal,
+          capture: true,
+          passive: true,
+        });
+      this.cleanup.push(cancel);
+    }
     this.cleanup.push(
       this.cache.onDispose(() => {
+        this.confirmation?.abort();
         this.countAbort?.abort();
         this.dismissedRead?.abort();
         this.accessLaunch = undefined;
@@ -768,6 +847,7 @@ export class InboxView extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.confirmation?.abort();
     for (const release of this.cleanup.splice(0)) release();
     this.pager?.disconnect();
     this.pager = undefined;
@@ -949,8 +1029,21 @@ export class InboxView extends LitElement {
     // and open the alert settings for someone who may change them.
     const spend = window.location.hash === '#spend-outliers';
     const next = inboxFilters(where.pathname, where.search);
-    this.apply(spend ? { ...next, kind: 'limits' } : next, false);
     const id = this.linkedItem();
+    const changedLink = this.lastLinked !== id;
+    this.lastLinked = id;
+    const previousPager = this.pager;
+    this.apply(spend ? { ...next, kind: 'limits' } : next, false);
+    if (
+      changedLink &&
+      previousPager === this.pager &&
+      this.pager?.ready &&
+      !this.returning
+    ) {
+      this.expanded = new Set();
+      this.openedFor = '';
+      this.onPage();
+    }
     this.setFinding(id?.startsWith('mcp:') ? id.slice(4) : undefined);
     const target = this.registeredFinding;
     if (target && !this.expanded.has(target.id)) this.toggle(target);
@@ -1000,6 +1093,7 @@ export class InboxView extends LitElement {
       next.range === this.filters.range;
     this.filters = next;
     if (push) {
+      this.lastLinked = null;
       this.setFinding(undefined);
       const href = inboxHref(next);
       if (href !== window.location.pathname + window.location.search)
@@ -1040,21 +1134,27 @@ export class InboxView extends LitElement {
     if (next.state === 'waiting') void this.loadDismissed();
   }
 
-  private rememberCase(event: MouseEvent): void {
+  private rememberLink(event: MouseEvent): void {
     if (
       !this.cache ||
       this.cache.disposed ||
       event.metaKey ||
       event.ctrlKey ||
       event.shiftKey ||
+      event.altKey ||
       event.button !== 0
     )
       return;
     const path = event.composedPath();
+    const link = path.find(
+      (el): el is HTMLAnchorElement => el instanceof HTMLAnchorElement
+    );
     if (
-      !path.some(
-        (el) => el instanceof HTMLAnchorElement && el.hasAttribute('data-case')
-      )
+      !link ||
+      link.origin !== location.origin ||
+      !link.pathname.startsWith('/console/') ||
+      link.hasAttribute('download') ||
+      (link.target && link.target !== '_self')
     )
       return;
     const article = path.find(
@@ -1066,7 +1166,16 @@ export class InboxView extends LitElement {
       // Keep the row identity in memory and only an opaque marker in history.
       const marker = randomUuid();
       history.replaceState({ ...history.state, inboxReturn: marker }, '');
-      returnRows.set(this.cache, { href: inboxHref(this.filters), id, marker });
+      returnRows.set(this.cache, {
+        href: inboxHref(this.filters),
+        id,
+        marker,
+        link: link.href,
+        top: link.getBoundingClientRect().top,
+        start: this.windowStart,
+        expanded: [...this.expanded],
+        filtersOpen: this.filtersOpen,
+      });
     }
   }
 
@@ -1074,37 +1183,67 @@ export class InboxView extends LitElement {
     const pager = this.pager;
     if (!pager) return;
     this.loadFinding();
-    // On arrival open the linked row, or else the first row: its facts and
-    // actions show without a click.
-    const key = `${this.filters.state}|${this.filters.kind}|${this.filters.q}`;
+    // Waiting exposes the first actionable item. History only opens on
+    // request, including an explicit deep link or a scoped Back traversal.
+    const key = inboxHref(this.filters);
     if (pager.ready && this.openedFor !== key && pager.rows.length) {
-      this.openedFor = key;
       const saved =
-        this.returning && this.cache ? returnRows.get(this.cache) : undefined;
-      const back =
-        saved?.href === inboxHref(this.filters) ? saved.id : undefined;
-      this.returning = false;
-      const linked = back ?? this.linkedItem();
-      const target =
-        pager.rows.find((row) => row.id === linked) ??
-        pager.rows.find(
-          (row) => row.eligible || this.filters.state === 'decided'
-        );
-      if (target) this.expanded = new Set([target.id]);
-      if (target && target.id === linked) {
-        this.windowStart =
-          Math.floor(pager.rows.indexOf(target) / CONSOLE_PAGE_SIZE) *
-          CONSOLE_PAGE_SIZE;
-        this.includeRow(pager.rows.indexOf(target) - this.windowStart);
-        requestAnimationFrame(() => {
-          if (!this.isConnected || this.pager !== pager || this.cache?.disposed)
-            return;
-          const control = this.renderRoot.querySelector<HTMLElement>(
-            `article[data-id="${CSS.escape(target.id)}"] .row`
-          );
-          control?.focus({ preventScroll: true });
-          control?.scrollIntoView({ block: 'nearest' });
-        });
+        this.returning && !this.returnAbort?.signal.aborted && this.cache
+          ? returnRows.get(this.cache)
+          : undefined;
+      const back = saved?.href === key ? saved : undefined;
+      const linked = back?.id ?? this.lastLinked;
+      const target = linked
+        ? pager.rows.find((row) => row.id === linked)
+        : this.filters.state === 'waiting' &&
+          pager.rows.find((row) => row.eligible);
+      if (target || !linked || !pager.hasMore) {
+        this.openedFor = key;
+        this.returning = false;
+      }
+      if (target) {
+        this.expanded = new Set(back?.expanded ?? [target.id]);
+        if (linked) {
+          const index = pager.rows.indexOf(target);
+          this.filtersOpen = back?.filtersOpen ?? this.filtersOpen;
+          this.windowStart =
+            back &&
+            index >= back.start &&
+            index < back.start + 2 * CONSOLE_PAGE_SIZE
+              ? back.start
+              : Math.floor(index / CONSOLE_PAGE_SIZE) * CONSOLE_PAGE_SIZE;
+          this.includeRow(index - this.windowStart);
+          requestAnimationFrame(() => {
+            if (
+              !this.isConnected ||
+              this.pager !== pager ||
+              this.cache?.disposed ||
+              (back && this.returnAbort?.signal.aborted) ||
+              !this.expanded.has(target.id)
+            )
+              return;
+            const article = this.renderRoot.querySelector<HTMLElement>(
+              `article[data-id="${CSS.escape(target.id)}"]`
+            );
+            const body = article?.querySelector('.body')?.firstElementChild;
+            const link =
+              back &&
+              Array.from(body?.shadowRoot?.querySelectorAll('a') ?? []).find(
+                (a) => a.href === back.link
+              );
+            const control = link ?? article?.querySelector<HTMLElement>('.row');
+            if (!control) return;
+            this.returnAbort?.abort();
+            this.bindViewport();
+            control.focus({ preventScroll: true });
+            if (link && back)
+              (this.scroller ?? window).scrollBy(
+                0,
+                link.getBoundingClientRect().top - back.top
+              );
+            control.scrollIntoView({ block: 'nearest' });
+          });
+        }
       }
     }
     if (pager.ready && !this.markedFresh && this.filters.state === 'waiting') {
@@ -1119,7 +1258,7 @@ export class InboxView extends LitElement {
         const row = live.get(id);
         if (row && bulkKind(row)) kept.set(id, row);
       }
-      if (kept.size !== this.selected.size) this.selected = kept;
+      this.selected = kept;
     }
     this.tick++;
   }
@@ -1348,22 +1487,51 @@ export class InboxView extends LitElement {
    */
   private async decideSelection(choice: BulkChoice): Promise<void> {
     const rows = [...this.selected.values()];
-    if (!rows.length || this.bulkBusy) return;
+    if (!bulkChoices(rows).includes(choice) || this.bulkBusy) return;
     const approve = choice === 'approve';
     const extensions = rows.some((row) => bulkKind(row) === 'extension');
     const noun = rows.length === 1 ? 'item' : 'items';
-    const confirmed = await confirmBulkAction({
+    // Every selected call needs its full evidence, even beyond the name
+    // summary limit and when the row is outside the viewport.
+    const content = document.createElement('div');
+    content.dataset.inboxReview = '';
+    for (const row of rows) {
+      const title = document.createElement('h3');
+      title.textContent = bulkName(row);
+      content.append(title);
+      if (bulkKind(row) === 'approval') {
+        const facts = document.createElement('inbox-decision');
+        facts.row = row;
+        facts.reviewOnly = true;
+        content.append(facts);
+      }
+    }
+    const controller = (this.confirmation = new AbortController());
+    const confirmed = await confirmDialog({
+      content,
+      signal: controller.signal,
+      returnFocusOnCancel:
+        this.shadowRoot?.activeElement instanceof HTMLElement
+          ? this.shadowRoot.activeElement
+          : undefined,
       title: `${approve ? 'Approve' : 'Deny'} ${rows.length} ${noun}?`,
       message: approve
         ? extensions
           ? 'Held calls run as soon as you confirm. Extensions are approved across the account with the content devices report now pinned; existing decisions are kept.'
           : 'These calls run as soon as you confirm, each once.'
         : 'These calls will not run.',
-      names: rows.map(bulkName),
       confirmLabel: approve ? 'Approve' : 'Deny',
       variant: approve ? 'primary' : 'danger',
     });
-    if (!confirmed || !this.isConnected || this.cache?.disposed) return;
+    if (this.confirmation === controller) this.confirmation = undefined;
+    content.replaceChildren();
+    if (
+      !confirmed ||
+      !this.isConnected ||
+      this.cache?.disposed ||
+      controller.signal.aborted
+    )
+      return;
     if (
       rows.some((row) => this.selected.get(row.id)?.revision !== row.revision)
     ) {
@@ -1414,21 +1582,25 @@ export class InboxView extends LitElement {
 
   private sentence(): unknown {
     const counts = this.counts;
-    if (counts?.partial)
-      return counts.waiting
-        ? `At least ${counts.waiting.toLocaleString()} waiting. Some sources reached their limit.`
-        : 'Some sources reached their limit. The count is incomplete.';
     if (!counts)
       return this.countFailed ? 'Could not count the Inbox.' : skeletonStroke();
-    if (
-      this.filters.state === 'decided' &&
-      counts.decided === 0 &&
-      !counts.waiting
-    )
-      return 'Nothing decided in this range.';
-    return counts.waiting
-      ? `${counts.waiting.toLocaleString()} waiting for you.`
-      : 'Nothing is waiting for you.';
+    const { state, kind, q } = this.filters;
+    if (state === 'decided')
+      return counts.decided
+        ? `${counts.decided.toLocaleString()} decided in this range.`
+        : 'Nothing decided in this range.';
+    const waiting = kind ? (counts.by_kind[kind] ?? 0) : counts.waiting;
+    if (counts.partial)
+      return waiting
+        ? `At least ${waiting.toLocaleString()} waiting. Some sources reached their limit.`
+        : 'Some sources reached their limit. The count is incomplete.';
+    if (kind === 'approvals' && !waiting && !q)
+      return 'No approvals to decide.';
+    return waiting
+      ? `${waiting.toLocaleString()} waiting for you.`
+      : kind || q
+        ? 'No matching items waiting for you.'
+        : 'Nothing is waiting for you.';
   }
 
   private renderHeader(): unknown {
@@ -1466,7 +1638,9 @@ export class InboxView extends LitElement {
                   >All approvals</a
                 >
                 <sl-dropdown placement="bottom-end" hoist>
-                  <sl-button slot="trigger" caret>More</sl-button>
+                  <sl-button slot="trigger" aria-label="More">
+                    <sl-icon name="three-dots" label="More"></sl-icon>
+                  </sl-button>
                   <sl-menu @sl-select=${() => this.set('kind', 'approvals')}
                     ><sl-menu-item value="approvals"
                       >All approvals</sl-menu-item
@@ -1572,6 +1746,32 @@ export class InboxView extends LitElement {
       this.filters.state === 'decided' &&
       (!this.filters.kind ||
         ['questions', 'approvals'].includes(this.filters.kind));
+    const active = [
+      this.filters.kind,
+      this.filters.status,
+      this.filters.tool,
+      this.filters.range !== '30d',
+    ].filter(Boolean).length;
+    // Shoelace option values cannot contain spaces. Keep the actual tool
+    // name intact in the label, URL, count and list requests.
+    const select = (
+      label: string,
+      value: string,
+      choices: readonly (readonly [string, string])[],
+      change: (value: string) => void
+    ) =>
+      html` <sl-select
+        aria-label=${label}
+        size="small"
+        hoist
+        .value=${encodeURIComponent(value)}
+        @sl-change=${(event: Event) => {
+          const value = (event.currentTarget as SlSelect).value;
+          if (typeof value === 'string') change(decodeURIComponent(value));
+        }}
+      >
+        ${choices.map(([key, text]) => html`<sl-option value=${encodeURIComponent(key)}>${text}</sl-option>`)}
+      </sl-select>`;
     return html`<div class="filters">
       ${
         hold
@@ -1594,63 +1794,34 @@ export class InboxView extends LitElement {
               }}
             />`
       }
-      <select
-        aria-label="Kind"
-        @change=${(event: Event) =>
-          this.set(
-            'kind',
-            ((event.target as HTMLSelectElement).value ||
-              null) as InboxKind | null
-          )}
+      <sl-button
+        class="filter-toggle"
+        size="small"
+        aria-controls="inbox-choices"
+        aria-expanded=${String(this.filtersOpen)}
+        @click=${() => (this.filtersOpen = !this.filtersOpen)}
+        >Filters${active ? ` (${active})` : ''}</sl-button
       >
-        <option value="" ?selected=${!this.filters.kind}>All kinds</option>
-        ${INBOX_KINDS.map(
-          ([kind, label]) =>
-            html`<option value=${kind} ?selected=${this.filters.kind === kind}>
-              ${label}
-            </option>`
-        )}
-      </select>
-      ${
-        history
-          ? html` <select
-                aria-label="Status"
-                @change=${(event: Event) => this.set('status', (event.target as HTMLSelectElement).value || undefined)}
-              >
-                <option value="" ?selected=${!this.filters.status}>
-                  All statuses
-                </option>
-                ${INBOX_STATUSES.map(([value, label]) => html`<option value=${value} ?selected=${this.filters.status === value}>${label}</option>`)}
-              </select>
-              <select
-                aria-label="Tool"
-                @change=${(event: Event) => this.set('tool', (event.target as HTMLSelectElement).value || undefined)}
-              >
-                <option value="" ?selected=${!this.filters.tool}>
-                  All tools
-                </option>
-                ${[...tools].map((name) => html`<option value=${name} ?selected=${this.filters.tool === name}>${name}</option>`)}
-              </select>`
-          : nothing
-      }
-      <select
-        aria-label="Range"
-        @change=${(event: Event) =>
-          this.set(
-            'range',
-            (event.target as HTMLSelectElement).value as InboxRange
-          )}
+      <div
+        id="inbox-choices"
+        class=${this.filtersOpen ? 'choices open' : 'choices'}
       >
-        ${INBOX_RANGES.map(
-          (range) =>
-            html`<option
-              value=${range}
-              ?selected=${this.filters.range === range}
-            >
-              ${range}
-            </option>`
+        ${select('Kind', this.filters.kind ?? '', [['', 'All kinds'], ...INBOX_KINDS], (value) => this.set('kind', (value || null) as InboxKind | null))}
+        ${
+          history
+            ? html`
+                ${select('Status', this.filters.status ?? '', [['', 'All statuses'], ...INBOX_STATUSES], (value) => this.set('status', value || undefined))}
+                ${select('Tool', this.filters.tool ?? '', [['', 'All tools'], ...[...tools].map((name) => [name, name] as const)], (value) => this.set('tool', value || undefined))}
+              `
+            : nothing
+        }
+        ${select(
+          'Range',
+          this.filters.range,
+          INBOX_RANGES.map((range) => [range, range]),
+          (value) => this.set('range', value as InboxRange)
         )}
-      </select>
+      </div>
       ${
         this.filters.kind === 'limits' && this.canManageBudgets
           ? html`<sl-button
@@ -1751,7 +1922,7 @@ export class InboxView extends LitElement {
       <div class="line">
         ${
           this.selecting
-            ? html`<span class="pick"
+            ? html`<label class="pick"
                 >${
                   pick
                     ? html`<input
@@ -1761,7 +1932,7 @@ export class InboxView extends LitElement {
                         @change=${() => this.toggleSelected(row)}
                       />`
                     : nothing
-                }</span
+                }</label
               >`
             : nothing
         }
@@ -1853,6 +2024,21 @@ export class InboxView extends LitElement {
     if (!pager.rows.length) {
       if (this.counts?.partial && this.filters.state === 'waiting')
         return html`<p class="empty">No matches in the available items.</p>`;
+      if (
+        this.filters.state === 'waiting' &&
+        this.filters.kind === 'approvals' &&
+        !this.filters.q &&
+        this.filters.range === '30d'
+      ) {
+        if (!this.counts && !this.countFailed) return this.renderSkeleton();
+        const other = this.counts?.waiting;
+        return html`<div class="empty">
+          <p>
+            ${other ? `${other.toLocaleString()} other ${other === 1 ? 'item' : 'items'} waiting.` : 'Requests for you will appear here.'}
+          </p>
+          <a href="/console/inbox">Open Inbox</a>
+        </div>`;
+      }
       const filtered = Boolean(
         this.filters.kind ||
         this.filters.status ||
@@ -1904,7 +2090,7 @@ export class InboxView extends LitElement {
       ${this.renderBulkBar(rows)}
       <div
         class="list"
-        @click=${this.rememberCase}
+        @click=${this.rememberLink}
         @keydown=${this.onKeydown}
         @inbox-decided=${() => this.onDecided()}
         @inbox-notice-dismiss=${this.onNoticeDismiss}

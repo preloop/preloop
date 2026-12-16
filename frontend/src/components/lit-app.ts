@@ -6,9 +6,11 @@ import { talkAliasTarget } from '../utils/session-window';
 import { beginOverviewShell } from '../utils/overview-bootstrap';
 import {
   isNewConsole,
+  consoleRouteSuffix,
   prepareConsoleFrame,
 } from '../utils/console-preferences';
 import {
+  classicConsoleTarget,
   consoleHref,
   directoryAliasTarget,
   withConsoleAliases,
@@ -785,6 +787,25 @@ export class LitApp extends LitElement {
           }
           if (frame.profile?.enroll_only)
             return commands.redirect('/enroll-sign-in');
+          if (!isNewConsole()) {
+            const fallback = classicConsoleTarget(
+              context.pathname,
+              context.search,
+              !!frame.profile &&
+                frame.features?.features?.user_management === true &&
+                hasAnyPermission(frame.profile.permissions ?? null, [
+                  'view_users',
+                ])
+            );
+            if (fallback)
+              return commands.redirect(
+                fallback +
+                  consoleRouteSuffix(
+                    context.search,
+                    accessToken ? '' : context.hash
+                  )
+              );
+          }
           const resolved = router.match(context.pathname, context.search);
           const directory = directoryAliasTarget(
             context.pathname,

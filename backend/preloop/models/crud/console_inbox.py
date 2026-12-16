@@ -528,14 +528,13 @@ def _approval_entry(
     inspection = rule_context.get("sql_inspection") or rule_context.get(
         "code_inspection"
     )
-    if (
-        isinstance(inspection, dict)
-        and arguments
-        and not sealed
-        and not is_reference_record(arguments)
-        and not rule_context.get("reference_only")
-        and not rule_context.get("tool_args_redacted")
-    ):
+    evidence["arguments_complete"] = isinstance(row.tool_args, dict) and not (
+        sealed
+        or is_reference_record(arguments)
+        or rule_context.get("reference_only")
+        or rule_context.get("tool_args_redacted")
+    )
+    if isinstance(inspection, dict) and arguments and evidence["arguments_complete"]:
         evidence["inspection"] = inspection
     eligible = (
         state == WAITING

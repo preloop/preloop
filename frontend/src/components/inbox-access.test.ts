@@ -109,6 +109,8 @@ describe('inbox-needs-you on Home', () => {
       request_id: `req-${i}`,
       agent: 'Example agent',
       tool: 'example_write',
+      can_approve: true,
+      arguments_complete: true,
       arguments: { path: '/tmp/example' },
       status: 'pending',
     },

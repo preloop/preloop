@@ -17215,8 +17215,9 @@ paths:
         \nThe body stays a plain list for existing clients; the number of rows the\n\
         filter matches is in the ``X-Total-Count`` header, so a pager can say\n\"\
         51-100 of 40,000\" without loading them.\n\nArgs:\n    response: Carries the\
-        \ ``X-Total-Count`` header.\n    status: Filter by status (pending, approved,\
-        \ declined, etc.)\n    execution_id: Filter by execution ID\n    runtime_session_id:\
+        \ ``X-Total-Count`` header.\n    status: A request status or \"decided\" for\
+        \ final outcomes and the\n        caller's votes on requests still pending\
+        \ for other approvers.\n    execution_id: Filter by execution ID\n    runtime_session_id:\
         \ Filter by a validated runtime session ID\n        (agent conversation)\n\
         \    tool_name: Filter by tool name\n    q: Text search\n    uncollected_human_items:\
         \ Only answered human items awaiting later delivery.\n    inbox: Limit the\

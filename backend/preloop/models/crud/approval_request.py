@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Union
 from uuid import UUID
-from sqlalchemy import ColumnElement, Text, and_, cast, func, or_
+from sqlalchemy import ColumnElement, Text, and_, cast, false, func, or_
 from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Query, Session, selectinload
@@ -617,6 +617,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         now: Optional[datetime] = None,
         halt_cutoff: Optional[datetime] = None,
         not_voted_by: Optional[Union[UUID, str]] = None,
+        decided_for: UUID | None = None,
         uncollected_human_items: bool = False,
         inbox_recipient: Any = None,
     ) -> "Query[ApprovalRequest]":
@@ -652,7 +653,23 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
                 inbox_recipient,
             )
             if status and status != "pending":
-                query = query.filter(self.model.status == status)
+                return query.filter(false())
+        elif status == "decided":
+            # Match the history group before counting or paging. A recorded
+            # vote can leave a request pending for the other approvers.
+            history: list[ColumnElement[bool]] = [
+                self.model.status.in_(("approved", "declined", "expired", "cancelled"))
+            ]
+            if now is not None:
+                history.append(self._stale_pending(now, halt_cutoff))
+            if decided_for is not None:
+                history.extend(
+                    self.model.responses.contains(
+                        [{"user_id": str(decided_for), "decision": decision}]
+                    )
+                    for decision in ("approved", "declined")
+                )
+            query = query.filter(or_(*history))
         elif status and now is not None and status in ("pending", "expired"):
             stale = self._stale_pending(now, halt_cutoff)
             if status == "pending":
@@ -724,6 +741,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         now: Optional[datetime] = None,
         halt_cutoff: Optional[datetime] = None,
         not_voted_by: Optional[Union[UUID, str]] = None,
+        decided_for: UUID | None = None,
         uncollected_human_items: bool = False,
         inbox_recipient: Any = None,
     ) -> list[ApprovalRequest]:
@@ -753,6 +771,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             now=now,
             halt_cutoff=halt_cutoff,
             not_voted_by=not_voted_by,
+            decided_for=decided_for,
             uncollected_human_items=uncollected_human_items,
             inbox_recipient=inbox_recipient,
         )
@@ -777,6 +796,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         now: Optional[datetime] = None,
         halt_cutoff: Optional[datetime] = None,
         not_voted_by: Optional[Union[UUID, str]] = None,
+        decided_for: UUID | None = None,
         uncollected_human_items: bool = False,
         inbox_recipient: Any = None,
     ) -> int:
@@ -793,6 +813,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             now=now,
             halt_cutoff=halt_cutoff,
             not_voted_by=not_voted_by,
+            decided_for=decided_for,
             uncollected_human_items=uncollected_human_items,
             inbox_recipient=inbox_recipient,
         )

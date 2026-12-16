@@ -94,6 +94,28 @@ export interface InboxRow {
   state: InboxState;
 }
 
+/** A decision must have a caller, a tool and its complete permitted input. */
+export function hasDecisionFacts(row: InboxRow): boolean {
+  const e = row.evidence;
+  return (
+    !!e &&
+    typeof e.request_id === 'string' &&
+    !!e.request_id &&
+    row.id === 'approval:' + e.request_id &&
+    e.my_vote == null &&
+    typeof e.can_approve === 'boolean' &&
+    typeof e.agent === 'string' &&
+    !!e.agent.trim() &&
+    typeof e.tool === 'string' &&
+    !!e.tool.trim() &&
+    e.status === 'pending' &&
+    e.arguments_complete === true &&
+    !!e.arguments &&
+    typeof e.arguments === 'object' &&
+    !Array.isArray(e.arguments)
+  );
+}
+
 export interface InboxCounts {
   scope?: string;
   count?: number;
@@ -150,13 +172,20 @@ export function inboxFilters(pathname: string, search: string): InboxFilters {
     (!tab &&
       approvalsPath &&
       status !== 'pending' &&
-      (status === 'all' || INBOX_STATUSES.some(([value]) => value === status)));
+      (status === 'all' ||
+        status === 'decided' ||
+        INBOX_STATUSES.some(([value]) => value === status)));
   return {
     state: decided ? 'decided' : 'waiting',
     ...(decided &&
       status &&
       INBOX_STATUSES.some(([value]) => value === status) && { status }),
-    ...(decided && tool && tool.length <= 255 && { tool }),
+    ...(decided &&
+      tool &&
+      tool.length <= 255 &&
+      !(tool === 'all' && /^\/console\/approvals\/?$/.test(pathname)) && {
+        tool,
+      }),
     kind:
       kind && KIND_KEYS.has(kind)
         ? (kind as InboxKind)

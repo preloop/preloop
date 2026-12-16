@@ -30,6 +30,8 @@ const base: InboxRow = {
     agent: 'Example agent',
     tool: 'stripe_create_refund',
     server: 'Stripe',
+    can_approve: true,
+    arguments_complete: true,
     arguments: {
       amount: '240.00',
       customer: 'cus_example',
@@ -263,6 +265,26 @@ describe('inbox-decision', () => {
     await waitUntil(() => posts.length === 1);
     expect(posts[0].url).to.contain('/decline');
     expect(posts[0].body.comment).to.equal('Not this customer');
+  });
+
+  it('withholds both actions on missing or withheld facts', async () => {
+    for (const incomplete of [
+      { arguments: undefined },
+      { arguments_complete: false },
+      { arguments_complete: undefined },
+      { request_id: 'mismatched' },
+      { can_approve: undefined },
+      { my_vote: false },
+      { tool: '' },
+      { agent: '' },
+    ]) {
+      const el = await mount(row(incomplete));
+      expect(button(el, 'Approve')).not.to.exist;
+      expect(button(el, 'Deny')).not.to.exist;
+      expect(el.shadowRoot!.querySelector('a[data-case]')).to.exist;
+      expect(el.shadowRoot!.textContent).to.contain('incomplete');
+    }
+    expect(posts).to.be.empty;
   });
 
   it('keeps the reason hidden unless asked for', async () => {

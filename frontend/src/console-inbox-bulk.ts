@@ -7,7 +7,7 @@
  * answer or a version choice is decided one at a time.
  */
 import { decideApprovalsBatch } from './api';
-import type { InboxRow } from './console-inbox-item';
+import { hasDecisionFacts, type InboxRow } from './console-inbox-item';
 import {
   setBulkExtensionApproval,
   type ExtensionKey,
@@ -39,7 +39,7 @@ export function bulkKind(row: InboxRow): 'approval' | 'extension' | null {
   if (row.state !== 'waiting' || !row.eligible) return null;
   if (row.kind === 'approvals') {
     const e = row.evidence as ApprovalLike;
-    if (!e.request_id || e.own || e.can_approve !== true) return null;
+    if (!hasDecisionFacts(row) || e.own || e.can_approve !== true) return null;
     if (e.require_reason || e.has_answer_form) return null;
     if (e.question || (e.item_kind && e.item_kind !== 'approval')) return null;
     return 'approval';

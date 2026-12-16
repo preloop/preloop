@@ -25,6 +25,28 @@ from preloop.models.crud.api_usage import exclude_replay_usage_condition
 from preloop.services.flow_failure_category import FAILURE_STATUSES
 
 
+def listing_scope(
+    db: Session,
+    account_id: str | UUID,
+    *,
+    include_shared: bool,
+    include_retired: bool = False,
+) -> ColumnElement[bool]:
+    """Limit list and name candidates before the per-flow authorization check."""
+    from preloop.plugins.account_hooks import VISIBLE_FLOW, extra_visible_ids
+
+    flow = models.Flow
+    owned: ColumnElement[bool] = flow.account_id == account_id
+    if include_shared:
+        shared = extra_visible_ids(db, account_id, VISIBLE_FLOW)
+        if shared:
+            owned = or_(owned, flow.id.in_(shared))
+    scope = and_(owned, flow.builtin_agent.is_(False))
+    if not include_retired:
+        scope = and_(scope, flow.retired_at.is_(None))
+    return scope
+
+
 @dataclass(frozen=True)
 class FlowListQuery:
     """Apply the same filters to scoped counts and pages before slicing."""
