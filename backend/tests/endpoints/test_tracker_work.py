@@ -1260,12 +1260,13 @@ def test_changed_second_page_and_lost_response(
 
     def post(token: str) -> dict[str, Any]:
         """Submit one confirmed page."""
-        return trackers.check_missing_hooks(
+        result: dict[str, Any] = trackers.check_missing_hooks(
             tracker,
             trackers.MissingHookCheck(continuation=token),
             db=scope.db,
             current_user=scope.user,
         )
+        return result
 
     monkeypatch.setattr(trackers, "_check_hook", check)
     first = post(hook_preview(scope)["continuation"])
