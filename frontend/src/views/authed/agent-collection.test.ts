@@ -601,14 +601,33 @@ describe('Agents and connections directories', () => {
     api = mockApi({
       routes: [
         page(agents, rows, 83),
-        { path: summary, body: { types: ['custom'], definitions: 2 } },
+        {
+          path: summary,
+          body: {
+            types: ['custom'],
+            definitions: 2,
+            failed: 1,
+            missing: 2,
+            failed_device: 'b'.repeat(64),
+            missing_device: 'a'.repeat(64),
+          },
+        },
       ],
     });
     const root = await inventory();
     expect(root.querySelectorAll('.notice')).to.have.length(1);
     expect(root.querySelector('.notice a')?.getAttribute('href')).to.include(
-      'agent=custom'
+      'reviewType=custom'
     );
+    const gaps = [
+      ...root.querySelectorAll<HTMLAnchorElement>(
+        '.notice a[href*="tab=evidence"]'
+      ),
+    ];
+    expect(gaps.map((a) => [a.textContent?.trim(), a.pathname])).to.deep.equal([
+      ['1 failed write', '/console/devices/' + 'b'.repeat(64)],
+      ['2 missing reports', '/console/devices/' + 'a'.repeat(64)],
+    ]);
     expect(root.querySelector('.count')?.textContent).to.contain('83');
     expect(list(root).querySelectorAll('tr.data').length).to.be.lessThan(40);
     button(root, 'Group by kind').click();

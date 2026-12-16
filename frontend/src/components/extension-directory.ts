@@ -3,6 +3,8 @@ import { html, css, nothing } from 'lit';
 import { customElement, state, property } from 'lit/decorators.js';
 import {
   AgentCollection,
+  deviceGaps,
+  type DeviceGaps,
   when,
   summaryPath,
   statusChip,
@@ -37,7 +39,7 @@ import {
   updateExtensionContentSettings,
   type ExtensionContentSettings,
 } from '../extension-content-api';
-import { EXTENSION_MODE_HREF } from '../compliance-settings';
+
 import { extensionsRoute } from '../views/authed/agent-routes';
 import { pressConsoleLink } from '../console-transition';
 import './view-header';
@@ -127,11 +129,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
   @state() private excluded = 0;
   @state() private waiting?: number;
   @state() private first?: Key;
-  @state() private fleet?: {
-    machines?: number;
-    failed?: number;
-    missing?: number;
-  };
+  @state() private fleet?: DeviceGaps;
   @state() private failed = false;
   @state() private settings?: ExtensionContentSettings;
   @state() private collecting?: boolean;
@@ -242,10 +240,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
       }
     );
     const fleet = cache.read({ resource: summaryPath }, (signal) =>
-      request<{ machines?: number; failed?: number; missing?: number }>(
-        summaryPath,
-        { signal }
-      )
+      request<DeviceGaps>(summaryPath, { signal })
     );
     if (read.hit) {
       this.waiting = read.hit.value.count.matched;
@@ -298,20 +293,20 @@ export class ExtensionDirectory extends AgentCollection<Row> {
             n +
               (n === 1 ? ' extension needs' : ' extensions need') +
               ' a decision.',
-          s?.failed &&
-            s.failed + (s.failed === 1 ? ' write' : ' writes') + ' failed.',
-          s?.missing &&
-            s.missing +
-              (s.missing === 1 ? ' machine has' : ' machines have') +
-              ' not reported.',
         ]
           .filter(Boolean)
           .join(' ')}</span
-      ><a
-        @pointerdown=${pressConsoleLink}
-        href=${this.first ? inventory + route(this.first) + '?review=1' : '/console/devices'}
-        >Review</a
       >
+      ${
+        n
+          ? html`<a
+              @pointerdown=${pressConsoleLink}
+              href=${this.first ? inventory + route(this.first) + '?review=1' : inventory + '?state=waiting'}
+              >Review</a
+            >`
+          : nothing
+      }
+      ${deviceGaps(s)}
     </aside>`;
   }
   private action(panel: Panel): void {
@@ -366,7 +361,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
         <sl-menu-item value="history">Decision history</sl-menu-item>
         <sl-menu-item value="export">Export decisions</sl-menu-item>
         <sl-menu-item value="coverage">Coverage</sl-menu-item>
-        ${this.can('manage_agents') ? html`<sl-menu-item value="enforcement">New extensions need approval</sl-menu-item><sl-menu-item value="onboard">Onboard agents</sl-menu-item><sl-menu-item value="types">Review agent type</sl-menu-item>` : nothing}
+        ${this.can('manage_agents') ? html`<sl-menu-item value="approval">New extensions need approval</sl-menu-item><sl-menu-item value="enforcement">Device settings</sl-menu-item><sl-menu-item value="onboard">Onboard agents</sl-menu-item><sl-menu-item value="types">Review agent type</sl-menu-item>` : nothing}
         <sl-menu-item value="settings"
           >Inventory and content settings</sl-menu-item
         >
@@ -376,7 +371,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
   private dialogs(): unknown {
     if (!this.panel) return nothing;
     const title = {
-      enforcement: 'New extensions need approval',
+      enforcement: 'Device settings',
       settings: 'Inventory and content settings',
       export: 'Export decisions',
       history: 'Decision history',
@@ -405,7 +400,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
                   }}
                 ></extension-collection-settings>
                 <div class="links">
-                  <a href=${EXTENSION_MODE_HREF}
+                  <a href="/console/rules?discovery=1"
                     >New extensions need approval</a
                   >
                   <a href="/console/settings/account#extension-content"

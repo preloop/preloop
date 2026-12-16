@@ -7,6 +7,7 @@ import {
   type ToolDirectoryList,
 } from '../../components/tool-directory';
 import { type ConsoleSession, isHistoryTraversal } from '../../console-session';
+import { pressConsoleLink } from '../../console-transition';
 import { hasPermission } from '../../permissions';
 import { formatRelativeTime, parseUTCDate } from '../../utils/date';
 import { formatCount } from '../../utils/count-format';
@@ -31,6 +32,30 @@ export const agentsPath = '/agents/directory';
 export const connectionsPath = '/agents/connections';
 export const ciPath = '/ci-identities/directory';
 export const summaryPath = '/agents/discovery-summary';
+
+export interface DeviceGaps {
+  machines?: number;
+  failed?: number;
+  missing?: number | null;
+  failed_device?: string | null;
+  missing_device?: string | null;
+}
+
+/** Each gap leads to its own evidence, only with a precise device key. */
+export function deviceGaps(summary?: DeviceGaps): unknown {
+  const link = (fp: string | null | undefined, label: string) =>
+    fp && /^[0-9a-f]{64}$/.test(fp)
+      ? html`<a
+          @pointerdown=${pressConsoleLink}
+          href=${'/console/devices/' + fp + '?tab=evidence'}
+          >${label}</a
+        >`
+      : label;
+  return html`
+    ${summary?.failed ? link(summary.failed_device, summary.failed + (summary.failed === 1 ? ' failed write' : ' failed writes')) : nothing}
+    ${summary?.missing ? link(summary.missing_device, summary.missing + (summary.missing === 1 ? ' missing report' : ' missing reports')) : nothing}
+  `;
+}
 
 export function invalidateDirectory(session: ConsoleSession): void {
   session.cache.invalidate(
@@ -177,6 +202,7 @@ export abstract class AgentCollection<
       }
       .notice {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: var(--sl-spacing-small);
         background: color-mix(
@@ -199,7 +225,7 @@ export abstract class AgentCollection<
         width: 100%;
       }
       .notice span {
-        flex: 1;
+        flex: 1 1 12rem;
       }
       .notice a {
         display: inline-flex;

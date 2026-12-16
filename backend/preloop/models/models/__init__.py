@@ -582,6 +582,10 @@ __all__ = [
     "ExtensionDecisionEvent",
     "AgentApproval",
     "DiscoveryDevice",
+    "DiscoveryRule",
+    "DiscoveryReview",
+    "DiscoveryNotice",
+    "DiscoveryReceipt",
     "AgentDecisionEvent",
     "ExtensionContent",
     "ExtensionEnforcementPolicy",
@@ -637,6 +641,8 @@ from .extension_approval_pin import ExtensionApprovalPin
 from .extension_decision_event import ExtensionDecisionEvent
 from .agent_approval import AgentApproval, AgentDecisionEvent
 from .discovery_device import DiscoveryDevice
+from .discovery_rule import DiscoveryRule
+from .discovery_review import DiscoveryReview, DiscoveryNotice, DiscoveryReceipt
 from .extension_content import ExtensionContent
 from .tool_registry_entry import ToolRegistryEntry
 from .flow_conversation import FlowConversation, FlowConversationMessage, SessionBinding

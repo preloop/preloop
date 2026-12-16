@@ -1188,7 +1188,9 @@ def _register_control_plane_routes(
     app.include_router(
         agent_enrollment.router, prefix="/api/v1", tags=["Agent enrollment"]
     )
-    from preloop.api.endpoints import managed_bundle, extension_policy
+    from preloop.api.endpoints import managed_bundle, extension_policy, discovery_rules
+
+    app.include_router(discovery_rules.router, prefix="/api/v1")
 
     app.include_router(managed_bundle.router, prefix="/api/v1")
     app.include_router(extension_policy.router, prefix="/api/v1")

@@ -2,7 +2,7 @@
 
 import json
 import unicodedata
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
@@ -243,6 +243,22 @@ class DeliveryReport(StrictModel):
     reason: Annotated[str, Field(max_length=500)] | None = None
     target_path: Annotated[str, Field(max_length=500)] | None = None
     observed_at: AwareDatetime | None = None
+
+
+class DeliverySubmission(DeliveryReport):
+    """Updated reporters can identify retries and late writes without a CLI floor."""
+
+    event_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def timed_event(self) -> Self:
+        """A source timestamp must identify one immutable, dated report."""
+        # Legacy reports may carry an observation time without an event ID.
+        if self.event_id and (
+            self.observed_at is None or self.observed_at > datetime.now(UTC)
+        ):
+            raise ValueError("Report a past observation with the event ID")
+        return self
 
 
 class DeviceDelivery(DeliveryReport):

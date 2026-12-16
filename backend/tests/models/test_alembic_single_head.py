@@ -948,6 +948,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "flow_creation",
         "action_plan",
         "extension_receipt",
+        "discovery_rule",
+        "discovery_review",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name

@@ -880,19 +880,27 @@ def discovery_summary(
     )
     if include_fleet:
         device = models.ExpectedDevice
-        total, missing = db.execute(
+        absent = device.last_reported_at.is_(None)
+        total, missing, missing_device = db.execute(
             select(
-                func.count(), func.count().filter(device.last_reported_at.is_(None))
+                func.count(),
+                func.count().filter(absent),
+                func.min(device.device_ref_hash).filter(absent),
             ).where(device.account_id == account)
         ).one()
         if total:
-            result.update(machines=total, missing=missing)
-        delivery = models.ExtensionPolicyDelivery
-        result["failed"] = db.scalar(
-            select(func.count()).where(
-                delivery.account_id == account, delivery.state == "not_delivered"
+            result.update(
+                machines=total, missing=missing, missing_device=missing_device
             )
-        )
+        delivery = models.ExtensionPolicyDelivery
+        failed, failed_device = db.execute(
+            select(func.count(), func.min(delivery.workstation_fingerprint)).where(
+                delivery.account_id == account,
+                delivery.agent_kind == "claude_code",
+                delivery.state == "not_delivered",
+            )
+        ).one()
+        result.update(failed=failed, failed_device=failed_device)
     return result
 
 

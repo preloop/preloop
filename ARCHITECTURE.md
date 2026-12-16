@@ -114,7 +114,8 @@ edition extension.
 
 [Extension discovery](docs/architecture/discovery.md#extension-inventory-and-content)
 groups bounded inventory metadata separately from authenticated load evidence.
-Review records the decision, hashes, pins and replay receipt atomically. Device
+Review records the decision, hashes, pins and replay receipt atomically.
+Opt-in rules route discoveries and device follow-up through Inbox. Device
 settings receipts and runtime outcomes are separate. Disabling collection is audited
 and preserves existing retention rules. Reading encrypted, redacted content requires
 `manage_agents` and creates an audit record. See the [content contract](docs/guide/agent-discovery-reporting.md#extension-content)

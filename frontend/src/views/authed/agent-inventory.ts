@@ -24,6 +24,8 @@ import { formatUsd } from '../../utils/money';
 import type { ManagedAgentSummary } from '../../types';
 import {
   AgentCollection,
+  deviceGaps,
+  type DeviceGaps,
   agentsPath,
   summaryPath,
   statusChip,
@@ -56,12 +58,9 @@ interface AgentRow {
   connection_counts?: Record<string, number>;
   connections: { id: string; name: string; state: string; last_use?: string }[];
 }
-interface Summary {
+interface Summary extends DeviceGaps {
   types?: string[];
   definitions?: number;
-  machines?: number;
-  failed?: number;
-  missing?: number;
 }
 interface Options {
   kinds: string[];
@@ -72,7 +71,7 @@ interface Options {
 const decisions = '/console/settings/compliance?tab=needs-decision';
 const connections = '/console/agents/connections';
 const typeReview = (kind: string): string =>
-  decisions + '&kind=agent&agent=' + encodeURIComponent(kind);
+  '/console/agents?reviewType=' + encodeURIComponent(kind);
 
 @customElement('agent-inventory')
 export class AgentInventory extends AgentCollection<AgentRow> {
@@ -148,7 +147,7 @@ export class AgentInventory extends AgentCollection<AgentRow> {
       ? typeReview(s.types[0])
       : s.definitions
         ? decisions
-        : '/console/devices';
+        : undefined;
     const parts = [
       total &&
         `${total} agent${total === 1 ? '' : 's'}${s.machines ? ` on ${s.machines} machines` : ''}.`,
@@ -156,13 +155,11 @@ export class AgentInventory extends AgentCollection<AgentRow> {
         `${s.types.length} agent type${s.types.length === 1 ? ' needs' : 's need'} a decision.`,
       s.definitions &&
         `${s.definitions} extension${s.definitions === 1 ? ' needs' : 's need'} a decision.`,
-      s.failed && `${s.failed} write${s.failed === 1 ? '' : 's'} failed.`,
-      s.missing &&
-        `${s.missing} machine${s.missing === 1 ? ' has' : 's have'} not reported.`,
     ];
     return html`<aside class="notice">
       <sl-icon name="exclamation-triangle"></sl-icon
-      ><span>${parts.filter(Boolean).join(' ')}</span><a href=${link}>Review</a>
+      ><span>${parts.filter(Boolean).join(' ')}</span>
+      ${link ? html`<a href=${link}>Review</a>` : nothing} ${deviceGaps(s)}
     </aside>`;
   }
   private emit(value: string): void {

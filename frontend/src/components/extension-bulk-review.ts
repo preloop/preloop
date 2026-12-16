@@ -215,7 +215,7 @@ export class ExtensionBulkReview extends LitElement {
       (this.choice !== 'Any version' || !!this.note.trim()) &&
       (this.choice !== 'Approve' ||
         !this.eligible.some(
-          (r) => r.hashes.length === 0 || r.hashes.length > 50
+          (r) => this.available(r).length === 0 || this.available(r).length > 50
         ))
     );
   }
@@ -274,6 +274,20 @@ export class ExtensionBulkReview extends LitElement {
         );
         if (controller.signal.aborted || !this.live) return;
       }
+      if (
+        keys.some(
+          (k, i) =>
+            k.review_id &&
+            ((k.content_hash && !reviews[i].hashes.includes(k.content_hash)) ||
+              (k.revision != null && k.revision !== reviews[i].revision))
+        )
+      ) {
+        this.changed = true;
+        this.error =
+          'This discovery changed. Return to Inbox for current evidence.';
+        this.dispatchEvent(new CustomEvent('decision-uncertain'));
+        return;
+      }
       for (const r of reviews) this.ids.set(route(r), crypto.randomUUID());
       this.reviews = reviews;
       this.inspected = 1;
@@ -290,6 +304,11 @@ export class ExtensionBulkReview extends LitElement {
       if (e instanceof DirectoryError && [401, 403].includes(e.status)) {
         this.session.cache.dispose();
         this.revoke();
+      } else if (e instanceof DirectoryError && e.status === 409) {
+        this.changed = true;
+        this.error =
+          'This discovery changed. Return to Inbox for current evidence.';
+        this.dispatchEvent(new CustomEvent('decision-uncertain'));
       } else this.error = 'Could not load the selected definitions.';
     } finally {
       if (!controller.signal.aborted) this.loading = false;
@@ -302,12 +321,32 @@ export class ExtensionBulkReview extends LitElement {
     this.acknowledge = false;
     this.error = '';
   }
+  private routed(r: Key): Selection | undefined {
+    return this.selection.find(
+      (item) => item.review_id && sameIdentity(item, r)
+    );
+  }
+  private individualLink(r: Key): string {
+    const target = this.routed(r);
+    const query = new URLSearchParams({ review: '1' });
+    if (target?.review_id) query.set('reviewId', target.review_id);
+    if (target?.content_hash) query.set('hash', target.content_hash);
+    return inventory + route(r) + '?' + query;
+  }
+  private available(r: Review): string[] {
+    const scope = this.routed(r);
+    return scope
+      ? scope.content_hash && r.hashes.includes(scope.content_hash)
+        ? [scope.content_hash]
+        : []
+      : r.hashes;
+  }
   private hashes(r: Review): string[] {
     switch (this.choice) {
       case 'Approve':
-        return r.hashes;
+        return this.available(r);
       case 'Pin':
-        return [this.pin];
+        return this.available(r).includes(this.pin) ? [this.pin] : [];
       case 'Unpin':
         return pins(r).filter((h) => h !== this.pin);
       default:
@@ -316,7 +355,9 @@ export class ExtensionBulkReview extends LitElement {
   }
   private payload(r: Review) {
     const approved = this.choice !== 'Deny' && this.choice !== 'Reset decision';
+    const source = this.selection.find((item) => sameIdentity(item, r));
     return {
+      ...(source?.review_id ? { review_id: source.review_id } : {}),
       approval_state: approved
         ? 'approved'
         : this.choice === 'Deny'
@@ -401,6 +442,8 @@ export class ExtensionBulkReview extends LitElement {
       )
         throw new Error('Unconfirmed receipt');
       this.outcomes = results;
+      if (results.some((r) => r.status === 'conflicted'))
+        this.dispatchEvent(new CustomEvent('decision-uncertain'));
       if (results.some((r) => r.status === 'saved')) {
         invalidate(this.session);
         invalidateVersionConstraints();
@@ -478,7 +521,7 @@ export class ExtensionBulkReview extends LitElement {
         ${this.profiles ? html`<extension-reports .session=${this.session} .filters=${{ view: 'installations', ...keyOf(r) }}></extension-reports>` : nothing}
       </details>
       ${effects(r)}
-      ${skipped ? html`<p>Excluded · ${!r.decidable ? 'A named definition is required.' : html`Mixed or unreadable content. <a href=${inventory + route(r) + '?review=1'}>Review individually</a>`}</p>` : nothing}
+      ${skipped ? html`<p>Excluded · ${!r.decidable ? 'A named definition is required.' : html`Mixed or unreadable content. <a href=${this.individualLink(r)}>Review individually</a>`}</p>` : nothing}
     </div>`;
   }
   private option(c: Choice): unknown {
@@ -503,12 +546,12 @@ export class ExtensionBulkReview extends LitElement {
     if (!r) return nothing;
     const remove = this.choice === 'Unpin';
     return html`<div class="choices">
-        ${r.hashes.length && r.hashes.length <= 50 ? this.option('Approve') : nothing}
-        ${!this.bulk && r.hashes.length ? this.option('Pin') : nothing}
+        ${this.available(r).length && this.available(r).length <= 50 ? this.option('Approve') : nothing}
+        ${!this.bulk && this.available(r).length ? this.option('Pin') : nothing}
         ${this.option('Deny')}
       </div>
       <small
-        >${r.hashes.length ? (this.bulk ? 'Approve accepts reviewed hashes.' : 'Approve accepts reviewed hashes. Pin accepts one hash.') : 'No readable hash. Only an explicit name exception covers future versions.'}
+        >${!this.bulk && this.routed(r)?.content_hash ? 'Approve or pin only this reported hash · ' + this.routed(r)?.content_hash : this.available(r).length ? (this.bulk ? 'Approve accepts reviewed hashes.' : 'Approve accepts reviewed hashes. Pin accepts one hash.') : 'No readable hash. Only an explicit name exception covers future versions.'}
         Deny covers every version.</small
       >
       ${
@@ -516,7 +559,7 @@ export class ExtensionBulkReview extends LitElement {
           ? html`<details ?open=${!r.hashes.length}>
               <summary>More options</summary>
               <div class="choices">
-                ${this.option('Any version')}${r.approval?.approval_state === 'approved' && pins(r).length ? this.option('Unpin') : nothing}
+                ${this.option('Any version')}${!this.routed(r) && r.approval?.approval_state === 'approved' && pins(r).length ? this.option('Unpin') : nothing}
                 ${r.approval && r.approval.approval_state !== 'unknown' ? this.option('Reset decision') : nothing}
               </div>
               <small
@@ -526,7 +569,7 @@ export class ExtensionBulkReview extends LitElement {
             </details>`
           : nothing
       }
-      ${remove || this.choice === 'Pin' ? (remove ? pins(r) : r.hashes).map((h) => html`<label class="hash-choice"><input type="radio" name="pin" .checked=${this.pin === h} @change=${() => this.pickPin(h)} /><code>${h}</code></label>`) : nothing}
+      ${remove || this.choice === 'Pin' ? (remove ? pins(r) : this.available(r)).map((h) => html`<label class="hash-choice"><input type="radio" name="pin" .checked=${this.pin === h} @change=${() => this.pickPin(h)} /><code>${h}</code></label>`) : nothing}
       ${(this.choice === 'Approve' || this.choice === 'Pin') && this.eligible.some((s) => pins(s).length) ? html`<sl-checkbox .checked=${this.retain} @sl-change=${(e: Event) => (this.retain = (e.target as HTMLInputElement).checked)}>Keep earlier pins too</sl-checkbox>` : nothing}
       ${this.partial ? html`<sl-checkbox .checked=${this.acknowledge} @sl-change=${(e: Event) => (this.acknowledge = (e.target as HTMLInputElement).checked)}>I accept the listed hashes even where text is missing or unverified.</sl-checkbox>` : nothing}
       ${this.choice ? html`<sl-textarea rows="2" maxlength="512" label=${this.choice === 'Any version' ? 'Reason for trusting all future versions (required)' : 'Reason (optional)'} .value=${this.note} @sl-input=${(e: Event) => (this.note = (e.target as HTMLInputElement).value)}></sl-textarea>` : nothing}`;
@@ -587,7 +630,7 @@ export class ExtensionBulkReview extends LitElement {
         </div>`
     )}
     ${!this.bulk && this.outcomes[0]?.result ? html`<extension-reports .session=${this.session} .filters=${{ view: 'installations', ...keyOf(this.outcomes[0]) }}></extension-reports>` : nothing}
-    ${conflicts.length ? html`<sl-button size="small" @click=${() => this.load((this.retry = conflicts.map(keyOf)))}>Review conflicts only</sl-button>` : nothing}`;
+    ${conflicts.length ? html`<sl-button size="small" @click=${() => this.load((this.retry = conflicts.map((r) => this.routed(r) ?? keyOf(r))))}>Review conflicts only</sl-button>` : nothing}`;
   }
   render(): unknown {
     const row = this.reviews[this.index];

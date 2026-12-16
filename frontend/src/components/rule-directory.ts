@@ -1,3 +1,4 @@
+import './discovery-rule-form';
 import {
   directoryColumns,
   rulesTabs,
@@ -1202,6 +1203,7 @@ export class RuleDirectory extends LitElement {
         </div>
       </header>
       ${this.navigation()}
+      ${this.kind === 'rules' && this.can('manage_agents') ? html`<discovery-rule-form summary .session=${this.session}></discovery-rule-form>` : nothing}
       ${
         this.kind === 'rules' && this.can('manage_policies')
           ? keyed(

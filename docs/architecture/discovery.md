@@ -323,7 +323,14 @@ Review reads only metadata. Under the discovery writer lock, a save checks the
 decision revision and observed evidence, then records the chosen hashes, pin
 changes and replay receipt in one transaction.
 
-Each settings report appends an account-scoped receipt. A runner can report
+An opt-in discovery rule routes new identities, changed content and reported
+releases to Inbox. The rule revision, backlog selection, reviews and Inbox
+notices commit together. Both runtime evaluators share the predicate for
+supported refusals. Assigning a repair leaves the gap open until fresh evidence
+matches the device, policy revision and expected settings.
+
+Each distinct settings report appends an account-scoped receipt. A reporter
+can supply an event ID and observation time to deduplicate retries. A runner can report
 only for its own device. An administrator's manual report retains its source.
 The latest snapshot advances by observation time, capped at server receipt
 time. Older observations remain in the paged history. Fetching an overlay

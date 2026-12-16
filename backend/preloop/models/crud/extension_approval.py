@@ -192,7 +192,21 @@ class CRUDExtensionApproval:
                 remove_last=payload.remove_pin is not None,
             )
         db.flush()
+        self._route(db, row, decided_by_user_id)
         return row
+
+    def _route(
+        self, db: Session, row: models.ExtensionApproval, actor: UUID | None
+    ) -> None:
+        """Reconcile only the definition whose decision or pins changed."""
+        from . import discovery_review
+
+        discovery_review.refresh(
+            db,
+            row.account_id,
+            actor=actor,
+            subjects={(row.agent_kind, row.extension_kind, row.extension_id)},
+        )
 
     def current_hashes(
         self, db: Session, *, approval: models.ExtensionApproval
@@ -392,6 +406,11 @@ class CRUDExtensionApproval:
             approved=payload.approval_state == "approved",
             user_id=decided_by_user_id,
         )
+        from . import discovery_review
+
+        discovery_review.refresh(
+            db, account_id, actor=decided_by_user_id, subjects=set(changed)
+        )
         return applied
 
     def _pin_bulk(
@@ -537,6 +556,8 @@ class CRUDExtensionApproval:
         db.add(row)
         db.flush()
         self._record_pin(db, approval, "pin_added", pin.content_hash, pinned_by_user_id)
+        if not within_decision:
+            self._route(db, approval, pinned_by_user_id)
         return row
 
     def _record_pin(
@@ -587,6 +608,8 @@ class CRUDExtensionApproval:
         db.delete(row)
         db.flush()
         self._record_pin(db, approval, "pin_removed", content_hash, removed_by_user_id)
+        if not within_decision:
+            self._route(db, approval, removed_by_user_id)
         return True
 
     def pins_for(

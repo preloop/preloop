@@ -312,6 +312,18 @@
   exchange_api_v1_agents_enrollment_exchange_post
 - R GET /api/v1/agents/enrollment/identity
   enrollment_identity_api_v1_agents_enrollment_identity_get
+- R GET /api/v1/agents/discovery-types/{agent_kind}
+  discovery_type_api_v1_agents_discovery_types__agent_kind__get
+- R GET /api/v1/agents/discovery-rule
+  read_discovery_rule_api_v1_agents_discovery_rule_get
+- R POST /api/v1/agents/discovery-rule/preview
+  preview_discovery_rule_api_v1_agents_discovery_rule_preview_post
+- P PUT /api/v1/agents/discovery-rule
+  save_discovery_rule_api_v1_agents_discovery_rule_put
+- R GET /api/v1/agents/discovery-devices/{fingerprint}/evidence
+  device_proof_api_v1_agents_discovery_devices__fingerprint__evidence_get
+- P PUT /api/v1/agents/discovery-devices/{fingerprint}/follow-up
+  assign_device_api_v1_agents_discovery_devices__fingerprint__follow_up_put
 - R GET /api/v1/agents/extension-approvals
   list_approvals_api_v1_agents_extension_approvals_get
 - R GET /api/v1/agents/extension-approvals/{agent_kind}/{extension_kind}/{extension_id}

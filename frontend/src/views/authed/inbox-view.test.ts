@@ -1468,70 +1468,88 @@ describe('Inbox, the routed queue', () => {
       ).to.equal(false);
     });
 
-    it('bulk approves undecided extensions and offers no bulk Deny for them', async () => {
-      let body: Record<string, unknown> | undefined;
-      fetchStub.callsFake(async (input, init) => {
-        const url = new URL(String(input), location.origin);
-        requests.push(url);
-        if (url.pathname.endsWith('/extension-approvals/bulk')) {
-          body = JSON.parse(String(init?.body));
-          return json({ updated: 2 });
-        }
-        if (url.pathname.endsWith('/console/inbox/count')) return json(counts);
-        if (url.pathname.endsWith('/console/inbox/dismissed'))
-          return json({ items: [] });
-        if (url.pathname.endsWith('/console/inbox'))
-          return json({
-            items: [discovery(1), discovery(2)],
-            next_cursor: null,
+    for (const action of ['decisions-saved', 'decision-uncertain']) {
+      it(
+        'opens the scoped extension review and refreshes on ' + action,
+        async () => {
+          const cache = new ConsoleReadCache({
+            scope: 'one',
+            person: 'p',
+            effectivePerson: 'p',
+            account: 'a',
+            accessRevision: '1',
           });
-        return json({});
-      });
+          setConsoleSession({ enabled: true, permissions: null, cache });
+          try {
+            pages = () =>
+              json({
+                scope: 'one',
+                items: [discovery(1), discovery(2)],
+                next_cursor: null,
+              });
+            const view = await mount();
+            await ready(view);
+            root(view)
+              .querySelector<HTMLInputElement>('.pick-all input')!
+              .click();
+            await view.updateComplete;
+            const review =
+              root(view).querySelector<HTMLElement>('.bulk sl-button')!;
+            expect(review.textContent).to.contain('Review');
+            review.click();
+            await view.updateComplete;
+            const modal = root(view).querySelector<
+              HTMLElement & {
+                selection: { extension_id: string }[];
+                session: { cache: ConsoleReadCache };
+              }
+            >('extension-bulk-review')!;
+            expect(modal.session.cache).to.equal(cache);
+            expect(modal.selection.map((k) => k.extension_id)).to.deep.equal([
+              'notes-1',
+              'notes-2',
+            ]);
+            const before = requests.filter((u) =>
+              u.pathname.endsWith('/console/inbox')
+            ).length;
+            modal.dispatchEvent(
+              new CustomEvent(action, { detail: modal.selection.slice(0, 1) })
+            );
+            await waitUntil(
+              () =>
+                requests.filter((u) => u.pathname.endsWith('/console/inbox'))
+                  .length > before
+            );
+            expect(checkboxes(view)[0].checked).to.equal(
+              action !== 'decisions-saved'
+            );
+            expect(checkboxes(view)[1].checked).to.equal(true);
+            expect(
+              requests.some((u) =>
+                u.pathname.endsWith('/extension-approvals/bulk')
+              )
+            ).to.equal(false);
+            cache.dispose();
+            await view.updateComplete;
+            expect(root(view).querySelector('extension-bulk-review')).not.to
+              .exist;
+          } finally {
+            setConsoleSession(null);
+          }
+        }
+      );
+    }
+    it('requires separate reviews for extensions and held calls', async () => {
+      pages = () =>
+        json({ items: [approval(1), discovery(2)], next_cursor: null });
       const view = await mount();
       await ready(view);
       root(view).querySelector<HTMLInputElement>('.pick-all input')!.click();
       await view.updateComplete;
-      const labels = Array.from(
-        root(view).querySelectorAll<HTMLElement>('.bulk sl-button')
-      ).map((b) => b.textContent!.trim());
-      expect(labels.some((l) => l.startsWith('Deny'))).to.equal(false);
-      Array.from(root(view).querySelectorAll<HTMLElement>('.bulk sl-button'))
-        .find((b) => b.textContent!.replace(/\s+/g, ' ').includes('Approve 2'))!
-        .click();
-      await confirmYes();
-      await waitUntil(() => body);
-      expect(body).to.deep.include({
-        approval_state: 'approved',
-        only_undecided: true,
-      });
-      expect((body!.extensions as unknown[]).length).to.equal(2);
-    });
-
-    it('reports a failed extension save without losing the selection', async () => {
-      fetchStub.callsFake(async (input) => {
-        const url = new URL(String(input), location.origin);
-        if (url.pathname.endsWith('/extension-approvals/bulk'))
-          return json({ detail: 'Not allowed' }, 403);
-        if (url.pathname.endsWith('/console/inbox/count')) return json(counts);
-        if (url.pathname.endsWith('/console/inbox/dismissed'))
-          return json({ items: [] });
-        if (url.pathname.endsWith('/console/inbox'))
-          return json({ items: [discovery(1)], next_cursor: null });
-        return json({});
-      });
-      const view = await mount();
-      await ready(view);
-      checkboxes(view)[0].click();
-      await view.updateComplete;
-      Array.from(root(view).querySelectorAll<HTMLElement>('.bulk sl-button'))
-        .find((b) => b.textContent!.replace(/\s+/g, ' ').includes('Approve 1'))!
-        .click();
-      await confirmYes();
-      await waitUntil(() => root(view).querySelector('.bulk-result'));
-      expect(root(view).querySelector('.bulk-result')!.textContent).to.contain(
-        'Could not approve 1'
+      expect(root(view).querySelector('.bulk')!.textContent).to.contain(
+        'separately'
       );
-      expect(checkboxes(view)[0].checked).to.equal(true);
+      expect(root(view).querySelectorAll('.bulk sl-button')).to.have.length(1);
     });
 
     it('keeps bulk targets touch sized at 390 px', async () => {

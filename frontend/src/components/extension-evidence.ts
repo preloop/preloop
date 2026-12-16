@@ -36,7 +36,11 @@ export type Key = Pick<
   ExtensionKey,
   'agent_kind' | 'extension_kind' | 'extension_id'
 >;
-export type Selection = Key & { revision?: number };
+export type Selection = Key & {
+  revision?: number;
+  review_id?: string;
+  content_hash?: string;
+};
 export interface Approval extends ExtensionDecision, Key {
   revision: number;
   decided_at: string;
@@ -76,6 +80,7 @@ export interface Review extends Key {
   policy_revision: number;
   delivery_enabled: boolean;
   runtime: boolean;
+  scoped_refusal?: boolean;
   denial: { status: string; reason: string; mechanism?: string };
   latest?: {
     details?: ExtensionDetails;
@@ -106,9 +111,23 @@ export function sameIdentity(a: Key, b: Key): boolean {
     a.extension_id === b.extension_id
   );
 }
-export async function preflight(k: Key, signal?: AbortSignal): Promise<Review> {
+function reviewKey(k: Selection): Record<string, string> {
+  return {
+    ...keyOf(k),
+    ...(k.review_id
+      ? {
+          review_id: k.review_id,
+          ...(k.content_hash ? { content_hash: k.content_hash } : {}),
+        }
+      : {}),
+  };
+}
+export async function preflight(
+  k: Selection,
+  signal?: AbortSignal
+): Promise<Review> {
   const review = await request<Review>(
-    path + '?' + new URLSearchParams({ view: 'review', ...keyOf(k) }),
+    path + '?' + new URLSearchParams({ view: 'review', ...reviewKey(k) }),
     { signal }
   );
   if (
@@ -122,11 +141,11 @@ export async function preflight(k: Key, signal?: AbortSignal): Promise<Review> {
 }
 export function readScope(
   session: ConsoleSession,
-  k: Key,
+  k: Selection,
   signal?: AbortSignal
 ) {
   return session.cache.read(
-    { resource: 'extension.review', filters: { ...keyOf(k) } },
+    { resource: 'extension.review', filters: reviewKey(k) },
     (s) => preflight(k, s),
     signal
   );
@@ -138,7 +157,12 @@ export function invalidate(session: ConsoleSession): void {
     'extension.review',
     'extension.waiting',
     'inbox',
-    'inbox.count'
+    'inbox.count',
+    'console.inbox',
+    'console.inbox.count',
+    'console.home.inbox',
+    'discovery.rule',
+    'device.evidence'
   );
   invalidateDirectory(session);
 }
@@ -192,15 +216,16 @@ export function effects(r: Review): unknown {
         Settings · ${r.delivered} of ${r.devices.length} current
         <small
           >${r.delivery_enabled ? 'Compare the device receipt with the current settings.' : 'Delivery is off.'}
-          ${r.failed ? r.failed + ' failed writes. ' : ''}${r.denial.status === 'blocked' ? 'A denial can change managed settings after sync.' : r.denial.status === 'runtime_denied' ? 'A denial can refuse supported calls.' : r.denial.status === 'will_block' ? 'A denial needs an active check to take effect.' : r.denial.reason}</small
+          ${r.failed ? r.failed + (r.failed === 1 ? ' failed write. ' : ' failed writes. ') : ''}${r.denial.status === 'blocked' ? 'A denial can change managed settings after sync.' : r.scoped_refusal || r.denial.status === 'runtime_denied' ? 'A denial can refuse supported calls.' : r.denial.status === 'will_block' ? 'A denial needs an active check to take effect.' : r.denial.reason}</small
         >
       </div>
     </div>
     <div class="line">
       <div>
-        Runtime · ${r.runtime ? 'Check enabled' : 'Cannot tell yet'}
+        Runtime ·
+        ${r.scoped_refusal ? 'Refuse until approved' : r.runtime ? 'Check enabled' : 'Cannot tell yet'}
         <small
-          >${r.runtime ? 'A supported call can be refused. A missing hash or stale cache can leave use unverified.' : 'Ask owners to check local files.'}
+          >${r.scoped_refusal ? 'The discovery rule refuses this name on supported checks. An offline device may use older settings.' : r.runtime ? 'A supported call can be refused. A missing hash or stale cache can leave use unverified.' : 'Ask owners to check local files.'}
           No later call confirmed.</small
         >
       </div>
@@ -434,7 +459,7 @@ export function evidenceRow(r: Evidence, session: ConsoleSession): unknown {
       }`;
   const machine = 'Device …' + r.fingerprint.slice(-8);
   return html`<strong
-      >${hasPermission(session.permissions, 'view_device_fleet') ? html`<a href=${deviceHref(r.fingerprint)}>${machine}</a>` : machine}</strong
+      >${hasPermission(session.permissions, 'view_device_fleet') ? html`<a href=${deviceHref(r.fingerprint) + '?tab=evidence'}>${machine}</a>` : machine}</strong
     >
     · ${delivery(r)} · ${r.version || 'Version unknown'} ·
     ${SOURCE_LABELS[r.source_kind]}

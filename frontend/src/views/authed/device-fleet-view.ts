@@ -1813,6 +1813,7 @@ export class DeviceFleetView extends LitElement {
           >${device.device_key.slice(0, 16)}…</span
         >
         ${this.copyButton(device.device_key, 'Copy device key')}
+        ${isNewConsole() && currentConsoleSession()?.enabled && /^fp:[0-9a-f]{64}$/.test(device.device_key) ? html`<a href=${'/console/devices/' + device.device_key.slice(3) + '?tab=evidence'}>Check evidence</a>` : nothing}
         <sl-tooltip
           content="Everything here is self-reported by software on the machine."
         >
