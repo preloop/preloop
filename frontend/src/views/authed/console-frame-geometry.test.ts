@@ -12,6 +12,7 @@ import {
   type NavAccess,
 } from '../../components/console-navigation';
 import {
+  getConsolePreferences,
   isNewConsole,
   setConsoleFramesAvailable,
   setNewConsole,
@@ -337,13 +338,119 @@ describe('console frame in the shell', () => {
     const labels = [...root.querySelectorAll('aside.static .nav-label')].map(
       (n) => n.textContent!.trim()
     );
-    // No device fleet capability here: Who still has Agents and People.
-    expect(labels).to.eql(['Who', 'May use', 'Work', 'Record']);
+    // Only the visited Rules page and the permanent Audit log need headings.
+    expect(labels).to.eql(['May use', 'Record']);
     const foot = [...root.querySelectorAll('aside.static .foot a')].map((a) =>
       a.getAttribute('data-entry')
     );
     expect(foot).to.include('settings');
     expect(foot.at(-1)).to.equal('emergency');
+  });
+
+  it('keeps pins and committed visits when Show everything is reversed', async () => {
+    setNewConsole(true);
+    const el = await mount();
+    const navigation = nav(el);
+    const root = navigation.shadowRoot!;
+    const trigger = (): HTMLButtonElement => root.querySelector('button.more')!;
+    const visible = (): string[] =>
+      [...root.querySelectorAll('.navmain [data-entry]')].map((e) =>
+        e.getAttribute('data-entry')!
+      );
+    async function more(): Promise<ShadowRoot> {
+      trigger().focus();
+      trigger().click();
+      await navigation.updateComplete;
+      const menu = root.querySelector('navigation-more')!;
+      await menu.updateComplete;
+      return menu.shadowRoot!;
+    }
+    await navigation.updateComplete;
+    expect(visible()).to.eql(['home', 'inbox', 'rules', 'audit']);
+    const first = await more();
+    const buttons = first.querySelectorAll('.destination');
+    expect(buttons.length).to.equal(
+      Number(trigger().querySelector('.count')!.textContent)
+    );
+    expect(first.querySelector('[data-entry="devices"]')).to.equal(null);
+    expect(first.textContent).to.contain('Start something new');
+    first
+      .querySelector<HTMLButtonElement>('[aria-label="Pin Sessions"]')!
+      .click();
+    await waitUntil(() => visible().includes('sessions'));
+    expect(first.querySelector('dialog')!.open).to.be.true;
+    expect(first.activeElement?.getAttribute('data-entry')).to.equal('spend');
+    first.querySelector<HTMLButtonElement>('.command:last-of-type')!.click();
+    await waitUntil(
+      () =>
+        visible().includes('flows') && !root.querySelector('navigation-more')
+    );
+    expect(trigger().querySelector('.count')).to.equal(null);
+    expect(root.activeElement).to.equal(trigger());
+    window.history.replaceState(
+      {},
+      '',
+      '/console/flows/executions/example?filter=open#row'
+    );
+    window.dispatchEvent(new Event(LOCATION_CHANGED));
+    await waitUntil(() => getConsolePreferences().revealed.includes('runs'));
+    const commands = await more();
+    expect(commands.querySelector('.row')).to.equal(null);
+    commands.querySelector<HTMLButtonElement>('.command:last-of-type')!.click();
+    await waitUntil(() => !visible().includes('flows'));
+    expect(visible()).to.eql([
+      'home',
+      'inbox',
+      'rules',
+      'runs',
+      'sessions',
+      'audit',
+    ]);
+    expect(
+      root.querySelector('[aria-current="page"]')?.getAttribute('data-entry')
+    ).to.equal('runs');
+  });
+
+  it('persists combined outcome additions and keeps secondary pages reachable', async () => {
+    window.history.replaceState({}, '', '/console');
+    setNewConsole(true);
+    const el = await mount();
+    const navigation = nav(el);
+    navigation.outcomes = ['review', 'tools'];
+    await waitUntil(() => getConsolePreferences().revealed.includes('spend'));
+    navigation.outcomes = [];
+    await navigation.updateComplete;
+    expect(getConsolePreferences().revealed).to.eql([
+      'agents',
+      'tools',
+      'rules',
+      'flows',
+      'runs',
+      'spend',
+    ]);
+    const root = navigation.shadowRoot!;
+    root
+      .querySelector<HTMLButtonElement>('[aria-label="More Flows pages"]')!
+      .click();
+    await navigation.updateComplete;
+    expect(root.querySelector('.more-panel a[href="/console/flows/trackers"]'))
+      .to.exist;
+    expect(root.querySelector('a[href="/console/flows"]')).to.exist;
+  });
+
+  it('ignores a cancelled history traversal and old-frame routes', async () => {
+    const el = await mount();
+    window.history.replaceState({}, '', '/console/tools');
+    window.dispatchEvent(new Event(LOCATION_CHANGED));
+    await el.updateComplete;
+    expect(getConsolePreferences().revealed).to.eql([]);
+    setNewConsole(true);
+    await waitUntil(() => getConsolePreferences().revealed.includes('tools'));
+    window.history.replaceState({}, '', '/console/models');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await el.updateComplete;
+    await nav(el).updateComplete;
+    expect(getConsolePreferences().revealed).to.eql(['tools']);
   });
 
   it('switches frames in place without replacing the routed child', async () => {
@@ -493,6 +600,17 @@ describe('console frame in the shell', () => {
     await waitUntil(
       () => el.shadowRoot!.querySelector('permission-denied'),
       'denied like /console/cost/spend'
+    );
+    expect(getConsolePreferences().revealed).to.eql([]);
+    const root = nav(el).shadowRoot!;
+    expect(root.querySelector('[aria-current]')).to.equal(null);
+    root.querySelector<HTMLButtonElement>('button.more')!.click();
+    await nav(el).updateComplete;
+    const menu = root.querySelector('navigation-more')!;
+    await menu.updateComplete;
+    expect(menu.shadowRoot!.textContent).not.to.contain('Start something new');
+    expect(menu.shadowRoot!.querySelector('[data-entry="spend"]')).to.equal(
+      null
     );
     window.history.replaceState({}, '', '/console/agents');
     window.dispatchEvent(new Event(LOCATION_CHANGED));

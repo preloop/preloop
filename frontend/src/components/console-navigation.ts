@@ -3,6 +3,15 @@ import { customElement, property, query, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '../components/logo-component';
 import { Router } from '../router';
+import * as preferences from '../utils/console-preferences';
+import {
+  growNavigation,
+  type Outcome,
+  type Revealable,
+  type Sidebar,
+} from './navigation-growth';
+import { warmDestination } from './navigation-more';
+import './navigation-more';
 import { legacyConsolePath } from '../console-route-aliases';
 import { consolePanelMotion } from '../console-transition';
 
@@ -140,7 +149,8 @@ const TREE: readonly EntrySpec[] = [
       {
         label: 'Access',
         href: '/console/people/access',
-        allowed: (a) => a.capability('account_hierarchy'),
+        allowed: (a) =>
+          a.capability('account_hierarchy') && a.can(['view_access_grants']),
       },
     ],
   },
@@ -431,7 +441,7 @@ function resolve(specs: readonly EntrySpec[], access: NavAccess): NavEntry[] {
   return entries;
 }
 
-/** The permitted tree, in its fixed order. Phase 1 shows all of it. */
+/** All permitted destinations, including those still under More. */
 export function navigationTree(access: NavAccess): NavEntry[] {
   return resolve(TREE, access);
 }
@@ -523,7 +533,7 @@ const frameStyles = css`
     height: var(--frame-row);
     padding: 0 17px;
     border-left: 3px solid transparent;
-    color: var(--console-text-meta, inherit);
+    color: var(--console-body-color, inherit);
     text-decoration: none;
     width: 100%;
     box-sizing: border-box;
@@ -582,7 +592,26 @@ export class ConsoleNavigation extends LitElement {
   /** Called on a link's focus or pointer intent (passive warming only). */
   @property({ attribute: false }) warm?: (href: string) => void;
 
+  @property({ attribute: false }) path = '';
+  /** Confirmed outcome choices for this membership. */
+  @property({ attribute: false }) outcomes: readonly Outcome[] = [];
+  @property({ type: Boolean }) canStart = false;
+
   @state() private _moreOpen = false;
+  @state() private _loadFailed = false;
+  @state() private _saveFailed = false;
+  @state() private _group: NavEntryId | null = null;
+  private _trigger?: HTMLElement;
+  private _unsubscribe?: () => void;
+  private _sidebar!: Sidebar;
+  private _actions!: Sidebar;
+  private _scope = '';
+  // Keep automatic reveals through a refused write or a second visit while
+  // the first save is in flight. The store owns optimistic pins and toggles.
+  private _pending = new Set<Revealable>();
+  private _saving = false;
+  private _ready = false;
+  private _all = false;
 
   @query('.vnav .close') private _closeButton?: HTMLButtonElement;
 
@@ -637,30 +666,75 @@ export class ConsoleNavigation extends LitElement {
         text-transform: uppercase;
         color: var(--console-meta-color);
       }
+      nav > * {
+        flex: none;
+      }
       .foot {
         flex: none;
+        max-height: 45%;
+        overflow: auto;
         border-top: 1px solid var(--console-hairline);
         padding-top: 5px;
       }
+      .more .count {
+        background: none;
+        color: var(--console-meta-color);
+        font-variant-numeric: tabular-nums;
+      }
+      .group-row {
+        display: flex;
+        align-items: center;
+      }
+      .group-row a {
+        min-width: 0;
+      }
+      .expand {
+        flex: none;
+        width: var(--frame-hit);
+        height: var(--frame-hit);
+        display: grid;
+        place-items: center;
+        color: var(--console-meta-color);
+      }
+      .expand sl-icon {
+        font-size: 14px;
+      }
+      .expand:hover {
+        background: var(--console-hover-tint);
+      }
+      @media (pointer: fine) {
+        .group-row:not(:hover):not(:focus-within)
+          .expand[aria-expanded='false'] {
+          opacity: 0;
+        }
+      }
       .more-panel {
         padding: 4px 0 8px;
+        overflow: auto;
+      }
+      .retry {
+        padding: 6px 20px;
+      }
+      .retry button {
+        min-height: var(--frame-hit);
+        color: var(--console-link-color);
+      }
+      @media (max-width: 767px) {
+        .vnav[data-more] {
+          visibility: hidden;
+        }
       }
       .more-panel a {
         display: flex;
         align-items: center;
-        min-height: 28px;
+        min-height: var(--frame-hit);
         padding: 0 20px 0 52px;
-        color: var(--console-text-meta, inherit);
+        color: var(--console-body-color, inherit);
         text-decoration: none;
-        font-size: var(--console-text-small, 13px);
+        font-size: var(--console-text-meta, 13px);
       }
       .more-panel a:hover {
         background: var(--console-hover-tint);
-      }
-      .more-panel .group {
-        padding: 8px 20px 2px 52px;
-        color: var(--console-meta-color);
-        font-size: var(--console-text-eyebrow, 11px);
       }
       .skeleton {
         height: 14px;
@@ -716,6 +790,7 @@ export class ConsoleNavigation extends LitElement {
         .static .nav-label,
         .static .label,
         .static .count,
+        .static .expand,
         .static .more-panel {
           display: none;
         }
@@ -724,7 +799,7 @@ export class ConsoleNavigation extends LitElement {
           padding: 0 6px;
           position: relative;
         }
-        .static .nav-item .count.badge {
+        .static .nav-item .count {
           display: grid;
           position: absolute;
           top: 0;
@@ -751,11 +826,97 @@ export class ConsoleNavigation extends LitElement {
     `,
   ];
 
+  connectedCallback(): void {
+    super.connectedCallback();
+    this._unsubscribe = preferences.subscribeConsolePreferences(() =>
+      this.requestUpdate()
+    );
+    void this._refresh();
+  }
+
+  disconnectedCallback(): void {
+    this._unsubscribe?.();
+    super.disconnectedCallback();
+  }
+
+  private async _refresh(): Promise<void> {
+    this._loadFailed = false;
+    const scope = preferences.getConsolePreferences().scope;
+    try {
+      await preferences.loadNavigation();
+    } catch {
+      if (
+        this.isConnected &&
+        scope === preferences.getConsolePreferences().scope
+      )
+        this._loadFailed = true;
+    }
+  }
+
+  protected willUpdate(changed: Map<string, unknown>): void {
+    const saved = preferences.getConsolePreferences();
+    const mask = preferences.getNavigation();
+    if (this._scope !== saved.scope) {
+      this._pending.clear();
+      this._saveFailed = false;
+      this._loadFailed = false;
+      if (this.hasUpdated && saved.scope) void this._refresh();
+    }
+    if (
+      this._scope !== saved.scope ||
+      changed.has('path') ||
+      changed.has('open')
+    ) {
+      this._moreOpen = false;
+      this._group = null;
+    }
+    this._scope = saved.scope;
+    this._ready = !!saved.scope && mask?.scope === saved.scope && !this.loading;
+    this._all = saved.show_everything;
+    const current = {
+      owner: this.owner,
+      path: this.path,
+      outcomes: this.outcomes,
+      pending: this._pending,
+    };
+    this._sidebar = growNavigation(this.tree, mask, saved, current);
+    this._actions = growNavigation(this.foot, mask, saved, current);
+  }
+
   protected updated(changed: Map<string, unknown>): void {
     if (changed.has('open') && this.open) {
       void this.updateComplete.then(() => this._closeButton?.focus());
     }
-    if (changed.has('owner')) this._moreOpen = false;
+    if (changed.has('path') && changed.get('path') !== undefined)
+      void this._refresh();
+    if (!this._ready) return;
+    if (changed.has('path') || changed.has('open')) {
+      this.renderRoot
+        .querySelector<HTMLElement>(
+          this.open ? '.vnav [aria-current]' : '.static [aria-current]'
+        )
+        ?.scrollIntoView({ block: 'nearest' });
+    }
+    for (const id of this._sidebar.additions) this._pending.add(id);
+    if (!this._saving && !this._saveFailed && this._sidebar.additions.length)
+      void this._remember();
+  }
+
+  private async _remember(): Promise<void> {
+    const scope = this._scope;
+    this._saving = true;
+    this._saveFailed = false;
+    const additions = this._sidebar.additions;
+    try {
+      await preferences.revealEntries(additions);
+      if (scope === this._scope)
+        for (const id of additions) this._pending.delete(id);
+    } catch {
+      if (scope === this._scope) this._saveFailed = true;
+    } finally {
+      this._saving = false;
+      this.requestUpdate();
+    }
   }
 
   private _requestOpen(event: Event): void {
@@ -777,10 +938,6 @@ export class ConsoleNavigation extends LitElement {
   private _onKeydown = (event: KeyboardEvent): void => {
     if (event.key !== 'Escape') return;
     event.stopPropagation();
-    if (this._moreOpen) {
-      this._moreOpen = false;
-      return;
-    }
     this._requestClose();
   };
 
@@ -793,26 +950,69 @@ export class ConsoleNavigation extends LitElement {
     Router.go(href);
   }
 
-  private _item(entry: NavEntry, extra: TemplateResult | typeof nothing) {
-    const current = this.owner === entry.id;
-    return html`<a
+  private _item(
+    entry: NavEntry,
+    extra: TemplateResult | typeof nothing
+  ): TemplateResult {
+    const current = (this._sidebar.owner ?? this._actions.owner) === entry.id;
+    const item = html`<a
       class="nav-item"
       href=${entry.href}
       data-entry=${entry.id}
       title=${entry.label}
       aria-current=${current ? 'page' : nothing}
-      @focus=${() => this.warm?.(entry.href)}
-      @pointerenter=${() => this.warm?.(entry.href)}
+      @pointerenter=${() => {
+        warmDestination(entry.href);
+        this.warm?.(entry.href);
+      }}
+      @focus=${() => {
+        warmDestination(entry.href);
+        this.warm?.(entry.href);
+      }}
       @click=${(e: MouseEvent) => this._follow(e, entry.href)}
       ><sl-icon name=${entry.icon} aria-hidden="true"></sl-icon
       ><span class="label">${entry.label}</span>${extra}</a
     >`;
+    const links = entry.links.filter((link) => link.href !== entry.href);
+    if (!links.length) return item;
+    const expanded = this._group === entry.id;
+    return html`<div class="group-row">
+        ${item}
+        <button
+          class="expand"
+          type="button"
+          aria-expanded=${expanded}
+          aria-label="More ${entry.label} pages"
+          @click=${() => (this._group = expanded ? null : entry.id)}
+        >
+          <sl-icon
+            name=${expanded ? 'chevron-up' : 'chevron-down'}
+            aria-hidden="true"
+          ></sl-icon>
+        </button>
+      </div>
+      ${
+        expanded
+          ? html`<div class="more-panel">
+              ${links.map(
+                (link) =>
+                  html`<a
+                    href=${link.href}
+                    @focus=${() => warmDestination(link.href)}
+                    @pointerenter=${() => warmDestination(link.href)}
+                    @click=${(e: MouseEvent) => this._follow(e, link.href)}
+                    >${link.label}</a
+                  >`
+              )}
+            </div>`
+          : nothing
+      }`;
   }
 
   private _tree(): TemplateResult[] {
     const items: TemplateResult[] = [];
     let section: string | undefined;
-    for (const entry of this.tree) {
+    for (const entry of this._sidebar.visible) {
       if (entry.section && entry.section !== section) {
         section = entry.section;
         // A heading prints only over a visible child: it is emitted here,
@@ -840,39 +1040,35 @@ export class ConsoleNavigation extends LitElement {
   }
 
   private _more(): TemplateResult {
-    const groups = [...this.tree, ...this.foot].filter(
-      (entry) => entry.links.length > 1
-    );
+    const count = this._sidebar.dormant.length;
     return html`<button
-        class="nav-item more"
+      class="nav-item more"
+      type="button"
+      aria-haspopup="dialog"
+      aria-expanded=${this._moreOpen}
+      aria-label=${count ? 'More, ' + count + ' destinations' : 'More'}
+      title="More"
+      @click=${(event: MouseEvent) => {
+        this._trigger = event.currentTarget as HTMLElement;
+        this._moreOpen = true;
+      }}
+    >
+      <sl-icon name="three-dots" aria-hidden="true"></sl-icon>
+      <span class="label">More</span>
+      ${count ? html`<span class="count">${count}</span>` : nothing}
+    </button>`;
+  }
+
+  private _retry(): TemplateResult {
+    return html`<div class="retry" role="alert">
+      ${this._loadFailed ? 'Navigation could not load.' : 'Could not save your sidebar.'}
+      <button
         type="button"
-        aria-expanded=${this._moreOpen ? 'true' : 'false'}
-        title="More"
-        @click=${() => (this._moreOpen = !this._moreOpen)}
+        @click=${this._loadFailed ? this._refresh : this._remember}
       >
-        <sl-icon name="three-dots" aria-hidden="true"></sl-icon
-        ><span class="label">More</span>
+        Retry
       </button>
-      ${
-        this._moreOpen
-          ? html`<div class="more-panel">
-              ${groups.map(
-                (entry) =>
-                  html`<div class="group">${entry.label}</div>
-                    ${entry.links.map(
-                      (link) =>
-                        html`<a
-                          href=${link.href}
-                          @focus=${() => this.warm?.(link.href)}
-                          @pointerenter=${() => this.warm?.(link.href)}
-                          @click=${(e: MouseEvent) => this._follow(e, link.href)}
-                          >${link.label}</a
-                        >`
-                    )}`
-              )}
-            </div>`
-          : nothing
-      }`;
+    </div>`;
   }
 
   private _side(popup: boolean): TemplateResult {
@@ -882,6 +1078,7 @@ export class ConsoleNavigation extends LitElement {
       role=${popup ? 'dialog' : nothing}
       aria-modal=${popup ? 'true' : nothing}
       aria-label=${popup ? 'Menu' : nothing}
+      ?data-more=${this._moreOpen}
       ?inert=${!popup && this.open}
       @keydown=${popup ? this._onKeydown : nothing}
     >
@@ -919,20 +1116,28 @@ export class ConsoleNavigation extends LitElement {
         aria-label=${popup ? 'Console navigation menu' : 'Console navigation'}
       >
         ${
-          this.loading
-            ? html`<div class="skeleton"></div>
-                <div class="skeleton"></div>
-                <div class="skeleton"></div>`
-            : html`${this._tree()} ${this._more()}`
+          !this._ready
+            ? this._loadFailed
+              ? this._retry()
+              : html`<div aria-busy="true">
+                  <div class="skeleton"></div>
+                  <div class="skeleton"></div>
+                  <div class="skeleton"></div>
+                </div>`
+            : html`${this._tree()} ${this._more()}
+              ${this._loadFailed || this._saveFailed ? this._retry() : nothing}`
         }
       </nav>
       <nav class="foot" aria-label="Account actions">
-        ${this.foot.map((entry) => this._item(entry, nothing))}
+        ${this._actions.visible.map((entry) => this._item(entry, nothing))}
       </nav>
     </aside>`;
   }
 
-  render() {
+  render(): TemplateResult {
+    const agents = [...this._sidebar.visible, ...this._sidebar.dormant].some(
+      (entry) => entry.id === 'agents'
+    );
     return html`${this._side(false)}
     ${
       this.open
@@ -942,6 +1147,20 @@ export class ConsoleNavigation extends LitElement {
               @click=${this._requestClose}
             ></div>
             ${this._side(true)}`
+        : nothing
+    }
+    ${
+      this._moreOpen && this._ready
+        ? html`<navigation-more
+            .entries=${this._sidebar.dormant}
+            .showAll=${this._all}
+            .start=${this.canStart ? (agents ? '/console/agents?onboard=govern' : '/console') : null}
+            @more-close=${async () => {
+              this._moreOpen = false;
+              await this.updateComplete;
+              this._trigger?.focus();
+            }}
+          ></navigation-more>`
         : nothing
     }`;
   }
