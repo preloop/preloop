@@ -100,6 +100,8 @@ or view may refer to the same data.
 
 ## Review a held call
 
+Approving a call held by an inspection condition applies to that call only.
+A remembered tool approval cannot release later calls held by the condition.
 The approval and its chat card show the statement kinds and relations before
 the query. The policy audit records the same evidence. If the SQL cannot be
 parsed, the reviewer sees that the reading is incomplete. Reference-only
