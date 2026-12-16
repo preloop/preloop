@@ -41864,6 +41864,452 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/policies/current:
+    get:
+      tags:
+      - Policies
+      summary: Current File
+      description: Read the redacted export and its baseline together.
+      operationId: current_file_api_v1_policies_current_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Current File Api V1 Policies Current Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/policies/history:
+    get:
+      tags:
+      - Policies
+      summary: History Directory
+      description: Page metadata independently of version bodies and aggregates.
+      operationId: history_directory_api_v1_policies_history_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Q
+      - name: state
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: State
+      - name: sort
+        in: query
+        required: false
+        schema:
+          type: string
+          default: -name
+          title: Sort
+      - name: item
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Item
+      - name: count
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response History Directory Api V1 Policies History Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/policies/access-directory:
+    get:
+      tags:
+      - Policies
+      summary: Access Directory
+      description: Read local and applicable ancestor constraints only where enabled.
+      operationId: access_directory_api_v1_policies_access_directory_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Q
+      - name: state
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: State
+      - name: sort
+        in: query
+        required: false
+        schema:
+          type: string
+          default: name
+          title: Sort
+      - name: item
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Item
+      - name: count
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count
+      - name: resource_type
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Resource Type
+      - name: resource_id
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Resource Id
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Access Directory Api V1 Policies Access Directory
+                  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/policies/access-preview:
+    post:
+      tags:
+      - Policies
+      summary: Preview Access Rule
+      description: Describe possible limits without promising an effective permission.
+      operationId: preview_access_rule_api_v1_policies_access_preview_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccessRuleDefinition'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Preview Access Rule Api V1 Policies Access Preview
+                  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/policies/sensitive-data/directory:
+    get:
+      tags:
+      - Policies
+      summary: Data Directory
+      description: Page the single account policy block, keeping detector definitions
+        private.
+      operationId: data_directory_api_v1_policies_sensitive_data_directory_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Q
+      - name: state
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: State
+      - name: sort
+        in: query
+        required: false
+        schema:
+          type: string
+          default: name
+          title: Sort
+      - name: item
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Item
+      - name: count
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Data Directory Api V1 Policies Sensitive Data Directory
+                  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/policies/prune-plan:
+    post:
+      tags:
+      - Policies
+      summary: Preview Pruning
+      description: Preview or prune exactly the versions the operator reviewed.
+      operationId: preview_pruning_api_v1_policies_prune_plan_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PrunePlan'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  type: integer
+                type: array
+                title: Response Preview Pruning Api V1 Policies Prune Plan Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/policies/review:
+    post:
+      tags:
+      - Policies
+      summary: Review Policy
+      description: Validate a local draft or review a stored version without writing.
+      operationId: review_policy_api_v1_policies_review_post
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Body_review_policy_api_v1_policies_review_post'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Review Policy Api V1 Policies Review Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/policies/apply-reviewed:
+    post:
+      tags:
+      - Policies
+      summary: Apply Reviewed
+      description: Verify the exact reviewed impact before delegating to upload or
+        restore.
+      operationId: apply_reviewed_api_v1_policies_apply_reviewed_post
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Body_apply_reviewed_api_v1_policies_apply_reviewed_post'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Apply Reviewed Api V1 Policies Apply Reviewed Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/policies/versions:
     get:
       tags:
@@ -42543,6 +42989,111 @@ paths:
           description: Credential verification unavailable
       security:
       - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/tools/registry/directory:
+    get:
+      tags:
+      - Policies
+      summary: Registry Directory
+      description: Read one authorized page or its independent counts.
+      operationId: registry_directory_api_v1_tools_registry_directory_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Q
+      - name: state
+        in: query
+        required: false
+        schema:
+          enum:
+          - pending
+          - approved
+          - denied
+          - ''
+          type: string
+          default: ''
+          title: State
+      - name: sort
+        in: query
+        required: false
+        schema:
+          type: string
+          default: -first
+          title: Sort
+      - name: server
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Server
+      - name: tool
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Tool
+      - name: item
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Item
+      - name: count
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Registry Directory Api V1 Tools Registry Directory
+                  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
       x-restricted-ci: deny
   /api/v1/tools/registry:
     get:
@@ -51905,6 +52456,73 @@ components:
       - action
       title: AccessRuleCreate
       description: Schema for creating an access rule.
+    AccessRuleDefinition:
+      properties:
+        id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Id
+        name:
+          type: string
+          maxLength: 255
+          minLength: 1
+          title: Name
+        effect:
+          type: string
+          enum:
+          - permit
+          - forbid
+          title: Effect
+        actions:
+          items:
+            type: string
+            enum:
+            - model:invoke
+            - tool:call
+            - flow:run
+            - runner:accept
+            - resource:view
+            - resource:share
+          type: array
+          maxItems: 6
+          minItems: 1
+          title: Actions
+        subject_selector:
+          $ref: '#/components/schemas/SubjectSelector'
+        resource_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Resource Type
+        resource_selector:
+          $ref: '#/components/schemas/ResourceSelector'
+        conditions:
+          $ref: '#/components/schemas/RuleConditions'
+        scope:
+          type: string
+          enum:
+          - self
+          - subaccounts
+          - self_and_subaccounts
+          title: Scope
+          default: self
+        priority:
+          type: integer
+          title: Priority
+          default: 0
+        is_enabled:
+          type: boolean
+          title: Is Enabled
+          default: true
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      - effect
+      - actions
+      title: AccessRuleDefinition
     AccessRuleOrder:
       properties:
         previous:
@@ -59310,6 +59928,28 @@ components:
       - instructions
       title: BitbucketDCWebhookStatus
       description: Webhook readiness of one Data Center tracker.
+    Body_apply_reviewed_api_v1_policies_apply_reviewed_post:
+      properties:
+        expected_revision:
+          type: string
+          title: Expected Revision
+        file:
+          anyOf:
+          - type: string
+            format: binary
+            contentMediaType: application/octet-stream
+          - type: 'null'
+          title: File
+        version_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Version Id
+      type: object
+      required:
+      - expected_revision
+      title: Body_apply_reviewed_api_v1_policies_apply_reviewed_post
     Body_backfill_from_provider_ledger_csv_api_v1_cost_ledger_backfill_csv_post:
       properties:
         file:
@@ -59430,6 +60070,38 @@ components:
       - username
       - password
       title: Body_login_form_api_v1_auth_token_post
+    Body_retire_runner_api_v1_runners__runner_id__retire_post:
+      properties:
+        expected_revision:
+          anyOf:
+          - type: integer
+            minimum: 1.0
+          - type: 'null'
+          title: Expected Revision
+      type: object
+      title: Body_retire_runner_api_v1_runners__runner_id__retire_post
+    Body_review_policy_api_v1_policies_review_post:
+      properties:
+        file:
+          anyOf:
+          - type: string
+            format: binary
+            contentMediaType: application/octet-stream
+          - type: 'null'
+          title: File
+        version_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Version Id
+        baseline:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Baseline
+      type: object
+      title: Body_review_policy_api_v1_policies_review_post
     Body_search_account_runtime_session_identity_api_v1_runtime_sessions_post:
       properties:
         query:
@@ -64485,6 +65157,33 @@ components:
       - redact
       title: ConditionAction
       description: Actions to take when a condition matches.
+    ConditionSet:
+      properties:
+        sameTag:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Sametag
+        accountRelation:
+          anyOf:
+          - type: string
+            enum:
+            - own
+            - shared
+            - fromParent
+          - type: 'null'
+          title: Accountrelation
+        timeWindow:
+          anyOf:
+          - $ref: '#/components/schemas/TimeWindow'
+          - type: 'null'
+        flow:
+          anyOf:
+          - $ref: '#/components/schemas/LabelSelector'
+          - type: 'null'
+      additionalProperties: false
+      type: object
+      title: ConditionSet
     ConditionTestRequest:
       properties:
         expression:
@@ -81996,6 +82695,23 @@ components:
       title: KindPageOut
       description: A page of one kind. ``exact`` false means ``total`` is a lower
         bound.
+    LabelSelector:
+      properties:
+        matchLabels:
+          additionalProperties:
+            type: string
+          type: object
+          maxProperties: 100
+          title: Matchlabels
+        matchExpressions:
+          items:
+            $ref: '#/components/schemas/MatchExpression'
+          type: array
+          maxItems: 100
+          title: Matchexpressions
+      additionalProperties: false
+      type: object
+      title: LabelSelector
     LaneOut:
       properties:
         lane:
@@ -84252,6 +84968,31 @@ components:
       title: Marketplace
       description: An explicit administrator-supplied source, never inferred from
         inventory.
+    MatchExpression:
+      properties:
+        key:
+          type: string
+          title: Key
+        operator:
+          type: string
+          enum:
+          - In
+          - NotIn
+          - Exists
+          - DoesNotExist
+          title: Operator
+        values:
+          items:
+            type: string
+          type: array
+          maxItems: 100
+          title: Values
+      additionalProperties: false
+      type: object
+      required:
+      - key
+      - operator
+      title: MatchExpression
     MatchedCount:
       properties:
         matched:
@@ -90303,6 +91044,33 @@ components:
       - owner
       title: ProviderSubscriptionRead
       description: A provider billing relationship within the current account.
+    PrunePlan:
+      properties:
+        older_than_days:
+          type: integer
+          maximum: 36500.0
+          minimum: 1.0
+          title: Older Than Days
+          default: 90
+        keep_count:
+          type: integer
+          minimum: 1.0
+          title: Keep Count
+          default: 10
+        keep_tagged:
+          type: boolean
+          title: Keep Tagged
+          default: true
+        expected:
+          anyOf:
+          - items:
+              type: integer
+            type: array
+          - type: 'null'
+          title: Expected
+      type: object
+      title: PrunePlan
+      description: Retention choices, with explicit version numbers required to delete.
     PruneRequest:
       properties:
         older_than_days:
@@ -91563,6 +92331,11 @@ components:
           - approved
           - denied
           title: State
+        expected_revision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Expected Revision
       type: object
       required:
       - state
@@ -92224,6 +92997,34 @@ components:
         instead of leaving behaviour implicit. Flows are never silently moved to
 
         the gate by a schema default; enabling it is a configuration act.'
+    ResourceSelector:
+      properties:
+        matchLabels:
+          additionalProperties:
+            type: string
+          type: object
+          maxProperties: 100
+          title: Matchlabels
+        matchExpressions:
+          items:
+            $ref: '#/components/schemas/MatchExpression'
+          type: array
+          maxItems: 100
+          title: Matchexpressions
+        account:
+          anyOf:
+          - $ref: '#/components/schemas/LabelSelector'
+          - type: 'null'
+        ids:
+          items:
+            type: string
+            format: uuid
+          type: array
+          maxItems: 100
+          title: Ids
+      additionalProperties: false
+      type: object
+      title: ResourceSelector
     ResumeRequest:
       properties:
         reason:
@@ -93485,6 +94286,17 @@ components:
       - matched
       title: RuleCheck
       description: Condition result in evaluation order, including fail-closed errors.
+    RuleConditions:
+      properties:
+        when:
+          $ref: '#/components/schemas/ConditionSet'
+        unless:
+          anyOf:
+          - $ref: '#/components/schemas/ConditionSet'
+          - type: 'null'
+      additionalProperties: false
+      type: object
+      title: RuleConditions
     RuleDraft:
       properties:
         tool_name:
@@ -102939,6 +103751,11 @@ components:
         assignment a device reports for the hash is kept, newest last.'
     StoredRowRedactionRequest:
       properties:
+        expected_baseline:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Expected Baseline
         dry_run:
           type: boolean
           title: Dry Run
@@ -103190,6 +104007,68 @@ components:
       - subject_id
       - config
       title: SubjectGovernanceResponse
+    SubjectSelector:
+      properties:
+        matchLabels:
+          additionalProperties:
+            type: string
+          type: object
+          maxProperties: 100
+          title: Matchlabels
+        matchExpressions:
+          items:
+            $ref: '#/components/schemas/MatchExpression'
+          type: array
+          maxItems: 100
+          title: Matchexpressions
+        kind:
+          anyOf:
+          - type: string
+            enum:
+            - user
+            - agent
+            - api_key
+            - flow
+          - type: 'null'
+          title: Kind
+        ids:
+          items:
+            type: string
+            format: uuid
+          type: array
+          maxItems: 100
+          title: Ids
+        roles:
+          items:
+            type: string
+          type: array
+          maxItems: 100
+          title: Roles
+        teams:
+          items:
+            type: string
+          type: array
+          maxItems: 100
+          title: Teams
+        membershipKind:
+          anyOf:
+          - type: string
+            enum:
+            - direct
+            - inherited
+          - type: 'null'
+          title: Membershipkind
+        homeAccount:
+          anyOf:
+          - $ref: '#/components/schemas/LabelSelector'
+          - type: 'null'
+        account:
+          anyOf:
+          - $ref: '#/components/schemas/LabelSelector'
+          - type: 'null'
+      additionalProperties: false
+      type: object
+      title: SubjectSelector
     SubscriptionAgent:
       properties:
         id:
@@ -104651,6 +105530,33 @@ components:
       - retrieved_at
       title: TicketCreationEvidence
       description: Authoritative Jira field, distinct from local/parser creation times.
+    TimeWindow:
+      properties:
+        start:
+          type: string
+          format: time
+          title: Start
+        end:
+          type: string
+          format: time
+          title: End
+        timezone:
+          type: string
+          title: Timezone
+          default: UTC
+        days:
+          items:
+            type: integer
+          type: array
+          maxItems: 7
+          minItems: 1
+          title: Days
+      additionalProperties: false
+      type: object
+      required:
+      - start
+      - end
+      title: TimeWindow
     Token:
       properties:
         access_token:

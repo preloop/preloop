@@ -98,6 +98,19 @@ interface FixedResource {
 export class AccessRuleForm extends LitElement {
   static styles = css`
     ${roleStyles}
+    :host([review]) :is(input,select,button,textarea) {
+      min-height: var(--target);
+      min-width: 0;
+      max-width: 100%;
+      box-sizing: border-box;
+    }
+    :host([review]) :is(label, form) {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    :host([review]) .row {
+      flex-wrap: wrap;
+    }
     :host {
       display: block;
       min-width: 0;
@@ -167,6 +180,8 @@ export class AccessRuleForm extends LitElement {
   })
   fixedResource: FixedResource | null = null;
   @property({ type: Boolean }) busy = false;
+  @property({ type: Boolean, reflect: true }) review = false;
+  private choseEffect = false;
   @state() private draft: PolicyRule = emptyRule();
   @state() private advanced = false;
   @state() private yaml = '';
@@ -178,6 +193,7 @@ export class AccessRuleForm extends LitElement {
   @state() private error = '';
   protected willUpdate(changed: PropertyValues): void {
     if (changed.has('rule') || changed.has('fixedResource')) {
+      this.choseEffect = false;
       this.draft = ruleDefinition(this.rule);
       if (this.fixedResource && !this.draft.resource_type) {
         this.draft.resource_type = this.fixedResource.type;
@@ -306,6 +322,8 @@ export class AccessRuleForm extends LitElement {
         rule.actions.some((action) => !this.actions.includes(action))
       )
         throw new Error('An action is not supported for this resource.');
+      if (this.review && !this.rule.id && !this.advanced && !this.choseEffect)
+        throw new Error('Choose an effect.');
       this.dispatchEvent(
         new CustomEvent<PolicyRule>('rule-submit', {
           detail: rule,
@@ -453,10 +471,17 @@ export class AccessRuleForm extends LitElement {
                   : html`<label
                         >Effect<select
                           data-testid="rule-effect"
-                          .value=${this.draft.effect}
-                          @change=${(e: Event) => this.set('effect', (e.target as HTMLSelectElement).value)}
+                          .value=${this.review && !this.choseEffect && !this.rule.id ? '' : this.draft.effect}
+                          @change=${(e: Event) => {
+                            this.choseEffect = true;
+                            this.set(
+                              'effect',
+                              (e.target as HTMLSelectElement).value
+                            );
+                          }}
                           ?disabled=${this.busy}
                         >
+                          ${this.review && !this.rule.id ? html`<option value="" disabled ?selected=${!this.choseEffect}>Choose an effect</option>` : nothing}
                           <option value="permit">
                             Permit (additive; does not restrict other subjects)
                           </option>
@@ -503,7 +528,7 @@ export class AccessRuleForm extends LitElement {
       ${this.error ? html`<p class="error" role="alert">${this.error}</p>` : nothing}
       <div class="row">
         <button type="submit" data-testid="rule-submit" ?disabled=${this.busy}>
-          ${this.fixedResource ? 'Use permit in draft' : 'Save rule'}</button
+          ${this.fixedResource ? 'Use permit in draft' : this.review ? 'Review changes' : 'Save rule'}</button
         ><button
           type="button"
           data-testid="rule-cancel"
