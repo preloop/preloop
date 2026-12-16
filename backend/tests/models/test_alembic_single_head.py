@@ -903,4 +903,6 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert console_merge.down_revision == sessions.revision
     reader_revisions = script.get_revision("20270219_reader_revisions")
     assert reader_revisions.down_revision == console_merge.revision
-    assert script.get_heads() == [reader_revisions.revision]
+    invitation_exact_scope = script.get_revision("20270219_invitation_exact_scope")
+    assert invitation_exact_scope.down_revision == reader_revisions.revision
+    assert script.get_heads() == [invitation_exact_scope.revision]

@@ -16,6 +16,7 @@ from preloop.schemas.invitation import (
     InvitationEmailDelivery,
     InvitationListResponse,
     InvitationPublicInfo,
+    InvitationResendResult,
     InvitationResponse,
     InvitationSsoAccept,
 )
@@ -28,10 +29,15 @@ from preloop.models.crud import (
     crud_account,
     crud_account_sso_connection,
     crud_account_verified_domain,
+    crud_approval_workflow,
+    crud_audit_log,
     crud_person,
+    crud_team,
     crud_user,
     crud_user_invitation,
+    tool_sets,
 )
+from preloop.models.crud.user_invitation import split_ids
 
 from preloop.services.multiuser import email_exists
 from preloop.models.db.session import get_db_session
@@ -44,6 +50,8 @@ from preloop.services import multiuser
 from preloop.services.multiuser import membership_module
 from preloop.services.multiuser import enforce_seat_available
 from preloop.services.multiuser import (
+    InvitationScopeUnavailableError,
+    apply_exact_invitation_roles,
     apply_invitation_roles,
     validate_invitation_roles,
 )
@@ -55,6 +63,177 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 public_router = APIRouter()  # Public endpoints (no auth required)
+
+STALE_SCOPE = "The access in this invitation changed; ask for a new invitation"
+NO_TOOLS_NAME = "No tools"
+NO_TOOLS_SLUG = "no-tools"
+
+
+def _not_pending(invitation: models.UserInvitation, action: str) -> HTTPException:
+    """Build the 409 for acting on an invitation that is no longer pending.
+
+    Args:
+        invitation: The invitation in its current state.
+        action: The refused action, such as ``cancel`` or ``resend``.
+
+    Returns:
+        An exception whose detail names the status and, once accepted, the
+        member it created so the console can open that person.
+    """
+    detail: dict[str, Any] = {
+        "code": "invitation_not_pending",
+        "status": invitation.status,
+        "message": f"Cannot {action} invitation with status: {invitation.status}",
+    }
+    if invitation.status == UserInvitationStatus.ACCEPTED:
+        detail["message"] = f"Cannot {action} an accepted invitation"
+        detail["accepted_user_id"] = (
+            str(invitation.accepted_by) if invitation.accepted_by else None
+        )
+    return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
+
+
+def _stale() -> HTTPException:
+    """Report that the reviewed scope no longer matches the database."""
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail={"code": "invitation_scope_stale", "message": STALE_SCOPE},
+    )
+
+
+def _invitation_view(
+    db: Session, invitation: models.UserInvitation
+) -> InvitationResponse:
+    """Serialize an invitation with labels for its planned scope.
+
+    Args:
+        db: Database session.
+        invitation: Invitation to describe.
+
+    Returns:
+        The response with team, set and workflow names resolved within the
+        invitation's own account. Missing references are left unnamed.
+    """
+    view = InvitationResponse.model_validate(invitation)
+    for team_id in split_ids(invitation.team_ids):
+        team = crud_team.get(db=db, id=team_id, account_id=invitation.account_id)
+        if team:
+            view.team_names.append(team.name)
+    if invitation.tool_set_id:
+        row = tool_sets.get_set(db, invitation.account_id, invitation.tool_set_id)
+        view.tool_set_name = row.name if row else None
+    if invitation.workflow_id:
+        workflow = crud_approval_workflow.get(
+            db, id=invitation.workflow_id, account_id=str(invitation.account_id)
+        )
+        view.workflow_name = workflow.name if workflow else None
+    return view
+
+
+def _no_tools_set(db: Session, current_user: User) -> models.ToolSet:
+    """Return the account's empty deny-all set, creating it when absent.
+
+    Args:
+        db: Database session; a new set is flushed, not committed.
+        current_user: Administrator issuing the invitation.
+
+    Returns:
+        A set with no members, no rules and no built-in tools.
+    """
+    taken = set()
+    for row in tool_sets.list_sets(db, current_user.account_id):
+        taken.add(row.slug)
+        if (
+            row.enabled
+            and not row.include_builtins
+            and not row.members
+            and not row.rules
+        ):
+            return row
+    slug = NO_TOOLS_SLUG
+    while slug in taken:
+        slug = f"{NO_TOOLS_SLUG}-{uuid4().hex[:6]}"
+    return tool_sets.save(
+        db,
+        current_user.account_id,
+        current_user.id,
+        None,
+        name=NO_TOOLS_NAME,
+        slug=slug,
+        description="Grants no tools.",
+        enabled=True,
+        include_builtins=False,
+        members=set(),
+        commit=False,
+    )
+
+
+def _plan_exact_scope(
+    db: Session,
+    current_user: User,
+    invitation_data: InvitationCreate,
+    role_ids: list[UUID],
+    team_ids: list[UUID],
+) -> dict[str, Any]:
+    """Validate the reviewed set and workflow and hash the whole scope.
+
+    Args:
+        db: Database session.
+        current_user: Inviter; must be allowed to assign tool sets.
+        invitation_data: Request body.
+        role_ids: Roles already validated for the account.
+        team_ids: Teams already validated for the account.
+
+    Returns:
+        Column values for ``tool_set_id``, ``workflow_id`` and
+        ``scope_digest``, or an empty dict for a legacy invitation.
+
+    Raises:
+        HTTPException: 422 for inconsistent choices, 403 without authority
+            to assign access, 404 for a set or workflow outside the account.
+    """
+    data = invitation_data
+    if data.tool_set_id is None and not data.no_tools:
+        if data.workflow_id is not None:
+            raise HTTPException(
+                status_code=422,
+                detail="workflow_id requires tool_set_id or no_tools",
+            )
+        return {}
+    if data.tool_set_id is not None and data.no_tools:
+        raise HTTPException(
+            status_code=422, detail="Choose either tool_set_id or no_tools"
+        )
+    if not tool_sets.can_manage(db, current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account administrator required to assign access",
+        )
+    if data.tool_set_id is not None:
+        row = tool_sets.get_set(db, current_user.account_id, data.tool_set_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="Tool set not found")
+    else:
+        row = _no_tools_set(db, current_user)
+    if data.workflow_id is not None:
+        workflow = crud_approval_workflow.get(
+            db, id=data.workflow_id, account_id=str(current_user.account_id)
+        )
+        if workflow is None:
+            raise HTTPException(status_code=404, detail="Approval workflow not found")
+    digest = crud_user_invitation.scope_digest(
+        db,
+        account_id=current_user.account_id,
+        role_ids=role_ids,
+        team_ids=team_ids,
+        tool_set_id=row.id,
+        workflow_id=data.workflow_id,
+    )
+    return {
+        "tool_set_id": row.id,
+        "workflow_id": data.workflow_id,
+        "scope_digest": digest,
+    }
 
 
 def _deliver(**kwargs: Any) -> InvitationEmailDelivery:
@@ -167,6 +346,14 @@ def issue_invitation(
                 )
             validated_team_ids.append(str(team_id))
 
+    exact_scope = _plan_exact_scope(
+        db,
+        current_user,
+        invitation_data,
+        [UUID(role_id) for role_id in validated_role_ids],
+        [UUID(team_id) for team_id in validated_team_ids],
+    )
+
     # Convert role_ids list to comma-separated string
     role_ids_str = ",".join(validated_role_ids) if validated_role_ids else None
 
@@ -180,6 +367,7 @@ def issue_invitation(
         "invited_by": current_user.id,
         "role_ids": role_ids_str,
         "team_ids": team_ids_str,
+        **exact_scope,
     }
 
     if connection_id is not None:
@@ -187,9 +375,30 @@ def issue_invitation(
     invitation = crud_user_invitation.create(
         db=db, obj_in=invitation_dict, commit=False
     )
+    if exact_scope:
+        # Receipt of the planned scope; never the token or the link.
+        crud_audit_log.log_action(
+            db,
+            account_id=current_user.account_id,
+            user_id=current_user.id,
+            action="invitation_scope_planned",
+            resource_type="user_invitation",
+            resource_id=str(invitation.id),
+            status="success",
+            details={
+                "role_ids": validated_role_ids,
+                "team_ids": validated_team_ids,
+                "tool_set_id": str(exact_scope["tool_set_id"]),
+                "workflow_id": (
+                    str(exact_scope["workflow_id"])
+                    if exact_scope["workflow_id"]
+                    else None
+                ),
+                "scope_digest": exact_scope["scope_digest"],
+            },
+            commit=False,
+        )
     if connection_id is not None:
-        from preloop.models.crud import crud_audit_log
-
         crud_audit_log.log_action(
             db,
             account_id=current_user.account_id,
@@ -282,7 +491,7 @@ def issue_invitation(
         )
 
     return InvitationCreated(
-        **InvitationResponse.model_validate(invitation).model_dump(),
+        **_invitation_view(db, invitation).model_dump(),
         **delivery.model_dump(),
     )
 
@@ -320,7 +529,7 @@ def list_invitations(
     )
 
     return InvitationListResponse(
-        invitations=[InvitationResponse.model_validate(inv) for inv in invitations],
+        invitations=[_invitation_view(db, inv) for inv in invitations],
         total=total,
         skip=skip,
         limit=limit,
@@ -362,7 +571,7 @@ def get_invitation(
             detail="Cannot access invitation from different account",
         )
 
-    return InvitationResponse.model_validate(invitation)
+    return _invitation_view(db, invitation)
 
 
 @router.delete("/invitations/{invitation_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -397,29 +606,31 @@ def cancel_invitation(
             detail="Cannot cancel invitation from different account",
         )
 
-    # Check if invitation is already accepted
-    if invitation.status == UserInvitationStatus.ACCEPTED:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Cannot cancel an accepted invitation",
-        )
+    # Serialize with acceptance: whichever takes the row lock first wins.
+    locked = crud_user_invitation.lock(
+        db, invitation_id=invitation_id, account_id=current_user.account_id
+    )
+    if locked is None:
+        raise HTTPException(status_code=404, detail="Invitation not found")
+    if locked.status != UserInvitationStatus.PENDING:
+        db.rollback()
+        raise _not_pending(locked, "cancel")
 
-    # Cancel the invitation
-    crud_user_invitation.cancel(db=db, invitation_id=invitation_id)
+    crud_user_invitation.cancel_locked(db, invitation=locked)
     db.commit()
 
     logger.info(f"Invitation {invitation_id} cancelled by {current_user.username}")
 
 
 @router.post(
-    "/invitations/{invitation_id}/resend", response_model=InvitationEmailDelivery
+    "/invitations/{invitation_id}/resend", response_model=InvitationResendResult
 )
 @require_permission("invite_users")
 def resend_invitation(
     invitation_id: UUID,
     current_user: Annotated[User, Depends(get_current_active_user)],
     db: Session = Depends(get_db_session),
-) -> InvitationEmailDelivery:
+) -> InvitationResendResult:
     """Resend an invitation email and report whether it reached the mail server.
 
     Args:
@@ -448,12 +659,9 @@ def resend_invitation(
             detail="Cannot resend invitation from different account",
         )
 
-    # Check if invitation is pending
+    # Resend never changes scope; it only re-delivers the same invitation.
     if invitation.status != UserInvitationStatus.PENDING:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Cannot resend invitation with status: {invitation.status}",
-        )
+        raise _not_pending(invitation, "resend")
 
     # Check if invitation is expired
     if invitation.expires_at < datetime.now(timezone.utc):
@@ -532,7 +740,17 @@ def resend_invitation(
             email_sent=False,
             email_error="The account for this invitation was not found.",
         )
-    return delivery
+    crud_audit_log.log_action(
+        db,
+        account_id=current_user.account_id,
+        user_id=current_user.id,
+        action="invitation_resent",
+        resource_type="user_invitation",
+        resource_id=str(invitation.id),
+        status="success" if delivery.email_sent else "failure",
+        details={"email_sent": delivery.email_sent},
+    )
+    return InvitationResendResult(id=invitation.id, **delivery.model_dump())
 
 
 def _sso_available(db: Session, invitation: models.UserInvitation) -> bool:
@@ -686,6 +904,118 @@ def accept_sso_invitation(
     return _accept_invitation(db, accept_data.token, None)
 
 
+def _redeem(
+    db: Session, invitation: models.UserInvitation, user_dict: dict[str, Any]
+) -> tuple[models.User, dict[str, Any]]:
+    """Apply the invitation's whole scope and commit exactly once.
+
+    Locks the account and the invitation, rechecks that it is pending and
+    unexpired, and for an exact-scope invitation recomputes the digest from
+    the current set, teams, roles and workflow. Then the seat, the user
+    (with its tool set at insert), roles, teams, approver membership and one
+    audit receipt are written in the same transaction. Who issued the
+    invitation is not consulted: an inviter deactivated since then does not
+    widen or shrink the scope, which is validated on its own terms.
+
+    Args:
+        db: Database session; the caller rolls back on any exception.
+        invitation: Invitation found by token.
+        user_dict: Column values for the new user.
+
+    Returns:
+        The committed user and the receipt details.
+
+    Raises:
+        HTTPException: 409 when the invitation stopped being pending or its
+            scope changed, 400 when it expired.
+    """
+    from preloop.models.crud.billing import billing as crud_billing
+
+    crud_billing.lock_account(db, str(invitation.account_id))
+    locked = crud_user_invitation.lock(
+        db, invitation_id=invitation.id, account_id=invitation.account_id
+    )
+    if locked is None:
+        raise HTTPException(status_code=404, detail="Invalid invitation token")
+    if locked.status != UserInvitationStatus.PENDING:
+        raise _not_pending(locked, "accept")
+    if locked.expires_at <= datetime.now(timezone.utc):
+        raise HTTPException(status_code=400, detail="This invitation has expired")
+
+    exact = locked.scope_digest is not None
+    if exact:
+        if crud_user_invitation.current_digest(db, locked) != locked.scope_digest:
+            raise _stale()
+        user_dict = {**user_dict, "tool_set_id": locked.tool_set_id}
+    receipt: dict[str, Any] = {
+        "role_ids": [str(r) for r in split_ids(locked.role_ids)],
+        "team_ids": [str(t) for t in split_ids(locked.team_ids)],
+        "tool_set_id": str(locked.tool_set_id) if locked.tool_set_id else None,
+        "workflow_id": str(locked.workflow_id) if locked.workflow_id else None,
+        "scope_digest": locked.scope_digest,
+    }
+
+    try:
+        user = crud_billing.accept_invitation_flush(db, locked.id, user_dict)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    if exact:
+        try:
+            apply_exact_invitation_roles(db, user, locked)
+        except InvitationScopeUnavailableError as exc:
+            raise _stale() from exc
+    else:
+        # Legacy: stored roles are granted by the overlay, if any.
+        apply_invitation_roles(db, user, locked)
+
+    for team_id in split_ids(locked.team_ids):
+        try:
+            crud_team.add_member_flush(
+                db,
+                team_id=team_id,
+                user_id=user.id,
+                account_id=locked.account_id,
+                role="member",
+                added_by=locked.invited_by,
+            )
+        except LookupError as exc:
+            if exact:
+                raise _stale() from exc
+            # Legacy: skip a team that is gone or in another account.
+            logger.error(
+                "Security: Skipping team %s during invitation acceptance - "
+                "not found or belongs to different account. Invitation ID: %s",
+                team_id,
+                locked.id,
+            )
+
+    if exact and locked.workflow_id is not None:
+        try:
+            crud_user_invitation.add_workflow_approver(
+                db,
+                workflow_id=locked.workflow_id,
+                account_id=locked.account_id,
+                user_id=user.id,
+            )
+        except LookupError as exc:
+            raise _stale() from exc
+
+    crud_audit_log.log_action(
+        db,
+        account_id=locked.account_id,
+        user_id=user.id,
+        action="invitation_accepted",
+        resource_type="user_invitation",
+        resource_id=str(locked.id),
+        status="success",
+        details=receipt,
+        commit=False,
+    )
+    db.commit()
+    return user, receipt
+
+
 def _accept_invitation(
     db: Session, token: str, credentials: InvitationAccept | None
 ) -> dict[str, Any]:
@@ -777,45 +1107,15 @@ def _accept_invitation(
     if person is not None:
         user_dict["person_id"] = person.id
 
-    from preloop.models.crud.billing import billing as crud_billing
-
     try:
-        user = crud_billing.accept_invitation(db, invitation.id, user_dict)
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-    # Stored roles are granted by the access control overlay, if any.
-    apply_invitation_roles(db, user, invitation)
-
-    # Assign teams if specified (with strict account validation)
-    # Security: Prevent cross-account team assignment during invitation acceptance
-    if invitation.team_ids:
-        from preloop.models.crud import crud_team
-
-        team_ids = [
-            UUID(tid.strip()) for tid in invitation.team_ids.split(",") if tid.strip()
-        ]
-        for team_id in team_ids:
-            # Validate team belongs to the invitation's account
-            team = crud_team.get(db=db, id=team_id, account_id=invitation.account_id)
-            if not team:
-                # Team doesn't exist or belongs to a different account - skip it
-                logger.error(
-                    f"Security: Skipping team {team_id} during invitation acceptance - "
-                    f"not found or belongs to different account. Invitation ID: {invitation.id}"
-                )
-                continue
-
-            crud_team.add_member(
-                db=db,
-                team_id=team_id,
-                user_id=user.id,
-                role="member",
-                added_by=invitation.invited_by,
-            )
-
-    db.commit()
+        user, receipt = _redeem(db, invitation, user_dict)
+    except BaseException:
+        # No active user may remain without its reviewed scope.
+        db.rollback()
+        raise
     db.refresh(user)
+    # The receipt is emitted only once the single commit succeeded.
+    logger.info("Invitation %s accepted: %s", invitation.id, receipt)
 
     profile = crud_person.profile_for_membership(db, membership_id=user.id)
     logger.info(
@@ -868,6 +1168,7 @@ def _accept_invitation(
             "username": profile.username,
             "person_id": str(profile.person_id),
             "identity_status": profile.identity_status,
+            "tool_set_id": str(user.tool_set_id) if user.tool_set_id else None,
             "linked": True,
         }
     return {
@@ -876,4 +1177,5 @@ def _accept_invitation(
         "username": profile.username,
         "person_id": str(profile.person_id),
         "identity_status": profile.identity_status,
+        "tool_set_id": str(user.tool_set_id) if user.tool_set_id else None,
     }

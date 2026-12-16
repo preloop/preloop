@@ -13,9 +13,12 @@ from preloop.models import models
 from preloop.models.crud import crud_mcp_server, crud_mcp_tool, tool_sets
 from preloop.models.db.session import get_db_session
 from preloop.services.effective_access import (
+    MAX_SAMPLES,
+    Invitee,
     PreviewNotFoundError,
     ProposedSet,
     preview_access,
+    preview_samples,
 )
 
 router = APIRouter(prefix="/effective-access", tags=["Tool sets"])
@@ -24,10 +27,26 @@ MAX_ARGUMENT_BYTES = 65536
 
 
 class Subject(BaseModel):
-    """A member id, an agent id, or ``<member id>:<client id>``."""
+    """A member id, an agent id, ``<member id>:<client id>``, or ``invitee``.
 
-    kind: Literal["member", "agent", "client"]
+    An invitee is a person who is not a member yet; their planned access is
+    sent in ``invitee`` and nothing about them is stored.
+    """
+
+    kind: Literal["member", "agent", "client", "invitee"]
     id: str = Field(min_length=1, max_length=600)
+
+
+class InviteeInput(BaseModel):
+    """Planned access of an unsaved, account-scoped member."""
+
+    tool_set_id: UUID | None = None
+    no_tools: bool = False
+    team_ids: list[UUID] = Field(default_factory=list, max_length=50)
+
+    def to_invitee(self) -> Invitee:
+        """Return the service value."""
+        return Invitee(self.tool_set_id, self.no_tools, tuple(self.team_ids))
 
 
 class PreviewRequest(BaseModel):
@@ -44,12 +63,15 @@ class PreviewRequest(BaseModel):
     tool_set_id: UUID | None = None
     proposed: SetInput | None = None
     assign: bool = False
+    invitee: InviteeInput | None = None
 
     @model_validator(mode="after")
     def check_scope(self) -> "PreviewRequest":
         """A proposal or assignment must name the set it changes."""
         if (self.proposed is not None or self.assign) and self.tool_set_id is None:
             raise ValueError("A proposed change needs tool_set_id")
+        if (self.subject.kind == "invitee") != (self.invitee is not None):
+            raise ValueError("An invitee subject needs its planned access")
         if len(repr(self.arguments)) > MAX_ARGUMENT_BYTES:
             raise ValueError("Arguments are too large to preview")
         return self
@@ -75,6 +97,46 @@ class PreviewView(BaseModel):
     credential: dict[str, Any]
     approval_route: dict[str, Any] | None
     unknowns: list[str]
+    signin: list[dict[str, Any]] = Field(default_factory=list)
+    if_signed_in: (
+        Literal["allowed", "approval_required", "blocked", "indeterminate"] | None
+    ) = None
+
+
+class SamplesRequest(BaseModel):
+    """One subject and the same optional proposal as a preview."""
+
+    subject: Subject
+    tool_set_id: UUID | None = None
+    proposed: SetInput | None = None
+    assign: bool = False
+    invitee: InviteeInput | None = None
+
+    @model_validator(mode="after")
+    def check_scope(self) -> "SamplesRequest":
+        """Apply the preview's rules to the shared fields."""
+        if (self.proposed is not None or self.assign) and self.tool_set_id is None:
+            raise ValueError("A proposed change needs tool_set_id")
+        if (self.subject.kind == "invitee") != (self.invitee is not None):
+            raise ValueError("An invitee subject needs its planned access")
+        return self
+
+
+class SampleView(BaseModel):
+    """One example call; the tool and why it was chosen, never its inputs."""
+
+    tool_id: str
+    tool_name: str
+    server_name: str
+    reason: Literal["recent", "rule", "read", "write", "outside"]
+    read_only: bool
+    preview: PreviewView
+
+
+class SamplesView(BaseModel):
+    """At most five example calls in the shared order."""
+
+    samples: list[SampleView] = Field(max_length=MAX_SAMPLES)
 
 
 class Choice(BaseModel):
@@ -94,7 +156,7 @@ class Choices(BaseModel):
 
 
 def _proposal(
-    db: Session, account_id: UUID, payload: PreviewRequest
+    db: Session, account_id: UUID, payload: "PreviewRequest | SamplesRequest"
 ) -> ProposedSet | None:
     """Validate the proposal like a save, or take the saved set for an assignment."""
     if payload.tool_set_id is None:
@@ -150,12 +212,55 @@ def preview(
             arguments=payload.arguments,
             proposal=proposal,
             assign_proposal=payload.assign,
+            invitee=payload.invitee.to_invitee() if payload.invitee else None,
         )
     except LookupError as exc:
         raise HTTPException(404, str(exc) or "Not found") from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     return PreviewView.model_validate(asdict(result))
+
+
+@router.post("/samples")
+def samples(
+    payload: SamplesRequest,
+    user: models.User = Depends(admin),
+    db: Session = Depends(get_db_session),
+) -> SamplesView:
+    """Preview up to five example calls chosen for one subject. Writes nothing.
+
+    Examples come from the subject's calls in the last thirty days, the
+    account's tool rules and its inventory. Only tool names leave the
+    service; past argument values never do.
+    """
+    try:
+        proposal = _proposal(db, user.account_id, payload)
+        rows = preview_samples(
+            db,
+            account_id=user.account_id,
+            subject_kind=payload.subject.kind,
+            subject_id=payload.subject.id,
+            proposal=proposal,
+            assign_proposal=payload.assign,
+            invitee=payload.invitee.to_invitee() if payload.invitee else None,
+        )
+    except LookupError as exc:
+        raise HTTPException(404, str(exc) or "Not found") from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return SamplesView(
+        samples=[
+            SampleView(
+                tool_id=r.tool_id,
+                tool_name=r.tool_name,
+                server_name=r.server_name,
+                reason=r.reason,
+                read_only=r.read_only,
+                preview=PreviewView.model_validate(asdict(r.preview)),
+            )
+            for r in rows
+        ]
+    )
 
 
 @router.get("/choices")

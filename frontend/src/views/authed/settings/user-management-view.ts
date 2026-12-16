@@ -1,3 +1,5 @@
+import { isNewConsole } from '../../../utils/console-preferences';
+import '../members-view';
 import { consoleHref } from '../../../console-route-aliases';
 import '../../../components/preloop-invite-dialog';
 import { renderRoles, roleStyles } from '../../../components/role-picker';
@@ -701,6 +703,8 @@ export class UserManagementView extends LitElement {
   }
 
   render() {
+    // The new console folds members and invitations into one People list.
+    if (isNewConsole()) return html`<members-view></members-view>`;
     if (this.isLoading) {
       return html`
         <div class="loading">

@@ -281,7 +281,11 @@ def test_no_matching_credential_blocks(
     )
     assert result["outcome"] == "blocked"
     assert result["controlling"]["key"] == "credential"
-    assert result["credential"]["upstream"] == {"mode": "none", "auth_type": "bearer"}
+    assert result["credential"]["upstream"] == {
+        "mode": "none",
+        "auth_type": "bearer",
+        "missing": "own_sign_in",
+    }
 
 
 def test_revoked_membership_blocks(

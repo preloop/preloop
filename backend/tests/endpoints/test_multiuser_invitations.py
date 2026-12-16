@@ -304,8 +304,10 @@ def test_cancel_accepted_invitation(
 
     response = client.delete(f"/api/v1/invitations/{invitation.id}")
 
-    assert response.status_code == 400
-    assert "accepted" in response.json()["detail"]
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert detail["status"] == "accepted"
+    assert detail["accepted_user_id"] == str(test_user.id)
 
 
 def test_resend_invitation_not_found(
@@ -333,8 +335,8 @@ def test_resend_invitation_not_pending(
 
     response = client.post(f"/api/v1/invitations/{invitation.id}/resend")
 
-    assert response.status_code == 400
-    assert "status" in response.json()["detail"]
+    assert response.status_code == 409
+    assert response.json()["detail"]["status"] == "cancelled"
 
 
 def test_resend_invitation_expired(

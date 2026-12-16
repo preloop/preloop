@@ -179,6 +179,54 @@ class CRUDTeam(CRUDBase[Team]):
         db.refresh(membership)
         return membership
 
+    def add_member_flush(
+        self,
+        db: Session,
+        *,
+        team_id: uuid.UUID,
+        user_id: uuid.UUID,
+        account_id: uuid.UUID,
+        role: Optional[str] = None,
+        added_by: Optional[uuid.UUID] = None,
+    ) -> TeamMembership:
+        """Add a member inside the caller's transaction, flushing only.
+
+        The team row is locked so it cannot be deleted before the caller
+        commits.
+
+        Args:
+            db: Database session.
+            team_id: Team ID.
+            user_id: User ID.
+            account_id: Account that must own the team.
+            role: Optional role within the team.
+            added_by: User who added this member.
+
+        Returns:
+            The flushed TeamMembership.
+
+        Raises:
+            LookupError: The team does not exist in the account.
+        """
+        team = (
+            db.query(Team)
+            .filter(Team.id == team_id, Team.account_id == account_id)
+            .with_for_update()
+            .one_or_none()
+        )
+        if team is None:
+            raise LookupError("Team unavailable")
+        membership = TeamMembership(
+            id=uuid.uuid4(),
+            team_id=team_id,
+            user_id=user_id,
+            role=role,
+            added_by=added_by,
+        )
+        db.add(membership)
+        db.flush()
+        return membership
+
     def remove_member(
         self, db: Session, *, team_id: uuid.UUID, user_id: uuid.UUID
     ) -> bool:

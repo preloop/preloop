@@ -782,6 +782,8 @@
   choices_api_v1_effective_access_choices_get
 - R POST /api/v1/effective-access/preview
   preview_api_v1_effective_access_preview_post
+- R POST /api/v1/effective-access/samples
+  samples_api_v1_effective_access_samples_post
 - R GET /api/v1/embeddings
   get_raw_embeddings_api_v1_embeddings_get
 - P POST /api/v1/employee-events/{flow_id}
@@ -1106,6 +1108,8 @@
   read_overview_pulse_api_v1_overview_pulse_get
 - R GET /api/v1/overview/shell
   overview_shell_api_v1_overview_shell_get
+- R GET /api/v1/people
+  list_people_api_v1_people_get
 - P POST /api/v1/policies/classifiers/{name}/test
   test_policy_classifier_api_v1_policies_classifiers__name__test_post
 - P POST /api/v1/policies/classifiers/eval/report
