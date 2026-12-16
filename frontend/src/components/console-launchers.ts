@@ -85,8 +85,8 @@ export interface FindResult {
   href: string;
   /** Heading for a scoped name match. */
   group?: string;
-  /** Previous names stay searchable without appearing in the result. */
-  aliases?: readonly string[];
+  /** Canonical session id (runtime id or `thread-` alias) for Open in window. */
+  runtimeSessionId?: string;
   /** Leading phrases that select an action (`invite`). */
   phrases?: readonly string[];
   /** Other authorized names, e.g. a person's username. */
@@ -593,15 +593,70 @@ class PartialSearch extends Error {
   }
 }
 
-export function nameSearch(access: NavAccess): ObjectSearch | null {
-  const sources: ObjectSearch[] = [];
-  if (access.can(['view_agents'])) sources.push(searchAgents);
-  if (access.can(['view_flows'])) sources.push(searchFlows);
-  if (access.can(['view_runtime_sessions'])) sources.push(searchSessionNames);
-  if (!sources.length) return null;
-  return async (query, signal) => {
-    const results = await Promise.allSettled(
-      sources.map((search) => search(query, signal))
+/** Keep transcripts out of Find and open only the exact returned target. */
+export async function searchSessions(
+  reads: SessionReads,
+  query: string,
+  signal: AbortSignal
+): Promise<FindResult[]> {
+  const cancel = () => reads.clear();
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    const page = await reads.list({
+      query,
+      limit: 8,
+      include_snippet_text: false,
+    }).fresh;
+    const matches = page.items.flatMap((row) => {
+      // The canonical id: the runtime session, or the hosted thread alias.
+      // Both open the case and both get Open in window.
+      const canonical =
+        row.runtime_session_id ||
+        (row.conversation_id ? 'thread-' + row.conversation_id : '');
+      if (!canonical) return [];
+      const href = sessionHref(canonical);
+      const date = new Date(row.last_activity_at || row.started_at);
+      const time = Number.isFinite(date.valueOf())
+        ? date.toLocaleString(undefined, {
+            month: 'short',
+            day: 'numeric',
+            hour: 'numeric',
+            minute: '2-digit',
+          })
+        : '';
+      const state =
+        row.state && row.state[0].toUpperCase() + row.state.slice(1);
+      const source =
+        row.agent_name ||
+        (row.agent_kind && agentKindLabel(row.agent_kind)) ||
+        (row.flow_id && 'Flow');
+      const detail = ['Session', source || 'This account', time, state]
+        .filter(Boolean)
+        .join(' · ');
+      return [
+        {
+          kind: 'object' as const,
+          group: 'Sessions',
+          id: 'session:' + row.id,
+          runtimeSessionId: canonical,
+          label: row.display_title,
+          detail,
+          aliases: row.agent_name ? [row.agent_name] : [],
+          icon: 'chat-left-text',
+          href,
+        },
+      ];
+    });
+    // Preserve a readable label even for sessions started in the same minute.
+    return matches.map((row) =>
+      matches.some(
+        (other) =>
+          other !== row &&
+          other.label === row.label &&
+          other.detail === row.detail
+      )
+        ? { ...row, detail: row.detail + ' · ' + row.id.slice(-6) }
+        : row
     );
     const matches = results.flatMap((result) =>
       result.status === 'fulfilled' ? result.value : []

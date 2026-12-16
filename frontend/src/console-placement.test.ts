@@ -691,6 +691,7 @@ describe('console placement', () => {
         const component =
           enabled &&
           (oldPath.startsWith('agents/a/talk') ||
+            oldPath.startsWith('flow-conversations/c/talk') ||
             oldPath.startsWith('runtime-sessions/s'))
             ? 'session-case-view'
             : legacyComponent;
@@ -730,7 +731,12 @@ describe('console placement', () => {
           }
           if (component === 'session-case-view') {
             // The path wins over ?sessionId=; no mode means Live.
-            expect(loc.pathname).to.equal('/console/sessions/s');
+            // A hosted thread's case is its canonical thread alias.
+            expect(loc.pathname).to.equal(
+              oldPath.startsWith('flow-conversations/')
+                ? '/console/sessions/thread-c'
+                : '/console/sessions/s'
+            );
             expect(loc.searchParams.get('mode') ?? 'live').to.equal('live');
             if (oldPath.startsWith('runtime-sessions/s')) {
               expect(loc.searchParams.get('window')).to.equal('1');

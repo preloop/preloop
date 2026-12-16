@@ -183,8 +183,19 @@ export function consoleChildRoutes(): Route[] {
       },
     },
     {
+      // A hosted thread's old Talk link opens its case (`thread-<id>`) in
+      // Live with the composer focused. The old frame keeps the Talk page.
       path: '/flow-conversations/:conversationId/talk',
       component: 'agent-talk-view',
+      action: (context, commands) => {
+        if (!isNewConsole()) return undefined;
+        const target = talkAliasTarget(
+          context.pathname,
+          context.search,
+          context.hash
+        );
+        return target ? commands.redirect(target) : undefined;
+      },
     },
     { path: '/agents/:agentId', component: 'agent-detail-view' },
     {

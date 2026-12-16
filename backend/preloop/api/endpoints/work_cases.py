@@ -9,6 +9,8 @@ Routes:
 
 * ``GET /cases/approval/{request_id}``: the approval case.
 * ``GET /cases/run/{execution_id}``: the run case.
+* ``GET /cases/session/{session_id}``: who asked, the rules evaluated, the
+  result, the cost and the record of one session or hosted thread.
 * ``GET /cases/{kind}/{case_id}/record``: the audit records of a case, with
   retention. Records older than the retention window keep their id and time
   but not their payload.
@@ -60,6 +62,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/cases", tags=["work_cases"])
 
 CaseKind = Literal["approval", "run"]
+RecordKind = Literal["approval", "run", "session"]
 
 
 class CaseLink(BaseModel):
@@ -275,7 +278,7 @@ def _record(
     db: Session,
     user: User,
     *,
-    kind: CaseKind,
+    kind: RecordKind,
     subject_id: uuid.UUID,
     correlation_id: Optional[str] = None,
     record_class: str,
@@ -330,6 +333,12 @@ def _record(
         f"/console/audit?approval_id={subject_id}"
         if kind == "approval"
         else f"/console/audit?flow_execution_id={subject_id}"
+        if kind == "run"
+        # A hosted thread filters by its conversation; a runtime session is
+        # found by its id in the record search.
+        else f"/console/audit?conversation_id={correlation_id}&range=all"
+        if correlation_id
+        else f"/console/audit?q={subject_id}&range=all"
     )
     return record
 
@@ -862,6 +871,273 @@ def read_run_case(
             subject_id=execution_id,
             record_class=CLASS_EVIDENCE,
         ),
+    )
+
+
+class SessionAskedBy(BaseModel):
+    """Who started the session, through which connection and sign-in."""
+
+    person: Optional[str] = None
+    person_hidden: bool = False
+    connection: Optional[str] = None
+    sign_in: Optional[str] = None
+    missing: bool = False
+
+
+class SessionRuleRow(BaseModel):
+    """One held call raised in the session."""
+
+    id: str
+    tool_name: str
+    server_name: Optional[str] = None
+    rule_name: Optional[str] = None
+    status: str
+    requested_at: Optional[datetime] = None
+    href: str
+
+
+class SessionRules(BaseModel):
+    """Rules evaluated in the session: the held calls and how they ended."""
+
+    total: int = 0
+    pending: int = 0
+    approved: int = 0
+    declined: int = 0
+    other: int = 0
+    rows: list[SessionRuleRow] = Field(default_factory=list)
+    can_open: bool = False
+    href: Optional[str] = None
+
+
+class SessionResult(BaseModel):
+    """How the session stands or ended, with the stored summary."""
+
+    state: str
+    ended_at: Optional[datetime] = None
+    stop_reason: Optional[str] = None
+    summary: Optional[str] = None
+    run_status: Optional[str] = None
+    run_href: Optional[str] = None
+
+
+class SessionCost(BaseModel):
+    """Estimated spend with its unit and how much of it was priced."""
+
+    visible: bool = True
+    estimated_cost: Optional[float] = None
+    currency: str = "USD"
+    requests: int = 0
+    unpriced_requests: int = 0
+    metered: bool = False
+    spend_href: Optional[str] = None
+
+
+class SessionCase(BaseModel):
+    """The "In this case" blocks of a session or hosted thread."""
+
+    kind: Literal["session"] = "session"
+    id: str
+    asked_by: SessionAskedBy
+    rules: SessionRules
+    result: SessionResult
+    cost: SessionCost
+    record: CaseRecord
+
+
+_SOURCE_LABELS = {
+    "agent_control": "Agent Control",
+    "claude_code": "Claude Code",
+    "codex": "Codex",
+    "flow_execution": "Hosted flow",
+    "gateway": "Model gateway",
+    "mcp": "MCP",
+}
+
+_PRINCIPAL_LABELS = {
+    "managed_agent": "Agent sign-in",
+    "api_key": "API key",
+    "ci_principal": "CI identity",
+    "flow_execution": "Flow run credential",
+    "user": "Person sign-in",
+}
+
+
+def _label(value: Optional[str], labels: dict[str, str]) -> Optional[str]:
+    """A known label, or the raw slug made readable; None when absent."""
+    if not value:
+        return None
+    return labels.get(value) or value.replace("_", " ").strip().capitalize()[:64]
+
+
+@router.get("/session/{session_id}", response_model=SessionCase)
+@require_permission("view_runtime_sessions")
+def read_session_case(
+    session_id: str,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> SessionCase:
+    """Read the "In this case" blocks of one session or hosted thread.
+
+    The session is resolved under the caller's reader scope first, so a
+    session the caller cannot read is a 404 here exactly as in the reader.
+    Each block says what is missing instead of guessing: people outside the
+    own-work rule are hidden, held calls need ``view_approvals`` to be named,
+    spend needs ``view_cost`` and records need ``view_audit_logs``.
+
+    Args:
+        session_id: A runtime session id or a ``thread-`` alias.
+        current_user: The caller.
+        db: Database session.
+
+    Returns:
+        The session case.
+
+    Raises:
+        HTTPException: 404 when the session is missing or hidden.
+    """
+    from preloop.models.crud import crud_runtime_session, flow_conversation
+    from preloop.services import session_reader
+
+    if len(session_id) > 64:
+        raise HTTPException(404, "Session not found")
+    scope = session_reader.reader_scope(db, current_user)
+    row = session_reader.resolve(db, current_user, session_id, scope=scope)
+    account_id = current_user.account_id
+    visible = _naming(db, current_user)
+
+    runtime = (
+        crud_runtime_session.get_account_session(
+            db,
+            account_id=str(account_id),
+            runtime_session_id=str(row.runtime_session_id),
+        )
+        if row.runtime_session_id
+        else None
+    )
+    conversation = (
+        flow_conversation.get(db, uuid.UUID(str(row.conversation_id)), account_id)
+        if row.conversation_id
+        else None
+    )
+
+    person_id: Any = None
+    if conversation is not None:
+        person_id = conversation.owner_user_id
+    elif row.agent_id:
+        person_id = crud_work_case.agent_owner(
+            db, account_id=account_id, agent_id=row.agent_id
+        )
+    person_hidden = bool(person_id) and not visible(person_id)
+    person = None
+    if person_id and not person_hidden:
+        found = crud_work_case.users(
+            db, account_id=account_id, user_ids=[person_id]
+        ).get(str(person_id))
+        person = _name(found) if found else None
+    if conversation is not None:
+        connection: Optional[str] = "Hosted flow"
+        sign_in: Optional[str] = "Console sign-in"
+    else:
+        connection = _label(
+            getattr(runtime, "session_source_type", None) or row.source,
+            _SOURCE_LABELS,
+        )
+        sign_in = _label(
+            getattr(runtime, "runtime_principal_type", None), _PRINCIPAL_LABELS
+        )
+    asked_by = SessionAskedBy(
+        person=person,
+        person_hidden=person_hidden,
+        connection=connection,
+        sign_in=sign_in,
+        missing=not (person or person_hidden or connection or sign_in),
+    )
+
+    held = crud_work_case.session_approvals(
+        db,
+        account_id=account_id,
+        runtime_session_id=row.runtime_session_id,
+        execution_id=row.execution_id if conversation is not None else None,
+    )
+    counts = held.counts
+    may_approvals = _may(db, current_user, "view_approvals")
+    rules = SessionRules(
+        total=sum(counts.values()),
+        pending=counts.get("pending", 0),
+        approved=counts.get("approved", 0),
+        declined=counts.get("declined", 0) + counts.get("denied", 0),
+        can_open=may_approvals,
+    )
+    rules.other = rules.total - rules.pending - rules.approved - rules.declined
+    if may_approvals:
+        for item in held.rows:
+            context = item.rule_context if isinstance(item.rule_context, dict) else {}
+            rule_name = context.get("rule_name")
+            rules.rows.append(
+                SessionRuleRow(
+                    id=str(item.id),
+                    tool_name=str(item.tool_name)[:120],
+                    server_name=item.server_name,
+                    rule_name=str(rule_name)[:120] if rule_name else None,
+                    status=str(item.status),
+                    requested_at=_aware(item.requested_at),
+                    href=f"/console/approvals/{item.id}",
+                )
+            )
+        if rules.total:
+            rules.href = "/console/inbox?tab=decided"
+
+    run_status = None
+    if row.execution_id:
+        # Account-scoped through the run's flow; a hidden run stays unnamed.
+        rows = crud_work_case.run(
+            db, account_id=account_id, execution_id=row.execution_id
+        )
+        if rows is not None:
+            run_status = str(rows.execution.status)
+    result = SessionResult(
+        state=row.state,
+        ended_at=_aware(getattr(runtime, "ended_at", None)),
+        stop_reason=getattr(conversation, "stop_reason", None),
+        summary=(getattr(runtime, "summary", None) or None),
+        run_status=run_status,
+        run_href=f"/console/runs/{row.execution_id}" if run_status else None,
+    )
+
+    if scope.costs:
+        usage = crud_work_case.session_usage(
+            db,
+            account_id=account_id,
+            runtime_session_id=row.runtime_session_id,
+            execution_id=row.execution_id if conversation is not None else None,
+        )
+        cost = SessionCost(
+            estimated_cost=usage.spend,
+            currency=(usage.currency or "USD").upper(),
+            requests=usage.requests,
+            unpriced_requests=usage.requests - usage.priced,
+            metered=usage.requests > 0,
+            spend_href="/console/spend",
+        )
+    else:
+        cost = SessionCost(visible=False)
+
+    subject = row.runtime_session_id or row.conversation_id
+    record = _record(
+        db,
+        current_user,
+        kind="session",
+        subject_id=uuid.UUID(str(subject)),
+        correlation_id=str(row.conversation_id) if row.conversation_id else None,
+        record_class=CLASS_EVIDENCE,
+    )
+    return SessionCase(
+        id=row.id,
+        asked_by=asked_by,
+        rules=rules,
+        result=result,
+        cost=cost,
+        record=record,
     )
 
 

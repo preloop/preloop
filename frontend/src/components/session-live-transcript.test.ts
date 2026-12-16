@@ -3,7 +3,9 @@ import sinon from 'sinon';
 import { setConsoleSession } from '../console-session';
 import type { ReaderTurn, TurnWindow } from '../session-reader-api';
 import {
+  MAX_MOUNTED_TURNS,
   mergeTurns,
+  turnCursor,
   turnFacts,
   type SessionLiveTranscript,
 } from './session-live-transcript';
@@ -188,5 +190,96 @@ describe('session-live-transcript', () => {
     expect(turnFacts(turn(1, { estimated_cost: 0.0012 }))).to.contain(
       'est. $0.0012'
     );
+  });
+  const range = (from: number, to: number) =>
+    Array.from({ length: to - from + 1 }, (_, i) => turn(from + i));
+  const mounted = (el: Element) =>
+    [...el.shadowRoot!.querySelectorAll<HTMLElement>('li[data-turn]')].map(
+      (row) => row.dataset.turn
+    );
+  const button = (el: Element, id: string) =>
+    el.shadowRoot!.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`);
+
+  it('reads a hosted thread by conversation with turn-number cursors', async () => {
+    const conversation = '20000000-0000-4000-8000-000000000002';
+    respond = (url) =>
+      url.searchParams.has('before')
+        ? json(page([turn(1)]))
+        : json(page([turn(2), turn(3)], { next_before: '2' }));
+    const el = await fixture<SessionLiveTranscript>(
+      html`<session-live-transcript
+        .conversationId=${conversation}
+        agentName="Example flow"
+      ></session-live-transcript>`
+    );
+    await waitUntil(() => text(el).includes('Prompt 3'));
+    expect(urls[0].pathname).to.equal(
+      `/api/v1/flow-conversations/${conversation}/turns`
+    );
+    button(el, 'earlier-turns')!.click();
+    await waitUntil(() => text(el).includes('Prompt 1'));
+    expect(urls.at(-1)!.searchParams.get('before')).to.equal('2');
+    expect(turnCursor(turn(7), true)).to.equal('7');
+    expect(turnCursor(turn(7), false)).to.equal('t7');
+  });
+
+  it('keeps every turn reachable when paging past the mount cap', async () => {
+    respond = (url) => {
+      if (url.searchParams.get('before') === 't101')
+        return json(page(range(51, 100), { next_before: 't51' }));
+      if (url.searchParams.get('after') === 't250')
+        return json(page(range(251, 300)));
+      return json(page(range(101, 300), { next_before: 't101' }));
+    };
+    const el = await mount();
+    expect(mounted(el)).to.have.length(MAX_MOUNTED_TURNS);
+    button(el, 'earlier-turns')!.click();
+    await waitUntil(() => mounted(el)[0] === 't51');
+    // The newest 50 were dropped to stay under the cap; Later brings them back.
+    expect(mounted(el)).to.have.length(MAX_MOUNTED_TURNS);
+    expect(mounted(el).at(-1)).to.equal('t250');
+    expect(text(el)).to.contain('Paused');
+    button(el, 'later-turns')!.click();
+    await waitUntil(() => mounted(el).at(-1) === 't300');
+    expect(urls.at(-1)!.searchParams.get('after')).to.equal('t250');
+    expect(mounted(el)[0]).to.equal('t101');
+    expect(button(el, 'later-turns')).to.equal(null);
+    // The dropped oldest turns stay one click away.
+    respond = () => json(page(range(51, 100), { next_before: 't51' }));
+    button(el, 'earlier-turns')!.click();
+    await waitUntil(() => urls.at(-1)!.searchParams.has('before'));
+    expect(urls.at(-1)!.searchParams.get('before')).to.equal('t101');
+  });
+
+  it('never appends past a gap and rereads the latest on jump', async () => {
+    respond = (url) =>
+      url.searchParams.has('around')
+        ? json(page(range(1, 50), { next_after: 't50' }))
+        : json(page(range(60, 80)));
+    const el = await mount('t10');
+    expect(button(el, 'later-turns')).to.exist;
+    el.arrive([turn(81), turn(10, { answer: 'Edited 10' })]);
+    await el.updateComplete;
+    expect(mounted(el)).not.to.include('t81');
+    expect(text(el)).to.contain('Edited 10');
+    expect(button(el, 'jump-latest')!.textContent).to.contain('1 new');
+    button(el, 'jump-latest')!.click();
+    await waitUntil(() => mounted(el).at(-1) === 't80');
+    const last = urls.at(-1)!;
+    expect(last.searchParams.has('after')).to.equal(false);
+    expect(last.searchParams.has('around')).to.equal(false);
+  });
+
+  it('moves the earlier cursor when live arrivals push turns out', async () => {
+    respond = () => json(page(range(1, MAX_MOUNTED_TURNS)));
+    const el = await mount();
+    expect(button(el, 'earlier-turns')).to.equal(null);
+    el.arrive([turn(MAX_MOUNTED_TURNS + 1)]);
+    await el.updateComplete;
+    expect(mounted(el)[0]).to.equal('t2');
+    respond = () => json(page([turn(1)]));
+    button(el, 'earlier-turns')!.click();
+    await waitUntil(() => mounted(el)[0] === 't1');
+    expect(urls.at(-1)!.searchParams.get('before')).to.equal('t2');
   });
 });

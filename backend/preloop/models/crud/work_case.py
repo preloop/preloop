@@ -45,8 +45,29 @@ _RULE_KEYS = (
 #: Most audit records a case shows before it says there are more.
 RECORD_LIMIT = 50
 
+#: Most held calls a session case lists under Rules evaluated.
+SESSION_RULE_LIMIT = 5
+
 #: Most attempts of one run's retry lineage a case lists.
 LINEAGE_LIMIT = 20
+
+
+@dataclass(frozen=True)
+class SessionApprovalRows:
+    """The newest held calls of a session and the count of each status."""
+
+    rows: list[Any]
+    counts: dict[str, int]
+
+
+@dataclass(frozen=True)
+class SessionUsageTotals:
+    """Metered requests of a session."""
+
+    requests: int
+    priced: int
+    spend: Optional[float]
+    currency: Optional[str]
 
 
 def _uuid(value: Any) -> Optional[uuid.UUID]:
@@ -293,8 +314,8 @@ class CRUDWorkCase:
         Args:
             db: Database session.
             account_id: The caller's account.
-            kind: ``approval`` or ``run``.
-            subject_id: The request or run id.
+            kind: ``approval``, ``run`` or ``session``.
+            subject_id: The request, run or session id.
             correlation_id: The held call's correlation id, when known.
             limit: Most rows to return (one more is read).
 
@@ -311,6 +332,18 @@ class CRUDWorkCase:
             if correlation_id:
                 names.append(
                     AuditLog.details["correlation_id"].astext == correlation_id
+                )
+        elif kind == "session":
+            names = [
+                (AuditLog.resource_type == "runtime_session")
+                & (AuditLog.resource_id == subject),
+                AuditLog.details["runtime_session_id"].astext == subject,
+                AuditLog.details["session_id"].astext == subject,
+            ]
+            if correlation_id:
+                # A hosted thread is also named by its conversation.
+                names.append(
+                    AuditLog.details["conversation_id"].astext == correlation_id
                 )
         else:
             names = [
@@ -342,6 +375,133 @@ class CRUDWorkCase:
             .all()
         )
         return {str(user.id): user for user in rows}
+
+    def session_approvals(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        runtime_session_id: Any = None,
+        execution_id: Any = None,
+        limit: int = SESSION_RULE_LIMIT,
+    ) -> SessionApprovalRows:
+        """Held calls raised in one session or hosted run, newest first.
+
+        Counts come from one grouped read; only ``limit`` rows are loaded, so
+        a session with thousands of held calls stays one bounded read.
+
+        Args:
+            db: Database session.
+            account_id: The caller's account.
+            runtime_session_id: The runtime session, when there is one.
+            execution_id: The hosted run, when there is one.
+            limit: Most rows to return.
+
+        Returns:
+            The newest rows and the count of each status.
+        """
+        from sqlalchemy import func
+
+        session_uuid = _uuid(runtime_session_id) if runtime_session_id else None
+        names: list[Any] = []
+        if session_uuid is not None:
+            names.append(ApprovalRequest.runtime_session_id == session_uuid)
+        if execution_id:
+            names.append(ApprovalRequest.execution_id == str(execution_id))
+        if not names:
+            return SessionApprovalRows(rows=[], counts={})
+        scope = (ApprovalRequest.account_id == account_id, or_(*names))
+        counts = {
+            str(status): int(count)
+            for status, count in db.query(
+                ApprovalRequest.status, func.count(ApprovalRequest.id)
+            )
+            .filter(*scope)
+            .group_by(ApprovalRequest.status)
+            .all()
+        }
+        rows = (
+            db.query(ApprovalRequest)
+            .options(
+                load_only(
+                    ApprovalRequest.id,
+                    ApprovalRequest.tool_name,
+                    ApprovalRequest.server_name,
+                    ApprovalRequest.status,
+                    ApprovalRequest.requested_at,
+                    ApprovalRequest.rule_context,
+                )
+            )
+            .filter(*scope)
+            .order_by(ApprovalRequest.requested_at.desc(), ApprovalRequest.id.desc())
+            .limit(limit)
+            .all()
+        )
+        return SessionApprovalRows(rows=rows, counts=counts)
+
+    def session_usage(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        runtime_session_id: Any = None,
+        execution_id: Any = None,
+    ) -> SessionUsageTotals:
+        """Metered requests of one session: count, priced, spend and currency.
+
+        Args:
+            db: Database session.
+            account_id: The caller's account.
+            runtime_session_id: The runtime session, when there is one.
+            execution_id: The hosted run, when there is one.
+
+        Returns:
+            Totals; zero requests when nothing was metered.
+        """
+        from sqlalchemy import func
+
+        from ..models.api_usage import ApiUsage
+
+        session_uuid = _uuid(runtime_session_id) if runtime_session_id else None
+        execution_uuid = _uuid(execution_id) if execution_id else None
+        names: list[Any] = []
+        if session_uuid is not None:
+            names.append(ApiUsage.runtime_session_id == session_uuid)
+        if execution_uuid is not None:
+            names.append(ApiUsage.flow_execution_id == execution_uuid)
+        if not names:
+            return SessionUsageTotals(0, 0, None, None)
+        requests, priced, spend, currency = (
+            db.query(
+                func.count(ApiUsage.id),
+                func.count(ApiUsage.estimated_cost),
+                func.sum(ApiUsage.estimated_cost),
+                func.max(ApiUsage.currency),
+            )
+            .filter(ApiUsage.account_id == account_id, or_(*names))
+            .one()
+        )
+        return SessionUsageTotals(
+            int(requests or 0),
+            int(priced or 0),
+            float(spend) if spend is not None else None,
+            currency,
+        )
+
+    def agent_owner(self, db: Session, *, account_id: Any, agent_id: Any) -> Any:
+        """The owner id of a managed agent of the account, or None."""
+        from ..models.managed_agent import ManagedAgent
+
+        agent_uuid = _uuid(agent_id)
+        if agent_uuid is None:
+            return None
+        return (
+            db.query(ManagedAgent.owner_user_id)
+            .filter(
+                ManagedAgent.account_id == account_id, ManagedAgent.id == agent_uuid
+            )
+            .scalar()
+        )
 
 
 crud_work_case = CRUDWorkCase()

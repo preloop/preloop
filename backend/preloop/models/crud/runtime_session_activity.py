@@ -143,6 +143,10 @@ def _utc_timestamp(value: datetime) -> datetime:
     )
 
 
+#: Activity rows that carry conversation text, prompt or reply.
+CONVERSATION_MESSAGE_TYPES = ("transcript_message", "agent_control_message")
+
+
 def prompt_boundary() -> Any:
     """User-authored boundaries shared by session counts and turn pages."""
     row = models.RuntimeSessionActivity
@@ -1667,33 +1671,46 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         User prompts delimit turns. Gateway-only sessions use the same fallback
         as the activity timeline. A change revision is independent of event time,
         so a late receipt invalidates the interval containing its timestamp.
+
+        Control history is never dropped. Messages recorded before the first
+        prompt open one leading turn, and a session with neither prompts nor
+        model calls pages its conversation messages one per row.
         """
         event = models.RuntimeSessionActivity
         scope = (
             event.account_id == account_id,
             event.runtime_session_id == runtime_session_id,
         )
-        prompts, calls, watermark = db.execute(
+        conversation = event.activity_type.in_(CONVERSATION_MESSAGE_TYPES)
+        prompts, calls, messages, watermark = db.execute(
             select(
                 func.count().filter(prompt_boundary()),
                 func.count().filter(event.activity_type == "model_gateway_call"),
+                func.count().filter(conversation),
                 func.coalesce(func.max(event.reader_revision), 0),
             ).where(*scope)
         ).one()
+        order = self._timeline_order()
+        key = tuple_(*order)
+        boundary: Any
+        total = prompts or calls or messages
+        if prompts:
+            boundary = prompt_boundary()
+            lead = self._leading_message(db, scope, order)
+            if lead is not None:
+                boundary = or_(boundary, event.id == lead)
+                total += 1
+        elif calls:
+            boundary = event.activity_type == "model_gateway_call"
+        else:
+            boundary = conversation
         result: dict[str, Any] = {
-            "total": prompts or calls,
+            "total": total,
             "watermark": watermark,
             "items": [],
         }
         if count_only:
             return result
-        boundary = (
-            prompt_boundary()
-            if prompts
-            else event.activity_type == "model_gateway_call"
-        )
-        order = self._timeline_order()
-        key = tuple_(*order)
         base = select(
             event.timestamp,
             order[1].label("external_id"),
@@ -1797,6 +1814,33 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         )
         return result
 
+    def _leading_message(
+        self, db: Session, scope: tuple[Any, ...], order: tuple[Any, ...]
+    ) -> UUID | None:
+        """The first conversation message recorded before the first prompt.
+
+        Two keyset probes, each one row: the first prompt, then the first
+        message strictly before it. ``None`` when the session opens on a
+        prompt, so ordinary sessions keep exactly their prompt turns.
+        """
+        event = models.RuntimeSessionActivity
+        key = tuple_(*order)
+        first = db.execute(
+            select(*order).where(*scope, prompt_boundary()).order_by(*order).limit(1)
+        ).first()
+        if first is None:
+            return None
+        return db.scalar(
+            select(event.id)
+            .where(
+                *scope,
+                event.activity_type.in_(CONVERSATION_MESSAGE_TYPES),
+                key < tuple_(*first),
+            )
+            .order_by(*order)
+            .limit(1)
+        )
+
     def _turn_facts(
         self,
         db: Session,
@@ -1852,16 +1896,16 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         role = case(
             (event.activity_type == "tool_call", "tool"),
             (gateway, "model"),
-            (event.id == b.id, "prompt"),
+            # A reply that opens a turn (leading or control-only history)
+            # stays a reply; only a person's message reads as the prompt.
             (
                 and_(
-                    event.activity_type.in_(
-                        ("transcript_message", "agent_control_message")
-                    ),
+                    event.activity_type.in_(CONVERSATION_MESSAGE_TYPES),
                     event.metadata_["role"].astext == "assistant",
                 ),
                 "answer",
             ),
+            (event.id == b.id, "prompt"),
         )
         meta = event.metadata_
         tokens = meta["total_tokens"].astext
