@@ -208,7 +208,8 @@ export function addressFilters(
   if (params.has('type'))
     named.presets = [...new Set(listParam(params, 'type'))].slice(0, 50);
   const range = params.get('range') ?? '';
-  if (Object.hasOwn(ADDRESS_RANGES, range)) named.range = ADDRESS_RANGES[range];
+  if (Object.prototype.hasOwnProperty.call(ADDRESS_RANGES, range))
+    named.range = ADDRESS_RANGES[range];
   else if (
     range === 'day' ||
     range === 'week' ||

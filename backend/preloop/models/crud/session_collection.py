@@ -607,6 +607,19 @@ def visible_target(db: Session, scope: ReaderScope, target: str, now: datetime) 
     return bool(db.scalar(select(query.where(identity == target).exists())))
 
 
+def agent_sessions(scope: ReaderScope, agent_id: UUID, snapshot: datetime) -> Any:
+    """Select the same visible identities as the agent's All sessions link.
+
+    The caller applies the range separately to session activity and individual
+    events. A session can have calls in a historical range and newer activity.
+    """
+    from preloop.schemas.session_reader import QueryFilters
+
+    request = SessionQuery(filters=QueryFilters(agent_id=agent_id))
+    query, _, _ = _filtered_sessions(scope, request, snapshot, snapshot, None)
+    return query.subquery()
+
+
 def collection(
     db: Session,
     scope: ReaderScope,

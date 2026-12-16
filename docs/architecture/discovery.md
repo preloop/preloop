@@ -317,6 +317,17 @@ Provider callback adapters can reuse account-owned encrypted secret references a
 
 ## Extension inventory and content
 
+The console groups installations by account, agent kind, extension kind and ID.
+Seat reports remain separate from authenticated agent, device and session links.
+Review reads only metadata. Under the discovery writer lock, a save checks the
+decision revision and observed evidence, then records the chosen hashes, pin
+changes and replay receipt in one transaction. Device settings receipts and
+later runtime outcomes each provide separate evidence.
+
+The audited account setting controls inventory and content ingress for CLI and
+runner collectors. Turning collection off preserves the retention rules for
+existing data.
+
 Reports carry bounded v5 metadata per extension: descriptions from front
 matter, the plugin manifest or its marketplace listing (bodies and READMEs stay
 in the opt-out content pass), invocation, publisher, marketplace, homepage and

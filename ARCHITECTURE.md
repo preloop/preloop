@@ -112,23 +112,14 @@ See [security architecture](docs/architecture/security.md) and the
 [operator guide](docs/operations/mfa.md). Account policy enforcement is an
 edition extension.
 
-Installed extension inventory, including standalone MCP servers, uses bounded v5
-metadata with a derived capability list per row. A separate content pass uploads
-redacted text under account, device and per-extension opt-outs, shared by manual
-reports and resident runners.
-The console groups installations by account, agent kind, extension kind and id.
-Seat reports remain separate from authenticated agent, device and session links.
-Review reads only metadata. A save checks the decision revision and observed
-evidence under the discovery writer lock, then records the chosen hashes, pin
-changes and replay receipt in the same transaction. Device settings receipts
-and subsequent runtime outcomes remain separate evidence.
-An audited account setting gates inventory and content ingress for CLI and runner
-collectors. Switching it off leaves existing data under its retention rules.
-Content is encrypted per account and hash; reads require approval permission and
-are audited. See [discovery architecture](docs/architecture/discovery.md) for
-inventory reconciliation, approval pins and content storage, and the
-[content contract](docs/guide/agent-discovery-reporting.md#extension-content).
-It also covers collector versions and coverage gaps; [session identity](docs/architecture/gateway.md#runtime-session-identity) covers subagent lineage.
+[Extension discovery](docs/architecture/discovery.md#extension-inventory-and-content)
+groups bounded inventory metadata separately from authenticated load evidence.
+Review records the decision, hashes, pins and replay receipt atomically. Device
+settings receipts and runtime outcomes are separate. Disabling collection is audited
+and preserves existing retention rules. Reading encrypted, redacted content requires
+`manage_agents` and creates an audit record. See the [content contract](docs/guide/agent-discovery-reporting.md#extension-content)
+and [session identity](docs/architecture/gateway.md#runtime-session-identity) for subagent lineage.
+
 Unmatched MCP tool calls read account policy defaults. With approve-once enabled,
 the account-owned `tool_registry_entry` records a decision per proxy server UUID
 or direct-hook server label and exposed tool name. CRUD serializes first sightings

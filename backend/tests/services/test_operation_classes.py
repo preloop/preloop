@@ -129,6 +129,7 @@ def test_ambiguous_operation_or_missing_type() -> None:
         (Kind.READ, "GET actions"),
         (Kind.READ, "GET console/me"),
         (Kind.PERSON_ONLY, "PATCH console/me"),
+        (Kind.READ, "GET agents/{agent_id}/activity"),
         (Kind.READ, "POST flows/{flow_id}/precheck/evaluate"),
         (Kind.WRITE, "PUT flows/{flow_id}"),
         (Kind.WRITE, "POST account/kill-switch/activate"),

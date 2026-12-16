@@ -947,6 +947,18 @@ def _parse_detail_sections(include: Optional[str]) -> frozenset[str]:
     return frozenset(requested)
 
 
+def _agent_fact_allowed(db: Session, user: UserModel, permission: str) -> bool:
+    """Check the underlying reader grant and current account restrictions."""
+    from preloop.plugins.account_hooks import AuthorizationContext, authorize
+    from preloop.utils.permissions import user_holds_permission
+
+    context = AuthorizationContext(account_id=user.account_id, db=db, user=user)
+    return (
+        user_holds_permission(db, user, permission)
+        and authorize(context, permission).allowed
+    )
+
+
 def _build_managed_agent_detail_response(
     db: Session,
     *,
@@ -970,6 +982,19 @@ def _build_managed_agent_detail_response(
     )
     if agent_row is None:
         return None
+    own = own_work_user_id(db, current_user) if current_user is not None else None
+    in_scope = own is None or str(agent_row.owner_user_id) == str(own)
+    can_see_cost = in_scope and (
+        current_user is None or _agent_fact_allowed(db, current_user, "view_cost")
+    )
+    can_see_sessions = in_scope and (
+        current_user is None
+        or _agent_fact_allowed(db, current_user, "view_runtime_sessions")
+    )
+    if not can_see_sessions:
+        sections = sections.difference({"activity", "sessions"})
+    if not can_see_cost:
+        sections = sections.difference({"usage_by_model", "aggregate"})
     # The agent's sessions are resolved once and shared by the summary, the
     # windowed aggregate and the per-model rows below.
     ownership = crud_managed_agent.session_ownership(
@@ -980,7 +1005,7 @@ def _build_managed_agent_detail_response(
         account_id=account_id,
         agent_id=agent_id,
         ownership=ownership,
-        include_usage=not lightweight,
+        include_usage=not lightweight and can_see_cost,
     )
     if summary is None:
         return None
@@ -1002,7 +1027,7 @@ def _build_managed_agent_detail_response(
             end_date=end_date,
             ownership=ownership,
         )
-        if not lightweight or "aggregate" in sections
+        if can_see_cost and (not lightweight or "aggregate" in sections)
         else None
     )
     usage_by_model = (
@@ -2212,6 +2237,212 @@ def _require_managed_agent_view(
         db, current_user, VISIBLE_MANAGED_AGENT, [summary]
     ):
         raise HTTPException(404, "Managed agent not found")
+
+
+class AgentRangeTotals(BaseModel):
+    """Range facts of one agent beside its windowed usage aggregate."""
+
+    sessions: int | None
+    tool_calls: int | None
+    held: int | None
+    denied: int | None
+    last_seen: Optional[datetime] = None
+
+
+class AgentRecentCase(BaseModel):
+    """One approval case raised by the agent, as the agent page lists it."""
+
+    id: str
+    kind: Literal["approval"] = "approval"
+    tool_name: str
+    server_name: Optional[str] = None
+    summary: Optional[str] = None
+    status: str
+    approver: Optional[str] = None
+    approver_hidden: bool = False
+    decided_by_rule: bool = False
+    requested_at: datetime
+    resolved_at: Optional[datetime] = None
+    href: str
+
+
+class AgentActivityResponse(BaseModel):
+    """Range facts and one page of recent cases for the agent page.
+
+    ``cases_visible`` is False when the caller may read the agent but not its
+    approval cases. Counts from unavailable sources are null.
+    """
+
+    totals: AgentRangeTotals
+    cases: list[AgentRecentCase] = Field(default_factory=list)
+    cases_visible: bool = True
+    next_cursor: Optional[str] = None
+
+
+def _case_cursor(value: Optional[str]) -> Optional[tuple[datetime, UUID]]:
+    """Decode ``<iso time>|<uuid>``; a malformed cursor is a 422."""
+    if not value:
+        return None
+    try:
+        at, row_id = value.rsplit("|", 1)
+        return datetime.fromisoformat(at), UUID(row_id)
+    except ValueError:
+        raise HTTPException(422, "Invalid cursor") from None
+
+
+@router.get("/agents/{agent_id}/activity", response_model=AgentActivityResponse)
+@require_permission("view_agents")
+def read_agent_activity(
+    agent_id: str,
+    account: Annotated[Account, Depends(get_account_for_user)],
+    current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+    start_date: Optional[datetime] = Query(None),
+    end_date: Optional[datetime] = Query(None),
+    limit: int = Query(10, ge=1, le=50),
+    cursor: Optional[str] = Query(None),
+    case_status: Optional[
+        Literal["pending", "approved", "declined", "expired", "cancelled"]
+    ] = Query(None),
+) -> AgentActivityResponse:
+    """Return one agent's range facts and recent cases, newest first.
+
+    Args:
+        agent_id: The managed agent.
+        account: The caller's account.
+        current_user: The caller.
+        db: Database session.
+        start_date: Range start; 30 days before ``end_date`` when omitted.
+        end_date: Range end; now when omitted.
+        limit: Cases per page.
+        cursor: ``next_cursor`` of the previous page.
+        case_status: Keep only cases in this state.
+
+    Returns:
+        The facts and a page of cases. Cases name an approver only when the
+        caller may read other people's work.
+
+    Raises:
+        HTTPException: 404 for an agent the caller cannot see.
+    """
+    from preloop.models.crud import agent_activity
+    from preloop.models.crud import crud_work_case
+    from preloop.services.session_reader import reader_scope
+
+    account_id = str(account.id)
+    summary = crud_managed_agent.get_summary_for_account(
+        db, account_id=account_id, agent_id=agent_id, include_usage=False
+    )
+    if summary is None or not filter_viewable(
+        db, current_user, VISIBLE_MANAGED_AGENT, [summary]
+    ):
+        raise HTTPException(404, "Managed agent not found")
+    try:
+        agent_uuid = UUID(str(summary["id"]))
+    except ValueError:
+        raise HTTPException(404, "Managed agent not found") from None
+    until = end_date or datetime.now(UTC)
+    if until.tzinfo is None:
+        until = until.replace(tzinfo=UTC)
+    since = start_date or until - timedelta(days=30)
+    if since.tzinfo is None:
+        since = since.replace(tzinfo=UTC)
+    if since >= until:
+        raise HTTPException(422, "Choose an end after the start.")
+    own = own_work_user_id(db, current_user)
+    in_scope = own is None or str(summary.get("owner_user_id")) == str(own)
+    cases_visible = in_scope and _agent_fact_allowed(db, current_user, "view_approvals")
+    sessions_visible = in_scope and _agent_fact_allowed(
+        db, current_user, "view_runtime_sessions"
+    )
+    facts = agent_activity.range_facts(
+        db,
+        account_id=account.id,
+        agent_id=agent_uuid,
+        scope=reader_scope(db, current_user) if sessions_visible else None,
+        cases_visible=cases_visible,
+        since=since,
+        until=until,
+    )
+    totals = AgentRangeTotals(
+        sessions=facts.sessions,
+        tool_calls=facts.tool_calls,
+        held=facts.held,
+        denied=facts.denied,
+        last_seen=facts.last_seen,
+    )
+    if not cases_visible:
+        return AgentActivityResponse(totals=totals, cases_visible=False)
+    rows = agent_activity.recent_cases(
+        db,
+        account_id=account.id,
+        agent_id=agent_uuid,
+        since=since,
+        until=until,
+        limit=limit,
+        before=_case_cursor(cursor),
+        status=case_status,
+    )
+    more = len(rows) > limit
+    rows = rows[:limit]
+    voters: list[Any] = []
+    for row in rows:
+        for vote in row.responses or []:
+            if isinstance(vote, dict) and vote.get("decision") in {
+                "approved",
+                "declined",
+            }:
+                voters.append(vote.get("user_id"))
+    visible_voters = [
+        voter for voter in voters if own is None or str(voter) == str(current_user.id)
+    ]
+    people = crud_work_case.users(db, account_id=account.id, user_ids=visible_voters)
+    cases: list[AgentRecentCase] = []
+    for row in rows:
+        decisive = next(
+            (
+                vote
+                for vote in reversed(row.responses or [])
+                if isinstance(vote, dict)
+                and vote.get("decision") in {"approved", "declined"}
+            ),
+            None,
+        )
+        person = people.get(str(decisive.get("user_id"))) if decisive else None
+        name = (
+            (person.full_name or person.username or person.email)
+            if person is not None
+            else None
+        )
+        requested = row.requested_at
+        cases.append(
+            AgentRecentCase(
+                id=str(row.id),
+                tool_name=row.tool_name,
+                server_name=row.server_name,
+                summary=row.summary,
+                status=str(row.status),
+                approver=name,
+                approver_hidden=decisive is not None and person is None,
+                decided_by_rule=bool(row.decided_by_ai or row.auto_approved_reason),
+                requested_at=(
+                    requested if requested.tzinfo else requested.replace(tzinfo=UTC)
+                ),
+                resolved_at=(
+                    row.resolved_at.replace(tzinfo=UTC)
+                    if row.resolved_at and row.resolved_at.tzinfo is None
+                    else row.resolved_at
+                ),
+                href=f"/console/approval/{row.id}",
+            )
+        )
+    next_cursor = None
+    if more and rows:
+        last = rows[-1]
+        next_cursor = f"{last.requested_at.isoformat()}|{last.id}"
+    return AgentActivityResponse(
+        totals=totals, cases=cases, cases_visible=True, next_cursor=next_cursor
+    )
 
 
 @router.get("/agents/{agent_id}/shared-sessions")

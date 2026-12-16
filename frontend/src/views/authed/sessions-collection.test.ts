@@ -191,6 +191,23 @@ describe('Sessions collection', () => {
     invalidateApiCaches();
   });
 
+  it('scopes the page and matched count from an agent All sessions link', async () => {
+    const el = await mount('?agentId=agent-7&range=last-7&status=ended');
+    await waitUntil(
+      () => table(el)?.rows.length && requests.some((q) => q.count_only)
+    );
+    for (const count of [false, true]) {
+      const q = requests.find(
+        (q) => Boolean(q.count_only) === count && q.filters?.state === 'ended'
+      );
+      expect(q?.filters).to.include({
+        agent_id: 'agent-7',
+        relative_minutes: 10080,
+        state: 'ended',
+      });
+    }
+  });
+
   for (const width of [360, 390, 767, 768, 820, 1199, 1200, 1280, 1440]) {
     it(`uses measured two-line slots, real links and compact actions at ${width}px`, async () => {
       await setViewport({ width, height: 844 });

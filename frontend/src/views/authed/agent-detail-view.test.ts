@@ -482,7 +482,17 @@ describe('AgentDetailView', () => {
           search: '?tab=access',
         });
         await fixture(element);
-        await waitUntil(() => element.shadowRoot!.querySelector('.tools-card'));
+        // The key's link opens Access: What this allows, then connections.
+        await waitUntil(
+          () => element.shadowRoot!.querySelector('[data-credentials-tab]'),
+          'Access tab',
+          { timeout: 4000 }
+        );
+        expect(
+          element
+            .shadowRoot!.querySelector('[role="tab"][aria-selected="true"]')
+            ?.textContent?.trim()
+        ).to.equal('Access');
         const block = element.shadowRoot!.querySelector(
           'effective-access-preview'
         );

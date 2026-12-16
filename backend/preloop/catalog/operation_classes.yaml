@@ -180,6 +180,8 @@
   get_account_managed_agent_api_v1_agents__agent_id__get
 - W PATCH /api/v1/agents/{agent_id}
   update_account_managed_agent_api_v1_agents__agent_id__patch
+- R GET /api/v1/agents/{agent_id}/activity
+  read_agent_activity_api_v1_agents__agent_id__activity_get
 - R GET /api/v1/agents/{agent_id}/approval-grants
   list_approval_scope_grants_api_v1_agents__agent_id__approval_grants_get
 - P DELETE /api/v1/agents/{agent_id}/approval-grants/{grant_id}
