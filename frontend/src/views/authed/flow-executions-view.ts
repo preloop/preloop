@@ -1,11 +1,6 @@
-import { bindRetryAccess, retryDisplayedRun } from './execution-retry';
-import {
-  canReadCost,
-  executionPermissions,
-  visibleExecution,
-} from './execution-cost';
-import { hasPermission } from '../../permissions';
 import { consoleHref } from '../../console-route-aliases';
+import { resolvedFlowListSession, type FlowListSession } from './flows-route';
+import './grouped-runs';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { flowRuntimeLabel } from '../../utils/flow-runtime';
 import { tableScrollStyles } from '../../styles/table-scroll';
@@ -647,35 +642,17 @@ export class FlowExecutionsView extends AuthedElement {
   private liveRefreshTimer?: number;
   private liveRefreshQueued = false;
 
-  /** Shared by the catalogue, pool and prompts across ordinary page reads. */
-  private access = new AbortController();
-  private retryAllowed = () => false;
-  @state() private retryPending = false;
-  private unbindScope?: () => void;
-  private unbindApi?: () => void;
-  private unbindPreferences?: () => void;
+  /** Set before connection by the frame; the new console mounts grouped Runs. */
+  consoleSession?: FlowListSession;
+  @state() private grouped?: FlowListSession;
 
   async connectedCallback(): Promise<void> {
     super.connectedCallback();
-    this.unbindApi = onApiCachesInvalidated((reason) => {
-      // Renewal can happen inside the page request that is about to resume.
-      if (reason !== 'refresh') this.scopeChanged();
-    });
-    this.unbindPreferences = subscribeConsolePreferences((reason) => {
-      if (reason === 'revoked') this.scopeChanged();
-    });
-    const generation = this.requestGeneration;
-    const session = await consoleSessionReady();
-    if (!this.isConnected || generation !== this.requestGeneration) return;
-    const permissions = session
-      ? session.permissions
-      : await executionPermissions();
-    if (!this.isConnected || generation !== this.requestGeneration) return;
-    if (
-      session?.cache !== currentConsoleSession()?.cache ||
-      !hasPermission(permissions, 'view_flows')
-    ) {
-      this.scopeChanged();
+    // Wait for the frame's choice on a cold load, as the Flows list does.
+    this.consoleSession ??= await resolvedFlowListSession();
+    if (!this.isConnected) return;
+    if (this.consoleSession?.enabled) {
+      this.grouped = this.consoleSession;
       return;
     }
     this.applyQueryParams();
@@ -1574,23 +1551,22 @@ export class FlowExecutionsView extends AuthedElement {
     const allowed = this.retryAllowed;
     this.retryPending = true;
     try {
-      await retryDisplayedRun(
-        execution,
-        flow,
-        signal,
-        () =>
-          this.isConnected &&
-          this.executions.includes(execution) &&
-          this.flowMap.get(execution.flow_id) === flow &&
-          allowed(),
-        () => !!flow?.ci_only,
-        (id) => {
-          window.location.href = router.urlForPath(
-            consoleHref(`/console/flows/executions/${id}`)
-          );
-        },
-        (message) => this.showToast(message),
-        () => void this.loadExecutions()
+      const result = await retryFlowExecution(execution.id);
+      if (result?.id) {
+        window.location.href = router.urlForPath(
+          consoleHref(`/console/flows/executions/${result.id}`)
+        );
+        return;
+      }
+      // The retry was accepted but named no run, so there is nowhere to go:
+      // say so rather than leaving the click looking ignored.
+      this.showToast(
+        'The retry did not return a new run. Check the executions list.'
+      );
+      await this.loadExecutions();
+    } catch (error) {
+      this.showToast(
+        error instanceof Error ? error.message : 'Could not retry the run'
       );
     } finally {
       this.retryPending = false;
@@ -1803,6 +1779,8 @@ export class FlowExecutionsView extends AuthedElement {
   }
 
   render() {
+    if (this.grouped)
+      return html`<console-runs-page .session=${this.grouped}></console-runs-page>`;
     const showTable = !this.narrowViewport || this.mobileTableExpanded;
     return html`
       <view-header headerText="Flow executions" width="wide"></view-header>

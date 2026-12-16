@@ -510,12 +510,13 @@ class CRUDFlow(CRUDBase[models.Flow]):
         account_id: Optional[str] = None,
         include_shared: bool = False,
         lightweight: bool = False,
-        lookup: Literal["ci", "chat", "trigger"] | None = None,
-        catalogue: FlowListQuery | None = None,
-        name_query: str = "",
+        lookup: Literal["ci", "chat"] | None = None,
+        include_retired: bool = True,
         **filters: Any,
     ) -> List[models.Flow]:
         """List flows with ``ai_model`` joined so ``ai_model_name`` is not N+1.
+
+        ``include_retired=False`` leaves retired flows out (the default lists).
 
         ``include_shared`` adds flows another account shares with
         ``account_id`` (account hook H3); only the flows list asks for them.
@@ -583,6 +584,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
                     self.model.agent_type,
                     self.model.is_enabled,
                     self.model.is_preset,
+                    self.model.retired_at,
                     self.model.source_preset_id,
                     self.model.prompt_customized,
                     self.model.tools_customized,
@@ -624,11 +626,8 @@ class CRUDFlow(CRUDBase[models.Flow]):
             else:
                 query = query.filter(self.model.account_id == account_id)
 
-        if name_query:
-            name = NameSearch(self.model.name, name_query)
-            query = query.filter(name.matches)
-            if not catalogue:
-                query = query.order_by(name.exact_first)
+        if not include_retired:
+            query = query.filter(self.model.retired_at.is_(None))
         for key, value in filters.items():
             if hasattr(self.model, key):
                 query = query.filter(getattr(self.model, key) == value)
@@ -643,10 +642,9 @@ class CRUDFlow(CRUDBase[models.Flow]):
         self,
         db: Session,
         *,
-        account_id: str | UUID,
+        account_id: str,
         include_shared: bool = False,
-        name_query: str = "",
-        catalogue: FlowListQuery | None = None,
+        include_retired: bool = True,
     ) -> int:
         """How many rows ``get_multi`` pages over for the same account scope.
 
@@ -678,11 +676,164 @@ class CRUDFlow(CRUDBase[models.Flow]):
             )
         else:
             query = query.filter(self.model.account_id == account_id)
-        if name_query:
-            query = query.filter(NameSearch(self.model.name, name_query).matches)
-        if catalogue:
-            query = catalogue.apply(query, count=True)
+        if not include_retired:
+            query = query.filter(self.model.retired_at.is_(None))
         return int(query.scalar() or 0)
+
+    # -- Grouping, retirement and dependencies (console work-02) ------------
+
+    def grouping_rows(self, db: Session, *, account_id: Any) -> List[models.Flow]:
+        """The account's own flows with only the columns grouping reads.
+
+        Args:
+            db: Database session.
+            account_id: Account whose flows are listed (presets excluded).
+
+        Returns:
+            Flows ordered by name then id.
+        """
+        return (
+            db.query(self.model)
+            .options(
+                load_only(
+                    self.model.id,
+                    self.model.account_id,
+                    self.model.name,
+                    self.model.is_enabled,
+                    self.model.is_preset,
+                    self.model.retired_at,
+                    self.model.config_revision,
+                    self.model.trigger_event_source,
+                    self.model.trigger_event_types,
+                    self.model.schedule_config,
+                    self.model.source_preset_id,
+                    self.model.runner_pool,
+                    self.model.git_clone_config,
+                    self.model.created_by_user_id,
+                    raiseload=True,
+                )
+            )
+            .filter(
+                self.model.account_id == account_id,
+                self.model.is_preset.is_(False),
+            )
+            .order_by(func.lower(self.model.name), self.model.id)
+            .all()
+        )
+
+    def names_by_id(self, db: Session, *, ids: List[Any]) -> dict[str, str]:
+        """Flow (or preset) names for a set of ids, in one query."""
+        unique = [value for value in dict.fromkeys(ids) if value]
+        if not unique:
+            return {}
+        rows = (
+            db.query(self.model.id, self.model.name)
+            .filter(self.model.id.in_(unique))
+            .all()
+        )
+        return {str(row.id): row.name for row in rows}
+
+    def dependents(self, db: Session, *, flow: models.Flow) -> List[models.Flow]:
+        """Unretired flows of the same account that depend on ``flow``.
+
+        Two dependencies exist: a flow chained on this flow's executions
+        (``trigger_config.flow_execution.upstream_flow_id``, #1417), and a
+        flow whose delegation allowlist (``callable_flows``) names it. A
+        retired flow would silently break either, so retirement is refused
+        while one exists. Paused dependents still count: resuming them
+        would bring the dependency back.
+
+        Args:
+            db: Database session.
+            flow: The flow about to be retired.
+
+        Returns:
+            The dependent flows, ordered by id.
+        """
+        rows = (
+            db.query(self.model)
+            .filter(
+                self.model.account_id == flow.account_id,
+                self.model.id != flow.id,
+                self.model.is_preset.is_(False),
+                self.model.retired_at.is_(None),
+                or_(
+                    self.model.trigger_event_source == "flow_execution",
+                    self.model.callable_flows.isnot(None),
+                ),
+            )
+            .order_by(self.model.id)
+            .all()
+        )
+        wanted = str(flow.id)
+        names = {str(flow.name or "").lower()}
+        if getattr(flow, "chat_alias", None):
+            names.add(str(flow.chat_alias).lower())
+        found: List[models.Flow] = []
+        for row in rows:
+            config = row.trigger_config if isinstance(row.trigger_config, dict) else {}
+            block = config.get("flow_execution")
+            if (
+                row.trigger_event_source == "flow_execution"
+                and isinstance(block, dict)
+                and str(block.get("upstream_flow_id")) == wanted
+            ):
+                found.append(row)
+                continue
+            entries = row.callable_flows if isinstance(row.callable_flows, list) else []
+            for entry in entries:
+                target = entry.get("flow") if isinstance(entry, dict) else None
+                if isinstance(target, str) and (
+                    target == wanted or target.lower() in names
+                ):
+                    found.append(row)
+                    break
+        return found
+
+    def set_lifecycle(
+        self,
+        db: Session,
+        *,
+        flow: models.Flow,
+        is_enabled: Optional[bool] = None,
+        retired: Optional[bool] = None,
+        user_id: Any = None,
+        commit: bool = True,
+    ) -> models.Flow:
+        """Pause, resume, retire or restore one flow.
+
+        Retiring also pauses; restoring clears retirement and leaves the
+        flow paused, so it runs again only after an explicit resume. Each
+        change is a configuration change and bumps ``config_revision``.
+
+        Args:
+            db: Database session.
+            flow: The flow (locked by the caller when it must be).
+            is_enabled: New enabled state, or None to keep it.
+            retired: True to retire, False to restore, None to keep.
+            user_id: Who retired it, recorded in ``retired_by``.
+            commit: Commit and refresh; False only flushes.
+
+        Returns:
+            The flow.
+        """
+        if retired is True:
+            flow.retired_at = datetime.now(timezone.utc)
+            flow.retired_by = user_id
+            flow.is_enabled = False
+        elif retired is False:
+            flow.retired_at = None
+            flow.retired_by = None
+            flow.is_enabled = False
+        if is_enabled is not None and retired is None:
+            flow.is_enabled = is_enabled
+        db.add(flow)
+        if commit:
+            db.commit()
+            db.refresh(flow)
+        else:
+            db.flush()
+        return flow
 
     def get_system_created(
         self, db: Session, *, account_id: Optional[Union[str, UUID]] = None

@@ -18266,29 +18266,6 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
-  /api/v1/console/inbox/count:
-    get:
-      tags:
-      - Console
-      summary: Read Waiting Count
-      description: Count the pending Inbox preview independently of its first page.
-      operationId: read_waiting_count_api_v1_console_inbox_count_get
-      responses:
-        '200':
-          description: Successful Response
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WaitingCount'
-        '401':
-          description: Invalid or expired credential
-        '403':
-          description: Operation or resource denied for restricted CI credentials
-        '503':
-          description: Credential verification unavailable
-      security:
-      - bearerAuth: []
-      x-restricted-ci: deny
   /api/v1/guide/me:
     get:
       tags:
@@ -26296,6 +26273,1050 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/runs/groups:
+    get:
+      tags:
+      - Flows
+      summary: Read Run Groups
+      description: 'Group runs by flow, outcome or cause under one snapshot.
+
+
+        The response''s ``as_of`` is the snapshot; send it back on every later
+
+        read of the same view so counts and pages agree.'
+      operationId: read_run_groups_api_v1_runs_groups_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: by
+        in: query
+        required: true
+        schema:
+          type: string
+          title: By
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: search
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Search
+      - name: runner_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Runner Id
+      - name: tracker_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tracker Id
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              type: string
+          - type: 'null'
+          title: Status
+      - name: include_skipped
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: true
+          title: Include Skipped
+      - name: started_after
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Started After
+      - name: started_before
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Started Before
+      - name: as_of
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: As Of
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunGroupPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/runs/count:
+    get:
+      tags:
+      - Flows
+      summary: Read Run Count
+      description: Matched runs, all runs in the same range and groups per dimension.
+      operationId: read_run_count_api_v1_runs_count_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: search
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Search
+      - name: runner_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Runner Id
+      - name: tracker_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tracker Id
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              type: string
+          - type: 'null'
+          title: Status
+      - name: include_skipped
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: true
+          title: Include Skipped
+      - name: started_after
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Started After
+      - name: started_before
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Started Before
+      - name: as_of
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: As Of
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunCount'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/runs/groups/{by}/{key}/runs:
+    get:
+      tags:
+      - Flows
+      summary: Read Run Group Members
+      description: One group's runs, newest first, keyset paged.
+      operationId: read_run_group_members_api_v1_runs_groups__by___key__runs_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: by
+        in: path
+        required: true
+        schema:
+          type: string
+          title: By
+      - name: key
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Key
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: search
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Search
+      - name: runner_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Runner Id
+      - name: tracker_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tracker Id
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              type: string
+          - type: 'null'
+          title: Status
+      - name: include_skipped
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: true
+          title: Include Skipped
+      - name: started_after
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Started After
+      - name: started_before
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Started Before
+      - name: as_of
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: As Of
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunGroupMemberPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/runs/groups/{by}/{key}/count:
+    get:
+      tags:
+      - Flows
+      summary: Read Run Group Count
+      description: How many runs one group holds under the shared filter.
+      operationId: read_run_group_count_api_v1_runs_groups__by___key__count_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: by
+        in: path
+        required: true
+        schema:
+          type: string
+          title: By
+      - name: key
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Key
+      - name: search
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Search
+      - name: runner_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Runner Id
+      - name: tracker_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tracker Id
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              type: string
+          - type: 'null'
+          title: Status
+      - name: include_skipped
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: true
+          title: Include Skipped
+      - name: started_after
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Started After
+      - name: started_before
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Started Before
+      - name: as_of
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: As Of
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MatchedCount'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/flows/groups:
+    get:
+      tags:
+      - Flows
+      summary: Read Flow Groups
+      description: Group flows by preset, tracker, pool or state; one group per flow.
+      operationId: read_flow_groups_api_v1_flows_groups_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: by
+        in: query
+        required: true
+        schema:
+          type: string
+          title: By
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: search
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Search
+      - name: state
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^(enabled|paused|retired)$
+          - type: 'null'
+          title: State
+      - name: tracker_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tracker Id
+      - name: pool
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Pool
+      - name: last_run_before
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Run Before
+      - name: never_run
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Never Run
+      - name: include_retired
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Include Retired
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FlowGroupPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/flows/count:
+    get:
+      tags:
+      - Flows
+      summary: Read Flow Count
+      description: Flows matching the filters, and all unretired visible flows.
+      operationId: read_flow_count_api_v1_flows_count_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: search
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Search
+      - name: state
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^(enabled|paused|retired)$
+          - type: 'null'
+          title: State
+      - name: tracker_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tracker Id
+      - name: pool
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Pool
+      - name: last_run_before
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Run Before
+      - name: never_run
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Never Run
+      - name: include_retired
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Include Retired
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FlowCount'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/flows/groups/{by}/{key}/flows:
+    get:
+      tags:
+      - Flows
+      summary: Read Flow Group Members
+      description: One group's flows, by name.
+      operationId: read_flow_group_members_api_v1_flows_groups__by___key__flows_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: by
+        in: path
+        required: true
+        schema:
+          type: string
+          title: By
+      - name: key
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Key
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: search
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Search
+      - name: state
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^(enabled|paused|retired)$
+          - type: 'null'
+          title: State
+      - name: tracker_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tracker Id
+      - name: pool
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Pool
+      - name: last_run_before
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Run Before
+      - name: never_run
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Never Run
+      - name: include_retired
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Include Retired
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FlowGroupMemberPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/flows/{flow_id}/retire:
+    post:
+      tags:
+      - Flows
+      summary: Retire Flow
+      description: 'Retire a flow: paused, refused by every start path, history kept.
+
+
+        409 ``has_dependents`` while another flow chains on it or may call it.'
+      operationId: retire_flow_api_v1_flows__flow_id__retire_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: flow_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Flow Id
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FlowLifecycleRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FlowLifecycleResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/flows/{flow_id}/restore:
+    post:
+      tags:
+      - Flows
+      summary: Restore Flow
+      description: Restore a retired flow. It stays paused until explicitly resumed.
+      operationId: restore_flow_api_v1_flows__flow_id__restore_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: flow_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Flow Id
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FlowLifecycleRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FlowLifecycleResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/work-selections/preview:
+    post:
+      tags:
+      - Flows
+      summary: Preview Work Selection
+      description: Freeze a bulk action's targets with their revisions for 15 minutes.
+      operationId: preview_work_selection_api_v1_work_selections_preview_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SelectionPreviewRequest'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SelectionPreview'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/work-selections/{selection_id}:
+    get:
+      tags:
+      - Flows
+      summary: Read Work Selection
+      description: A selection's state and item counts.
+      operationId: read_work_selection_api_v1_work_selections__selection_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: selection_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Selection Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SelectionProgress'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/work-selections/{selection_id}/items:
+    get:
+      tags:
+      - Flows
+      summary: Read Work Selection Items
+      description: A page of a selection's items with their current outcome.
+      operationId: read_work_selection_items_api_v1_work_selections__selection_id__items_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: selection_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Selection Id
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: outcome
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Outcome
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SelectionItemPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/work-selections/{selection_id}/apply:
+    post:
+      tags:
+      - Flows
+      summary: Apply Work Selection
+      description: 'Apply the eligible items, rechecking each one; replay by key.
+
+
+        409 ``expired`` after 15 minutes, 409 ``already_applied`` for another
+
+        key on an applied selection. Per-item permissions are rechecked here.'
+      operationId: apply_work_selection_api_v1_work_selections__selection_id__apply_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: selection_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Selection Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SelectionApplyRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SelectionProgress'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/flows:
     post:
       tags:
@@ -26376,6 +27397,15 @@ paths:
           starting at this time: runs, failed, cost, token_usage and last_run_at.
           The flows list states one period and needs runs and spend measured over
           the same one. Without it, token_usage covers all time, like estimated_cost.'
+      - name: include_retired
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Also list retired flows, which are left out by default.
+          default: false
+          title: Include Retired
+        description: Also list retired flows, which are left out by default.
       responses:
         '200':
           description: Successful Response
@@ -26513,64 +27543,15 @@ paths:
             format: date-time
           - type: 'null'
           title: Stats Since
-      - name: q
+      - name: include_retired
         in: query
         required: false
         schema:
-          type: string
-          maxLength: 200
-          description: Match flow names
-          default: ''
-          title: Q
-        description: Match flow names
-      - name: search
-        in: query
-        required: false
-        schema:
-          type: string
-          default: ''
-          title: Search
-      - name: type
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: array
-            items:
-              anyOf:
-              - type: string
-                format: uuid
-              - const: custom
-                type: string
-          - type: 'null'
-          title: Type
-      - name: status
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: array
-            items:
-              enum:
-              - enabled
-              - paused
-              - draft
-              - failing
-              type: string
-          - type: 'null'
-          title: Status
-      - name: sort
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: array
-            items:
-              type: string
-              pattern: ^-?(flow|trigger|status|last_run|runs|failed|tokens|cost)$
-            maxItems: 8
-          - type: 'null'
-          title: Sort
+          type: boolean
+          description: Also list retired flows, which are left out by default.
+          default: false
+          title: Include Retired
+        description: Also list retired flows, which are left out by default.
       responses:
         '200':
           description: Successful Response
@@ -29410,6 +30391,355 @@ paths:
             was created. Also returned for invalid request input (e.g. malformed flow_id).
         '500':
           description: No execution could be created (failure at/before the insert).
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/runners/groups:
+    get:
+      tags:
+      - Runners
+      summary: Read Runner Groups
+      description: Group runners by pool (first label) or owner; one group per runner.
+      operationId: read_runner_groups_api_v1_runners_groups_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: by
+        in: query
+        required: true
+        schema:
+          type: string
+          title: By
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: search
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Search
+      - name: state
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^(online|offline|paused|retired)$
+          - type: 'null'
+          title: State
+      - name: pool
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Pool
+      - name: owner_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Owner Id
+      - name: include_retired
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Include Retired
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunnerGroupPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/runners/count:
+    get:
+      tags:
+      - Runners
+      summary: Read Runner Count
+      description: Matched runners, all unretired visible runners and distinct pools.
+      operationId: read_runner_count_api_v1_runners_count_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: search
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Search
+      - name: state
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^(online|offline|paused|retired)$
+          - type: 'null'
+          title: State
+      - name: pool
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Pool
+      - name: owner_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Owner Id
+      - name: include_retired
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Include Retired
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunnerCount'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/runners/groups/{by}/{key}/runners:
+    get:
+      tags:
+      - Runners
+      summary: Read Runner Group Members
+      description: One group's runners, by name.
+      operationId: read_runner_group_members_api_v1_runners_groups__by___key__runners_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: by
+        in: path
+        required: true
+        schema:
+          type: string
+          title: By
+      - name: key
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Key
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: search
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Search
+      - name: state
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^(online|offline|paused|retired)$
+          - type: 'null'
+          title: State
+      - name: pool
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Pool
+      - name: owner_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Owner Id
+      - name: include_retired
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Include Retired
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunnerGroupMemberPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/runners/{runner_id}/retire:
+    post:
+      tags:
+      - Runners
+      summary: Retire Runner
+      description: 'Retire a runner you own: no new leases; assigned work finishes.
+
+
+        409 ``last_eligible_runner`` while an enabled flow''s pool has no other
+
+        runner. Once its work has finished, the runner''s reconnects are refused.'
+      operationId: retire_runner_api_v1_runners__runner_id__retire_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: runner_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Runner Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response Retire Runner Api V1 Runners  Runner Id  Retire Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/runners/{runner_id}/impact:
+    get:
+      tags:
+      - Runners
+      summary: Read Runner Impact
+      description: 'Enabled flows routed to this runner''s pools, before a consent,
+        capacity
+
+        or pool change; ``other_eligible_runners`` 0 means this runner is the only
+
+        one.'
+      operationId: read_runner_impact_api_v1_runners__runner_id__impact_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: runner_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Runner Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunnerImpact'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
         '401':
           description: Invalid or expired credential
         '403':
@@ -46902,6 +48232,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -46937,6 +48268,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -46948,6 +48280,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -47030,6 +48363,7 @@ components:
       properties:
         audio:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -47046,6 +48380,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -47056,6 +48391,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -47066,6 +48402,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -47100,6 +48437,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -59615,6 +60953,20 @@ components:
       - message
       title: FlowConfigWarning
       description: Non-blocking advice about a saved flow's configuration.
+    FlowCount:
+      properties:
+        matched:
+          type: integer
+          title: Matched
+        total:
+          type: integer
+          title: Total
+      type: object
+      required:
+      - matched
+      - total
+      title: FlowCount
+      description: Flows matching the filters and all flows in the default scope.
     FlowCreate:
       properties:
         chat_alias:
@@ -60904,6 +62256,193 @@ components:
       - revision
       title: FlowGovernorResponse
       description: The account's policy, its revision and the holds it causes now.
+    FlowGroup:
+      properties:
+        key:
+          type: string
+          title: Key
+        label:
+          type: string
+          title: Label
+        detail:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Detail
+        flows:
+          type: integer
+          title: Flows
+        paused:
+          type: integer
+          title: Paused
+        retired:
+          type: integer
+          title: Retired
+        latest_status:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Latest Status
+        latest_run_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Latest Run At
+      type: object
+      required:
+      - key
+      - label
+      - flows
+      - paused
+      - retired
+      title: FlowGroup
+      description: One group of flows; every flow is in exactly one group.
+    FlowGroupMember:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          type: string
+          title: Name
+        is_enabled:
+          type: boolean
+          title: Is Enabled
+        retired_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Retired At
+        config_revision:
+          type: integer
+          title: Config Revision
+        trigger_event_source:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Trigger Event Source
+        trigger_event_types:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Trigger Event Types
+        schedule_state:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Schedule State
+        last_run:
+          anyOf:
+          - $ref: '#/components/schemas/FlowLastRun'
+          - type: 'null'
+        total_runs:
+          type: integer
+          title: Total Runs
+          default: 0
+      type: object
+      required:
+      - id
+      - name
+      - is_enabled
+      - config_revision
+      title: FlowGroupMember
+      description: One flow row inside a group.
+    FlowGroupMemberPage:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/FlowGroupMember'
+          type: array
+          title: Items
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+      type: object
+      required:
+      - items
+      title: FlowGroupMemberPage
+      description: A page of one flow group's flows.
+    FlowGroupPage:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/FlowGroup'
+          type: array
+          title: Items
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+      type: object
+      required:
+      - items
+      title: FlowGroupPage
+      description: A page of flow groups.
+    FlowLastRun:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        status:
+          type: string
+          title: Status
+        start_time:
+          type: string
+          format: date-time
+          title: Start Time
+      type: object
+      required:
+      - id
+      - status
+      - start_time
+      title: FlowLastRun
+      description: The newest run of a flow.
+    FlowLifecycleRequest:
+      properties:
+        config_revision:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Config Revision
+          description: Apply only while the flow is still at this revision (412).
+      type: object
+      title: FlowLifecycleRequest
+      description: Optional revision precondition for a retire or restore.
+    FlowLifecycleResponse:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        is_enabled:
+          type: boolean
+          title: Is Enabled
+        retired_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Retired At
+        config_revision:
+          type: integer
+          title: Config Revision
+      type: object
+      required:
+      - id
+      - is_enabled
+      - config_revision
+      title: FlowLifecycleResponse
+      description: A flow's state after a retire or restore.
     FlowModelHealth:
       properties:
         status:
@@ -61399,6 +62938,12 @@ components:
             format: uuid
           - type: 'null'
           title: Created By User Id
+        retired_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Retired At
         created_at:
           type: string
           format: date-time
@@ -61704,6 +63249,12 @@ components:
             type: object
           - type: 'null'
           title: Schedule State
+        retired_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Retired At
         execution_stats:
           anyOf:
           - additionalProperties: true
@@ -69099,6 +70650,16 @@ components:
       title: Marketplace
       description: An explicit administrator-supplied source, never inferred from
         inventory.
+    MatchedCount:
+      properties:
+        matched:
+          type: integer
+          title: Matched
+      type: object
+      required:
+      - matched
+      title: MatchedCount
+      description: How many rows one group holds.
     McpResourceLink:
       properties:
         type:
@@ -71439,7 +73000,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -71456,7 +73016,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -77376,6 +78935,231 @@ components:
       - EXCLUDE
       title: RuleType
       description: Enum for rule types.
+    RunCount:
+      properties:
+        matched:
+          type: integer
+          title: Matched
+        total:
+          type: integer
+          title: Total
+        groups:
+          $ref: '#/components/schemas/RunGroupCounts'
+      type: object
+      required:
+      - matched
+      - total
+      - groups
+      title: RunCount
+      description: Matched runs, all runs in the range and groups per dimension.
+    RunGroup:
+      properties:
+        key:
+          type: string
+          title: Key
+        label:
+          type: string
+          title: Label
+        runs:
+          type: integer
+          title: Runs
+        failed:
+          type: integer
+          title: Failed
+        affected_flows:
+          type: integer
+          title: Affected Flows
+        latest:
+          anyOf:
+          - $ref: '#/components/schemas/RunGroupLatest'
+          - type: 'null'
+        estimated_cost_usd:
+          type: number
+          title: Estimated Cost Usd
+          default: 0.0
+        priced_runs:
+          type: integer
+          title: Priced Runs
+          default: 0
+      type: object
+      required:
+      - key
+      - label
+      - runs
+      - failed
+      - affected_flows
+      title: RunGroup
+      description: One group of runs under the shared filter and snapshot.
+    RunGroupCounts:
+      properties:
+        flow:
+          type: integer
+          title: Flow
+        outcome:
+          type: integer
+          title: Outcome
+        cause:
+          type: integer
+          title: Cause
+      type: object
+      required:
+      - flow
+      - outcome
+      - cause
+      title: RunGroupCounts
+      description: Groups per dimension.
+    RunGroupLatest:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        flow_id:
+          type: string
+          format: uuid
+          title: Flow Id
+        flow_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Flow Name
+        subject:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Subject
+        subject_url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Subject Url
+        start_time:
+          type: string
+          format: date-time
+          title: Start Time
+      type: object
+      required:
+      - id
+      - flow_id
+      - start_time
+      title: RunGroupLatest
+      description: The newest run of a group.
+    RunGroupMember:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        flow_id:
+          type: string
+          format: uuid
+          title: Flow Id
+        flow_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Flow Name
+        status:
+          type: string
+          title: Status
+        outcome:
+          type: string
+          title: Outcome
+        failure_category:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Failure Category
+        cause_label:
+          type: string
+          title: Cause Label
+        start_time:
+          type: string
+          format: date-time
+          title: Start Time
+        end_time:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: End Time
+        subject:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Subject
+        subject_url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Subject Url
+        estimated_cost_usd:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Estimated Cost Usd
+        runner_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runner Name
+        can_stop:
+          type: boolean
+          title: Can Stop
+          default: false
+        can_retry:
+          type: boolean
+          title: Can Retry
+          default: false
+      type: object
+      required:
+      - id
+      - flow_id
+      - status
+      - outcome
+      - cause_label
+      - start_time
+      title: RunGroupMember
+      description: One run row inside a group.
+    RunGroupMemberPage:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/RunGroupMember'
+          type: array
+          title: Items
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+      type: object
+      required:
+      - items
+      title: RunGroupMemberPage
+      description: A page of one group's runs.
+    RunGroupPage:
+      properties:
+        as_of:
+          type: string
+          format: date-time
+          title: As Of
+        items:
+          items:
+            $ref: '#/components/schemas/RunGroup'
+          type: array
+          title: Items
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+      type: object
+      required:
+      - as_of
+      - items
+      title: RunGroupPage
+      description: A page of run groups with the snapshot every later read must echo.
     RunPresetItemResult:
       properties:
         issue_id:
@@ -77541,6 +79325,24 @@ components:
       - flow_execution_consent
       title: RunnerConsentUpdate
       description: Owner preference for flow executions on a private runner.
+    RunnerCount:
+      properties:
+        matched:
+          type: integer
+          title: Matched
+        total:
+          type: integer
+          title: Total
+        pools:
+          type: integer
+          title: Pools
+      type: object
+      required:
+      - matched
+      - total
+      - pools
+      title: RunnerCount
+      description: Runners matching the filters, all runners and distinct pools.
     RunnerDeleteResponse:
       properties:
         id:
@@ -77677,6 +79479,208 @@ components:
       - created_at
       title: RunnerFlowGrantResponse
       description: An active grant as shown on the runner page and the approval list.
+    RunnerGroup:
+      properties:
+        key:
+          type: string
+          title: Key
+        label:
+          type: string
+          title: Label
+        detail:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Detail
+        runners:
+          type: integer
+          title: Runners
+        online:
+          type: integer
+          title: Online
+        busy:
+          type: integer
+          title: Busy
+        paused:
+          type: integer
+          title: Paused
+        available:
+          type: integer
+          title: Available
+        retired:
+          type: integer
+          title: Retired
+      type: object
+      required:
+      - key
+      - label
+      - runners
+      - online
+      - busy
+      - paused
+      - available
+      - retired
+      title: RunnerGroup
+      description: One group of runners; every runner is in exactly one group.
+    RunnerGroupMember:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          type: string
+          title: Name
+        owner_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Owner Name
+        owner_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Owner Id
+        status:
+          type: string
+          title: Status
+        paused:
+          type: boolean
+          title: Paused
+        retired_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Retired At
+        capacity:
+          type: integer
+          title: Capacity
+        concurrency:
+          type: integer
+          title: Concurrency
+        reported_concurrency:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Reported Concurrency
+        running:
+          type: integer
+          title: Running
+        last_heartbeat:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Heartbeat
+        flow_execution_consent:
+          type: string
+          title: Flow Execution Consent
+        labels:
+          items:
+            type: string
+          type: array
+          title: Labels
+        is_owner:
+          type: boolean
+          title: Is Owner
+        revision:
+          type: integer
+          title: Revision
+          default: 1
+      type: object
+      required:
+      - id
+      - name
+      - status
+      - paused
+      - capacity
+      - concurrency
+      - running
+      - flow_execution_consent
+      - labels
+      - is_owner
+      title: RunnerGroupMember
+      description: One runner row inside a group.
+    RunnerGroupMemberPage:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/RunnerGroupMember'
+          type: array
+          title: Items
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+      type: object
+      required:
+      - items
+      title: RunnerGroupMemberPage
+      description: A page of one runner group's runners.
+    RunnerGroupPage:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/RunnerGroup'
+          type: array
+          title: Items
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+      type: object
+      required:
+      - items
+      title: RunnerGroupPage
+      description: A page of runner groups.
+    RunnerImpact:
+      properties:
+        runner_id:
+          type: string
+          format: uuid
+          title: Runner Id
+        flows:
+          items:
+            $ref: '#/components/schemas/RunnerImpactFlow'
+          type: array
+          title: Flows
+        only_runner_for:
+          type: integer
+          title: Only Runner For
+      type: object
+      required:
+      - runner_id
+      - flows
+      - only_runner_for
+      title: RunnerImpact
+      description: What changing this runner's consent, capacity or pool would touch.
+    RunnerImpactFlow:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          type: string
+          title: Name
+        pool:
+          type: string
+          title: Pool
+        other_eligible_runners:
+          type: integer
+          title: Other Eligible Runners
+      type: object
+      required:
+      - id
+      - name
+      - pool
+      - other_eligible_runners
+      title: RunnerImpactFlow
+      description: An enabled flow whose runs would route to this runner.
     RunnerPolicy:
       properties:
         requirement:
@@ -77992,6 +79996,16 @@ components:
             format: date-time
           - type: 'null'
           title: Presence Since
+        revision:
+          type: integer
+          title: Revision
+          default: 1
+        retired_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Retired At
         created_at:
           type: string
           format: date-time
@@ -78175,6 +80189,16 @@ components:
             format: date-time
           - type: 'null'
           title: Presence Since
+        revision:
+          type: integer
+          title: Revision
+          default: 1
+        retired_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Retired At
         created_at:
           type: string
           format: date-time
@@ -80839,6 +82863,288 @@ components:
         \    threshold: Finite threshold in [0, 1] this deployment screens at.\n \
         \   primary_outcome: Optional lowercase label naming the dominant rule\n \
         \       category; omitted for benign content."
+    SelectionApplyRequest:
+      properties:
+        idempotency_key:
+          type: string
+          maxLength: 200
+          minLength: 1
+          title: Idempotency Key
+      type: object
+      required:
+      - idempotency_key
+      title: SelectionApplyRequest
+      description: Apply with a caller-chosen key; the same key replays the receipts.
+    SelectionCounts:
+      properties:
+        eligible:
+          type: integer
+          title: Eligible
+          default: 0
+        applied:
+          type: integer
+          title: Applied
+          default: 0
+        already:
+          type: integer
+          title: Already
+          default: 0
+        changed:
+          type: integer
+          title: Changed
+          default: 0
+        failed:
+          type: integer
+          title: Failed
+          default: 0
+        rejected:
+          type: integer
+          title: Rejected
+          default: 0
+        blocked:
+          type: integer
+          title: Blocked
+          default: 0
+      type: object
+      title: SelectionCounts
+      description: Item counts by outcome.
+    SelectionGroup:
+      properties:
+        by:
+          type: string
+          title: By
+        key:
+          type: string
+          title: Key
+      type: object
+      required:
+      - by
+      - key
+      title: SelectionGroup
+      description: One group of a grouped list.
+    SelectionIdsScope:
+      properties:
+        type:
+          type: string
+          const: ids
+          title: Type
+        ids:
+          items:
+            type: string
+            format: uuid
+          type: array
+          maxItems: 10000
+          title: Ids
+      type: object
+      required:
+      - type
+      title: SelectionIdsScope
+      description: Explicit targets.
+    SelectionItem:
+      properties:
+        target_id:
+          type: string
+          format: uuid
+          title: Target Id
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+        subject:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Subject
+        outcome:
+          type: string
+          title: Outcome
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+      type: object
+      required:
+      - target_id
+      - outcome
+      title: SelectionItem
+      description: One frozen target and its current outcome.
+    SelectionItemPage:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/SelectionItem'
+          type: array
+          title: Items
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+      type: object
+      required:
+      - items
+      title: SelectionItemPage
+      description: A page of selection items.
+    SelectionPreview:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        kind:
+          type: string
+          title: Kind
+        action:
+          type: string
+          title: Action
+        expires_at:
+          type: string
+          format: date-time
+          title: Expires At
+        query_hash:
+          type: string
+          title: Query Hash
+        eligible_count:
+          type: integer
+          title: Eligible Count
+        already_count:
+          type: integer
+          title: Already Count
+        blocked_count:
+          type: integer
+          title: Blocked Count
+        changed_count:
+          type: integer
+          title: Changed Count
+        items_preview:
+          items:
+            $ref: '#/components/schemas/SelectionItem'
+          type: array
+          title: Items Preview
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+      type: object
+      required:
+      - id
+      - kind
+      - action
+      - expires_at
+      - query_hash
+      - eligible_count
+      - already_count
+      - blocked_count
+      - changed_count
+      - items_preview
+      title: SelectionPreview
+      description: A frozen selection and the first page of its items.
+    SelectionPreviewRequest:
+      properties:
+        kind:
+          type: string
+          enum:
+          - run
+          - flow
+          - runner
+          title: Kind
+        action:
+          type: string
+          enum:
+          - stop
+          - pause
+          - resume
+          - retire
+          - restore
+          title: Action
+        scope:
+          oneOf:
+          - $ref: '#/components/schemas/SelectionIdsScope'
+          - $ref: '#/components/schemas/SelectionQueryScope'
+          title: Scope
+          discriminator:
+            propertyName: type
+            mapping:
+              ids: '#/components/schemas/SelectionIdsScope'
+              query: '#/components/schemas/SelectionQueryScope'
+        exclude_ids:
+          items:
+            type: string
+            format: uuid
+          type: array
+          maxItems: 10000
+          title: Exclude Ids
+      type: object
+      required:
+      - kind
+      - action
+      - scope
+      title: SelectionPreviewRequest
+      description: What to act on and how.
+    SelectionProgress:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        kind:
+          type: string
+          title: Kind
+        action:
+          type: string
+          title: Action
+        state:
+          type: string
+          enum:
+          - previewed
+          - applying
+          - applied
+          - expired
+          title: State
+        counts:
+          $ref: '#/components/schemas/SelectionCounts'
+        expires_at:
+          type: string
+          format: date-time
+          title: Expires At
+      type: object
+      required:
+      - id
+      - kind
+      - action
+      - state
+      - counts
+      - expires_at
+      title: SelectionProgress
+      description: A selection's state and counts.
+    SelectionQueryScope:
+      properties:
+        type:
+          type: string
+          const: query
+          title: Type
+        filters:
+          additionalProperties: true
+          type: object
+          title: Filters
+        group:
+          anyOf:
+          - $ref: '#/components/schemas/SelectionGroup'
+          - type: 'null'
+        as_of:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: As Of
+      type: object
+      required:
+      - type
+      title: SelectionQueryScope
+      description: Every target the list filters (and optional group) match.
     SensitiveDataDetectorsConfig:
       properties:
         types:
@@ -87943,7 +90249,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

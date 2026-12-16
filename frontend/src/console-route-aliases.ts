@@ -128,11 +128,6 @@ export const CONSOLE_ROUTE_ALIASES: readonly ConsoleRouteAlias[] = [
     capability: 'account_hierarchy',
   },
   {
-    legacy: 'settings/roles',
-    path: 'people/roles',
-    component: 'roles-view',
-  },
-  {
     legacy: 'settings/users/:userId',
     path: 'people/:userId',
     component: 'user-detail-view',
@@ -514,16 +509,6 @@ export function withConsoleAliases(children: readonly Route[]): Route[] {
     const legacy = byPath.get(alias.legacy);
     if (legacy) {
       const { children: _children, ...route } = legacy;
-      if (alias.path === 'people/:userId') {
-        // Literal paths match before decoding. An encoded spelling of
-        // "roles" must reach the same host, never a person lookup.
-        route.action = (context, commands) =>
-          context.params.userId === 'roles'
-            ? commands.redirect(
-                '/console/people/roles' + context.search + context.hash
-              )
-            : legacy.action?.(context, commands);
-      }
       aliases.push({ ...route, path: alias.path });
     } else if (alias.capability) {
       // Without the capability, keep the address from being read as a

@@ -105,6 +105,7 @@ async def test_read_flows(mock_account: Account, mocker: MockerFixture):
         limit=100,
         include_shared=True,
         lightweight=False,
+        include_retired=False,
     )
 
 

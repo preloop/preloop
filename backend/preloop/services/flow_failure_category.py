@@ -291,6 +291,85 @@ FAILURE_CATEGORIES = (
     FAILURE_CATEGORY_UNKNOWN,
 )
 
+#: Group key for a failed run whose category was never recorded.
+CAUSE_KEY_UNKNOWN = FAILURE_CATEGORY_UNKNOWN
+#: Group key for every run that did not fail.
+CAUSE_KEY_NONE = "none"
+
+#: Readable label for each closed key, for grouped views. Wording follows the
+#: console's chips (frontend/src/utils/failure-category.ts), sentence cased.
+FAILURE_CATEGORY_LABELS = {
+    FAILURE_CATEGORY_RUNNER_UNAVAILABLE: "No runner available",
+    FAILURE_CATEGORY_CI_AUTHORIZATION: "CI authorization denied",
+    FAILURE_CATEGORY_FLOW_CONFIG: "Flow configuration",
+    FAILURE_CATEGORY_AGENT_TOOL_LOOP: "Repeated tool loop",
+    FAILURE_CATEGORY_AGENT_REPORTED_FAILURE: "Agent reported failure",
+    FAILURE_CATEGORY_ORCHESTRATOR_ERROR: "Flow controller error",
+    FAILURE_CATEGORY_EXECUTION_ERROR: "Execution error",
+    FAILURE_CATEGORY_MODEL_POLICY: "Provider policy refusal",
+    FAILURE_CATEGORY_PRECHECK_FAILED: "Pre-check failed",
+    FAILURE_CATEGORY_RUNNER_CONFLICT: "Runner conflict",
+    FAILURE_CATEGORY_RUNNER_ERROR: "Runner error",
+    FAILURE_CATEGORY_LAUNCH_PAYLOAD_TOO_LARGE: "Setup too large",
+    FAILURE_CATEGORY_MODEL_TRANSIENT: "Model provider interrupted",
+    FAILURE_CATEGORY_MODEL_AUTH: "Model credentials rejected",
+    FAILURE_CATEGORY_PROVIDER_BILLING: "Provider billing",
+    FAILURE_CATEGORY_BUDGET_EXCEEDED: "Budget exceeded",
+    FAILURE_CATEGORY_DEFAULT_LIMIT_REACHED: "Default limit reached",
+    FAILURE_CATEGORY_REPEATED_UPSTREAM_FAILURE: "Repeated upstream failure",
+    FAILURE_CATEGORY_MODEL_QUOTA: "Model quota",
+    FAILURE_CATEGORY_MODEL_CONFIG: "Model configuration",
+    FAILURE_CATEGORY_NO_CONFIRMATION: "No completion confirmation",
+    FAILURE_CATEGORY_CONTEXT_TRUNCATED: "Context truncation suspected",
+    FAILURE_CATEGORY_AGENT_NO_PROGRESS: "Agent made no progress",
+    FAILURE_CATEGORY_PUBLICATION_MISSING: "No pull request",
+    FAILURE_CATEGORY_PUBLICATION_FAILED: "Push refused",
+    FAILURE_CATEGORY_RESULT_SCHEMA_INVALID: "Result schema invalid",
+    FAILURE_CATEGORY_RESULT_SELECTION_FAILED: "Result selection failed",
+    FAILURE_CATEGORY_REPOSITORY_ACCESS: "Repository access",
+    FAILURE_CATEGORY_REVIEW_BINDING_MISMATCH: "Review not bound",
+    FAILURE_CATEGORY_REVIEW_DEGENERATE: "Review has no substance",
+    FAILURE_CATEGORY_REVIEW_NOT_INSPECTED: "Review not inspected",
+    FAILURE_CATEGORY_SETUP_FAILED: "Setup failed",
+    FAILURE_CATEGORY_VERIFICATION_FAILED: "Verification failed",
+    FAILURE_CATEGORY_VERIFICATION_BLOCKED: "Verification blocked",
+    FAILURE_CATEGORY_TOOL_ERROR: "Tool error",
+    FAILURE_CATEGORY_AGENT_ERROR: "Agent error",
+    FAILURE_CATEGORY_MODEL_STREAM_IDLE: "Model stream idle",
+    FAILURE_CATEGORY_APPROVAL_DENIED: "Approval denied",
+    FAILURE_CATEGORY_APPROVAL_TIMEOUT: "Approval timed out",
+    FAILURE_CATEGORY_APPROVAL_UNAVAILABLE: "Approval unavailable",
+    FAILURE_CATEGORY_HOOK_BINDING_INVALID: "Hook binding invalid",
+    FAILURE_CATEGORY_RESUME_FAILED: "Resume failed",
+    FAILURE_CATEGORY_GATEWAY_BYPASSED: "Gateway bypassed",
+    FAILURE_CATEGORY_TIMEOUT: "Timed out",
+    FAILURE_CATEGORY_CANCELLED: "Cancelled",
+    CAUSE_KEY_UNKNOWN: "Cause unknown",
+    CAUSE_KEY_NONE: "No failure",
+}
+
+
+def failure_category_label(key: Optional[str]) -> str:
+    """Return the readable label for a cause key, with a fallback.
+
+    Args:
+        key: A failure category, ``unknown``, ``none`` or None (a failed run
+            without a recorded category).
+
+    Returns:
+        The mapped label; ``Cause unknown`` for None or empty; a sentence-cased
+        rendering of an unmapped key, so a category added later still reads
+        as words rather than an identifier.
+    """
+    if not key:
+        return FAILURE_CATEGORY_LABELS[CAUSE_KEY_UNKNOWN]
+    label = FAILURE_CATEGORY_LABELS.get(key)
+    if label is not None:
+        return label
+    words = key.replace("_", " ").replace("-", " ").strip()
+    return (words[:1].upper() + words[1:]) if words else "Cause unknown"
+
+
 # Column width; keep in sync with the migration.
 FAILURE_CATEGORY_MAX_LENGTH = 32
 

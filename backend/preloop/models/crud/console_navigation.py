@@ -8,8 +8,6 @@ from sqlalchemy import Select, func, literal, or_, select, true
 from sqlalchemy.orm import Session, aliased, lazyload
 
 from preloop.models import models
-from preloop.models.crud.flow_conversation import ordinary_conversation
-from preloop.models.crud.flow_visibility import ordinary_flow, ordinary_session_id
 from preloop.models.crud.session_supervision import _owned_sessions
 from preloop.plugins import account_hooks
 
@@ -114,11 +112,7 @@ def existence(
     flow = models.Flow
     if "flows" in allowed:
         probe(
-            "flow",
-            flow,
-            ordinary_flow(),
-            flow.is_preset.is_(False),
-            resource=account_hooks.VISIBLE_FLOW,
+            "flow", flow, flow.is_preset.is_(False), resource=account_hooks.VISIBLE_FLOW
         )
     if "runners" in allowed:
         probe("runner", models.FlowRunner, resource=account_hooks.VISIBLE_RUNNER)
@@ -128,26 +122,15 @@ def existence(
     owned = [flow.created_by_user_id == owner] if owner is not None else []
     runs: Select[tuple[UUID]] = select(execution.id).where(execution.flow_id == flow.id)
     if "runs" in allowed:
-        probe(
-            "run",
-            flow,
-            ordinary_flow(),
-            *owned,
-            runs.exists(),
-            resource=account_hooks.VISIBLE_FLOW,
-        )
+        probe("run", flow, *owned, runs.exists(), resource=account_hooks.VISIBLE_FLOW)
     if "sessions" in allowed:
-        visible = ordinary_session_id(models.RuntimeSession.id, account)
         if owner is None:
-            probe("runtime", models.RuntimeSession, visible)
+            probe("runtime", models.RuntimeSession)
         else:
-            probes["runtime"] = (
-                _owned_sessions(str(account), owner).where(visible).exists()
-            )
+            probes["runtime"] = _owned_sessions(str(account), owner).exists()
         probe(
             "conversation",
             models.FlowConversation,
-            ordinary_conversation(),
             models.FlowConversation.owner_user_id == user.id,
         )
     if "events" in allowed:
@@ -160,7 +143,6 @@ def existence(
         probe(
             "delivery",
             flow,
-            ordinary_flow(),
             *owned,
             flow.agent_config["report_kind"].as_string() == "delivery_report",
             runs.where(
