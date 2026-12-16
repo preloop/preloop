@@ -4333,6 +4333,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             cost_stats = (
                 db.query(
                     ApiUsage.flow_id,
+                    func.count(ApiUsage.estimated_cost).label("priced"),
                     func.count(ApiUsage.id)
                     .filter(unpriced_execution_condition())
                     .label("unpriced"),
@@ -4363,6 +4364,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 .all()
             )
 
+        priced = {str(row.flow_id) for row in cost_stats if row.priced}
         unpriced = {str(row.flow_id): row.unpriced for row in cost_stats}
         cost_map = {str(row.flow_id): row.estimated_cost for row in cost_stats}
         # Lifetime tokens, split the same way the windowed figures are, so a
@@ -4535,6 +4537,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 self.flow_id = row.flow_id
                 self.lifetime_runs = row.lifetime_runs
                 self.lifetime_failed = row.lifetime_failed
+                self.has_priced_usage = str(row.flow_id) in priced
                 self.lifetime_unpriced = unpriced.get(str(row.flow_id), 0)
                 self.total_execs = row.total_execs
                 self.running_execs = row.running_execs

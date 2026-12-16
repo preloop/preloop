@@ -146,9 +146,21 @@ export function isSubjectFallback(exec: ExecutionSubjectSource): boolean {
  * are themselves clickable.
  */
 export function renderExecutionSubject(
-  exec: ExecutionSubjectSource
+  exec: ExecutionSubjectSource,
+  caseHref?: string
 ): TemplateResult {
-  const text = executionSubjectText(exec);
+  // A case link and the source or CI links must be independent tab stops.
+  // Time-ordered IDs can share the entire short prefix on the same page.
+  const hasCase = caseHref && isSafeSubjectUrl(caseHref);
+  const label = executionSubjectText(exec);
+  const text =
+    hasCase &&
+    exec.id &&
+    exec.id.length > 8 &&
+    isSubjectFallback(exec) &&
+    label === shortExecutionId(exec.id)
+      ? `Run …${exec.id.slice(-8)}`
+      : label;
   const url = executionSubjectUrl(exec);
   const fallback = isSubjectFallback(exec);
   const className = `execution-subject${fallback ? ' is-fallback' : ''}`;
@@ -169,13 +181,17 @@ export function renderExecutionSubject(
           rel="noopener noreferrer"
           title=${text}
           @click=${(event: Event) => event.stopPropagation()}
-          ><span class="execution-subject-text">${text}</span
-          ><sl-icon
+          aria-label=${hasCase ? `Open source for ${text} in a new tab` : nothing}
+          >${hasCase ? nothing : html`<span class="execution-subject-text">${text}</span>`}<sl-icon
             name="box-arrow-up-right"
             label="Opens in a new tab"
           ></sl-icon
         ></a>`
-      : html`<span class="execution-subject-text" title=${text}>${text}</span>`;
+      : hasCase
+        ? nothing
+        : html`<span class="execution-subject-text" title=${text}
+            >${text}</span
+          >`;
 
   // "via GitHub Actions", linking to the CI run when a safe URL was recorded.
   const hint = ci
@@ -194,7 +210,15 @@ export function renderExecutionSubject(
         >`
     : nothing;
 
-  return html`<span class=${className}>${main}${hint}</span>`;
+  const run = hasCase
+    ? html`<a
+        class="case-link execution-subject-link"
+        href=${caseHref}
+        title=${exec.id || text}
+        ><span class="execution-subject-text">${text}</span></a
+      >`
+    : nothing;
+  return html`<span class=${className}>${run}${main}${hint}</span>`;
 }
 
 /** Shared styling for the two shapes above, as a plain CSS string. */

@@ -438,3 +438,24 @@ def test_flow_case_summary_and_visibility(
         assert client.get(url).json()["execution_stats"]["estimated_cost"] is None
         assert client.get(cases).json()[0]["estimated_cost"] is None
         assert client.get(url + "/review-cost").status_code == 403
+
+
+def test_case_estimate_is_not_a_metered_flow_total(
+    client: TestClient, flow: models.Flow, db_session: Session, test_user: models.User
+) -> None:
+    """A missing gateway total is distinct from a genuinely free call."""
+    from tests.endpoints.test_flow_execution_totals import _gateway_row
+    from tests.endpoints.test_review_setup import _attempt
+
+    run = _attempt(db_session, str(flow.id), "SUCCEEDED")
+    run.estimated_cost = 0.25
+    db_session.flush()
+    url = f"/api/v1/flows/{flow.id}"
+    assert client.get(url).json()["execution_stats"]["estimated_cost"] is None
+    _gateway_row(db_session, test_user, run.id, None, flow_id=flow.id)
+    db_session.flush()
+    assert client.get(url).json()["execution_stats"]["estimated_cost"] is None
+    _gateway_row(db_session, test_user, run.id, 0.0, flow_id=flow.id)
+    db_session.flush()
+    stats = client.get(url).json()["execution_stats"]
+    assert stats["estimated_cost"] == 0 and stats["unpriced_requests"] == 1

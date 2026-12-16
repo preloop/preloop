@@ -6339,8 +6339,8 @@ def read_flow(
             "first_execution_id": crud_flow_execution.first_run_id(db, flow_id=flow.id)
             if stat and getattr(stat, "lifetime_runs", 0)
             else None,
-            "estimated_cost": float(getattr(stat, "estimated_cost", 0.0) or 0.0)
-            if cost_visible
+            "estimated_cost": float(stat.estimated_cost)
+            if cost_visible and stat and getattr(stat, "has_priced_usage", False)
             else None,
             "unpriced_requests": getattr(stat, "lifetime_unpriced", 0)
             if cost_visible

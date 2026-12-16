@@ -722,14 +722,20 @@ export class FlowView extends LitElement {
             justify-content: flex-start;
           }
           .flow-facts {
-            grid-template-columns: minmax(0, 1fr);
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            align-items: start;
+          }
+          .case-time {
+            display: flex;
+            flex-direction: row-reverse;
+            justify-content: flex-end;
+            gap: var(--sl-spacing-small);
+            grid-column: 1 / -1;
+            text-align: left;
           }
           .case-row {
             grid-template-columns: minmax(0, 1fr) auto;
-          }
-          .case-time {
-            grid-column: 1 / -1;
-            text-align: left;
+            row-gap: var(--sl-spacing-2x-small);
           }
           .edit-foot {
             flex-direction: column-reverse;
@@ -2117,7 +2123,7 @@ export class FlowView extends LitElement {
         loading || this.canViewCost
           ? html`<div>
               <span class="fact-label"
-                >${this.isReviewer ? 'Cost per review' : 'Cost so far'}</span
+                >${this.isReviewer ? 'Cost per review' : 'Metered cost'}</span
               >
               ${
                 loading
@@ -2227,11 +2233,12 @@ export class FlowView extends LitElement {
                     (exec: any) =>
                       html`<li class="case-row">
                         <div class="case-subject">
-                          <a
-                            class="case-link"
-                            href=${consoleHref(`/console/flows/executions/${exec.id}`)}
-                            >${renderExecutionSubject(exec)}</a
-                          >
+                          ${renderExecutionSubject(
+                            exec,
+                            consoleHref(
+                              `/console/flows/executions/${encodeURIComponent(exec.id)}`
+                            )
+                          )}
                           ${renderPrecheckSkipLine(exec)}
                         </div>
                         ${statusBadge(executionStatusLabel(exec.status), this.getStatusVariant(exec.status))}
@@ -2385,8 +2392,8 @@ export class FlowView extends LitElement {
           over ${formatCount(total)} case${total === 1 ? '' : 's'}.
         </p>
         <p class="meta">
-          Estimated from metered model calls. Calls without a price are not
-          counted.
+          Only priced model calls count toward the total. A case may show its
+          saved estimate when metering is unavailable.
           <a
             href=${consoleHref(
               `/console/spend?flow_id=${encodeURIComponent(this.flowId || '')}`
