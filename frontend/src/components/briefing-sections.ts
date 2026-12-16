@@ -21,6 +21,7 @@ import {
   type UsageUnit,
 } from '../console-briefing-api';
 import { readStatus } from '../console-read-cache';
+import { briefingVisit, type BriefingVisit } from '../utils/briefing-visit';
 import { currentConsoleSession } from '../console-session';
 import { hasPermission } from '../permissions';
 import consoleStyles from '../styles/console-styles.css?inline';
@@ -173,9 +174,12 @@ export class BriefingSections extends LitElement {
   @state() private savingUnit = false;
   @state() private limitsOpen = false;
   @state() private notice = '';
+  @state() private refused?: BriefingSectionId;
   private abort = new AbortController();
   private pending = new Map<BriefingSectionId, AbortController>();
   private timer = 0;
+  private visit?: BriefingVisit;
+  private toggleRevision = new Map<BriefingSectionId, number>();
   @state() private navigation = getNavigation();
   private readonly phone = window.matchMedia('(max-width:767px)');
   private resize = (): void => this.requestUpdate();
@@ -347,7 +351,7 @@ export class BriefingSections extends LitElement {
         inline-size: 70%;
       }
       .notice {
-        margin: var(--sl-spacing-x-small) 0 0;
+        margin: 0 var(--sl-spacing-medium) var(--sl-spacing-small);
         font-size: var(--console-text-meta);
         color: var(--console-meta-color);
       }
@@ -358,7 +362,7 @@ export class BriefingSections extends LitElement {
         padding-top: var(--sl-spacing-small);
       }
       .reserved.usage {
-        min-height: 14rem;
+        min-height: 12rem;
       }
       .reserved.activity {
         min-height: 23rem;
@@ -438,12 +442,20 @@ export class BriefingSections extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     this.abort = new AbortController();
+    this.visit = briefingVisit();
+    this.openLocal = { ...this.visit?.open };
+    this.refused = this.visit?.refused;
+    this.notice = '';
     this.unit = initialUnit(getConsolePreferences().usage_unit);
     const cache = currentConsoleSession()?.cache;
     if (cache)
       this.cleanup.push(
         cache.onDispose(() => {
           this.stop();
+          this.visit = undefined;
+          this.openLocal = {};
+          this.refused = undefined;
+          this.notice = '';
           this.limitsOpen = false;
           this.filtered = {};
           this.reads = {};
@@ -456,6 +468,7 @@ export class BriefingSections extends LitElement {
       subscribeConsolePreferences(() => {
         if (this.abort.signal.aborted) return;
         this.navigation = getNavigation();
+        this.requestUpdate();
         const saved = getConsolePreferences().usage_unit;
         if (
           !this.savingUnit &&
@@ -587,29 +600,33 @@ export class BriefingSections extends LitElement {
     );
   }
 
-  /** Toggle at once; restore it if the save fails. */
-  private toggle(id: BriefingSectionId): void {
+  /** A failed preference write must not undo the current visit's choice. */
+  private async toggle(id: BriefingSectionId): Promise<void> {
     const next = !this.isOpen(id);
-    const before = this.openLocal[id];
+    const revision = (this.toggleRevision.get(id) ?? 0) + 1;
+    this.toggleRevision.set(id, revision);
+    const { signal } = this.abort;
     this.openLocal = { ...this.openLocal, [id]: next };
+    this.refused = undefined;
+    if (this.visit) {
+      this.visit.open[id] = next;
+      this.visit.refused = undefined;
+    }
     if (!next) this.filtered = { ...this.filtered, [id]: undefined };
     this.notice = '';
     if (!getConsolePreferences().scope) return;
-    updateConsolePreferences({ sections: { [id]: next } }).catch(() => {
-      if (
-        !this.isConnected ||
-        this.abort.signal.aborted ||
-        this.openLocal[id] !== next
-      )
-        return;
-      this.openLocal = { ...this.openLocal, [id]: before };
-      if (before === undefined) {
-        const copy = { ...this.openLocal };
-        delete copy[id];
-        this.openLocal = copy;
-      }
-      this.notice = `Could not remember ${NAMES[id]} ${next ? 'open' : 'closed'}. It will start as before next time.`;
-    });
+    try {
+      await updateConsolePreferences({ sections: { [id]: next } });
+      if (signal.aborted || this.toggleRevision.get(id) !== revision) return;
+      if (this.visit) delete this.visit.open[id];
+      const local = { ...this.openLocal };
+      delete local[id];
+      this.openLocal = local;
+    } catch {
+      if (signal.aborted || this.toggleRevision.get(id) !== revision) return;
+      this.refused = id;
+      if (this.visit) this.visit.refused = id;
+    }
   }
 
   /** Change the unit at once, then save it; restore on refusal. */
@@ -624,7 +641,7 @@ export class BriefingSections extends LitElement {
         await updateConsolePreferences({ usage_unit: unit });
     } catch {
       if (!this.isConnected || this.abort.signal.aborted) return;
-      this.unit = before;
+      this.unit = getConsolePreferences().usage_unit ?? before;
       void this.load('usage');
       this.notice = 'Could not save the unit. Showing your saved choice.';
     } finally {
@@ -819,6 +836,7 @@ export class BriefingSections extends LitElement {
         <span class="sentence">${text.sentence}</span>
         <span class="chevron" aria-hidden="true">›</span>
       </button>
+      ${this.refused === id ? html`<p class="notice" role="status">Could not remember ${NAMES[id]} ${open ? 'open' : 'closed'}. This choice applies only to this visit.</p>` : nothing}
       ${
         status === 'error'
           ? html`<div class="row-error" role="status">

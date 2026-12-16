@@ -185,6 +185,54 @@ describe('Home row words', () => {
       expect(text.headline).to.equal('3 cases');
     });
 
+    it('distinguishes a policy result from execution, missing identities and denied searches', () => {
+      const phrase = (subject: string, status: string, object_name?: string) =>
+        activitySentence(item({ kind: 'audit', subject, status, object_name }));
+      expect(phrase('approval_notification_sent', 'skipped')).to.equal(
+        'Support agent · Approval notification skipped'
+      );
+      expect(phrase('policy_allow', 'allow', 'list_changes')).to.equal(
+        'A rule allowed Support agent to call list_changes'
+      );
+      expect(phrase('approval_approved', 'approved', 'submit_change')).to.equal(
+        'Support agent approved submit_change'
+      );
+      expect(phrase('session_content_search', 'denied')).to.equal(
+        'Support agent · Session search denied'
+      );
+      expect(phrase('artifact_read', 'denied')).to.equal(
+        'Support agent · Artifact read denied'
+      );
+      expect(phrase('approval_tool_executed', 'failed')).to.include(
+        'Approved call failed'
+      );
+      expect(
+        phrase('model_gateway_request', 'budget_denied', 'small-model')
+      ).to.include('small-model blocked by budget');
+      expect(phrase('configuration_change', 'success', 'tool_rule')).to.equal(
+        'Support agent changed a tool rule'
+      );
+      expect(
+        activitySentence(
+          item({
+            kind: 'audit',
+            subject: 'runtime_session_ended',
+            agent_name: null,
+          })
+        )
+      ).to.equal('A session ended');
+      expect(
+        activitySentence(
+          item({
+            kind: 'audit',
+            subject: 'user.login',
+            status: 'failure',
+            agent_name: null,
+          })
+        )
+      ).to.equal('Sign-in failed');
+    });
+
     it('says audit actions in words, not identifiers', () => {
       expect(
         activitySentence(

@@ -127,9 +127,14 @@ export class BriefingCompliance extends LitElement {
     `,
   ];
 
-  private line(item: ComplianceItem, read: ComplianceRead) {
-    const target = checkTarget(item, read);
+  private line(
+    item: ComplianceItem,
+    read: ComplianceRead,
+    showTarget: boolean
+  ) {
+    const target = showTarget ? checkTarget(item, read) : {};
     if (
+      showTarget &&
       item.target === 'budgets' &&
       !this.canManageBudgets &&
       hasPermission(currentConsoleSession()?.permissions, 'view_cost')
@@ -174,13 +179,14 @@ export class BriefingCompliance extends LitElement {
     const open = items.filter(
       (i) => (i.value ?? 0) > 0 || i.state !== 'measured'
     );
+    const budget = open.find((item) => item.target === 'budgets');
     const clear = items.filter((i) => i.value === 0 && i.state === 'measured');
     return html`<section>
       <h3>${title}</h3>
       ${
         open.length
           ? html`<ul class="list">
-              ${open.map((item) => this.line(item, read))}
+              ${open.map((item) => this.line(item, read, item.target !== 'budgets' || item === budget))}
             </ul>`
           : nothing
       }

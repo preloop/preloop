@@ -39,6 +39,14 @@ def test_activity(
     )
     db_session.add(decision)
     db_session.flush()
+    _audit(
+        db_session,
+        test_user.account_id,
+        "approval_approved",
+        "approved",
+        stamp - timedelta(seconds=5),
+        {"approval_id": str(decision.id), "tool_name": "sensitive"},
+    )
     for seconds in (1, 2, 3):
         _audit(
             db_session,
@@ -70,6 +78,10 @@ def test_activity(
     data = response.json()
     assert data["headline"] == 4 and data["unit"] == "calls"
     assert data["details"]["counts"]["decided"] == 1
+    assert (
+        next(item for item in data["items"] if item["kind"] == "audit")["object_name"]
+        == "example"
+    )
     assert data["details"]["counts"]["work"] == 3
     assert data["details"]["counts"]["errors"] == 1
     first = client.get(path + "?limit=1&kind=tool").json()
@@ -95,6 +107,175 @@ def test_activity(
     assert mine["headline"] == 3 and mine["details"]["personal"]
     assert mine["items"][0]["audit_id"] is None
     assert client.get(path + "?kind=tool&cursor=" + cursor).status_code == 409
+
+
+def test_ambiguous_activity_links(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+) -> None:
+    """Only explicit or uniquely correlated visible approvals identify a tool."""
+    _save(client, new_console=True)
+    workflow = _seed(db_session, test_user, "workflow")
+    stamp = datetime.now(UTC)
+    for name in ("submit", "read", "review"):
+        decision = models.ApprovalRequest(
+            account_id=test_user.account_id,
+            approval_workflow_id=workflow.id,
+            status="approved",
+            tool_name=name,
+            tool_args={},
+            correlation_id="shared" if name != "review" else "unique",
+        )
+        db_session.add(decision)
+        db_session.flush()
+        if name == "submit":
+            explicit = str(decision.id)
+    for index, details in enumerate(
+        (
+            {"correlation_id": "shared"},
+            {"correlation_id": "shared", "approval_id": explicit},
+            {"correlation_id": "unique"},
+            {"correlation_id": "unique", "approval_id": str(uuid4())},
+        )
+    ):
+        _audit(
+            db_session,
+            test_user.account_id,
+            "approval_approved",
+            "approved",
+            stamp - timedelta(seconds=index),
+            details,
+        )
+    db_session.flush()
+    items = client.get(ROOT + "activity?kind=audit").json()["items"]
+    assert [row["object_name"] for row in items] == [None, "submit", "review", None]
+    assert items[0]["approval_id"] is None
+    assert items[1]["approval_id"] == explicit
+
+
+def test_activity_labels() -> None:
+    """Keep opaque identifiers, URLs, credentials and addresses off Home."""
+    for label in (
+        str(uuid4()),
+        "https://example.com",
+        "member@example.com",
+        "sk-" + "x" * 36,
+    ):
+        row = {"kind": "audit", "object_name": label}
+        console_briefing._labels(row)
+        assert label not in str(row)
+
+
+def test_activity_audit_facts(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    test_viewer_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Return bounded event labels only for the current authorized audience."""
+    _save(client, new_console=True)
+    peer = _member(db_session, test_user.account_id)
+    monkeypatch.setattr(
+        console_navigation.get_plugin_manager(),
+        "get_enabled_features",
+        lambda: {"features": {"user_management": True}},
+    )
+    peer.full_name = "Review operator"
+    agent = _seed(db_session, test_user, "agent")
+    now = datetime.now(UTC).replace(tzinfo=None)
+    rows = [
+        ("policy_deny", "deny", "policy", "publish_change", peer),
+        ("runtime_session_created", "created", "runtime_session", "private", test_user),
+        ("model_gateway_request", "failed", "model_gateway", "small-model", peer),
+        ("configuration_change", "success", "configuration", "tool_rule", test_user),
+        ("private.action", "success", "private", "private", test_user),
+        ("policy_allow", "allow", "policy", "https://example.com/private", peer),
+        ("session_content_search", "success", "session_search", "private", test_user),
+        ("tool_call", "executed", "tool", "list_changes", peer),
+        ("user.login", "success", "user", "private", test_viewer_user),
+    ]
+    for index, (action, status, kind, target, actor) in enumerate(rows):
+        db_session.add(
+            models.AuditLog(
+                account_id=test_user.account_id,
+                user_id=actor.id,
+                action=action,
+                status=status,
+                resource_type=kind,
+                resource_id=target,
+                timestamp=now - timedelta(seconds=index),
+                details={
+                    "args": "private",
+                    "username": "private",
+                    "query_text": "private",
+                    "runtime_principal_name": "private",
+                    "tool_name": "private",
+                    "new_value": {"name": "private"},
+                    **({"managed_agent_id": str(agent.id)} if index == 0 else {}),
+                },
+            )
+        )
+    for index, (action, resource) in enumerate(
+        (
+            ("query", "runtime_session_artifact"),
+            ("query", "session_search"),
+            ("read", "runtime_session_artifact"),
+        ),
+        start=10,
+    ):
+        db_session.add(
+            models.AuditLog(
+                account_id=test_user.account_id,
+                action=action,
+                resource_type=resource,
+                resource_id="private",
+                status="denied",
+                details={"actor_managed_agent_id": str(agent.id), "query": "private"},
+                timestamp=now - timedelta(seconds=index),
+            )
+        )
+    db_session.flush()
+    path = ROOT + "activity?limit=12"
+    response = client.get(path)
+    assert response.status_code == 200 and "private" not in response.text
+    items = response.json()["items"]
+    assert items[0]["object_name"] == "publish_change"
+    assert items[0]["agent_name"] == agent.display_name
+    assert items[1]["subject"] == "runtime_session_created"
+    assert items[1]["actor_name"] == "You"
+    assert items[2]["actor_name"] == "Review operator"
+    assert items[2]["object_name"] == "small-model"
+    assert items[3]["object_name"] == "tool_rule"
+    assert items[4].get("object_name") is None
+    assert items[5].get("object_name") is None
+    assert items[6]["subject"] == "session_content_search"
+    assert items[7]["actor_name"] == "Review operator"
+    assert items[8].get("actor_name") is None
+    assert [row["subject"] for row in items[9:]] == [
+        "artifact_search",
+        "session_content_search",
+        "artifact_read",
+    ]
+    assert items[10]["agent_name"] == agent.display_name
+
+    filtered = client.get(path + "&agent_id=" + str(agent.id)).json()
+    assert filtered["details"]["counts"]["total"] == 4
+
+    monkeypatch.setattr(console_navigation, "members_have_full_access", lambda: False)
+    monkeypatch.setattr(
+        console_navigation, "get_user_permissions", lambda *_: ["view_audit_logs"]
+    )
+    limited = client.get(path)
+    assert limited.status_code == 200
+    assert "Review operator" not in limited.text and "small-model" not in limited.text
+    assert limited.json()["items"][0]["agent_name"] is None
+    monkeypatch.setattr(console_navigation, "get_user_permissions", lambda *_: [])
+    mine = client.get(path)
+    assert mine.json()["details"]["personal"]
+    assert "publish_change" not in mine.text and "Review operator" not in mine.text
+    assert all(item["audit_id"] is None for item in mine.json()["items"])
 
 
 def test_own_cases(

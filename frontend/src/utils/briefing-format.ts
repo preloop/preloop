@@ -157,20 +157,16 @@ export function usageText(
   };
 }
 
-const KIND_NOUN: Record<ActivityItem['kind'], string> = {
-  tool: 'tool call',
-  approval: 'approval',
-  run: 'run',
-  session: 'session',
-  audit: 'event',
-};
-
 export const FAILED_STATES = new Set([
   'error',
   'failed',
   'failure',
   'denied',
   'blocked',
+  'budget_denied',
+  'upstream_error',
+  'declined',
+  'refused',
   'expired',
   'timeout',
   'timed_out',
@@ -202,6 +198,7 @@ export function statusWord(status: string | null | undefined): string {
     held: 'held',
     failed: 'failed',
     error: 'failed',
+    failure: 'failed',
     timeout: 'timed out',
     timed_out: 'timed out',
     running: 'running',
@@ -215,45 +212,168 @@ export function statusWord(status: string | null | undefined): string {
   return words[lower] ?? lower.replace(/_/g, ' ');
 }
 
-/** Audit actions in people's words; unknown actions keep their own name. */
-export const AUDIT_WORDS: Record<string, string> = {
-  policy_deny: 'A rule blocked a call',
-  redaction_applied: 'A record was redacted',
-  approval_approved: 'An approval was given',
-  approval_denied: 'An approval was denied',
-  approval_expired: 'An approval expired',
-  approval_tool_executed: 'An approved call ran',
-  budget_limit_reached: 'A budget limit was reached',
-};
-
-/** Tool and action names as people say them: `stripe_create_refund` stays code. */
-export function subjectWords(
-  item: Pick<ActivityItem, 'kind' | 'subject'>
-): string {
-  const subject = item.subject?.trim();
-  if (item.kind === 'session') return 'A session';
-  if (!subject) return `A ${KIND_NOUN[item.kind]}`;
-  if (item.kind === 'audit')
-    return AUDIT_WORDS[subject] ?? subject.replace(/[._]/g, ' ');
-  return subject;
+/** The state belongs to the event, even when its object was withheld. */
+export function activityStatus(item: ActivityItem): string {
+  if (item.kind === 'audit' && item.status === 'success') return 'succeeded';
+  return statusWord(item.status);
 }
 
-/** One case sentence, e.g. "support-agent ran stripe_refund (×12)". */
+// A missing actor may be a system event. Do not invent a person or turn
+// a denied attempt into a successful change.
+const AUDIT_ACTIONS: Record<string, [string, string]> = {
+  'user.login': ['signed in', 'Sign-in'],
+  'auth.login.succeeded': ['signed in', 'Sign-in'],
+  'sso.login.succeeded': ['signed in with SSO', 'SSO sign-in'],
+  'user.logout': ['signed out', 'Sign-out'],
+  'auth.sessions.revoked': ['revoked sessions', 'Session revocation'],
+  runtime_session_created: ['started a session', 'Session start'],
+  runtime_session_updated: ['updated a session', 'Session update'],
+  runtime_session_ended: ['ended a session', 'Session end'],
+  session_content_search: ['searched session content', 'Session search'],
+  artifact_search: ['searched artifacts', 'Artifact search'],
+  artifact_read: ['read an artifact', 'Artifact read'],
+  artifact_download: ['downloaded an artifact', 'Artifact download'],
+  optimization_result_viewed: [
+    'viewed an optimization result',
+    'Optimization review',
+  ],
+  session_optimization_applied: [
+    'applied a session optimization',
+    'Session optimization',
+  ],
+  approval_created: ['requested approval', 'Approval request'],
+  approval_escalated: ['escalated a request', 'Approval escalation'],
+  permission_check: ['checked permissions', 'Permission check'],
+  audit_chain_verified: ['verified the audit log', 'Audit check'],
+  api_key_issued: ['issued an API key', 'API key creation'],
+  role_assigned: ['assigned a role', 'Role assignment'],
+  role_removed: ['removed a role', 'Role removal'],
+  managed_agent_updated: ['updated an agent', 'Agent update'],
+  managed_agent_removed: ['removed an agent', 'Agent removal'],
+  management_change: ['changed settings', 'Settings change'],
+  management_undo: ['undid a settings change', 'Settings reversal'],
+  runner_session_start: ['started a runner session', 'Runner session start'],
+  agent_session_start: ['started an agent session', 'Agent session start'],
+  'agent.note_sent': ['sent a note', 'Note'],
+  'agent.note_delivered': ['delivered a note', 'Note delivery'],
+  flow_execution_stop_requested: [
+    'asked to stop a run',
+    'Request to stop a run',
+  ],
+};
+
+const CONFIG_NAMES: Record<string, string> = {
+  mcp_server: 'an MCP server',
+  tool_configuration: 'a tool',
+  tool_rule: 'a tool rule',
+  approval_workflow: 'an approval workflow',
+  tracker: 'a tracker',
+  flow: 'a flow',
+  policy: 'a policy',
+  fleet_finding: 'a fleet finding',
+};
+
+/** Use only the server's scoped identities and projected object labels. */
+function auditSentence(item: ActivityItem, actor: string): string {
+  const subject = item.subject || 'audit';
+  const object = item.object_name;
+  const by = actor ? actor + ' · ' : '';
+  const status = activityStatus(item);
+  const failure = failed(item.status);
+  switch (subject) {
+    case 'policy_deny':
+      return actor
+        ? `A rule blocked ${actor} from calling ${object || 'a tool'}`
+        : `A rule blocked ${object || 'a call'}`;
+    case 'policy_allow':
+      return actor
+        ? `A rule allowed ${actor} to call ${object || 'a tool'}`
+        : `A rule allowed ${object || 'a call'}`;
+    case 'policy_require_approval':
+      return `${by}A rule required approval for ${object || 'a call'}`;
+    case 'model_gateway_request':
+      return `${by}Model request${object ? ' for ' + object : ''} ${item.status === 'budget_denied' ? 'blocked by budget' : status || 'recorded'}`;
+    case 'auth.login.failed':
+    case 'sso.login.failed':
+      return by + 'Sign-in failed';
+    case 'authentication':
+      return by + 'Authentication ' + (status || 'recorded');
+    case 'approval_approved':
+    case 'approval_denied': {
+      const decision = subject === 'approval_approved' ? 'approved' : 'denied';
+      if (actor) return `${actor} ${decision} ${object || 'a request'}`;
+      return `${object ? 'Request for ' + object : 'Request'} ${decision}`;
+    }
+    case 'agent.note_scope_denied':
+      return by + 'Note blocked by access rules';
+    case 'agent.note_undeliverable':
+      return by + 'Note could not be delivered';
+    case 'approval_expired':
+      return (
+        by + (object ? `Approval for ${object} expired` : 'An approval expired')
+      );
+    case 'approval_notification_sent':
+      return by + 'Approval notification ' + (status || 'recorded');
+    case 'approval_tool_executed':
+      return (
+        by +
+        (object ? `Approved call to ${object} ` : 'Approved call ') +
+        (status || 'recorded')
+      );
+    case 'redaction_applied':
+      return by + 'Redaction applied';
+    case 'budget_limit_reached':
+      return by + 'A budget limit was reached';
+    case 'ai_approval':
+    case 'ai_approval_evaluated':
+      return by + 'AI approval review ' + (status || 'recorded');
+    case 'configuration_change':
+      if (failure) return by + 'Settings change ' + status;
+      return `${actor ? actor + ' changed' : 'Changed'} ${CONFIG_NAMES[object ?? ''] || 'settings'}`;
+    case 'access.revoked':
+    case 'access.restored':
+      return (
+        by +
+        (subject === 'access.revoked' ? 'Access revoked' : 'Access restored')
+      );
+  }
+  const action = AUDIT_ACTIONS[subject];
+  if (!action) return by + (failure ? 'Event ' + status : 'Event recorded');
+  const [verb, noun] = action;
+  if (failure) return `${by}${noun} ${status}`;
+  if (subject === 'approval_created' && object)
+    return actor
+      ? `${actor} requested approval for ${object}`
+      : `Approval requested for ${object}`;
+  if (actor) return `${actor} ${verb}`;
+  if (subject === 'runtime_session_ended') return 'A session ended';
+  if (subject === 'runtime_session_created') return 'A session started';
+  if (subject === 'runtime_session_updated') return 'A session was updated';
+  return `${noun} ${status || 'recorded'}`;
+}
+
+/** One case sentence, e.g. "Support agent ran issue_search". */
 export function activitySentence(item: ActivityItem): string {
-  const who = item.agent_name ? item.agent_name + ' · ' : '';
-  const what = subjectWords(item);
-  const state = statusWord(item.status);
+  const actor = item.agent_name || item.actor_name || '';
+  const who = actor ? actor + ' · ' : '';
+  const state = activityStatus(item);
   switch (item.kind) {
-    case 'tool':
-      return `${who}${what}${state ? ' ' + state : ''}`;
+    case 'tool': {
+      const tool = item.subject || 'a tool';
+      if (actor && (state === 'ran' || state === 'succeeded'))
+        return `${actor} ran ${tool}`;
+      if (actor && (state === 'denied' || state === 'blocked'))
+        return `${actor} ${actor === 'You' ? 'were' : 'was'} blocked from calling ${tool}`;
+      return `${who}${item.subject || 'Tool call'}${state ? ' ' + state : ''}`;
+    }
     case 'approval':
-      return `${who}Approval for ${what}${state ? ' ' + state : ''}`;
+      return `${who}Approval for ${item.subject || 'a tool'}${state ? ' ' + state : ''}`;
     case 'run':
-      return `${what} run ${state || 'started'}`;
+      return `${item.subject || 'Flow'} run ${state || 'started'}`;
     case 'session':
       return `${who}Session ${state || 'active'}`;
-    default:
-      return `${who}${what.charAt(0).toUpperCase()}${what.slice(1)}`;
+    case 'audit':
+      return auditSentence(item, actor);
   }
 }
 
@@ -371,8 +491,10 @@ export const COVERAGE_WORDS: Record<string, string> = {
 
 export function checkLine(item: ComplianceItem): string {
   const [one, many] = CHECK_WORDS[item.id] ?? [item.id, item.id];
-  if (item.value == null)
-    return `${CHECK_NAME[item.id] ?? item.id}: ${COVERAGE_WORDS[item.state] ?? item.state}`;
+  if (item.value == null) {
+    const name = CHECK_NAME[item.id] ?? 'Check';
+    return `${name.charAt(0).toUpperCase()}${name.slice(1)}: ${COVERAGE_WORDS[item.state] ?? 'Unavailable'}`;
+  }
   const prefix = item.state === 'partial' ? 'At least ' : '';
   return `${prefix}${formatCount(item.value)} ${item.value === 1 ? one : many}`;
 }

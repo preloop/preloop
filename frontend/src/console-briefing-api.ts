@@ -130,6 +130,8 @@ export interface ActivityItem {
   flow_id: string | null;
   agent_id: string | null;
   agent_name: string | null;
+  actor_name?: string | null;
+  object_name?: string | null;
   estimated_cost?: number | null;
   audit_id: string | null;
   terminal_location?: Pick<
