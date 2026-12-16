@@ -154,6 +154,8 @@ type ProjectLoadState = 'loading' | 'loaded' | 'failed';
 
 @customElement('add-tracker-modal')
 export class AddTrackerModal extends LitElement {
+  @property({ type: Boolean }) focusTitle = false;
+
   @property({ type: Object })
   tracker: any = null;
 
@@ -1327,8 +1329,10 @@ export class AddTrackerModal extends LitElement {
       void this.checkBitbucketDcAvailability().then(() =>
         this.loadManagedStatus()
       );
-    } else {
+    } else if (!this.focusTitle) {
       setTimeout(() => {
+        // A guarded route can mount the dialog before Find hands over focus.
+        if (this.focusTitle || !this.isConnected) return;
         const input = this.shadowRoot?.querySelector<SlInput>('sl-input');
         input?.focus();
       }, 100);

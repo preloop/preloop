@@ -1,3 +1,4 @@
+import { focusFormTitle, type FormRequest } from '../../services/console-form';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
@@ -225,6 +226,8 @@ export class MembersView extends LitElement {
   @state() private session: ConsoleSession | null = null;
   @state() private query: PeopleQuery = { q: '', state: '' };
   @state() private inviting = false;
+  @state() private initialEmail?: string;
+  private launch?: AbortSignal;
   @state() private message = '';
   @state() private tick = 0;
   private pager?: ConsolePager<PersonRow>;
@@ -294,15 +297,24 @@ export class MembersView extends LitElement {
       tool_set_id: params.get('tool_set_id') ?? '',
       descending: params.get('descending') === 'true' ? 'true' : '',
     };
-    this.inviting = params.get('dialog') === 'invite';
+    const invite = params.get('dialog') === 'invite';
     void consoleSessionReady().then((session) => {
       if (!this.isConnected) return;
       this.session = session;
+      this.inviting = invite && this.canInvite;
+      if (session)
+        this.cleanup.push(
+          session.cache.onDispose(() => {
+            this.clearInvite();
+            this.requestUpdate();
+          })
+        );
       this.start();
     });
   }
 
   disconnectedCallback(): void {
+    this.clearInvite();
     for (const release of this.cleanup.splice(0)) release();
     this.pager?.disconnect();
     clearTimeout(this.searchTimer);
@@ -357,7 +369,40 @@ export class MembersView extends LitElement {
     this.start();
   }
 
+  private get canInvite(): boolean {
+    return (
+      this.allowed &&
+      hasPermission(this.session?.permissions ?? null, 'invite_users')
+    );
+  }
+
+  async openConsoleForm({ id, email, signal }: FormRequest): Promise<void> {
+    const session = await consoleSessionReady();
+    if (
+      signal.aborted ||
+      id !== 'person.invite' ||
+      !this.isConnected ||
+      !this.canInvite ||
+      session !== this.session
+    )
+      return;
+    this.clearInvite();
+    this.launch = signal;
+    signal.addEventListener('abort', this.clearInvite, { once: true });
+    this.initialEmail = email ?? '';
+    this.openInvite();
+    await focusFormTitle(this, signal, 'invite-person');
+  }
+
+  private clearInvite = (): void => {
+    this.launch?.removeEventListener('abort', this.clearInvite);
+    this.launch = undefined;
+    this.initialEmail = undefined;
+    this.inviting = false;
+  };
+
   private openInvite(): void {
+    if (!this.canInvite) return;
     this.inviting = true;
     const url = new URL(location.href);
     url.searchParams.set('dialog', 'invite');
@@ -365,7 +410,7 @@ export class MembersView extends LitElement {
   }
 
   private closeInvite(): void {
-    this.inviting = false;
+    this.clearInvite();
     const url = new URL(location.href);
     url.searchParams.delete('dialog');
     history.replaceState(history.state, '', url);
@@ -652,7 +697,8 @@ export class MembersView extends LitElement {
         }
       </console-route-skeleton>
       <invite-person
-        ?open=${this.inviting}
+        .initialEmail=${this.initialEmail}
+        ?open=${this.inviting && this.canInvite}
         @invite-person-sent=${() => this.invalidate()}
         @invite-person-closed=${this.closeInvite}
       ></invite-person>`;

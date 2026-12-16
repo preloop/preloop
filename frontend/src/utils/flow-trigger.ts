@@ -26,7 +26,10 @@ function humaniseToken(token: string): string {
  * a UUID would.
  */
 export function flowTriggerSummary(
-  flow: Flow,
+  flow: Pick<
+    Flow,
+    'trigger_event_source' | 'trigger_event_types' | 'schedule_state'
+  >,
   trackerNames: Record<string, string> = {}
 ): { label: string; title: string } {
   const source = flow.trigger_event_source;

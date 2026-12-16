@@ -1,4 +1,8 @@
 import { expect } from '@open-wc/testing';
+import {
+  setNewConsoleForTest,
+  resetConsolePreferencesForTest,
+} from './utils/console-preferences';
 import { Router, flattenRoutes, type Route } from './router';
 import {
   CONSOLE_ROUTE_ALIASES,
@@ -143,6 +147,21 @@ describe('console route aliases', () => {
     expect(leaf().localName).to.equal('flow-view');
     await router.render('/console/sessions/worker-results');
     expect(leaf().localName).to.equal('worker-results-view');
+  });
+
+  it('resolves both path aliases to the same switched-on session and position', async () => {
+    setNewConsoleForTest(true);
+    try {
+      for (const list of ['sessions', 'runtime-sessions']) {
+        await router.render(`/console/${list}/s-1?turn=3#live`);
+        expect(leaf().localName).to.equal('runtime-sessions-view');
+        expect(router.location!.pathname).to.equal('/console/sessions');
+        expect(router.location!.search).to.equal('?turn=3&sessionId=s-1');
+        expect(router.location!.hash).to.equal('#live');
+      }
+    } finally {
+      resetConsolePreferencesForTest();
+    }
   });
 
   it('opens a session path in the full list with its position', async () => {

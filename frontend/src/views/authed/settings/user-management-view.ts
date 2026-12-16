@@ -1,6 +1,10 @@
 import { isNewConsole } from '../../../utils/console-preferences';
 import '../members-view';
 import { keyed } from 'lit/directives/keyed.js';
+import {
+  focusFormTitle,
+  type FormRequest,
+} from '../../../services/console-form';
 import { consoleHref } from '../../../console-route-aliases';
 import '../../../components/preloop-invite-dialog';
 import { renderRoles, roleStyles } from '../../../components/role-picker';
@@ -259,6 +263,35 @@ export class UserManagementView extends LitElement {
    */
   @state()
   private subaccounts: Subaccount[] = [];
+
+  @state() private initialEmail = '';
+
+  async openConsoleForm(request: FormRequest): Promise<void> {
+    const { id, email, signal } = request;
+    if (this.combinedDirectory) {
+      await this.updateComplete;
+      if (this.isConnected && !signal.aborted)
+        await this.renderRoot
+          .querySelector('members-view')
+          ?.openConsoleForm(request);
+      return;
+    }
+    if (
+      id !== 'person.invite' ||
+      signal.aborted ||
+      !this.editPermissions.allows('invite_users')
+    )
+      return;
+    this.initialEmail = email ?? '';
+    this.inviting = true;
+    signal.addEventListener('abort', this.closeInvitation, { once: true });
+    await focusFormTitle(this, signal, 'preloop-invite-dialog');
+  }
+
+  private closeInvitation = (): void => {
+    this.initialEmail = '';
+    this.inviting = false;
+  };
 
   private get combinedDirectory(): boolean {
     const params = new URLSearchParams(location.search);
@@ -739,7 +772,7 @@ export class UserManagementView extends LitElement {
     // The new console folds members and invitations into one People list.
     if (this.combinedDirectory)
       return keyed(this.directoryLocation, html`<members-view></members-view>`);
-    if (this.isLoading) {
+    if (this.isLoading && !(isNewConsole() && this.inviting)) {
       return html`
         <div class="loading">
           <sl-spinner style="font-size: 3rem;"></sl-spinner>
@@ -857,8 +890,9 @@ export class UserManagementView extends LitElement {
       }
 
       <preloop-invite-dialog
+        .initialEmail=${this.initialEmail}
         ?open=${this.inviting}
-        @close=${() => (this.inviting = false)}
+        @close=${this.closeInvitation}
       ></preloop-invite-dialog>
 
       ${

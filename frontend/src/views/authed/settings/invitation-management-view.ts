@@ -1,6 +1,10 @@
 import { isNewConsole } from '../../../utils/console-preferences';
 import '../members-view';
 import { keyed } from 'lit/directives/keyed.js';
+import {
+  focusFormTitle,
+  type FormRequest,
+} from '../../../services/console-form';
 import { consoleHref } from '../../../console-route-aliases';
 import { relativeTime } from '../../../utils/relative-time';
 import {
@@ -141,6 +145,37 @@ export class InvitationManagementView extends LitElement {
 
   private requestId = 0;
 
+  @state() private initialEmail = '';
+
+  async openConsoleForm(request: FormRequest): Promise<void> {
+    const { id, email, signal } = request;
+    if (this.combinedDirectory) {
+      await this.updateComplete;
+      if (this.isConnected && !signal.aborted)
+        await this.renderRoot
+          .querySelector('members-view')
+          ?.openConsoleForm(request);
+      return;
+    }
+    if (
+      id !== 'person.invite' ||
+      signal.aborted ||
+      !this.editPermissions.allows('invite_users')
+    )
+      return;
+    this.initialEmail = email ?? '';
+    this.isCreateModalOpen = true;
+    signal.addEventListener(
+      'abort',
+      () => {
+        this.initialEmail = '';
+        this.isCreateModalOpen = false;
+      },
+      { once: true }
+    );
+    await focusFormTitle(this, signal, 'preloop-invite-dialog');
+  }
+
   private tabFromUrl(): 'pending' | 'accepted' | 'all' {
     const tab = new URLSearchParams(window.location.search).get('tab');
     return tab === 'accepted' || tab === 'all' ? tab : 'pending';
@@ -184,7 +219,10 @@ export class InvitationManagementView extends LitElement {
     this.isCreateModalOpen = false;
     try {
       const featuresResponse = await getFeatures();
-      if (!featuresResponse.features?.['user_management']) {
+      if (
+        !featuresResponse.features?.['user_management'] &&
+        !(isNewConsole() && featuresResponse.features?.['team_management'])
+      ) {
         this.featureEnabled = false;
         this.isLoading = false;
         return;
@@ -284,7 +322,7 @@ export class InvitationManagementView extends LitElement {
     // The new console folds members and invitations into one People list.
     if (this.combinedDirectory)
       return keyed(this.directoryLocation, html`<members-view></members-view>`);
-    if (this.isLoading) {
+    if (this.isLoading && !(isNewConsole() && this.isCreateModalOpen)) {
       return html`
         <div class="loading">
           <sl-spinner style="font-size: 3rem;"></sl-spinner>
@@ -364,12 +402,15 @@ export class InvitationManagementView extends LitElement {
 
       <!-- Create Invitation Modal -->
       <preloop-invite-dialog
+        .initialEmail=${this.initialEmail}
         ?open=${this.isCreateModalOpen}
         @close=${() => {
+          this.initialEmail = '';
           this.isCreateModalOpen = false;
         }}
         @invitations-sent=${(e: CustomEvent) => {
           if (!e.detail?.partial) {
+            this.initialEmail = '';
             this.isCreateModalOpen = false;
           }
           this.fetchInvitations();

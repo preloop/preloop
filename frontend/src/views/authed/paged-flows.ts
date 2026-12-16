@@ -1,3 +1,8 @@
+import { flowTriggerSummary } from '../../utils/flow-trigger';
+import { focusFormTitle, type FormRequest } from '../../services/console-form';
+import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
+import '@shoelace-style/shoelace/dist/components/select/select.js';
+import '@shoelace-style/shoelace/dist/components/option/option.js';
 import { html, nothing, type LitElement } from 'lit';
 import { withSafeIcon } from '../../utils/icon-name';
 import type {
@@ -329,6 +334,7 @@ export class PagedFlows {
     clearTimeout(this.timer);
     for (const release of this.cleanup.splice(0)) release();
     this.pager?.disconnect();
+    this.pausePager?.disconnect();
     this.host.requestUpdate();
   }
 
@@ -345,6 +351,100 @@ export class PagedFlows {
     });
   };
 
+  private pausePager?: ConsolePager<FlowListItem>;
+  private pauseSelection: string | null = null;
+
+  async openConsoleForm({ id, signal }: FormRequest): Promise<void> {
+    if (
+      id !== 'flow.pause' ||
+      signal.aborted ||
+      !this.allowed ||
+      !hasPermission(this.session.permissions, 'edit_flows')
+    )
+      return;
+    this.pauseSelection = '';
+    this.pausePager?.disconnect();
+    const query: FlowQuery = {
+      ...initial,
+      filters: { ...initial.filters, statuses: ['enabled'] },
+      sort: ['flow'],
+    };
+    this.pausePager = new ConsolePager(
+      this.cache,
+      listQuery(query),
+      source(query),
+      () => this.host.requestUpdate()
+    );
+    void this.pausePager.refresh();
+    signal.addEventListener('abort', this.closePause, { once: true });
+    this.host.requestUpdate();
+    await focusFormTitle(this.host, signal);
+  }
+
+  private closePause = (): void => {
+    this.pauseSelection = null;
+    this.pausePager?.disconnect();
+    this.pausePager = undefined;
+    this.host.requestUpdate();
+  };
+
+  /** Find never chooses or changes a flow on the person's behalf. */
+  renderPause(): unknown {
+    if (this.pauseSelection === null || !this.pausePager) return nothing;
+    const pager = this.pausePager;
+    const enabled = pager.rows.filter(
+      (row) => row.is_enabled && !row.retired_at
+    );
+    const selected = enabled.find((row) => row.id === this.pauseSelection);
+    return html`<sl-dialog
+      label="Pause flow"
+      open
+      @sl-request-close=${this.closePause}
+    >
+      <p>Active runs will finish. No new runs will start.</p>
+      <sl-select
+        label="Flow"
+        placeholder="Choose a flow"
+        .value=${this.pauseSelection}
+        @sl-change=${(event: Event) => {
+          this.pauseSelection = (event.target as HTMLSelectElement).value;
+          this.host.requestUpdate();
+        }}
+      >
+        ${enabled.map((row) => html`<sl-option value=${row.id}>${row.name} · ${flowTriggerSummary(row, {}).label}</sl-option>`)}
+      </sl-select>
+      ${
+        pager.pageFailed
+          ? html`<p role="alert">
+              Could not load flows.
+              <button @click=${() => pager.retry()}>Retry</button>
+            </p>`
+          : pager.loading
+            ? html`<p role="status">Loading flows…</p>`
+            : pager.hasMore
+              ? html`<sl-button @click=${() => pager.loadMore()}
+                  >Load more</sl-button
+                >`
+              : !enabled.length
+                ? html`<p>No enabled flows.</p>`
+                : nothing
+      }
+      <sl-button slot="footer" @click=${this.closePause}>Cancel</sl-button>
+      <sl-button
+        slot="footer"
+        variant="primary"
+        ?disabled=${!selected || pager.pageFailed || !!pager.staleSince || this.writes.busy(selected.id)}
+        @click=${() => {
+          if (!selected?.is_enabled || this.pauseSelection !== selected.id)
+            return;
+          this.closePause();
+          void this.toggle({ id: selected.id, status: 'enabled' });
+        }}
+        >Pause flow</sl-button
+      >
+    </sl-dialog>`;
+  }
+
   pendingState(id: string): boolean | undefined {
     return this.pending.get(id);
   }
@@ -353,7 +453,7 @@ export class PagedFlows {
     return this.writes.busy(id);
   }
 
-  async toggle(row: FlowListRow): Promise<void> {
+  async toggle(row: Pick<FlowListRow, 'id' | 'status'>): Promise<void> {
     if (
       !this.connected ||
       !this.allowed ||

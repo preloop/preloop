@@ -332,6 +332,75 @@ describe('members-view', () => {
     localStorage.removeItem('accessToken');
   });
 
+  it('focuses and clears an editable suggestion on a reused Invite route', async () => {
+    session();
+    localStorage.setItem('accessToken', 't');
+    const requests = sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const url = String(input);
+      return new Response(
+        JSON.stringify(
+          url.includes('/features')
+            ? { features: { rbac: true } }
+            : url.includes('/tool-sets') || url.includes('approval-workflows')
+              ? []
+              : page()
+        )
+      );
+    });
+    history.replaceState({}, '', '/console/people?dialog=invite');
+    const view = await mount();
+    const invite = view.shadowRoot!.querySelector('invite-person')!;
+    const root = invite.shadowRoot!;
+    const field = () =>
+      root.querySelector<HTMLInputElement>('input[type=email]')!;
+    for (const email of ['First@example.com', 'next@example.com']) {
+      const request = new AbortController();
+      await view.openConsoleForm({
+        id: 'person.invite',
+        email,
+        signal: request.signal,
+      });
+      await waitUntil(
+        () =>
+          root
+            .querySelector('sl-dialog')!
+            .shadowRoot!.activeElement?.getAttribute('part') === 'title'
+      );
+      expect(field().value).to.equal(email);
+      expect(root.querySelector('input[name=role]:checked')).to.equal(null);
+      field().value = 'edited@example.com';
+      field().dispatchEvent(new Event('input'));
+      root.querySelector<HTMLElement>('sl-button[variant=primary]')!.click();
+      await invite.updateComplete;
+      expect(root.textContent).to.contain('Choose a role.');
+      expect(location.href).not.to.contain('example.com');
+      request.abort();
+      await view.updateComplete;
+      await invite.updateComplete;
+      expect(invite.open).to.be.false;
+      expect(field().value).to.equal('');
+    }
+    expect(requests.getCalls().some((call) => call.args[1]?.method === 'POST'))
+      .to.be.false;
+    localStorage.removeItem('accessToken');
+  });
+
+  it('does not open a dialog from the URL or Find without invite access', async () => {
+    session(['view_users']);
+    localStorage.setItem('accessToken', 't');
+    sinon
+      .stub(window, 'fetch')
+      .callsFake(async () => new Response(JSON.stringify(page())));
+    history.replaceState({}, '', '/console/people?dialog=invite');
+    const view = await mount();
+    await view.openConsoleForm({
+      id: 'person.invite',
+      signal: new AbortController().signal,
+    });
+    expect(view.shadowRoot!.querySelector('invite-person')!.open).to.be.false;
+    localStorage.removeItem('accessToken');
+  });
+
   it('says what a viewer without access can do', async () => {
     session(['view_flows']);
     const el = await fixture<MembersView>(html`<members-view></members-view>`);

@@ -19,6 +19,7 @@ import {
   resolvedFlowListSession,
   type FlowListSession,
 } from './flows-route';
+import type { FormRequest } from '../../services/console-form';
 import { consoleHref } from '../../console-route-aliases';
 import { isNewConsole } from '../../utils/console-preferences';
 import {
@@ -1133,6 +1134,10 @@ export class FlowsView extends LitElement {
 
   consoleSession?: FlowListSession;
   private paged?: PagedFlows;
+
+  async openConsoleForm(request: FormRequest): Promise<void> {
+    await this.paged?.openConsoleForm(request);
+  }
 
   private attached = false;
   private injected = false;
@@ -2654,6 +2659,7 @@ export class FlowsView extends LitElement {
                 : nothing
         }
       </console-route-skeleton>
+      ${paged.renderPause()}
       <work-selection-dialog class="flat"></work-selection-dialog>
       ${
         this.presetDialog

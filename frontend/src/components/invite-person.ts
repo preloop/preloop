@@ -104,6 +104,9 @@ export function invitationBody(input: {
 export class InvitePerson extends LitElement {
   @property({ type: Boolean, reflect: true }) open = false;
 
+  /** Undefined for a normal visit. Launchers never choose a role. */
+  @property({ attribute: false }) initialEmail?: string;
+  @state() private roleChosen = false;
   @state() private step = 0;
   @state() private email = '';
   @state() private roleChoice: RoleChoice = 'member';
@@ -232,6 +235,10 @@ export class InvitePerson extends LitElement {
   ];
 
   protected willUpdate(changed: Map<string, unknown>): void {
+    if (changed.has('open') || changed.has('initialEmail')) {
+      this.reset();
+      if (this.open) this.email = this.initialEmail ?? '';
+    }
     if (changed.has('open') && this.open && !this.loaded) void this.load();
   }
 
@@ -282,6 +289,7 @@ export class InvitePerson extends LitElement {
     this.step = 0;
     this.email = '';
     this.roleChoice = 'member';
+    this.roleChosen = this.initialEmail === undefined;
     this.workflowId = '';
     this.teamIds = [];
     this.toolSet = '';
@@ -301,7 +309,7 @@ export class InvitePerson extends LitElement {
 
   /** Approver needs a workflow; a Member without enrollment rights is told so. */
   get roleLimit(): string {
-    if (!this.rolesEnforced) return '';
+    if (!this.rolesEnforced || !this.roleChosen) return '';
     const role = this.roles.find((r) => r.name === ROLE_NAME[this.roleChoice]);
     const granted = permissionsOf(role);
     if (
@@ -316,6 +324,16 @@ export class InvitePerson extends LitElement {
   private validatePerson(): boolean {
     if (!EMAIL.test(this.email.trim())) {
       this.fieldError = 'Enter a valid address.';
+      return false;
+    }
+    if (
+      this.initialEmail !== undefined &&
+      (this.sets === null || (this.rolesEnforced && !this.roleChosen))
+    ) {
+      this.fieldError =
+        this.sets === null
+          ? 'Wait for access choices to load.'
+          : 'Choose a role.';
       return false;
     }
     if (this.roleChoice === 'approver' && !this.workflowId) {
@@ -461,8 +479,11 @@ export class InvitePerson extends LitElement {
               <input
                 type="radio"
                 name="role"
-                .checked=${this.roleChoice === role}
-                @change=${() => (this.roleChoice = role)}
+                .checked=${(this.roleChosen || !this.rolesEnforced) && this.roleChoice === role}
+                @change=${() => {
+                  this.roleChosen = true;
+                  this.roleChoice = role;
+                }}
               />
               <span
                 >${ROLE_TITLE[role]}<br /><small
