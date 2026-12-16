@@ -9,7 +9,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, Iterator
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -25,6 +25,7 @@ from preloop.models.crud import (
     crud_user,
     crud_work_case,
 )
+from preloop.models.db.session import SyncApprovalSession
 from preloop.models.models.approval_request import ApprovalRequest
 from preloop.models.models.audit_log import AuditLog
 from preloop.models.models.review_publication_receipt import ReviewPublicationReceipt
@@ -32,6 +33,7 @@ from preloop.models.models.tool_configuration import ToolConfiguration
 from preloop.models.schemas.flow import FlowCreate
 from preloop.models.schemas.flow_execution import FlowExecutionCreate
 from preloop.models.schemas.tool_configuration import ApprovalWorkflowCreate
+from preloop.services.approval_service import ApprovalService
 
 CASES = "preloop.api.endpoints.work_cases"
 
@@ -388,9 +390,8 @@ def test_two_votes_keep_the_first_rule_snapshot(
     )
     for actor, decision in ((test_user.id, "approved"), (colleague.id, "declined")):
         crud_work_case.record_decision_evidence(
-            db_session,
-            account_id=test_user.account_id,
-            request_id=row.id,
+            row,
+            status=row.status,
             actor_id=actor,
             decision=decision,
             channel="console",
@@ -424,9 +425,8 @@ def test_unknown_evidence_version_reads_as_missing(
     db_session.flush()
 
     evidence = crud_work_case.record_decision_evidence(
-        db_session,
-        account_id=test_user.account_id,
-        request_id=row.id,
+        row,
+        status=row.status,
         actor_id=test_user.id,
         decision="approved",
         channel="console",
@@ -442,24 +442,15 @@ def test_decline_endpoint_freezes_evidence(
 ) -> None:
     """A vote through the API stores the evidence after the vote lands."""
     row = _request(db_session, test_user.account_id, approvers=[test_user.id])
-    service = MagicMock()
-    service.get_approval_request = AsyncMock(
-        return_value=MagicMock(
-            account_id=test_user.account_id, status="pending", tool_name="create_refund"
-        )
-    )
-    service.decline_request = AsyncMock(return_value=row)
-    base = "preloop.api.endpoints.approval_requests"
     with (
-        patch(f"{base}.ApprovalService", return_value=service),
-        patch(f"{base}.get_async_db_session") as get_session,
-        patch(f"{base}.attributed_async", new=AsyncMock(side_effect=lambda _, r: r)),
-        patch(f"{base}.require_decision_credential"),
-        patch(f"{base}._reject_managed_publication_decision"),
-        patch(f"{base}._reject_managed_maintenance_decision"),
-        patch(f"{base}._advance_security_maintenance", new=AsyncMock()),
+        patch(
+            "preloop.api.endpoints.approval_requests.get_async_db_session"
+        ) as session,
+        patch.object(ApprovalService, "_broadcast_approval_update", new=AsyncMock()),
+        patch.object(ApprovalService, "_release_parked_executions", new=AsyncMock()),
+        patch.object(ApprovalService, "_enqueue_lifecycle", new=AsyncMock()),
     ):
-        get_session.return_value.__aenter__.return_value = MagicMock()
+        session.return_value.__aenter__.return_value = SyncApprovalSession(db_session)
         response = client.post(f"/api/v1/approval-requests/{row.id}/decline")
 
     assert response.status_code == 200, response.text
