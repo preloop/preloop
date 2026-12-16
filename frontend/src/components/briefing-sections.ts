@@ -328,6 +328,9 @@ export class BriefingSections extends LitElement {
         }
       }
       /* A reserved row: same height as a closed row, no spinner. */
+      ul.rows:not(:has(.head, .manage, .row-error)) {
+        display: var(--briefing-placeholder-display, block);
+      }
       .reserved {
         display: grid;
         grid-template-columns: 1.25rem 8rem 8rem 6.5rem minmax(0, 1fr);

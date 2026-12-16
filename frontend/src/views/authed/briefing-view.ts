@@ -199,6 +199,14 @@ export class BriefingView extends LitElement {
         flex-direction: column;
         gap: var(--sl-spacing-medium);
       }
+      /* While even the count is unknown, show a single loading block.
+         Only the lower placeholders wait for its size, never their data. */
+      inbox-needs-you[data-estimating] ~ .plan-placeholder {
+        display: none;
+      }
+      inbox-needs-you[data-estimating] ~ .lower {
+        --briefing-placeholder-display: none;
+      }
       .plan-placeholder {
         height: 44px;
         display: flex;

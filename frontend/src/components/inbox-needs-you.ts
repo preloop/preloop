@@ -5,8 +5,10 @@ import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import {
   INBOX_CHANGED_EVENT,
   INBOX_COUNT_EVENT,
+  INBOX_KINDS,
   InboxCountEvent,
   inboxBadge,
+  inboxCountKey,
   readInboxCounts,
   readInboxPage,
   type InboxRow,
@@ -20,10 +22,52 @@ import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
 import './inbox-access';
 import { timeLeft } from './inbox-decision';
 import './inbox-discovery';
-import './inbox-notice';
+import { isOld } from './inbox-notice';
 
 /** Home shows this many items open; above it, the first ones and the total. */
 export const NEEDS_YOU_LIMIT = 3;
+
+const SHAPES = ['agent', 'decision', 'discovery', 'notice'];
+
+/**
+ * Where the shapes of the last visit's rows are kept, per person, account
+ * and scope. Only the shape names are stored: no titles, ids or facts.
+ */
+function shapesKey(cache: ConsoleReadCache | undefined): string | undefined {
+  const scope = cache?.scope;
+  if (!scope) return;
+  return `preloop.console.home.needs-you:${scope.effectivePerson ?? ''}:${scope.account ?? ''}:${scope.scope ?? ''}`;
+}
+
+/** The saved shapes of the last visit, or undefined when none are usable. */
+export function savedShapes(
+  cache: ConsoleReadCache | undefined
+): string[] | undefined {
+  const key = shapesKey(cache);
+  if (!key) return;
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(key) ?? 'null');
+    if (
+      Array.isArray(raw) &&
+      raw.length <= NEEDS_YOU_LIMIT &&
+      raw.every((s) => SHAPES.includes(s))
+    )
+      return raw as string[];
+  } catch {
+    /* A broken entry is the same as none. */
+  }
+  return;
+}
+
+function saveShapes(cache: ConsoleReadCache | undefined, shapes: string[]) {
+  const key = shapesKey(cache);
+  if (!key) return;
+  try {
+    localStorage.setItem(key, JSON.stringify(shapes));
+  } catch {
+    /* Storage full or refused: the next visit falls back to the count. */
+  }
+}
 
 /** "3 waiting" or "3 of 7 waiting", as the strip heads its items. */
 export function needsYouLabel(shown: number, total: number): string {
@@ -46,12 +90,17 @@ export class InboxNeedsYou extends LitElement {
   @state() private loaded = false;
   @state() private failed = false;
   private abort?: AbortController;
+  /** The shapes came from the ordered page, not a guess. */
+  private pageShapes = false;
   private cache?: ConsoleReadCache;
   private unbind?: () => void;
   private clear = (): void => {
     this.abort?.abort();
     this.rows = [];
-    this.shapes = undefined;
+    // Nothing to reserve once the session or access ends: hide, rather
+    // than hold a placeholder no read will fill.
+    this.shapes = [];
+    this.pageShapes = false;
     this.total = 0;
     this.loaded = false;
   };
@@ -158,7 +207,36 @@ export class InboxNeedsYou extends LitElement {
           grid-row: 1;
         }
       }
+      /* Decisions include the request, rule, arguments and action row. */
+      .reserved article.decision {
+        padding-block-end: calc(
+          var(--sl-spacing-small) + 2 * var(--console-text-meta) * 1.45
+        );
+      }
+      /* An agent notice: title and links on one line, one meta sentence. */
+      .reserved article.agent span.line {
+        width: 70%;
+        height: calc(var(--console-text-meta) * 1.25);
+      }
+      @container (min-width: 36rem) {
+        .reserved article.agent {
+          grid-template-columns: minmax(0, 1fr) auto;
+          column-gap: var(--sl-spacing-medium);
+        }
+        .reserved article.agent span.act {
+          grid-column: 2;
+          grid-row: 1;
+          height: calc(var(--console-text-body) * 1.4);
+          border-block: 0.3em solid transparent;
+          margin-top: 0;
+        }
+      }
       @media (max-width: 767px) {
+        .reserved article.decision {
+          padding-block-end: calc(
+            var(--sl-spacing-small) + 5 * var(--console-text-meta) * 1.45
+          );
+        }
         .reserved article.discovery {
           min-height: 12.25rem;
           box-sizing: border-box;
@@ -179,6 +257,10 @@ export class InboxNeedsYou extends LitElement {
       @media (max-width: 767px) {
         article.notice {
           grid-template-columns: minmax(0, 1fr);
+          padding-bottom: 0;
+        }
+        /* The 44 px link line already carries the space below the row. */
+        article.agent {
           padding-bottom: 0;
         }
         .reserved .notice span.act {
@@ -268,37 +350,51 @@ export class InboxNeedsYou extends LitElement {
     this.unbind = this.cache?.onDispose(this.clear);
     window.addEventListener(INBOX_CHANGED_EVENT, this.reload);
     window.addEventListener(INBOX_COUNT_EVENT, this.onCount);
-    const counts = this.cache?.peek<InboxCounts>({
-      resource: 'console.inbox.count',
-      filters: { q: '' },
-      range: '30d',
-    })?.value;
+    this.shapes = this.cache?.disposed ? [] : savedShapes(this.cache);
+    this.pageShapes = false;
+    const counts = this.cache?.peek<InboxCounts>(inboxCountKey({}))?.value;
     if (counts) this.reserve(counts);
     void this.load();
   }
 
-  // A count can establish a uniform queue. For a mixed queue only the
-  // ordered page establishes which shapes to reserve above the fold.
+  // Use only sizes for the first paint. The ordered page supplies actual rows.
   private reserve(counts: InboxCounts): void {
-    if (this.loaded || this.shapes || counts.partial) return;
-    const kind = Object.entries(counts.by_kind ?? {}).find(
-      ([, n]) => n === counts.waiting
-    )?.[0];
-    const shape =
-      kind === 'limits'
-        ? 'notice'
-        : kind === 'discoveries'
-          ? 'discovery'
-          : 'decision';
-    this.shapes = Array(
-      Math.min(NEEDS_YOU_LIMIT, Math.max(0, counts.waiting))
-    ).fill(shape);
+    if (this.loaded || counts.partial) return;
+    const n = Math.min(NEEDS_YOU_LIMIT, Math.max(0, counts.waiting));
+    if (this.shapes) {
+      // The last visit's shapes, fitted to the number now waiting.
+      if (this.shapes.length !== n && !this.pageShapes)
+        this.shapes = Array.from(
+          { length: n },
+          (_, i) =>
+            this.shapes?.[i] ??
+            this.shapes?.[this.shapes.length - 1] ??
+            'decision'
+        );
+      return;
+    }
+    // Failures include setup, agent and flow notices. Reserve two lines
+    // until the ordered page tells us the exact type of each advisory.
+    const sizes: Record<string, string> = {
+      limits: 'notice',
+      failures: 'agent',
+      discoveries: 'discovery',
+    };
+    const estimate: string[] = [];
+    for (const [kind] of INBOX_KINDS) {
+      const count = counts.by_kind?.[kind] ?? 0;
+      for (let i = 0; i < count && estimate.length < n; i++)
+        estimate.push(sizes[kind] ?? 'decision');
+    }
+    while (estimate.length < n) estimate.push('decision');
+    this.shapes = estimate;
   }
 
   private shape(row: InboxRow): string {
     if (row.kind === 'discoveries') return 'discovery';
+    if (row.evidence.source === 'agent') return 'agent';
     return ['approvals', 'questions', 'access'].includes(row.kind) ||
-      ['agent', 'mcp'].includes(String(row.evidence.source))
+      row.evidence.source === 'mcp'
       ? 'decision'
       : 'notice';
   }
@@ -321,13 +417,36 @@ export class InboxNeedsYou extends LitElement {
       const cache = this.cache;
       if (cache?.disposed) return;
       const read = async (signal: AbortSignal) => {
+        try {
+          return await readBoth(signal);
+        } catch (error) {
+          // Refused access ends the cache before this catch returns: forget
+          // the saved shapes so a person who lost access gets no placeholder.
+          const status = (error as { status?: number }).status;
+          if (status === 401 || status === 403) saveShapes(cache, []);
+          throw error;
+        }
+      };
+      const readBoth = async (signal: AbortSignal) => {
         const [page, counts] = await Promise.all([
           readInboxPage({ state: 'waiting' }, null, 10, signal).then((page) => {
-            if (!controller.signal.aborted && !this.loaded)
+            if (!controller.signal.aborted && !this.loaded) {
               this.shapes = page.items
                 .filter((row) => row.eligible)
                 .slice(0, NEEDS_YOU_LIMIT)
                 .map((row) => this.shape(row));
+              this.pageShapes = true;
+              // The shell usually holds the routed count already: show the
+              // rows now instead of waiting for a second count read.
+              const badge = inboxBadge(cache);
+              if (badge && !cache?.disposed)
+                this.show(
+                  page.items
+                    .filter((row) => row.eligible)
+                    .slice(0, NEEDS_YOU_LIMIT),
+                  badge
+                );
+            }
             return page;
           }),
           readInboxCounts({}, signal, cache).then((counts) => {
@@ -345,12 +464,7 @@ export class InboxNeedsYou extends LitElement {
       };
       const show = (value: Awaited<ReturnType<typeof read>>) => {
         if (controller.signal.aborted || cache?.disposed) return;
-        this.rows = value.rows;
-        const badge = inboxBadge(cache) ?? value;
-        this.total = badge.waiting;
-        this.partial = !!badge.partial;
-        this.failed = false;
-        this.loaded = true;
+        this.show(value.rows, inboxBadge(cache) ?? value);
       };
       const result = cache?.read(
         { resource: 'console.home.inbox' },
@@ -366,6 +480,21 @@ export class InboxNeedsYou extends LitElement {
       if (!controller.signal.aborted && (status === 401 || status === 403))
         this.clear();
     }
+  }
+
+  private show(
+    rows: InboxRow[],
+    badge: { waiting: number; partial?: boolean }
+  ): void {
+    this.rows = rows;
+    this.total = badge.waiting;
+    this.partial = !!badge.partial;
+    this.failed = false;
+    this.loaded = true;
+    saveShapes(
+      this.cache,
+      badge.waiting > 0 ? rows.map((row) => this.shape(row)) : []
+    );
   }
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
@@ -400,7 +529,7 @@ export class InboxNeedsYou extends LitElement {
       case 'discoveries':
         return html`<inbox-discovery compact .row=${row}></inbox-discovery>`;
       default:
-        if (row.evidence.source === 'mcp' || row.evidence.source === 'agent')
+        if (row.evidence.source === 'mcp')
           return html`<inbox-notice
             compact
             .row=${row}
@@ -425,6 +554,20 @@ export class InboxNeedsYou extends LitElement {
       >`;
     }
     const left = timeLeft(row.deadline);
+    if (!left && row.evidence.source === 'agent' && row.evidence.failed) {
+      // The queue is ordered by session activity, including successful calls.
+      const failedAt = row.evidence.last_failed_at;
+      if (
+        typeof failedAt !== 'string' ||
+        !Number.isFinite(Date.parse(failedAt))
+      )
+        return nothing;
+      return html`<time
+        datetime=${failedAt}
+        title=${formatLocalDateTime(failedAt)}
+        >${isOld(failedAt) ? 'last failed ' : ''}${formatRelativeTime(failedAt)}</time
+      >`;
+    }
     if (left) return html`<time datetime=${row.deadline ?? ''}>${left}</time>`;
     if (!row.requested_at) return nothing;
     return html`<time
@@ -435,6 +578,10 @@ export class InboxNeedsYou extends LitElement {
   }
 
   protected willUpdate(): void {
+    this.toggleAttribute(
+      'data-estimating',
+      !this.loaded && !this.failed && this.shapes === undefined
+    );
     // Nothing waiting and nothing to say: leave no gap on Home.
     this.hidden =
       (!this.failed && !this.loaded && this.shapes?.length === 0) ||
@@ -457,20 +604,27 @@ export class InboxNeedsYou extends LitElement {
           <h2 data-skeleton-facts>Needs you</h2>
         </header>
         <div class="rows">
-          ${Array.from(
-            { length: this.shapes?.length ?? NEEDS_YOU_LIMIT },
-            (_, i) =>
-              html`<article
-                class=${this.shapes?.[i] ?? 'decision'}
-                data-skeleton-row
-                aria-hidden="true"
-              >
-                <span class="short"></span
-                >${this.shapes?.[i] === 'notice' ? nothing : html`<span class="line"></span><span class="line"></span>`}<span
-                  class="act"
-                ></span>
-              </article>`
-          )}
+          ${
+            this.shapes === undefined
+              ? html`<article data-skeleton-row aria-hidden="true">
+                  <span class="short"></span>
+                  <span class="line"></span>
+                  <span class="line"></span>
+                </article>`
+              : this.shapes.map(
+                  (shape) =>
+                    html`<article
+                      class=${shape}
+                      data-skeleton-row
+                      aria-hidden="true"
+                    >
+                      <span class="short"></span>
+                      ${shape !== 'notice' ? html`<span class="line"></span>` : nothing}
+                      ${shape === 'decision' || shape === 'discovery' ? html`<span class="line"></span>` : nothing}
+                      <span class="act"></span>
+                    </article>`
+                )
+          }
         </div>
       </section>`;
     if (this.total === 0 || !this.rows.length)
@@ -493,13 +647,23 @@ export class InboxNeedsYou extends LitElement {
         ${repeat(
           this.rows,
           (row) => row.id,
-          (row) =>
-            html`<article class=${this.shape(row)} data-id=${row.id}>
-              <p class="title">
-                <strong>${row.title}</strong>${this.when(row)}
-              </p>
-              ${this.body(row)}
-            </article>`
+          (row) => {
+            const title = html`<p class="title" slot="title">
+              <strong>${row.title}</strong>${this.when(row)}
+            </p>`;
+            return html`<article class=${this.shape(row)} data-id=${row.id}>
+              ${
+                this.shape(row) === 'agent'
+                  ? html`<inbox-notice
+                      compact
+                      .row=${row}
+                      .permissions=${currentConsoleSession()?.permissions}
+                      >${title}</inbox-notice
+                    >`
+                  : html`${title}${this.body(row)}`
+              }
+            </article>`;
+          }
         )}
       </div>
     </section>`;
