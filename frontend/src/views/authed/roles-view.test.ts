@@ -3,7 +3,7 @@ import sinon from 'sinon';
 import { pageTitle } from '../../utils/page-title';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
-import { RolesView, permissionSentence } from './roles-view';
+import { RolesView, permissionSentence, rolesInOrder } from './roles-view';
 import './roles-view';
 
 function session(permissions: string[]) {
@@ -167,6 +167,31 @@ describe('roles-view', () => {
     session(['view_flows']);
     const el = await fixture<RolesView>(html`<roles-view></roles-view>`);
     await waitUntil(() => text(el).includes('You cannot assign roles here.'));
+  });
+
+  it('puts the owner first, then the recommended roles', () => {
+    const role = (name: string, system = true) => ({
+      id: name,
+      name,
+      description: null,
+      is_system_role: system,
+      permissions: [],
+    });
+    expect(
+      rolesInOrder([
+        role('tracker_manager'),
+        role('auditor', false),
+        role('executor'),
+        role('owner'),
+        role('admin'),
+      ]).map((r) => r.name)
+    ).to.deep.equal([
+      'owner',
+      'admin',
+      'executor',
+      'auditor',
+      'tracker_manager',
+    ]);
   });
 
   it('describes a custom role from its permissions', () => {
