@@ -102,6 +102,7 @@ describe('console route loading renderer', () => {
       ['/console/audit/artifacts', 'Artifacts'],
       ['/console/audit', 'Audit log'],
       ['/console/runs', 'Runs'],
+      ['/console/flow-executions', 'Runs'],
       ['/console/flows/executions', 'Runs'],
     ]) {
       const parent = pending(path, true);
@@ -114,6 +115,25 @@ describe('console route loading renderer', () => {
       await table.updateComplete;
       expect(table.shadowRoot!.querySelector('[data-skeleton-row]')).to.exist;
       expect(view.shadowRoot!.querySelector('[data-skeleton-count]')).to.exist;
+      parent.remove();
+    }
+  });
+
+  it('uses the run case chain for both detail paths without the collection tabs', async () => {
+    for (const path of [
+      '/console/runs/example',
+      '/console/flows/executions/example',
+    ]) {
+      const parent = pending(path, true);
+      const view = parent.querySelector('console-route-skeleton')!;
+      await view.updateComplete;
+      expect(view.shadowRoot!.querySelector('h1')!.textContent).to.contain(
+        'Run'
+      );
+      expect(
+        view.shadowRoot!.querySelector('.case-chain')!.textContent
+      ).to.contain('Triggered by');
+      expect(view.shadowRoot!.querySelector('nav')).not.to.exist;
       parent.remove();
     }
   });

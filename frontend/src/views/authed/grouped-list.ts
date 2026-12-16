@@ -40,6 +40,8 @@ export class CursorChain<T extends { id?: string; key?: string }> {
   pages = 0;
   private readonly lifetime = new AbortController();
   private generation = 0;
+  private moreFailed = false;
+  savedAt?: number;
 
   constructor(
     private readonly cache: ConsoleReadCache,
@@ -63,6 +65,16 @@ export class CursorChain<T extends { id?: string; key?: string }> {
     this.lifetime.abort();
   }
 
+  /** Keep the last authorized rows visible while a fresh snapshot loads. */
+  retain(previous: CursorChain<T>): void {
+    this.rows = previous.rows;
+    this.pages = previous.pages;
+    this.savedAt = previous.savedAt;
+    this.ready = previous.ready;
+    // A prior snapshot's next cursor cannot be followed on a fresh one.
+    this.next = null;
+  }
+
   /** Paint any cached chain, then refresh `pages` pages from the start. */
   async load(pages = 1): Promise<void> {
     if (this.cache.disposed || this.lifetime.signal.aborted) return;
@@ -71,11 +83,13 @@ export class CursorChain<T extends { id?: string; key?: string }> {
       let cursor: string | null = null;
       const rows: T[] = [];
       for (let index = 0; index < pages; index++) {
-        const hit: { value: CursorList<T> } | undefined = this.cache.peek<
-          CursorList<T>
-        >(this.query(cursor));
+        const hit: { value: CursorList<T>; savedAt: number } | undefined =
+          this.cache.peek<CursorList<T>>(this.query(cursor));
         if (!hit) break;
-        if (index === 0) this.seen?.(hit.value);
+        if (index === 0) {
+          this.seen?.(hit.value);
+          this.savedAt = hit.savedAt;
+        }
         rows.push(...hit.value.items);
         cursor = hit.value.next_cursor;
         this.next = cursor;
@@ -85,6 +99,7 @@ export class CursorChain<T extends { id?: string; key?: string }> {
       }
       if (this.ready) this.rows = rows;
     }
+    this.moreFailed = false;
     this.loading = true;
     this.failed = false;
     this.changed();
@@ -101,6 +116,7 @@ export class CursorChain<T extends { id?: string; key?: string }> {
         count++;
       } while (count < pages && cursor !== null);
       this.rows = rows;
+      this.savedAt = Date.now();
       this.next = cursor;
       this.pages = count;
       this.ready = true;
@@ -132,7 +148,7 @@ export class CursorChain<T extends { id?: string; key?: string }> {
       this.next = page.next_cursor;
       this.pages++;
     } catch {
-      if (generation === this.generation) this.failed = true;
+      if (generation === this.generation) this.moreFailed = this.failed = true;
     } finally {
       if (generation === this.generation) {
         this.loading = false;
@@ -143,9 +159,7 @@ export class CursorChain<T extends { id?: string; key?: string }> {
 
   /** Retry the part that failed: the first page or the next one. */
   retry(): Promise<void> {
-    return this.ready && this.next !== null && this.pages > 0
-      ? this.more()
-      : this.load(Math.max(1, this.pages));
+    return this.moreFailed ? this.more() : this.load(Math.max(1, this.pages));
   }
 
   private query(cursor: string | null) {
@@ -172,9 +186,13 @@ export function readCount<T>(
   filters: Filters,
   load: (signal: AbortSignal) => Promise<T>,
   signal: AbortSignal
-): { hit?: T; refresh: Promise<T> } {
+): { hit?: T; savedAt?: number; refresh: Promise<T> } {
   const read = cache.read({ resource, filters }, load, signal);
-  return { hit: read.hit?.value, refresh: read.refresh };
+  return {
+    hit: read.hit?.value,
+    savedAt: read.hit?.savedAt,
+    refresh: read.refresh,
+  };
 }
 
 /** Where a reader was on a grouped page, kept per scoped cache for Back. */
@@ -217,9 +235,11 @@ export function scrollerOf(element: Element): HTMLElement {
         return node;
     }
     node =
-      (node as Element).parentNode instanceof ShadowRoot
-        ? ((node as Element).parentNode as ShadowRoot).host
-        : (node.parentNode ?? null);
+      node instanceof Element && node.assignedSlot
+        ? node.assignedSlot
+        : (node as Element).parentNode instanceof ShadowRoot
+          ? ((node as Element).parentNode as ShadowRoot).host
+          : (node.parentNode ?? null);
   }
   return document.scrollingElement as HTMLElement;
 }

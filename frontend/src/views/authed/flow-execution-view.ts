@@ -927,6 +927,10 @@ export class FlowExecutionView extends LitElement {
          A finished run is a document: it scrolls with the page, up to two
          viewports (#1692). A heavier run (80+ entries) scrolls inside that
          region, so the page stays within three screens. */
+      /* Reserve the first activity rows while the two reads settle. */
+      work-case .timeline-stream:not(.is-live) {
+        min-height: 7rem;
+      }
       .timeline-stream:not(.is-live) {
         max-height: calc(200dvh - 400px);
         overflow-y: auto;
@@ -3906,7 +3910,8 @@ export class FlowExecutionView extends LitElement {
           ${
             timelineLoading
               ? html`<div class="panel-loading" data-testid="timeline-loading">
-                  <sl-spinner></sl-spinner> Loading activity…
+                  ${isNewConsole() ? html`<span aria-hidden="true" class="case-stroke"></span>` : html`<sl-spinner></sl-spinner>`}
+                  Loading activity…
                 </div>`
               : ''
           }

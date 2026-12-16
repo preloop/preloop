@@ -200,6 +200,9 @@ describe('FlowExecutionView in the new console', () => {
       'PR reviewer could not finish on #482 Add idempotency keys'
     );
     expect(frame.chip).to.not.equal('');
+    const stream = view.shadowRoot!.querySelector('.timeline-stream')!;
+    expect(parseFloat(getComputedStyle(stream).minHeight)).to.be.greaterThan(0);
+    expect(stream.querySelector('sl-spinner')).not.to.exist;
     expect(frame.chipTone).to.equal('bad');
     expect(frame.steps.map((step) => step.label)).to.deep.equal([
       'Triggered by',

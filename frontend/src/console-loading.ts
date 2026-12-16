@@ -117,15 +117,23 @@ function opted(slot: LoadingSlot): LoadingRenderer | null {
       () => Router.go(path)
     );
   }
-  if (legacy === '/console/flows/executions') {
+  if (
+    legacy === '/console/flows/executions' ||
+    path === '/console/flow-executions'
+  ) {
     return consoleLoadingRenderer(
       () => ({
         heading: 'Runs',
+        current: 'Flow',
+        action: {
+          label: 'Review failures',
+          href: '/console/runs?group=cause&status=failed',
+        },
         tabs: ['Flow', 'Outcome', 'Cause'].map((label) => ({
           label,
           href: '/console/runs?group=' + label.toLowerCase(),
         })),
-        filters: ['Search subject or flow', 'Filters'],
+        filters: ['Find a flow or subject', 'Filters'],
         columns: ['Group', 'Runs', 'Latest subject', 'Estimated spend'].map(
           (label) => ({ label })
         ),

@@ -11,7 +11,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
-
 from uuid import UUID
 
 from sqlalchemy.orm import Session
@@ -20,6 +19,7 @@ from preloop.models.crud import crud_account, crud_flow_execution, crud_flow_run
 from preloop.models.crud.flow import CRUDFlow
 from preloop.models.crud.flow_execution import (
     RUN_GROUP_DIMENSIONS,
+    RUN_FILTER_STATES,
     RUN_OUTCOME_ORDER,
     RunGroupFilter,
 )
@@ -58,6 +58,9 @@ def build_run_filter(
     runner_id: Any = None,
     tracker_id: Optional[str] = None,
     status: Optional[List[str]] = None,
+    exact_status: str | None = None,
+    cause: str | None = None,
+    active_only: bool = False,
     include_skipped: bool = True,
     started_after: Optional[datetime] = None,
     started_before: Optional[datetime] = None,
@@ -72,6 +75,9 @@ def build_run_filter(
         flow_id: Flow filter from a case or catalogue link.
         runner_id: Runner filter.
         tracker_id: Tracker filter.
+        exact_status: Optional narrower run status.
+        cause: Stored cause key from a failure link.
+        active_only: Select only work which can still be stopped.
         status: Outcome buckets (repeatable or comma separated).
         include_skipped: Keep pre-check skips.
         started_after: Lower bound on start.
@@ -89,10 +95,16 @@ def build_run_filter(
     unknown = [value for value in outcomes if value not in RUN_OUTCOME_ORDER]
     if unknown:
         raise ValueError(f"Unknown status {unknown[0]!r}")
+    if exact_status and exact_status not in RUN_FILTER_STATES:
+        raise ValueError("Invalid run status")
     visible: Optional[Tuple[Any, ...]] = None
     if get_authorizer() is not None:
         flows = crud_flow.get_multi(
-            db, account_id=user.account_id, limit=None, lightweight=True
+            db,
+            account_id=user.account_id,
+            limit=None,
+            lightweight=True,
+            include_retired=True,
         )
         visible = tuple(
             row.id for row in filter_viewable(db, user, VISIBLE_FLOW, flows)
@@ -106,9 +118,12 @@ def build_run_filter(
         visible_flow_ids=visible,
         search=(search or "").strip() or None,
         flow_id=UUID(str(flow_id)) if flow_id is not None else None,
-        runner_id=runner_id,
+        runner_id=UUID(str(runner_id)) if runner_id is not None else None,
         tracker_id=tracker_id or None,
         outcomes=tuple(dict.fromkeys(outcomes)),
+        exact_status=exact_status,
+        cause=cause,
+        active_only=active_only,
         include_skipped=include_skipped,
         started_after=naive_utc(started_after),
         started_before=naive_utc(started_before),
