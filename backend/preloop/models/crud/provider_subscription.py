@@ -446,7 +446,34 @@ def login_identity(
     return row.email, row.plan_label, row.external_ref
 
 
-def list_for_account(db: Session, account_id: UUID) -> list[dict[str, Any]]:
+def seat_directory(db: Session, account_id: UUID) -> list[dict[str, Any]]:
+    """Read seat identities for paging without loading secrets, agents or usage."""
+    seat = models.ProviderSubscriptionSeat
+    sub = models.ProviderSubscription
+    user = models.User
+    query = (
+        select(
+            seat.id,
+            seat.email,
+            sub.provider,
+            sub.plan_label,
+            user.full_name,
+            user.username,
+        )
+        .select_from(seat)
+        .join(sub, sub.id == seat.subscription_id)
+        .outerjoin(
+            user, (user.id == seat.assigned_user_id) & (user.account_id == account_id)
+        )
+        .where(seat.account_id == account_id, sub.account_id == account_id)
+        .order_by(sub.provider, sub.id, seat.id)
+    )
+    return [dict(row) for row in db.execute(query).mappings()]
+
+
+def list_for_account(
+    db: Session, account_id: UUID, *, seat_ids: list[UUID] | None = None
+) -> list[dict[str, Any]]:
     """Load seats and their optional logins, models and agents in bounded queries."""
     login, seat, sub, secret = (
         models.ProviderSubscriptionLogin,
@@ -466,6 +493,7 @@ def list_for_account(db: Session, account_id: UUID) -> list[dict[str, Any]]:
         )
         .options(defer(secret.encrypted_value), defer(secret.external_ref))
         .where(seat.account_id == account_id, sub.account_id == account_id)
+        .where(seat.id.in_(seat_ids) if seat_ids is not None else True)
         .order_by(secret.created_at, secret.id, seat.id)
     )
     entries = []

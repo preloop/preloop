@@ -232,7 +232,15 @@ export function consolePage(
           (item) => item.href === prefix || item.href.startsWith(prefix + '/')
         );
         if (!sections.length) continue;
-        page.tabs.push({ label: name, href: sections[0]!.href });
+        page.tabs.push({
+          label: name,
+          href: name === 'Account' ? sections[0]!.href : prefix,
+        });
+        if (name !== 'Account' && pathname.replace(/\/$/, '') === prefix) {
+          page.title = page.current = name;
+          page.sections = sections;
+          continue;
+        }
         const active = sections.find((item) => {
           const section = legacyConsolePath(item.href).slice(
             '/console/'.length
@@ -246,7 +254,7 @@ export function consolePage(
         if (name === 'Account' && access.can(['manage_account'])) {
           sections.push(link('Single sign-on', 'settings/account?tab=sso'));
           if (legacy === 'settings/account' && panel === 'sso')
-            page.section = 'Single sign-on';
+            page.title = page.section = 'Single sign-on';
         }
         if (legacy === 'settings/subaccounts') page.title = 'Sub-accounts';
       }

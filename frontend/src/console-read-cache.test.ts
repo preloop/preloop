@@ -125,8 +125,10 @@ describe('ConsoleReadCache', () => {
       await cache.read(key, async () => 1).refresh;
       const reset = sinon.spy();
       cache.onDispose(reset);
-      if (reason === 'logout') invalidateApiCaches();
-      else
+      if (reason === 'logout') {
+        invalidateApiCaches();
+        window.dispatchEvent(new CustomEvent('auth-change'));
+      } else
         await cache
           .read(key, async () => {
             throw { status: reason };
@@ -137,4 +139,19 @@ describe('ConsoleReadCache', () => {
       expect(() => cache.read(key, async () => 2)).to.throw();
     });
   }
+
+  it('keeps the cache bound across a token refresh and drops saved reads', async () => {
+    const key = { resource: 'flows' };
+    await cache.read(key, async () => 1).refresh;
+    const reset = sinon.spy();
+    cache.onDispose(reset);
+    invalidateApiCaches();
+    window.dispatchEvent(
+      new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
+    );
+    expect(reset.called).to.equal(false);
+    const next = cache.read(key, async () => 2);
+    await next.refresh;
+    expect(cache.peek(key)?.value).to.equal(2);
+  });
 });

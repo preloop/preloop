@@ -1,3 +1,4 @@
+import { isNewConsole } from '../../../utils/console-preferences';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
@@ -8,7 +9,8 @@ import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/switch/switch.js';
 import { getGuidePreference, updateGuidePreference } from '../../../guide-api';
 import consoleStyles from '../../../styles/console-styles.css?inline';
-import { DEFAULT_THEME, Theme } from '../../../theme';
+import { settingsStyles } from './settings-sections';
+import { applyTheme, DEFAULT_THEME, Theme } from '../../../theme';
 import '../../../components/view-header';
 
 @customElement('appearance-view')
@@ -25,6 +27,7 @@ export class AppearanceView extends LitElement {
 
   static styles = [
     unsafeCSS(consoleStyles),
+    settingsStyles,
     css`
       :host {
         display: block;
@@ -56,8 +59,13 @@ export class AppearanceView extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
-    const storedTheme = localStorage.getItem('theme') as Theme | null;
-    this.selectedTheme = storedTheme || DEFAULT_THEME;
+    try {
+      this.selectedTheme =
+        (localStorage.getItem('theme') as Theme | null) || DEFAULT_THEME;
+    } catch {
+      this.notice = 'Storage is blocked. Your preview lasts for this session.';
+    }
+    this.saved = this.selectedTheme;
     void this.loadGuide();
   }
 
@@ -94,7 +102,118 @@ export class AppearanceView extends LitElement {
     );
   }
 
+  private saved: Theme = DEFAULT_THEME;
+  @state() private notice = '';
+  @state() private saving = false;
+  @state() private plan?: boolean;
+
+  disconnectedCallback(): void {
+    if (isNewConsole() && this.saved !== this.selectedTheme)
+      applyTheme(this.saved);
+    super.disconnectedCallback();
+  }
+
+  private async save(): Promise<void> {
+    if (this.saving) return;
+    this.saving = true;
+    try {
+      if (this.plan !== undefined && this.plan !== this.showNextSteps) {
+        const result = await updateGuidePreference({
+          next_steps_hidden: !this.plan,
+        });
+        if (!result) throw Error();
+        this.showNextSteps = !result.next_steps_hidden;
+        this.plan = undefined;
+      }
+      this.saved = this.selectedTheme;
+      try {
+        localStorage.setItem('theme', this.saved);
+        window.dispatchEvent(
+          new CustomEvent('theme-change', { detail: { theme: this.saved } })
+        );
+        this.notice = 'Appearance saved.';
+      } catch {
+        this.notice = 'Storage is blocked. Your theme lasts for this session.';
+      }
+    } catch {
+      this.notice = 'Could not save your plan visibility. Try again.';
+    } finally {
+      this.saving = false;
+    }
+  }
+
   render() {
+    if (isNewConsole())
+      return html` <view-header
+          headerText="Appearance"
+          description="Preview the theme on this device."
+        >
+          <sl-button
+            slot="main-column"
+            size="small"
+            variant="primary"
+            class="settings-button"
+            ?loading=${this.saving}
+            @click=${this.save}
+            >Save appearance</sl-button
+          >
+        </view-header>
+        <div class="column-layout dashboard">
+          <div class="main-column">
+            <section class="settings-panel">
+              <h2>Theme</h2>
+              ${(['system', 'light', 'dark'] as const).map(
+                (theme) =>
+                  html` <label class="settings-row">
+                    <span
+                      ><input
+                        type="radio"
+                        name="theme"
+                        .checked=${this.selectedTheme === theme}
+                        ?disabled=${this.saving}
+                        @change=${() => {
+                          this.notice = '';
+                          this.selectedTheme = theme;
+                          applyTheme(theme);
+                        }}
+                      />
+                      ${theme[0].toUpperCase() + theme.slice(1)}</span
+                    >
+                    <span
+                      >${this.selectedTheme === theme ? 'Selected' : ''}</span
+                    >
+                    <small
+                      >${{ system: 'Follow your device settings', light: 'Use a light background', dark: 'Use a dark background' }[theme]}</small
+                    >
+                  </label>`
+              )}
+            </section>
+            ${
+              typeof this.showNextSteps === 'boolean'
+                ? html`<section class="settings-panel settings-body">
+                    <sl-switch
+                      .checked=${this.plan ?? this.showNextSteps}
+                      ?disabled=${this.saving}
+                      @sl-change=${(event: Event) => {
+                        this.plan = (event.target as HTMLInputElement).checked;
+                        this.notice = '';
+                      }}
+                      >Show Your plan on Home</sl-switch
+                    >
+                    <p class="settings-meta">Only you can see your plan.</p>
+                  </section>`
+                : nothing
+            }
+            <div role="status">${this.notice}</div>
+          </div>
+          <aside class="settings-panel settings-body">
+            <strong>On this device</strong>
+            <p class="settings-meta">
+              The console follows your system’s reduced motion setting. Switch
+              console versions in your person menu.
+            </p>
+          </aside>
+        </div>`;
     return html`
       <view-header
         headerText="Appearance"

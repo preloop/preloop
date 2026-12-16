@@ -197,6 +197,23 @@ describe('sidebar growth', () => {
     expect(ids(result.dormant)).to.eql(['devices', 'models']);
   });
 
+  it('links Inbox to Attention and, when permitted, Approvals', () => {
+    const inbox = (access: NavAccess): NavEntry =>
+      navigationTree(access).find((entry) => entry.id === 'inbox')!;
+    expect(inbox(full).links.map((link) => link.href)).to.eql([
+      '/console/inbox',
+      '/console/inbox/approvals',
+    ]);
+    const noApprovals: NavAccess = {
+      ...full,
+      can: (permissions) => !permissions.includes('view_approvals'),
+    };
+    expect(inbox(noApprovals).links.map((link) => link.href)).to.eql([
+      '/console/inbox',
+    ]);
+    expect(inbox(noApprovals).href).to.equal('/console/inbox');
+  });
+
   it('checks the matched child before highlighting or visiting a group', () => {
     for (const [id, allowed, denied, target] of [
       ['people', 'teams', '/console/people/example', '/console/people/teams'],

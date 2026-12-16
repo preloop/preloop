@@ -1,3 +1,5 @@
+import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
+import { isNewConsole } from '../utils/console-preferences';
 import { roleGuide, roleStyles } from './role-picker';
 import { orderedRoles, roleTitle } from '../utils/role-label';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
@@ -769,7 +771,7 @@ export class SsoSettings extends LitElement {
             this.showSigningKey = false;
             this.editor = { protocol: 'oidc' };
           }}
-          >Add OIDC connection</sl-button
+          >${isNewConsole() ? 'Add identity provider · OIDC' : 'Add OIDC connection'}</sl-button
         ><sl-button
           ?disabled=${this.busy}
           @click=${() => {
@@ -777,7 +779,7 @@ export class SsoSettings extends LitElement {
             this.showSigningKey = false;
             this.editor = { protocol: 'saml' };
           }}
-          >Add SAML connection</sl-button
+          >${isNewConsole() ? 'Add identity provider · SAML' : 'Add SAML connection'}</sl-button
         >
       </div>
       ${this.renderEditor()}
@@ -1124,7 +1126,12 @@ export class SsoSettings extends LitElement {
 
   render() {
     if (this.loading)
-      return html`<p role="status">Loading single sign-on settings…</p>`;
+      return isNewConsole()
+        ? html`<div role="status" aria-label="Loading settings">
+            <sl-skeleton></sl-skeleton><sl-skeleton></sl-skeleton
+            ><sl-skeleton></sl-skeleton>
+          </div>`
+        : html`<p role="status">Loading single sign-on settings…</p>`;
     if (!this.enabled && !this.error)
       return html`<h2>Single sign-on</h2>
         <p>
@@ -1152,6 +1159,28 @@ export class SsoSettings extends LitElement {
           : nothing
       }
       <div aria-busy=${this.busy}>
+        ${
+          isNewConsole()
+            ? html`<section>
+                <h2>
+                  ${this.policy?.enforce ? 'Required on verified domains' : 'Optional sign-in'}
+                </h2>
+                <p>
+                  ${this.connections.filter((row) => row.enabled).length}
+                  enabled providers · Owners retain emergency sign-in.
+                </p>
+                <details>
+                  <summary>What this allows</summary>
+                  <p>
+                    Test sign-in before requiring a provider. Group mappings
+                    determine which roles members receive. Unmapped people do
+                    not receive those grants. Inviting others requires a role
+                    that permits invitations.
+                  </p>
+                </details>
+              </section>`
+            : nothing
+        }
         ${this.renderConnections()}${this.renderDomains()}
         <section aria-labelledby="enforcement-title">
           <h2 id="enforcement-title">Require single sign-on</h2>

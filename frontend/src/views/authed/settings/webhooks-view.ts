@@ -1,3 +1,6 @@
+import { settingsBadge } from './settings-sections';
+import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
+import { isNewConsole } from '../../../utils/console-preferences';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { tableScrollStyles } from '../../../styles/table-scroll';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
@@ -174,7 +177,8 @@ export class WebhooksView extends LitElement {
       // The secret is readable exactly once, so the dialog that shows it
       // opens before the list refresh that would otherwise steal focus.
       this.createdSecret = created;
-      this.endpoints = [created, ...this.endpoints];
+      const { secret: _secret, ...safe } = created;
+      this.endpoints = [safe, ...this.endpoints];
     } catch (err) {
       this.createError =
         err instanceof Error ? err.message : 'Failed to create the endpoint';
@@ -439,6 +443,21 @@ export class WebhooksView extends LitElement {
             </div>
           </div>
           ${
+            isNewConsole()
+              ? html`<div>
+                  <strong>What this allows</strong>
+                  <p>
+                    ${this.createUrl ? maskWebhookUrl(this.createUrl) : 'The destination'}
+                    receives
+                    ${this.createEventTypes.length ? this.createEventTypes.join(', ') : 'all events'}.
+                    ${this.createEventTypes.length ? 'Other events are excluded.' : ''}
+                    Treat payloads as sensitive. No test will be sent
+                    automatically.
+                  </p>
+                </div>`
+              : nothing
+          }
+          ${
             this.createError
               ? html`<sl-alert
                   variant="danger"
@@ -461,7 +480,7 @@ export class WebhooksView extends LitElement {
           ?loading=${this.creating}
           ?disabled=${!this.createUrl.trim()}
           @click=${this.handleCreate}
-          >Add endpoint</sl-button
+          >${isNewConsole() ? 'Add webhook' : 'Add endpoint'}</sl-button
         >
       </sl-dialog>
     `;
@@ -521,6 +540,91 @@ export class WebhooksView extends LitElement {
         >
       </sl-dialog>
     `;
+  }
+
+  @state() private filter = '';
+
+  private renderEndpoints() {
+    const matches = this.endpoints.filter((row) =>
+      [
+        maskWebhookUrl(row.url),
+        row.description,
+        this.endpointState(row).label,
+        ...row.event_types,
+      ]
+        .join(' ')
+        .toLowerCase()
+        .includes(this.filter.toLowerCase().trim())
+    );
+    return html`<section class="endpoint-list">
+      <sl-input
+        type="search"
+        label="Find a webhook"
+        placeholder="Endpoint, state or event"
+        .value=${this.filter}
+        @sl-input=${(event: Event) => (this.filter = (event.target as HTMLInputElement).value)}
+      ></sl-input>
+      ${
+        matches.length
+          ? matches.map((row) => {
+              const state = this.endpointState(row);
+              const busy = this.busyEndpointId === row.id;
+              const attempts = this.deliveries.filter(
+                (item) => item.endpoint_id === row.id
+              );
+              return html`<details>
+                <summary>
+                  <strong>${maskWebhookUrl(row.url)}</strong>
+                  ${settingsBadge(state.label, state.variant)}
+                  <span class="muted"
+                    >${row.event_types.length ? row.event_types.length + ' events' : 'All events'}
+                    ·
+                    ${row.last_delivery_at ? formatRelativeTime(row.last_delivery_at) : 'Waiting'}</span
+                  >
+                </summary>
+                <p>${row.description} ${row.last_error}</p>
+                <p>${row.event_types.join(' · ') || 'All events'}</p>
+                ${attempts.map(
+                  (item) =>
+                    html`<p>
+                      ${item.event_type} · ${item.attempt_count} attempts ·
+                      ${item.response_status ?? 'Waiting'}
+                      ${item.next_attempt_at ? 'Next attempt ' + formatLocalDateTime(item.next_attempt_at) : nothing}
+                      ${item.status === 'dead' ? html`<sl-button size="small" @click=${() => this.handleReplay(item)}>Replay</sl-button>` : nothing}
+                    </p>`
+                )}
+                ${
+                  row.source === SHIM_SOURCE
+                    ? html`<p>
+                        Managed by an approval workflow. Edit it there.
+                      </p>`
+                    : html` ${row.restricted_ci ? html`<p>CI completion callback. The event filter is fixed and tests are unavailable.</p>` : nothing}
+                        <sl-button
+                          size="small"
+                          ?disabled=${busy || row.restricted_ci}
+                          @click=${() => this.handleTest(row)}
+                          >Send test</sl-button
+                        >
+                        <sl-button
+                          size="small"
+                          ?disabled=${busy}
+                          @click=${() => this.handleToggleActive(row)}
+                          >${row.active ? 'Pause' : 'Resume'}</sl-button
+                        >
+                        <sl-button
+                          size="small"
+                          variant="danger"
+                          outline
+                          ?disabled=${busy}
+                          @click=${() => this.handleDelete(row)}
+                          >Delete</sl-button
+                        >`
+                }
+              </details>`;
+            })
+          : html`<p>No matching endpoints.</p>`
+      }
+    </section>`;
   }
 
   private renderDeliveries() {
@@ -626,7 +730,12 @@ export class WebhooksView extends LitElement {
       </view-header>
       ${
         this.loading
-          ? html`<sl-spinner></sl-spinner>`
+          ? isNewConsole()
+            ? html`<div role="status" aria-label="Loading settings">
+                <sl-skeleton></sl-skeleton><sl-skeleton></sl-skeleton
+                ><sl-skeleton></sl-skeleton>
+              </div>`
+            : html`<sl-spinner></sl-spinner>`
           : this.error
             ? html`<sl-alert
                 variant="danger"
@@ -650,26 +759,28 @@ export class WebhooksView extends LitElement {
                         No endpoints yet. Add one to receive approval, policy,
                         session, budget and flow events.
                       </p>`
-                    : html`
-                        <div class="table-scroll">
-                          <table>
-                            <thead>
-                              <tr>
-                                <th>Endpoint</th>
-                                <th>Events</th>
-                                <th>State</th>
-                                <th>Last delivery</th>
-                                <th></th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              ${this.endpoints.map((endpoint) =>
-                                this.renderEndpointRow(endpoint)
-                              )}
-                            </tbody>
-                          </table>
-                        </div>
-                      `
+                    : isNewConsole()
+                      ? this.renderEndpoints()
+                      : html`
+                          <div class="table-scroll">
+                            <table>
+                              <thead>
+                                <tr>
+                                  <th>Endpoint</th>
+                                  <th>Events</th>
+                                  <th>State</th>
+                                  <th>Last delivery</th>
+                                  <th></th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                ${this.endpoints.map((endpoint) =>
+                                  this.renderEndpointRow(endpoint)
+                                )}
+                              </tbody>
+                            </table>
+                          </div>
+                        `
                 }
                 <h2 class="section-title">Recent deliveries</h2>
                 ${this.renderDeliveries()}
@@ -758,6 +869,23 @@ export class WebhooksView extends LitElement {
         }
         .load-error-actions {
           margin-top: var(--sl-spacing-small);
+        }
+        .endpoint-list {
+          background: var(--console-surface);
+          border: var(--console-card-border);
+          border-radius: var(--sl-border-radius-large);
+          padding: var(--sl-spacing-medium);
+        }
+        .endpoint-list details {
+          margin-top: var(--sl-spacing-medium);
+          border-top: 1px solid var(--console-hairline);
+          padding-top: var(--sl-spacing-small);
+          overflow-wrap: anywhere;
+        }
+        .endpoint-list summary {
+          cursor: pointer;
+          line-height: var(--console-prose-leading);
+          padding-block: var(--sl-spacing-small);
         }
         .secret {
           display: flex;
