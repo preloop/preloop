@@ -1059,7 +1059,7 @@ func setPermissionHookCredentialStoreTranscript(agent AgentConfig, storeTranscri
 	if err != nil {
 		return fmt.Errorf("failed to encode permission hook credential: %w", err)
 	}
-	if err := os.WriteFile(path, encoded, 0600); err != nil {
+	if err := writePrivateHookFile(path, encoded); err != nil {
 		return fmt.Errorf("failed to write permission hook credential: %w", err)
 	}
 	return nil
@@ -1119,7 +1119,7 @@ func writePermissionHookCredential(
 	if err != nil {
 		return fmt.Errorf("failed to encode permission hook credential: %w", err)
 	}
-	if err := os.WriteFile(path, data, 0600); err != nil {
+	if err := writePrivateHookFile(path, data); err != nil {
 		return fmt.Errorf("failed to write permission hook credential: %w", err)
 	}
 	return nil

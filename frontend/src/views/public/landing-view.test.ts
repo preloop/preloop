@@ -1017,6 +1017,25 @@ describe('LandingView copy knobs', () => {
     expect(buttons).to.deep.equal(['Get Started for Free', 'Request a Demo']);
   });
 
+  it('clears copy feedback when the active install tab is selected again', async () => {
+    const el = await render(KNOBS);
+    const root = el.shadowRoot!;
+    const copy = root.querySelector<HTMLButtonElement>('.hero-install-copy')!;
+    const write = sinon.stub(navigator.clipboard, 'writeText').resolves();
+    try {
+      copy.click();
+      await tick(0);
+      expect(copy.textContent?.trim()).to.equal('Copied');
+      root
+        .querySelector<HTMLButtonElement>('.hero-install-tab.active')!
+        .click();
+      await el.updateComplete;
+      expect(copy.textContent?.trim()).to.equal('Copy');
+    } finally {
+      write.restore();
+    }
+  });
+
   it('renders every knob when it is set', async () => {
     const el = await render(KNOBS);
     const root = el.shadowRoot!;

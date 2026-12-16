@@ -117,7 +117,13 @@ def _reserve_recovery(
     original = executions.get(
         db, id=original_id, account_id=str(binding.account_id), refresh=True
     )
-    if original is None or native_review_recovery_source(original) != binding:
+    if (
+        original is None
+        or native_review_recovery_source(
+            original, operator_requested=operator_id is not None
+        )
+        != binding
+    ):
         raise EventReviewDeniedError("recovery_source_changed")
     authorize_event_review(db, original)
     if executions.has_competing_bound_review(
@@ -178,7 +184,7 @@ async def recover_native_review(
 
     Args:
         db: Database session.
-        original: The failed, resultless App review to run again.
+        original: The failed App review to run again.
         operator: The account user who asked, or None when Preloop recovers
             a runner failure itself.
         attempt_limit: For an automatic recovery, the most recoveries the
@@ -192,7 +198,9 @@ async def recover_native_review(
         NativeReviewRecoveryExhaustedError: The latest recovery finished with
             a result and did not succeed.
     """
-    binding = native_review_recovery_source(original)
+    binding = native_review_recovery_source(
+        original, operator_requested=operator is not None
+    )
     if binding is None:
         raise EventReviewDeniedError("original_not_recoverable")
     original_id = original.id

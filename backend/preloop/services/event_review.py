@@ -530,8 +530,10 @@ async def build_event_review_binding(
 
 def native_review_recovery_source(
     execution: models.FlowExecution,
+    *,
+    operator_requested: bool = False,
 ) -> EventReviewBinding | None:
-    """Identify an original, failed, resultless same-repository App review.
+    """Identify a failed same-repository App review eligible for recovery.
 
     A container that started and then died leaves runtime facts in ``result``
     (its termination record). That is not a review result, so such a run is
@@ -542,7 +544,6 @@ def native_review_recovery_source(
     if (
         execution.status not in {"FAILED", "ERROR", "TIMEOUT", "TIMED_OUT"}
         or execution.end_time is None
-        or result_availability(execution) != "absent"
         or execution.retry_of_execution_id is not None
         or execution.ci_principal_id is not None
         or execution.initiating_ci_key_id is not None
@@ -559,6 +560,26 @@ def native_review_recovery_source(
         or execution.webhook_delivery_key != f"delivery:{binding.delivery_id}"
     ):
         return None
+    availability = result_availability(execution)
+    if availability != "absent":
+        # A reviewer may report that it could not complete its inspection.
+        # Only an operator may request a new run after correcting the cause.
+        result = execution.result
+        validation = execution.result_schema_validation
+        if not (
+            operator_requested
+            and availability == "available"
+            and execution.status == "FAILED"
+            and execution.failure_category == "agent_reported_failure"
+            and isinstance(validation, dict)
+            and validation.get("valid") is True
+            and isinstance(result, dict)
+            and result.get("verdict") == "error"
+            and result.get("success") is False
+            and result.get("head_sha") == binding.head_sha
+            and result.get("base_sha") == binding.base_sha
+        ):
+            return None
     return binding
 
 
@@ -633,7 +654,15 @@ def authorize_event_review(
         original = crud.crud_flow_execution.get(
             db, id=execution.retry_of_execution_id, account_id=binding.account_id
         )
-        source = native_review_recovery_source(original) if original else None
+        source = (
+            native_review_recovery_source(
+                original,
+                operator_requested=binding.recovery_requested_by is not None
+                and not binding.recovery_automatic,
+            )
+            if original
+            else None
+        )
         # The flow may have been edited since the original run (a shared flow
         # gains and loses projects all the time). What the recovery may still
         # do is decided by the explicit checks below against the flow as it
