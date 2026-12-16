@@ -1,3 +1,10 @@
+import '../access-directory';
+import '../../../components/console-windowed-list';
+import { isNewConsole } from '../../../utils/console-preferences';
+import { consoleSessionReady } from '../../../console-session';
+import { hasPermission } from '../../../permissions';
+import { getFeatures } from '../../../api';
+import { hasCapability } from '../../../capabilities';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { tableScrollStyles } from '../../../styles/table-scroll';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
@@ -76,6 +83,20 @@ export class AccessGrantsView extends LitElement {
         .hint {
           color: var(--console-meta-color, var(--sl-color-neutral-600));
         }
+        .grant {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: var(--sl-spacing-small);
+          overflow-wrap: anywhere;
+        }
+        details {
+          margin-block: var(--sl-spacing-medium);
+        }
+        summary {
+          cursor: pointer;
+          color: var(--console-link-color);
+        }
         .table-scroll {
           overflow-x: auto;
         }
@@ -95,23 +116,97 @@ export class AccessGrantsView extends LitElement {
   @state() private target: 'all' | 'selected' = 'all';
   @state() private selected = new Set<string>();
 
-  connectedCallback() {
-    super.connectedCallback();
-    void this.load();
+  @state() private hierarchy = false;
+  private generation = 0;
+  private unbind?: () => void;
+
+  onAfterEnter(): void {
+    this.renderRoot
+      ?.querySelector<import('../access-directory').AccessDirectory>(
+        'access-directory'
+      )
+      ?.route();
+    this.requestUpdate();
   }
 
-  private async load() {
+  disconnectedCallback(): void {
+    this.generation++;
+    this.unbind?.();
+    super.disconnectedCallback();
+  }
+
+  async connectedCallback(): Promise<void> {
+    super.connectedCallback();
+
+    const current = await consoleSessionReady();
+    if (!this.isConnected) return;
+    if (!isNewConsole()) {
+      if (
+        location.pathname === '/console/people/access' &&
+        !hasCapability(
+          (await getFeatures().catch(() => ({ features: {} }))).features,
+          'account_hierarchy'
+        )
+      ) {
+        this.off = true;
+        return;
+      }
+      void this.load();
+      return;
+    }
+    this.target = 'selected';
+    this.requestUpdate();
+    const generation = ++this.generation;
+    if (
+      !current?.enabled ||
+      !hasPermission(current.permissions, 'view_access_grants')
+    )
+      return;
+    this.unbind = current.cache.onDispose(() => {
+      this.generation++;
+      this.hierarchy = false;
+      this.grants = [];
+      this.subjects = [];
+      this.subaccounts = [];
+      this.selected.clear();
+      this.subjectKey = '';
+    });
+    void getFeatures()
+      .then((response) => {
+        if (
+          generation !== this.generation ||
+          current.cache.disposed ||
+          !hasCapability(response.features, 'account_hierarchy')
+        )
+          return;
+        this.hierarchy = true;
+        void this.load();
+      })
+      .catch(() => {
+        this.hierarchy = false;
+      });
+  }
+
+  private async load(): Promise<void> {
+    this.error = '';
     this.loading = true;
+    const generation = this.generation;
     try {
-      this.accountId = await currentAccountId();
+      const account = await currentAccountId();
+      if (generation !== this.generation) return;
+      this.accountId = account;
       const [grants, subaccounts] = await Promise.all([
         listAccessGrants(this.accountId),
         listSubaccounts(this.accountId),
       ]);
+      if (generation !== this.generation) return;
+      const subjects = await this.loadSubjects();
+      if (generation !== this.generation) return;
       this.grants = grants;
       this.subaccounts = subaccounts;
-      this.subjects = await this.loadSubjects();
+      this.subjects = subjects;
     } catch (error) {
+      if (generation !== this.generation) return;
       if (isCapabilityOff(error)) this.off = true;
       else
         this.error =
@@ -160,7 +255,49 @@ export class AccessGrantsView extends LitElement {
     return names.join(', ') || 'None';
   }
 
-  private submit = async (event: Event) => {
+  /** The optional adapter has no revision token. Recheck both sides at confirmation. */
+  private async stillCurrent(generation: number): Promise<boolean> {
+    if (!isNewConsole()) return true;
+    const account = this.accountId;
+    const [grants, accounts] = await Promise.all([
+      listAccessGrants(account),
+      listSubaccounts(account),
+    ]);
+    if (generation !== this.generation || this.accountId !== account)
+      return false;
+    const snapshot = (items: AccessGrant[], scope: Subaccount[]) =>
+      JSON.stringify([
+        items
+          .map((g) => [
+            g.id,
+            g.subject_type,
+            g.subject_id,
+            g.level,
+            g.target,
+            [...(g.subaccount_ids ?? [])].sort(),
+          ])
+          .sort(),
+        scope.map((a) => [a.id, a.name]).sort(),
+      ]);
+    if (snapshot(grants, accounts) === snapshot(this.grants, this.subaccounts))
+      return true;
+    this.grants = grants;
+    this.subaccounts = accounts;
+    this.selected = new Set(
+      accounts.filter((a) => this.selected.has(a.id)).map((a) => a.id)
+    );
+    this.error =
+      'Access changed. Review the current grants and accounts again.';
+    return false;
+  }
+
+  private async refreshGrants(generation: number): Promise<void> {
+    if (generation !== this.generation) return;
+    const grants = await listAccessGrants(this.accountId);
+    if (generation === this.generation) this.grants = grants;
+  }
+
+  private submit = async (event: Event): Promise<void> => {
     event.preventDefault();
     this.error = '';
     const [type, id] = this.subjectKey.split(':');
@@ -172,21 +309,59 @@ export class AccessGrantsView extends LitElement {
       this.error = 'Choose at least one subaccount.';
       return;
     }
+    const generation = this.generation;
+    const body = {
+      subject_type: type as 'user' | 'team',
+      subject_id: id,
+      level: this.level,
+      target: this.target,
+      ...(this.target === 'selected'
+        ? { subaccount_ids: [...this.selected] }
+        : {}),
+    };
+    if (isNewConsole()) {
+      const subject = this.subjects.find(
+        (s) => s.id === id && s.type === type
+      )?.label;
+      const where =
+        this.target === 'all'
+          ? 'all sub-accounts, including future ones'
+          : this.subaccounts
+              .filter((s) => this.selected.has(s.id))
+              .map((s) => s.name)
+              .join(', ');
+      if (
+        !subject ||
+        !where ||
+        !(await confirmDialog({
+          title: 'Grant sub-account access?',
+          message:
+            subject +
+            ' will have ' +
+            LEVELS[this.level] +
+            ' access in ' +
+            where +
+            '.',
+          detail: 'What this allows depends on the rules in each account.',
+          confirmLabel: 'Grant access',
+        }))
+      )
+        return;
+    }
     try {
-      await createAccessGrant(this.accountId, {
-        subject_type: type as 'user' | 'team',
-        subject_id: id,
-        level: this.level,
-        target: this.target,
-        ...(this.target === 'selected'
-          ? { subaccount_ids: [...this.selected] }
-          : {}),
-      });
-      this.grants = await listAccessGrants(this.accountId);
+      if (generation !== this.generation) return;
+      if (
+        !(await this.stillCurrent(generation)) ||
+        generation !== this.generation
+      )
+        return;
+      await createAccessGrant(this.accountId, body);
+      await this.refreshGrants(generation);
+      if (generation !== this.generation) return;
       this.subjectKey = '';
       this.selected = new Set();
     } catch (error) {
-      this.fail(error);
+      if (generation === this.generation) this.fail(error);
     }
   };
 
@@ -195,29 +370,44 @@ export class AccessGrantsView extends LitElement {
       this.off = true;
     } else if (isNotFound(error)) {
       this.error = 'That grant is not in this account.';
-      void listAccessGrants(this.accountId)
-        .then((grants) => (this.grants = grants))
-        .catch(() => undefined);
+      void this.refreshGrants(this.generation).catch(() => undefined);
     } else {
       this.error = error instanceof Error ? error.message : 'Request failed';
     }
   }
 
-  private async revoke(grant: AccessGrant) {
+  private async revoke(grant: AccessGrant): Promise<void> {
+    this.error = '';
+    const remaining = this.grants
+      .filter(
+        (g) =>
+          g.id !== grant.id &&
+          g.subject_type === grant.subject_type &&
+          g.subject_id === grant.subject_id
+      )
+      .map((g) => LEVELS[g.level] + ' · ' + this.targetLabel(g));
+    const generation = this.generation;
     const level = (LEVELS[grant.level] ?? grant.level).toLowerCase();
     const ok = await confirmDialog({
       title: 'Revoke access?',
       message: `Revoke ${this.subjectLabel(grant)}'s ${level} access?`,
-      detail: `Where: ${this.targetLabel(grant)}. They lose that access right away.`,
+      detail: isNewConsole()
+        ? `This removes the grant in ${this.targetLabel(grant)}. ${remaining.length ? 'Other grants for this subject remain in ' + remaining.join(', ') + '.' : 'No other direct grants here.'} Team access may still apply.`
+        : `Where: ${this.targetLabel(grant)}. They lose that access right away.`,
       confirmLabel: 'Revoke',
       variant: 'danger',
     });
-    if (!ok) return;
+    if (!ok || generation !== this.generation) return;
     try {
+      if (
+        !(await this.stillCurrent(generation)) ||
+        generation !== this.generation
+      )
+        return;
       await deleteAccessGrant(this.accountId, grant.id);
-      this.grants = await listAccessGrants(this.accountId);
+      await this.refreshGrants(generation);
     } catch (error) {
-      this.fail(error);
+      if (generation === this.generation) this.fail(error);
     }
   }
 
@@ -229,6 +419,24 @@ export class AccessGrantsView extends LitElement {
   }
 
   render() {
+    if (isNewConsole())
+      return html`<access-directory .hierarchy=${this.hierarchy && !this.off}>
+        ${
+          this.hierarchy && !this.off
+            ? html`<details
+                id="subaccounts"
+                ?open=${location.hash === '#subaccounts'}
+              >
+                <summary>Sub-account grants</summary>
+                ${this.grantsBody()}
+              </details>`
+            : nothing
+        }
+      </access-directory>`;
+    return this.grantsBody();
+  }
+
+  private grantsBody() {
     if (this.off) {
       // A bookmarked link on a server without the extension: say so rather
       // than leave a blank page, and raise no error toast.
@@ -244,13 +452,17 @@ export class AccessGrantsView extends LitElement {
       `;
     }
     return html`
-      <view-header
-        headerText="Access grants"
-        description="People and teams of this account who work inside subaccounts. Owners have admin everywhere; everyone else needs a grant."
-      ></view-header>
+      ${
+        isNewConsole()
+          ? nothing
+          : html`<view-header
+              headerText="Access grants"
+              description="People and teams of this account who work inside subaccounts. Owners have admin everywhere; everyone else needs a grant."
+            ></view-header>`
+      }
       ${
         this.loading
-          ? html`<sl-spinner></sl-spinner>`
+          ? html`${isNewConsole() ? html`<p aria-busy="true">Checking grants…</p>` : html`<sl-spinner></sl-spinner>`}`
           : html`
               <form @submit=${this.submit}>
                 <sl-select
@@ -333,7 +545,10 @@ export class AccessGrantsView extends LitElement {
                   this.target === 'all' ? null : this.selected
                 )}
                 <div>
-                  <sl-button size="small" variant="primary" type="submit"
+                  <sl-button
+                    size="small"
+                    variant=${isNewConsole() ? 'default' : 'primary'}
+                    type="submit"
                     >Add grant</sl-button
                   >
                 </div>
@@ -346,37 +561,63 @@ export class AccessGrantsView extends LitElement {
               ${
                 this.grants.length === 0
                   ? html`<p class="empty-state">No grants yet.</p>`
-                  : html`
-                      <div class="table-scroll">
-                        <table>
-                          <thead>
-                            <tr>
-                              <th>Who</th>
-                              <th>Level</th>
-                              <th>Where</th>
-                              <th></th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            ${this.grants.map(
-                              (grant) =>
-                                html`<tr data-id=${grant.id}>
-                                  <td>${this.subjectLabel(grant)}</td>
-                                  <td>${LEVELS[grant.level] ?? grant.level}</td>
-                                  <td>${this.targetLabel(grant)}</td>
-                                  <td>
-                                    <sl-button
-                                      size="small"
-                                      @click=${() => this.revoke(grant)}
-                                      >Revoke</sl-button
-                                    >
-                                  </td>
-                                </tr>`
-                            )}
-                          </tbody>
-                        </table>
-                      </div>
-                    `
+                  : isNewConsole()
+                    ? html`<console-windowed-list
+                        embedded
+                        label="Sub-account grants"
+                        .rows=${this.grants}
+                        .present=${(grant: AccessGrant) => ({
+                          id: grant.id,
+                          name: this.subjectLabel(grant),
+                          href: '',
+                          facts: [],
+                          content: html`<div class="grant">
+                            <span
+                              >${this.subjectLabel(grant)} ·
+                              ${LEVELS[grant.level]} ·
+                              ${this.targetLabel(grant)}</span
+                            >
+                            <sl-button
+                              size="small"
+                              @click=${() => this.revoke(grant)}
+                              >Revoke</sl-button
+                            >
+                          </div>`,
+                        })}
+                      ></console-windowed-list>`
+                    : html`
+                        <div class="table-scroll">
+                          <table>
+                            <thead>
+                              <tr>
+                                <th>Who</th>
+                                <th>Level</th>
+                                <th>Where</th>
+                                <th></th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              ${this.grants.map(
+                                (grant) =>
+                                  html`<tr data-id=${grant.id}>
+                                    <td>${this.subjectLabel(grant)}</td>
+                                    <td>
+                                      ${LEVELS[grant.level] ?? grant.level}
+                                    </td>
+                                    <td>${this.targetLabel(grant)}</td>
+                                    <td>
+                                      <sl-button
+                                        size="small"
+                                        @click=${() => this.revoke(grant)}
+                                        >Revoke</sl-button
+                                      >
+                                    </td>
+                                  </tr>`
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
+                      `
               }
             `
       }

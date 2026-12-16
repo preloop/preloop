@@ -164,7 +164,9 @@ const TREE: readonly EntrySpec[] = [
         label: 'Access',
         href: '/console/people/access',
         allowed: (a) =>
-          a.capability('account_hierarchy') && a.can(['view_access_grants']),
+          (a.feature('user_management') &&
+            a.can(['manage_account', 'view_users'])) ||
+          (a.capability('account_hierarchy') && a.can(['view_access_grants'])),
       },
     ],
   },

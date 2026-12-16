@@ -62,8 +62,6 @@ router = APIRouter()
 public_router = APIRouter()  # Public endpoints (no auth required)
 
 STALE_SCOPE = "The access in this invitation changed; ask for a new invitation"
-NO_TOOLS_NAME = "No tools"
-NO_TOOLS_SLUG = "no-tools"
 
 
 def _not_pending(invitation: models.UserInvitation, action: str) -> HTTPException:
@@ -137,32 +135,7 @@ def _no_tools_set(db: Session, current_user: User) -> models.ToolSet:
     Returns:
         A set with no members, no rules and no built-in tools.
     """
-    taken = set()
-    for row in tool_sets.list_sets(db, current_user.account_id):
-        taken.add(row.slug)
-        if (
-            row.enabled
-            and not row.include_builtins
-            and not row.members
-            and not row.rules
-        ):
-            return row
-    slug = NO_TOOLS_SLUG
-    while slug in taken:
-        slug = f"{NO_TOOLS_SLUG}-{uuid4().hex[:6]}"
-    return tool_sets.save(
-        db,
-        current_user.account_id,
-        current_user.id,
-        None,
-        name=NO_TOOLS_NAME,
-        slug=slug,
-        description="Grants no tools.",
-        enabled=True,
-        include_builtins=False,
-        members=set(),
-        commit=False,
-    )
+    return tool_sets.protected_empty(db, current_user)
 
 
 def _plan_exact_scope(

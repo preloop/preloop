@@ -1,5 +1,21 @@
 # Reviewed core operations. Keep method, template and operation ID together.
 # R read, W ordinary write, P protected, H human only.
+- P PUT /api/v1/access-bindings
+  change_binding_api_v1_access_bindings_put
+- R POST /api/v1/access-bindings/preview
+  preview_binding_api_v1_access_bindings_preview_post
+- R GET /api/v1/access-directory
+  assignments_api_v1_access_directory_get
+- W POST /api/v1/access-requests
+  ask_api_v1_access_requests_post
+- R GET /api/v1/access-requests/{request_id}
+  status_api_v1_access_requests__request_id__get
+- P POST /api/v1/access-requests/{request_id}/decision
+  decide_api_v1_access_requests__request_id__decision_post
+- R GET /api/v1/access-requests/{request_id}/preview
+  compare_api_v1_access_requests__request_id__preview_get
+- W POST /api/v1/access-requests/{request_id}/withdraw
+  withdraw_api_v1_access_requests__request_id__withdraw_post
 - P DELETE /api/v1/access-rules/{rule_id}
   delete_access_rule_api_v1_access_rules__rule_id__delete
 - P PUT /api/v1/access-rules/{rule_id}
@@ -1082,6 +1098,8 @@
   mcp_oauth_client_metadata_api_v1_mcp_servers_oauth_client_json_get
 - P POST /api/v1/mcp-servers/probe-auth
   probe_auth_api_v1_mcp_servers_probe_auth_post
+- R GET /api/v1/me/effective-access
+  own_access_api_v1_me_effective_access_get
 - R GET /api/v1/notification-preferences/me
   get_my_notification_preferences_api_v1_notification_preferences_me_get
 - W PUT /api/v1/notification-preferences/me
@@ -1142,6 +1160,10 @@
   overview_shell_api_v1_overview_shell_get
 - R GET /api/v1/people
   list_people_api_v1_people_get
+- R GET /api/v1/person-access/{member_id}
+  person_api_v1_person_access__member_id__get
+- R GET /api/v1/person-access/{member_id}/activity
+  activity_api_v1_person_access__member_id__activity_get
 - P POST /api/v1/policies/classifiers/{name}/test
   test_policy_classifier_api_v1_policies_classifiers__name__test_post
 - P POST /api/v1/policies/classifiers/eval/report
@@ -1426,6 +1448,8 @@
   list_signing_keys_api_v1_signing_keys_get
 - P POST /api/v1/signing/keys/rotate
   rotate_signing_key_api_v1_signing_keys_rotate_post
+- R GET /api/v1/team-directory
+  teams_api_v1_team_directory_get
 - R GET /api/v1/teams
   list_teams_api_v1_teams_get
 - P POST /api/v1/teams
@@ -1444,6 +1468,8 @@
   remove_team_member_api_v1_teams__team_id__members__user_id__delete
 - P PATCH /api/v1/teams/{team_id}/members/{user_id}
   update_team_member_api_v1_teams__team_id__members__user_id__patch
+- R GET /api/v1/teams/{team_id}/review
+  review_team_api_v1_teams__team_id__review_get
 - P POST /api/v1/telemetry/otlp/v1/logs
   export_logs_api_v1_telemetry_otlp_v1_logs_post
 - P POST /api/v1/telemetry/otlp/v1/metrics

@@ -913,4 +913,6 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert action_receipts.down_revision == work_28.revision
     evidence_job = script.get_revision("evidence_job")
     assert evidence_job.down_revision == action_receipts.revision
-    assert script.get_heads() == [evidence_job.revision]
+    requests = script.get_revision("20270220_access_request")
+    assert requests.down_revision == evidence_job.revision
+    assert script.get_heads() == [requests.revision]

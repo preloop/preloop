@@ -1,3 +1,8 @@
+import { accessChanged, accessRead } from '../services/people-access';
+import { currentConsoleSession } from '../console-session';
+import type { AllowsState } from './what-this-allows';
+import './what-this-allows';
+import { isNewConsole } from '../utils/console-preferences';
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { getRoles, getTeams } from '../api';
@@ -89,6 +94,16 @@ export class GrantAccessWizard extends LitElement {
   @state() private progress: GrantProgress = { done: [] };
   @state() private revoked = false;
   @state() private copied = false;
+  @state() private comparison?: {
+    current_id: string | null;
+    current: string;
+    proposed: string;
+    revision: string;
+  };
+  @state() private fresh = false;
+  private read?: AbortController;
+  private dispose?: () => void;
+  private createdSet = false;
   private previewKey = '';
   private previewElement: PreviewElement | null = null;
   /** One-time secret: rendered once, never persisted or logged. */
@@ -175,10 +190,18 @@ export class GrantAccessWizard extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     this.draft = emptyDraft('person', this.initialSetId);
+    if (isNewConsole()) {
+      this.dispose = currentConsoleSession()?.cache.onDispose(() => {
+        this.read?.abort();
+        this.close();
+      });
+    }
     void this.loadChoices();
   }
 
   disconnectedCallback(): void {
+    this.read?.abort();
+    this.dispose?.();
     this.token = '';
     super.disconnectedCallback();
   }
@@ -233,25 +256,102 @@ export class GrantAccessWizard extends LitElement {
     this.token = '';
     this.dispatchEvent(
       new CustomEvent('grant-access-closed', {
-        detail: { applied: this.progress.done.length > 0 },
+        detail: { applied: this.createdSet || this.progress.done.length > 0 },
         bubbles: true,
         composed: true,
       })
     );
   }
 
+  private get subjectId(): string {
+    return this.draft.path === 'person'
+      ? this.draft.memberId
+      : this.draft.agentId;
+  }
+
+  private get needsReview(): boolean {
+    if (!isNewConsole() || this.draft.newScope) return false;
+    return this.subjectId
+      ? !this.comparison?.revision || !this.fresh
+      : this.draft.path === 'person' && !this.fresh;
+  }
+
+  private async review(): Promise<void> {
+    this.step = 'plan';
+    this.error = '';
+    this.comparison = undefined;
+    this.fresh = false;
+    if (!isNewConsole() || !this.subjectId || this.draft.newScope) return;
+    this.read?.abort();
+    const controller = (this.read = new AbortController());
+    this.busy = true;
+    try {
+      const current = await accessRead<
+        NonNullable<GrantAccessWizard['comparison']>
+      >('/access-bindings/preview', controller.signal, 'POST', {
+        action: 'assign',
+        kind: this.draft.path === 'person' ? 'users' : 'agents',
+        subject_id: this.subjectId,
+        tool_set_id: this.draft.toolSetId,
+      });
+      if (controller.signal.aborted) return;
+      this.comparison = current;
+      if (!this.progress.done.includes('bind')) {
+        this.patch({
+          previousToolSetId: current.current_id,
+          previousToolSetName: current.current,
+        });
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) this.error = (error as Error).message;
+    } finally {
+      if (!controller.signal.aborted) this.busy = false;
+    }
+  }
+
   private async apply(): Promise<void> {
-    if (this.busy) return;
+    if (this.busy || this.needsReview) return;
+    if (isNewConsole() && this.draft.newScope) {
+      // Save only the unbound set. Its real id is needed for the comparison.
+      this.busy = true;
+      try {
+        const created = await toolSetRequest<ToolSet>('', 'POST', this.scope);
+        this.createdSet = true;
+        this.sets = [...this.sets, created];
+        this.patch({ newScope: null, toolSetId: created.id });
+        await this.review();
+      } catch (error) {
+        this.error = (error as Error).message;
+      } finally {
+        this.busy = false;
+      }
+      return;
+    }
     this.busy = true;
     this.error = '';
     const scope = this.scope;
     const draft = this.draft.newScope
       ? { ...this.draft, newScope: scope }
       : this.draft;
-    const result = await applyGrant(draft, this.existingSet, this.progress);
+    const result = await applyGrant(
+      draft,
+      this.existingSet,
+      this.progress,
+      isNewConsole() ? { revision: this.comparison?.revision } : undefined
+    );
+    if (isNewConsole()) accessChanged();
     this.busy = false;
-    this.progress = result.progress;
+    this.progress =
+      isNewConsole() &&
+      result.error &&
+      result.progress.done.every((step) => step === 'scope')
+        ? { done: [] }
+        : result.progress;
     if (result.error) {
+      if (isNewConsole() && this.subjectId) {
+        this.comparison = undefined;
+        this.fresh = false;
+      }
       this.error = result.error;
       return;
     }
@@ -262,11 +362,23 @@ export class GrantAccessWizard extends LitElement {
   private async revoke(): Promise<void> {
     if (this.busy) return;
     this.busy = true;
-    const errors = await revokeGrant(this.progress);
+    // Restoring an old assignment may widen access or overwrite a newer limit.
+    const errors = await revokeGrant(
+      isNewConsole()
+        ? { ...this.progress, previousToolSetId: null }
+        : this.progress
+    );
+    if (isNewConsole()) accessChanged();
     this.busy = false;
     this.token = '';
     if (errors.length) this.error = errors.join(' ');
-    else this.revoked = true;
+    else {
+      this.revoked = true;
+      if (isNewConsole()) {
+        this.error = '';
+        this.step = 'result';
+      }
+    }
   }
 
   private async copy(text: string): Promise<void> {
@@ -534,7 +646,7 @@ export class GrantAccessWizard extends LitElement {
       return nothing;
     return html`<p role="note" data-reassign>
       Already assigned to ${d.previousToolSetName || 'another tool set'}.
-      Applying replaces that assignment; Revoke puts it back.
+      ${isNewConsole() ? 'Applying replaces that assignment. Restoring it requires another review.' : 'Applying replaces that assignment; Revoke puts it back.'}
     </p>`;
   }
 
@@ -735,6 +847,20 @@ export class GrantAccessWizard extends LitElement {
         preview; check it with the effective preview after the tool set exists.
       </p>`;
     const id = d.path === 'person' ? d.memberId : d.agentId;
+    if (isNewConsole() && (id || d.path === 'person')) {
+      if (id && !this.comparison)
+        return html`<p role="status">
+          ${this.busy ? 'Checking current limits…' : 'Review the current limits again.'}
+        </p>`;
+      return html` ${this.comparison ? html`<p>${this.comparison.current} → ${this.comparison.proposed}</p>` : nothing}
+        <what-this-allows
+          .subject=${id ? { kind: d.path === 'person' ? 'member' : 'agent', id } : { kind: 'invitee', id: 'new' }}
+          .invitee=${id ? null : { tool_set_id: d.toolSetId, team_ids: d.teamId ? [d.teamId] : [] }}
+          .toolSetId=${id ? d.toolSetId : ''}
+          .assign=${!!id}
+          @what-this-allows-state=${(event: CustomEvent<AllowsState>) => (this.fresh = event.detail.fresh)}
+        ></what-this-allows>`;
+    }
     const available = !!globalThis.customElements?.get(PREVIEW_TAG);
     if (!available || !id)
       return html`<p class="meta" data-preview="unknown">
@@ -761,9 +887,9 @@ export class GrantAccessWizard extends LitElement {
   private plan(): TemplateResult {
     const scopeName = this.draft.newScope?.name || this.existingSet?.name || '';
     const role = this.roles.find((r) => r.id === this.draft.roleId)?.name ?? '';
-    const steps = planSteps(this.draft, scopeName, role);
+    const steps = planSteps(this.draft, scopeName, role, isNewConsole());
     return html`<p>
-        Nothing has changed yet. Applying runs these steps in order:
+        ${isNewConsole() ? (this.draft.newScope ? 'Create this tool set first. Review access before assigning it.' : 'Review the following changes before applying them.') : 'Nothing has changed yet. Applying runs these steps in order:'}
       </p>
       <ol aria-label="Plan">
         ${steps.map(
@@ -780,6 +906,17 @@ export class GrantAccessWizard extends LitElement {
     const p = this.progress;
     const slug = p.toolSet?.slug ?? this.existingSet?.slug ?? '';
     const endpoint = slug ? endpointFor(slug) : '';
+    if (this.revoked && isNewConsole()) {
+      const restore = new URLSearchParams({
+        give: p.memberId || p.agentId || '',
+        kind: p.memberId ? 'users' : 'agents',
+        set: p.previousToolSetId || '',
+      });
+      return html`<p role="status">
+        ${p.invitationId ? 'Invitation cancelled.' : p.roleId || p.credentialId ? 'Removed the added role or credential. The current tool limit stays in place.' : 'The current tool limit stays in place.'}
+        ${p.previousToolSetId ? html`<a href=${'/console/people/access?' + restore}>Review previous assignment</a>` : nothing}
+      </p>`;
+    }
     if (this.revoked)
       return html`<p role="status">
         Revoked what this grant added. The tool set assignment is kept, because
@@ -790,10 +927,11 @@ export class GrantAccessWizard extends LitElement {
         ? html`<p role="status">
             Invitation
             pending${p.invitationExpiresAt ? html` until ${new Date(p.invitationExpiresAt).toLocaleDateString()}` : nothing}.
-            Not active: the person has no access until they accept. Then assign
-            them to this tool set.
+            ${isNewConsole() ? 'The selected tool set will apply on acceptance.' : 'Not active: the person has no access until they accept. Then assign them to this tool set.'}
           </p>`
-        : html`<p role="status">Access granted.</p>`
+        : html`<p role="status">
+            ${isNewConsole() ? 'Assignment saved. Other limits and sign-in requirements still apply.' : 'Access granted.'}
+          </p>`
     }
     ${
       endpoint
@@ -874,7 +1012,15 @@ export class GrantAccessWizard extends LitElement {
     const issues = this.blocking();
     const next = this.next();
     const back = this.back();
-    const applied = this.progress.done.length > 0;
+    const applied =
+      this.progress.done.some((step) => step !== 'scope') ||
+      (!isNewConsole() && this.progress.done.length > 0);
+    const recheck =
+      isNewConsole() &&
+      !!this.subjectId &&
+      !this.comparison &&
+      !!this.error &&
+      !this.draft.newScope;
     return html`<sl-dialog
       open
       label="Grant access"
@@ -926,7 +1072,7 @@ export class GrantAccessWizard extends LitElement {
             ? html`<sl-button
                 variant="primary"
                 ?disabled=${issues.length > 0}
-                @click=${() => (this.step = next)}
+                @click=${() => (next === 'plan' ? this.review() : (this.step = next))}
                 >Next</sl-button
               >`
             : nothing
@@ -936,9 +1082,9 @@ export class GrantAccessWizard extends LitElement {
             ? html`<sl-button
                 variant="primary"
                 ?loading=${this.busy}
-                ?disabled=${issues.length > 0}
-                @click=${() => this.apply()}
-                >${this.error && applied ? 'Retry' : 'Apply'}</sl-button
+                ?disabled=${issues.length > 0 || (!recheck && this.needsReview)}
+                @click=${() => (recheck ? this.review() : this.apply())}
+                >${recheck ? 'Review again' : isNewConsole() && this.draft.newScope ? 'Create tool set' : this.error && applied ? 'Retry' : 'Apply'}</sl-button
               >`
             : nothing
         }

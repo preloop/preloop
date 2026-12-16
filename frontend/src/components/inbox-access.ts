@@ -105,6 +105,11 @@ export class InboxAccess extends LitElement {
     const evidence = this.row?.evidence as unknown as
       AccessEvidence | undefined;
     if (!evidence) return nothing;
+    if (this.row?.state === 'decided' || !this.row?.eligible)
+      return html`<a
+        href=${'/console/people/access?status=' + encodeURIComponent(evidence.request_id)}
+        >Open my request</a
+      >`;
     const tool = evidence.requested ?? 'more tools';
     return html`<dl>
         <div class="fact">
@@ -129,8 +134,8 @@ export class InboxAccess extends LitElement {
         }
       </dl>
       <p>
-        ${evidence.person} will be able to use ${tool} with their own sign-in
-        under the shared rules.
+        Review whether ${evidence.person} can use ${tool} under the shared
+        rules.
       </p>
       <div class="actions">
         <sl-button

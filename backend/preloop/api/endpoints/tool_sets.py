@@ -78,6 +78,12 @@ class Binding(BaseModel):
     tool_set_id: UUID | None
 
 
+class PrincipalBinding(Binding):
+    """Existing clients can opt into a comparison from the grant dialog."""
+
+    revision: str | None = None
+
+
 def admin(
     user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
@@ -234,12 +240,22 @@ def list_callers(
 def bind_principal(
     kind: tool_sets.PrincipalKind,
     subject_id: UUID,
-    payload: Binding,
+    payload: PrincipalBinding,
     user: models.User = Depends(admin),
     db: Session = Depends(get_db_session),
 ) -> Response:
     """Assign a member, team or managed agent to a tool set."""
     with _translate_errors(db):
+        if payload.revision is not None:
+            from preloop.models.crud import access_request
+
+            access_request.lock_account(db, user.account_id)
+            action = "assign" if payload.tool_set_id else "clear"
+            review = access_request.review(
+                db, user, kind, subject_id, action, payload.tool_set_id, lock=True
+            )
+            if review["revision"] != payload.revision:
+                raise ValueError("Access changed. Review the current limits again.")
         tool_sets.bind_principal(
             db, user.account_id, kind, subject_id, payload.tool_set_id
         )

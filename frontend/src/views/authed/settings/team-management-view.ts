@@ -1,3 +1,5 @@
+import '../access-directory';
+import { isNewConsole } from '../../../utils/console-preferences';
 import { renderRoles, roleStyles } from '../../../components/role-picker';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
@@ -260,8 +262,34 @@ export class TeamManagementView extends LitElement {
   @state()
   private subaccounts: Subaccount[] = [];
 
-  async connectedCallback() {
+  private showingDirectory = false;
+
+  onAfterEnter(): void {
+    if (this.showingDirectory !== this.directory) {
+      this.showingDirectory = this.directory;
+      if (!this.directory) void this.loadClassic();
+    }
+    this.renderRoot
+      ?.querySelector<import('../access-directory').AccessDirectory>(
+        'access-directory'
+      )
+      ?.route();
+    this.requestUpdate();
+  }
+
+  private get directory(): boolean {
+    return (
+      isNewConsole() &&
+      new URLSearchParams(location.search).get('classic') !== '1'
+    );
+  }
+  async connectedCallback(): Promise<void> {
     super.connectedCallback();
+    this.showingDirectory = this.directory;
+    if (!this.directory) await this.loadClassic();
+  }
+
+  private async loadClassic(): Promise<void> {
     try {
       const featuresResponse = await getFeatures();
       if (!featuresResponse.features?.['user_management']) {
@@ -286,6 +314,11 @@ export class TeamManagementView extends LitElement {
       this.fetchUsers(),
       this.advancedRolesEnabled ? this.fetchRoles() : Promise.resolve(),
     ]);
+    if (isNewConsole()) {
+      const id = new URLSearchParams(location.search).get('roles');
+      const team = this.teams.find((t) => t.id === id);
+      if (team) await this.openRoleModal(team);
+    }
   }
 
   async fetchTeams() {
@@ -613,6 +646,8 @@ export class TeamManagementView extends LitElement {
   }
 
   render() {
+    if (this.directory)
+      return html`<access-directory teams></access-directory>`;
     if (this.isLoading) {
       return html`
         <div class="loading">
