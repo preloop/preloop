@@ -33,6 +33,7 @@ delegate at all.
 | --- | --- |
 | `flow` | Slug or name of the target, resolved inside the calling account |
 | `payload` | Trigger payload for the child, readable as `{{trigger_event.payload.<key>}}` |
+| `shared_artifact_ids` | Up to 16 screenshot or document UUIDs produced by this execution |
 | `label` | Short label recorded on the child so siblings are distinguishable |
 | `timeout_seconds` | Window for the child, clamped to the caller's own remaining time |
 | `max_cost_usd` | Cost ceiling for the child and anything it delegates, clamped by the allowlist entry |
@@ -40,6 +41,20 @@ delegate at all.
 
 Model and harness overrides inside `payload` are stripped: a child runs on
 its own flow's routing, never on routing chosen by the calling agent.
+
+### Share selected evidence
+
+Pass `shared_artifact_ids` at the top level of `run_flow`. The child can
+use `{{trigger_event.payload.shared_artifact_ids}}` to discover the IDs.
+Only the server-recorded delegation grants access. A payload alone grants
+nothing. Each `get_artifact` call still requires that tool, passes normal
+policy and availability checks, and verifies the direct parent execution
+against the producing session. No sibling, grandchild or later run inherits
+the grant. Search scope is unchanged. Keep screenshots within 1 MiB for
+inline viewing. Treat missing evidence as incomplete coverage.
+
+See the [contact form trial](https://github.com/preloop/preloop/tree/main/examples/ux-review)
+for independent evaluators with different models and harnesses.
 
 ## What comes back
 

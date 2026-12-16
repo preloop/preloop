@@ -489,6 +489,12 @@ RUN_FLOW_TOOL: Dict[str, Any] = {
                     "execution's own remaining time. Recorded on the child."
                 ),
             },
+            "shared_artifact_ids": {
+                "type": "array",
+                "maxItems": 16,
+                "items": {"type": "string", "format": "uuid"},
+                "description": "Explicitly share current execution screenshots or documents with this direct child via get_artifact. No search access.",
+            },
             "wait": {
                 "type": "boolean",
                 "description": (

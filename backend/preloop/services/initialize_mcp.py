@@ -1412,6 +1412,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         timeout_seconds: int | None = None,
         max_cost_usd: float | None = None,
         wait: bool = False,
+        shared_artifact_ids: list[str] | None = None,
         ctx: Optional[Context] = None,
     ) -> str:
         """Run another flow of this account as a child of this execution.
@@ -1432,6 +1433,8 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                 delegates, lowered to the calling flow's per child ceiling
                 when that is smaller and refused when the delegation tree
                 cannot afford it.
+            shared_artifact_ids: Up to 16 screenshot or document UUIDs from this
+                execution to grant to this child for get_artifact only.
             wait: Wait for this execution's children instead of returning
                 immediately.
             ctx: MCP context (injected by FastMCP).
@@ -1478,6 +1481,11 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                 "timeout_seconds": timeout_seconds,
                 "max_cost_usd": max_cost_usd,
                 "wait": bool(wait),
+                **(
+                    {"shared_artifact_ids": shared_artifact_ids}
+                    if shared_artifact_ids
+                    else {}
+                ),
             },
             ctx=ctx,
             workflow_id=_rule_workflow_id_var.get(None),
@@ -1495,6 +1503,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                 parent_execution_id=user_context.flow_execution_id,
                 reference=flow,
                 payload=payload,
+                shared_artifact_ids=shared_artifact_ids,
                 label=label,
                 timeout_seconds=timeout_seconds,
                 max_cost_usd=max_cost_usd,
