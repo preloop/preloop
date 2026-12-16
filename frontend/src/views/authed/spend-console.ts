@@ -316,6 +316,18 @@ export class SpendConsole extends LitElement {
       .tools input[type='search'] {
         width: 14rem;
       }
+      .sort-toggle {
+        display: none;
+        min-height: var(--hit, 2.75rem);
+        padding: 0 var(--sl-spacing-medium);
+        border-radius: var(--sl-border-radius-medium);
+        border: 1px solid var(--sl-input-border-color);
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        font-size: var(--console-text-body);
+        cursor: pointer;
+      }
       .pager {
         margin-left: auto;
         display: flex;
@@ -392,6 +404,7 @@ export class SpendConsole extends LitElement {
       }
       .work td {
         padding-top: 0;
+        height: auto;
       }
       .work ul {
         list-style: none;
@@ -492,9 +505,14 @@ export class SpendConsole extends LitElement {
           padding: var(--sl-spacing-medium) 0;
         }
         .tools input[type='search'] {
-          grid-column: 1 / -1;
+          grid-column: 1;
           grid-row: 2;
           width: auto;
+        }
+        .sort-toggle {
+          display: block;
+          grid-column: 2;
+          grid-row: 2;
         }
         .pager {
           grid-column: 1 / -1;
@@ -548,8 +566,12 @@ export class SpendConsole extends LitElement {
         tbody tr.group .col-amount {
           display: none;
         }
+        tbody tr.work {
+          display: block;
+        }
         .work td {
           display: block;
+          height: auto;
         }
       }
       @media (min-width: 768px) {
@@ -1276,6 +1298,13 @@ export class SpendConsole extends LitElement {
         .value=${this.selection.search}
         @input=${this.onSearch}
       />
+      <button
+        class="sort-toggle"
+        aria-label="Sort ${info.plural}"
+        @click=${this.toggleSort}
+      >
+        ${this.selection.sort === 'amount' ? 'Highest first' : 'A to Z'}
+      </button>
       <div class="pager" aria-live="polite">
         <span>${rangeLabel(offset, shown, this.count, info.plural)}</span>
         <button
@@ -1452,8 +1481,10 @@ export class SpendConsole extends LitElement {
               }
               <span class="muted"
                 >${unit.requests.toLocaleString()}
-                requests${
-                  unit.retries ? ` · ${unit.retries} retries` : ''
+                ${unit.requests === 1 ? 'request' : 'requests'}${
+                  unit.retries
+                    ? ` · ${unit.retries} ${unit.retries === 1 ? 'retry' : 'retries'}`
+                    : ''
                 }${unit.unpriced ? ` · ${unit.unpriced} with no rate` : ''}</span
               >
               <span class="spacer"></span>
