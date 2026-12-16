@@ -530,6 +530,24 @@ export class InboxNotice extends LitElement {
             <a href=${`/console/plan#${encodeURIComponent(step)}`}>Open step</a>
           </div>`;
       }
+      case 'governor': {
+        const { flow_id, execution_id, held_since } = this.evidence;
+        return html`${this.facts([['Waiting since', when(held_since)]])}
+          <div class="actions">
+            <a
+              href=${'/console/flows/settings?flow_id=' + encodeURIComponent(String(flow_id))}
+              >Flow settings</a
+            >
+            <a href=${'/console/flows/' + encodeURIComponent(String(flow_id))}
+              >Open flow</a
+            >
+            <a
+              href=${'/console/runs/' + encodeURIComponent(String(execution_id))}
+              >Open case</a
+            >
+            ${this.renderDismiss()}
+          </div>`;
+      }
       case 'flow':
         return this.renderFlow();
       case 'budget':

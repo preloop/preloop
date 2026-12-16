@@ -54,9 +54,9 @@ def test_complete_inventory(openapi: dict[str, Any]) -> None:
     """Check primary and related methods, operation ids and dialog schemas."""
     catalogue = definitions()
     assert catalogue.version == 2
-    assert len({a.id for a in catalogue.actions}) == 62
+    assert len({a.id for a in catalogue.actions}) == 70
     assert Counter(a.status for a in catalogue.actions) == {
-        "existing": 58,
+        "existing": 66,
         "plugin-client": 3,
         "new": 1,
     }
@@ -411,6 +411,18 @@ def test_conditional_inputs_and_aliases(openapi: dict[str, Any]) -> None:
         ("rule.create", {"action": "allow"}, "rule.create"),
         ("rule.disable", {"is_enabled": True}, "rule.enable"),
         ("agent.pause", {"lifecycle_action": "resume"}, "agent.resume"),
+        (
+            "proposal.accept",
+            {"decision": "reject", "note": "Keep it."},
+            "proposal.reject",
+        ),
+        (
+            "proposal.reject",
+            {"decision": "accept", "note": "Use it."},
+            "proposal.accept",
+        ),
+        ("proposal.accept", {"decision": "accept"}, None),
+        ("governor.edit", {}, "governor.open"),
         ("agent.pause", {"display_name": "Reviewer"}, "agent.rename"),
         ("agent.pause", {"display_name": "Reviewer", "owner_user_id": "another"}, None),
         ("access.give", {"tool_set_id": None}, "access.revoke"),

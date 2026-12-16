@@ -954,7 +954,60 @@ def _matches(entry: InboxEntry, search: str | None) -> bool:
     if not search or not search.strip():
         return True
     needle = search.strip().lower()
-    return needle in f"{entry.title} {entry.detail}".lower()
+    return (
+        needle == entry.id.lower() or needle in f"{entry.title} {entry.detail}".lower()
+    )
+
+
+def _governor_entries(
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    now: datetime,
+    coverage: InboxCoverage | None = None,
+) -> list[InboxEntry]:
+    """Route one overdue live hold per visible flow, never a draft check."""
+    from preloop.models.crud.flow_governor_policy import (
+        crud_flow_governor_policy,
+        hold_details,
+        hold_fingerprint,
+        participants,
+    )
+
+    if not access.view_flows:
+        return []
+    policy = crud_flow_governor_policy.get_for_account(db, account_id=user.account_id)
+    if not policy or not policy.enabled or not policy.escalate_after_hours:
+        return []
+    entries = []
+    rows = participants(db, user, held=True, limit=GROUP_LIMIT + 1)
+    for row in bounded(rows, GROUP_LIMIT, coverage):
+        hold = hold_details(row, policy.escalate_after_hours, now)
+        if not hold["inbox_id"]:
+            continue
+        rule = hold["governor"].get("held_by") or "a condition"
+        entries.append(
+            InboxEntry(
+                id=hold["inbox_id"],
+                fingerprint=hold_fingerprint(row),
+                kind="limits",
+                priority=PRIORITY["limits"],
+                deadline=None,
+                requested=hold["held_since"],
+                revision=f"{row.execution_id}:{policy.revision}",
+                eligible=True,
+                title=f"{row.name} is waiting",
+                detail=f"The flow governor matched {rule}. The hold reached the Inbox delay of {policy.escalate_after_hours} hours.",
+                evidence={
+                    "source": "governor",
+                    "flow_id": str(row.id),
+                    "execution_id": str(row.execution_id),
+                    "held_since": hold["held_since"].isoformat(),
+                    "policy_revision": policy.revision,
+                },
+            )
+        )
+    return entries
 
 
 def _grouped(
@@ -977,6 +1030,8 @@ def _grouped(
     for name, read in sources.items():
         if kind is None or kind == name:
             entries.extend(read(db, user, access, now, coverage))
+    if kind in (None, "limits"):
+        entries.extend(_governor_entries(db, user, access, now, coverage))
     if kind in (None, "failures", "limits"):
         entries.extend(
             entry
@@ -1315,7 +1370,7 @@ def read_dismissed(
     """Advisory rows hidden by a dismissal that still matches, for Restore."""
     moment = now or datetime.now(UTC)
     entries: list[InboxEntry] = []
-    for read in (_failure_entries, _limit_entries, notice_entries):
+    for read in (_failure_entries, _limit_entries, _governor_entries, notice_entries):
         entries.extend(read(db, user, access, moment))
     by_id = {entry.id: entry for entry in entries}
     hidden = []

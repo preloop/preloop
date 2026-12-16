@@ -1041,6 +1041,176 @@ actions:
   operation_id: update_flow_api_v1_flows__flow_id__put
   body_fields: [is_enabled]
 
+- id: flow.open
+  title: Open flow
+  phrases: [open flow]
+  permission: view_flows
+  requires: [view_flows]
+  sources: [flows, proposals, flow-settings]
+  inputs:
+    type: object
+    properties:
+      flow_id: {type: string, format: uuid}
+    required: [flow_id]
+    additionalProperties: false
+  preview:
+    sentence: Open {flow}.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: GET /api/v1/flows/{flow_id}
+  status: existing
+  operation_id: read_flow_api_v1_flows__flow_id__get
+
+- id: governor.open
+  title: Open flow settings
+  phrases: [open flow settings]
+  permission: view_flows
+  requires: [view_flows]
+  sources: [flows, inbox]
+  inputs:
+    type: object
+    properties: {}
+    required: []
+    additionalProperties: false
+  preview:
+    sentence: Show the conditions in {account}.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: GET /api/v1/flow-governor
+  status: existing
+  operation_id: read_flow_governor_api_v1_flow_governor_get
+
+- id: governor.edit
+  title: Edit conditions
+  phrases: [add condition, remove condition]
+  permission: view_flows + edit_flows
+  requires: [view_flows, edit_flows]
+  sources: [flow-settings]
+  inputs:
+    type: object
+    properties: {}
+    required: []
+    additionalProperties: false
+  preview:
+    sentence: Edit a draft of revision {revision} without changing any flow.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: GET /api/v1/flow-governor
+  status: existing
+  operation_id: read_flow_governor_api_v1_flow_governor_get
+
+- id: governor.check
+  title: Check now
+  phrases: [check waiting flows]
+  permission: view_flows + execute_flows
+  requires: [view_flows, execute_flows]
+  sources: [flow-settings]
+  inputs:
+    type: object
+    properties:
+      revision: {type: integer, minimum: 0}
+    required: [revision]
+    additionalProperties: false
+  preview:
+    sentence: Check {flows} against the draft without recording a run.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: POST /api/v1/flow-governor/evaluate
+  status: existing
+  operation_id: evaluate_flow_governor_api_v1_flow_governor_evaluate_post
+
+- id: governor.update
+  title: Save changes
+  phrases: [save flow settings]
+  permission: view_flows + edit_flows
+  requires: [view_flows, edit_flows]
+  sources: [flow-settings]
+  inputs:
+    type: object
+    properties:
+      revision: {type: integer, minimum: 0}
+    required: [revision]
+    additionalProperties: false
+  preview:
+    sentence: Replace revision {revision}. Matching flows wait at the next check. Running jobs continue.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: PUT /api/v1/flow-governor
+  status: existing
+  operation_id: replace_flow_governor_api_v1_flow_governor_put
+  body_fields: [enabled, rules, escalate_after_hours]
+
+- id: proposal.list
+  title: Review next
+  phrases: [list proposals, review next]
+  permission: view_flows + human
+  requires: [view_flows]
+  sources: [flows, proposals]
+  inputs:
+    type: object
+    properties: {}
+    required: []
+    additionalProperties: false
+  preview:
+    sentence: Show {count} proposals in your scope.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: GET /api/v1/flow-change-proposals/summaries
+  status: existing
+  operation_id: proposal_summaries_api_v1_flow_change_proposals_summaries_get
+
+- id: proposal.accept
+  title: Accept proposal
+  phrases: [accept proposal]
+  permission: view_flows + edit_flows + human
+  requires: [view_flows, edit_flows]
+  sources: [proposals]
+  inputs:
+    type: object
+    properties:
+      digest: {type: string, pattern: '^[a-f0-9]{64}$'}
+      note: {type: string, minLength: 1, maxLength: 2000}
+    required: [digest, note]
+    additionalProperties: false
+  preview:
+    sentence: Apply {changes} to future runs of {flow}.
+    what_this_allows: true
+  held_for_agent: false
+  addable: false
+  apply: POST /api/v1/flow-change-proposals/{digest}/decision
+  status: existing
+  operation_id: decide_proposal_api_v1_flow_change_proposals__digest__decision_post
+  body_fields: [decision, note]
+
+- id: proposal.reject
+  title: Reject proposal
+  phrases: [reject proposal]
+  permission: view_flows + edit_flows + human
+  requires: [view_flows, edit_flows]
+  sources: [proposals]
+  inputs:
+    type: object
+    properties:
+      digest: {type: string, pattern: '^[a-f0-9]{64}$'}
+      note: {type: string, minLength: 1, maxLength: 2000}
+    required: [digest, note]
+    additionalProperties: false
+  preview:
+    sentence: Reject {changes} and leave {flow} unchanged.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: POST /api/v1/flow-change-proposals/{digest}/decision
+  status: existing
+  operation_id: decide_proposal_api_v1_flow_change_proposals__digest__decision_post
+  body_fields: [decision, note]
+
 - id: flow.run
   title: Run flow
   phrases: [run flow, run a flow now]
