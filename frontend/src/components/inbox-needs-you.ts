@@ -224,10 +224,20 @@ export class InboxNeedsYou extends LitElement {
         }
       }
       @media (max-width: 767px) {
-        .reserved article.discovery {
-          min-height: 12.25rem;
-          box-sizing: border-box;
-          align-content: center;
+        .reserved article.ruled {
+          padding-block-end: calc(
+            var(--sl-spacing-small) + 5 * var(--console-text-meta) * 1.45
+          );
+        }
+        /* A discovery: title, three lines of facts, then its 44 px links. */
+        article.discovery {
+          padding-bottom: 0;
+        }
+        .reserved article.discovery span.act {
+          margin-top: 0;
+        }
+        .reserved article.discovery span.line + span.line {
+          margin-top: 0;
         }
       }
       @media (max-width: 767px), (pointer: coarse) {
@@ -302,6 +312,12 @@ export class InboxNeedsYou extends LitElement {
       .reserved span.line + span.line {
         margin-top: 2px;
       }
+      /* Below the wide row a discovery's facts wrap onto a third line. */
+      @container (min-width: 52rem) {
+        .reserved span.wrap {
+          display: none;
+        }
+      }
       .reserved span.act {
         border: 0;
         height: var(--sl-input-height-small);
@@ -314,6 +330,19 @@ export class InboxNeedsYou extends LitElement {
           column-gap: var(--sl-spacing-large);
         }
         .reserved span.act {
+          grid-column: 2;
+          grid-row: 1 / span 3;
+          align-self: center;
+          margin-top: 0;
+        }
+      }
+      /* Discovery links move beside the facts earlier than decisions. */
+      @container (min-width: 40rem) {
+        .reserved article.discovery {
+          grid-template-columns: minmax(0, 1fr) auto;
+          column-gap: var(--sl-spacing-large);
+        }
+        .reserved article.discovery span.act {
           grid-column: 2;
           grid-row: 1 / span 3;
           align-self: center;
@@ -585,20 +614,28 @@ export class InboxNeedsYou extends LitElement {
           <h2 data-skeleton-facts>Needs you</h2>
         </header>
         <div class="rows">
-          ${Array.from(
-            { length: this.shapes?.length ?? NEEDS_YOU_LIMIT },
-            (_, i) =>
-              html`<article
-                class=${this.shapes?.[i] ?? 'decision'}
-                data-skeleton-row
-                aria-hidden="true"
-              >
-                <span class="short"></span
-                >${this.shapes?.[i] === 'notice' ? nothing : this.shapes?.[i] === 'agent' ? html`<span class="line"></span>` : html`<span class="line"></span><span class="line"></span>`}<span
-                  class="act"
-                ></span>
-              </article>`
-          )}
+          ${
+            this.shapes === undefined
+              ? html`<article data-skeleton-row aria-hidden="true">
+                  <span class="short"></span>
+                  <span class="line"></span>
+                  <span class="line"></span>
+                </article>`
+              : this.shapes.map(
+                  (shape) =>
+                    html`<article
+                      class=${shape}
+                      data-skeleton-row
+                      aria-hidden="true"
+                    >
+                      <span class="short"></span>
+                      ${shape !== 'notice' ? html`<span class="line"></span>` : nothing}
+                      ${shape === 'decision' || shape === 'ruled' || shape === 'discovery' ? html`<span class="line"></span>` : nothing}
+                      ${shape === 'discovery' ? html`<span class="line wrap"></span>` : nothing}
+                      <span class="act"></span>
+                    </article>`
+                )
+          }
         </div>
       </section>`;
     if (this.total === 0 || !this.rows.length)
