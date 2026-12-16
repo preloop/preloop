@@ -167,6 +167,32 @@ describe('Node details drawer', () => {
     expect(closed).to.equal(1);
   });
 
+  it('discards delayed details and masks a previously known node on access loss', async () => {
+    const el = await mount();
+    const root = el.shadowRoot!;
+    expect(root.querySelector('dialog')?.open).to.be.true;
+    let reply!: (r: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      reply = resolve;
+    });
+    (window.fetch as sinon.SinonStub).callsFake(async (url) =>
+      String(url).includes('window=7d') ? pending : json({}, 403)
+    );
+    el.known = details().node;
+    el.window = '7d';
+    await el.updateComplete;
+    expect(root.querySelector('[aria-busy=true]')).to.exist;
+    expect(root.querySelector('dl')).to.equal(null);
+    el.window = '24h';
+    await waitUntil(() => root.textContent!.includes('Access changed'));
+    reply(json(details()));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(root.querySelector('h2')!.textContent!.trim()).to.equal(
+      'Node details'
+    );
+    expect(root.querySelector('.primary, dl, .neighbours')).to.equal(null);
+  });
+
   it('keeps focus inside the sheet', async () => {
     const el = await mount();
     const root = el.shadowRoot!;
@@ -182,7 +208,12 @@ describe('Node details drawer', () => {
     let calls = 0;
     answer = () => {
       calls++;
-      return json(details({ next_cursor: calls === 1 ? '50' : null }));
+      if (calls === 1) return json(details({ next_cursor: '50' }));
+      const page = details();
+      page.neighbours[0].id = 'agent:00000000-0000-4000-8000-000000000003';
+      page.relations[0].source = page.neighbours[0].id;
+      page.relations[0].sign_in = 'shared';
+      return json(page);
     };
     const el = await mount();
     const more = [...el.shadowRoot!.querySelectorAll('button')].find((b) =>
@@ -194,6 +225,9 @@ describe('Node details drawer', () => {
     );
     const url = String((window.fetch as sinon.SinonStub).lastCall.args[0]);
     expect(url).to.contain('cursor=50');
+    expect(
+      el.shadowRoot!.querySelector('.neighbours li:last-child')!.textContent
+    ).to.contain('Shared connection');
   });
 });
 

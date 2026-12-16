@@ -291,8 +291,24 @@ describe('Home in the new frame', () => {
       })
     );
     await view.updateComplete;
-    expect(updated).to.be.a('string');
-    expect(root.querySelector('.head fleet-map-launcher')).to.exist;
+    const stamp = root.querySelector(
+      '.state relative-time-label'
+    ) as HTMLElement & {
+      timestamp: string;
+    };
+    // Dashboard events supply the launcher, while the sections own freshness.
+    expect(stamp.timestamp).to.equal(asOf);
+    const launch = root
+      .querySelector('.head')!
+      .querySelector('fleet-map-launcher')!;
+    expect(launch).to.exist;
+    await launch.updateComplete;
+    expect(launch.shadowRoot!.textContent).to.contain('Work activity map');
+    const range = root.querySelector<HTMLSelectElement>('select.range')!;
+    range.value = '7d';
+    range.dispatchEvent(new Event('change'));
+    await view.updateComplete;
+    expect(launch.getAttribute('time-range')).to.equal('last-7');
   });
 
   it('lets the sections keep Next steps only while no plan step shows', async () => {

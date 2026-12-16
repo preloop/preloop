@@ -1,11 +1,13 @@
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { answerConfirmDialog } from '../utils/test-confirm-dialog';
+import { resetConfirmDialogForTests } from './confirm-dialog';
 import './policy-proposals';
 
 describe('Policy proposals', () => {
   beforeEach(() => localStorage.setItem('accessToken', 'synthetic'));
   afterEach(() => {
+    resetConfirmDialogForTests();
     localStorage.removeItem('accessToken');
     sinon.restore();
   });
