@@ -180,6 +180,7 @@ tracked as follow-up work.
 | `classifier_verdict.segment_key` | One-way keyed hash (HMAC-SHA256 under a key derived from the account's encrypted sensitive-data salt); not a secret, a lookup key that reveals nothing about the text | `20270122_classifier_verdict` |
 | `claude_org_device.api_key_id` | Not a secret: foreign key | `20270126_claude_org_device` |
 | `cli_clients.token_fingerprint` | One-way hash (fingerprint) | `20260710_add_cli_clients` |
+| `console_plan_step.step_key` | Plaintext identifier from a fixed set of plan steps, unique within an account | `20270219_console_plan` |
 | `copilot_import_connection.secret_reference_id` | Reference: value lives in `secret_reference.encrypted_value` (Fernet) | `20260927_copilot_import` |
 | `copilot_import_connection.enterprise_secret_reference_id` | Reference: value lives in `secret_reference.encrypted_value` (Fernet) | `20260927_copilot_import` |
 | `desktop_endpoint.created_by_api_key_id` | Not a secret: foreign key | `20261011_desktop_views` |
@@ -232,6 +233,8 @@ tracked as follow-up work.
 | `oauth_token.token_type` | Not a secret: count, type or timestamp | - |
 | `oauth_token.refresh_token_expires_at` | Not a secret: count, type or timestamp | `20261002_managed_oauth` |
 | `observation_verification.subject_key` | Not a secret: identifier, dedupe or lookup key | `20261028_observation_verification` |
+| `optimization_job.scope_key` | SHA-256 fingerprint of the account, session, frozen turn selection, evidence digest and model identity. Legacy jobs use an empty string. | `work_08` |
+| `optimization_job.viewer_key` | SHA-256 fingerprint of the account, member and permitted agent and flow scope. Access is checked again on read. Legacy jobs use an empty string. | `work_08` |
 | `organization.webhook_secret` | Sealed (`EncryptedText`) | `20261119_credentials_at_rest` |
 | `outcome_definition.dedupe_key` | Not a secret: names which call, run or reference field dedupes an outcome | `20270109_outcomes` |
 | `outcome_event.object_key` | Not a secret: dedupe key; argument and result values are stored only as a sha256 (`h:`), references after storage redaction | `20270109_outcomes` |
@@ -296,3 +299,4 @@ tracked as follow-up work.
 | `webhook_endpoint.secret_encrypted` | Fernet | `20260908_event_webhooks` |
 | `webhook_endpoint.dispatch_token_encrypted` | Fernet; never returned by any read, used only by the delivery worker | `20261205_ci_dispatch_sink` |
 | `webhook_endpoint.secret_hint` | Not a secret: last characters shown in the console | `20260908_event_webhooks` |
+| `work_selection.idempotency_key` | Plaintext retry identifier supplied on first apply. The account and previewing member determine access. Reusing the identifier resumes the selection or returns its stored receipts. | `work_36` |
