@@ -873,9 +873,11 @@ async def evaluate_precheck(
         # A guard must get its answer before an unrelated check can fail or match.
         for check, repositories in sorted(
             plans,
-            key=lambda plan: not (
-                isinstance(plan[0], DefaultBranchCiCheck)
-                and plan[0].skip_if_own_fix_open
+            key=lambda plan: (
+                not (
+                    isinstance(plan[0], DefaultBranchCiCheck)
+                    and plan[0].skip_if_own_fix_open
+                )
             ),
         ):
             evaluate = CHECKS.get(check.type)

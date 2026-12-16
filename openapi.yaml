@@ -18915,6 +18915,209 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/console/outcomes:
+    get:
+      tags:
+      - Console
+      summary: Read Outcomes
+      description: Return the selection, the caller's rights and their landing page.
+      operationId: read_outcomes_api_v1_console_outcomes_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsoleOutcomes'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+    put:
+      tags:
+      - Console
+      summary: Merge Outcomes
+      description: 'Add choices idempotently. Writes no setup and grants nothing.
+
+
+        A stale ``revision`` is not refused: the merge is a union, so a second
+
+        editor''s choices join the first editor''s instead of replacing them.'
+      operationId: merge_outcomes_api_v1_console_outcomes_put
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OutcomeMerge'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsoleOutcomes'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/console/outcomes/dismiss:
+    post:
+      tags:
+      - Console
+      summary: Look Around First
+      description: Record "Look around first" for this membership only. Start stays
+        open.
+      operationId: look_around_first_api_v1_console_outcomes_dismiss_post
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsoleOutcomes'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/console/plan:
+    get:
+      tags:
+      - Console
+      summary: Read Plan
+      description: Return derived rails, the team plan and the personal plan as allowed.
+      operationId: read_plan_api_v1_console_plan_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Read Plan Api V1 Console Plan Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/console/plan/steps/{key}:
+    patch:
+      tags:
+      - Console
+      summary: Change Step
+      description: Hand off, skip or restore one step, conditional on its revision.
+      operationId: change_step_api_v1_console_plan_steps__key__patch
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: key
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StepChange'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Change Step Api V1 Console Plan Steps  Key  Patch
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/plan/people:
+    get:
+      tags:
+      - Console
+      summary: Find People
+      description: Search active members a step can be handed to, 50 at a time.
+      operationId: find_people_api_v1_console_plan_people_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+          default: ''
+          title: Q
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Find People Api V1 Console Plan People Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/guide/me:
     get:
       tags:
@@ -48081,6 +48284,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -48116,6 +48320,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -48127,6 +48332,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -48209,6 +48415,7 @@ components:
       properties:
         audio:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -48225,6 +48432,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -48235,6 +48443,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -48245,6 +48454,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -48279,6 +48489,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -49713,6 +49924,31 @@ components:
       - tools
       title: Choices
       description: Account-scoped subjects and tools an administrator can preview.
+    ChosenOutcome:
+      properties:
+        choice:
+          type: string
+          enum:
+          - approve
+          - review
+          - govern
+          - automate
+          - team
+          title: Choice
+        chosen_at:
+          type: string
+          format: date-time
+          title: Chosen At
+        chosen_by_you:
+          type: boolean
+          title: Chosen By You
+      type: object
+      required:
+      - choice
+      - chosen_at
+      - chosen_by_you
+      title: ChosenOutcome
+      description: One chosen outcome. Choosing it changed no access and no setup.
     CiAction:
       type: string
       enum:
@@ -52944,6 +53180,48 @@ components:
       - sections
       title: ConsoleNavigation
       description: Children in display order. Missing entries are unavailable.
+    ConsoleOutcomes:
+      properties:
+        revision:
+          type: string
+          title: Revision
+        choices:
+          items:
+            $ref: '#/components/schemas/ChosenOutcome'
+          type: array
+          title: Choices
+        can_edit:
+          type: boolean
+          title: Can Edit
+        landing:
+          type: string
+          enum:
+          - start
+          - member
+          - briefing
+          title: Landing
+        welcome_dismissed:
+          type: boolean
+          title: Welcome Dismissed
+        legacy_intent:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Legacy Intent
+        plan:
+          type: boolean
+          title: Plan
+      type: object
+      required:
+      - revision
+      - choices
+      - can_edit
+      - landing
+      - welcome_dismissed
+      - legacy_intent
+      - plan
+      title: ConsoleOutcomes
+      description: The account's selection and where this person's Home starts.
     ConsolePreferenceUpdate:
       properties:
         revision:
@@ -57359,20 +57637,24 @@ components:
           title: End
         q:
           type: string
+          maxLength: 500
           title: Q
           default: ''
         group_id:
           anyOf:
           - type: string
+            maxLength: 500
             minLength: 1
           - type: 'null'
           title: Group Id
         actor:
           type: string
+          maxLength: 500
           title: Actor
           default: ''
         agent:
           type: string
+          maxLength: 500
           title: Agent
           default: ''
         user_id:
@@ -57411,25 +57693,30 @@ components:
           default: false
         decision:
           type: string
+          maxLength: 500
           title: Decision
           default: ''
         decider:
           type: string
+          maxLength: 500
           title: Decider
           default: ''
         tool_name:
           type: string
+          maxLength: 500
           title: Tool Name
           default: ''
         tool:
           items:
             type: string
+            maxLength: 500
           type: array
           maxItems: 100
           title: Tool
         outcome:
           items:
             type: string
+            maxLength: 500
           type: array
           maxItems: 20
           title: Outcome
@@ -57443,6 +57730,7 @@ components:
         event_type:
           items:
             type: string
+            maxLength: 500
           type: array
           maxItems: 50
           title: Event Type
@@ -72789,6 +73077,47 @@ components:
       type: object
       title: OutcomeDefinitionPatch
       description: A partial update; a given ``matcher`` replaces the stored one whole.
+    OutcomeMerge:
+      properties:
+        revision:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Revision
+        choices:
+          items:
+            type: string
+            enum:
+            - approve
+            - review
+            - govern
+            - automate
+            - team
+          type: array
+          maxItems: 5
+          minItems: 1
+          title: Choices
+        targets:
+          additionalProperties:
+            additionalProperties:
+              type: string
+            type: object
+          propertyNames:
+            enum:
+            - approve
+            - review
+            - govern
+            - automate
+            - team
+          type: object
+          title: Targets
+      additionalProperties: false
+      type: object
+      required:
+      - choices
+      title: OutcomeMerge
+      description: Choices to add. Omitted choices are kept, never removed.
     OutcomeRequest:
       properties:
         state:
@@ -72848,7 +73177,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -72865,7 +73193,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -85843,6 +86170,44 @@ components:
       - results
       title: StarterRulesResponse
       description: What each requested starter rule did.
+    StepChange:
+      properties:
+        action:
+          type: string
+          enum:
+          - hand_off
+          - skip
+          - restore
+          title: Action
+        revision:
+          type: integer
+          minimum: 1.0
+          title: Revision
+        owner_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Owner Id
+        invitation_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Invitation Id
+        reason:
+          anyOf:
+          - type: string
+            maxLength: 2000
+          - type: 'null'
+          title: Reason
+      additionalProperties: false
+      type: object
+      required:
+      - action
+      - revision
+      title: StepChange
+      description: One conditional change to a step's owner or skip state.
     StopRequest:
       properties:
         parent_session_id:
@@ -89837,7 +90202,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;
