@@ -641,6 +641,10 @@ export class FlowExecutionView extends LitElement {
           display: inline-flex;
           align-items: center;
         }
+        /* Header actions are touch targets too. */
+        sl-button[slot='actions'] {
+          --sl-input-height-small: 44px;
+        }
       }
       .page-loading {
         display: flex;
@@ -6031,7 +6035,7 @@ ${execution.resolved_input_prompt}</pre>
         .tabs=${tabs}
         tab=${activeTab}
         ?loading=${!data && !this.runCaseError}
-        error=${this.runCaseError ? 'Could not load run evidence.' : ''}
+        error=${this.runCaseError ? 'Case details could not load.' : ''}
         empty=${
           running && !this.timelineHasEvents()
             ? 'This run has not reported its first event.'

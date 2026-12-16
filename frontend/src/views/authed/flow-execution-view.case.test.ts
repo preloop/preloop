@@ -545,7 +545,11 @@ describe('FlowExecutionView in the new console', () => {
     document.title = 'Previous page';
     const { frame } = await mount();
     expect(document.title).to.equal(pageTitle('Run case'));
-    expect(frame.error).to.equal('Could not load run evidence.');
+    // The same words as the session case; a failed read never blames access.
+    expect(frame.error).to.equal('Case details could not load.');
+    expect(text(frame.shadowRoot)).to.include('the case record did not load');
+    expect(text(frame.shadowRoot)).not.to.include('visible to you');
+    expect(text(frame.shadowRoot)).not.to.include('Checking how long');
     expect(frame.heading).to.include('PR reviewer');
   });
 });

@@ -14,7 +14,8 @@ import {
   type SavedSessionView,
   type SessionViewProposal,
 } from '../../session-reader-api';
-import { type SessionTable } from '../../components/session-table';
+import { duration, type SessionTable } from '../../components/session-table';
+import { caseDuration } from './session-case-view';
 import { type SessionViews } from '../../components/session-views';
 import { criteriaLink, readCriteria } from './session-criteria';
 import { type SessionsCollection, warmSessions } from './sessions-collection';
@@ -253,6 +254,35 @@ describe('Sessions collection', () => {
       expect(requests.filter((q) => q.count_only)).to.have.length(1);
     });
   }
+
+  for (const keyboard of [false, true]) {
+    it(`announces the list heading with a ring only after keyboard navigation (${keyboard})`, async () => {
+      await loadShoelaceTokens();
+      trackInputModality();
+      try {
+        document.dispatchEvent(
+          keyboard
+            ? new KeyboardEvent('keydown', { key: 'Enter' })
+            : new PointerEvent('pointerdown')
+        );
+        const view = await mount();
+        const root = view.shadowRoot!;
+        await waitUntil(() => root.activeElement?.localName === 'h1');
+        expect(getComputedStyle(root.activeElement!).outlineStyle).to.equal(
+          keyboard ? 'solid' : 'none'
+        );
+      } finally {
+        resetInputModalityForTests();
+      }
+    });
+  }
+
+  it('words a long duration the way the session case does', () => {
+    const seconds = 1423 * 3600 + 4 * 60;
+    expect(duration(seconds)).to.equal('59 days');
+    expect(duration(seconds)).to.equal(caseDuration(seconds));
+    expect(duration(seconds)).not.to.contain('h');
+  });
 
   it('names the browser tab after the page, not the marketing default', async () => {
     document.title = 'Marketing default';

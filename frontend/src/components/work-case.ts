@@ -24,6 +24,7 @@ import { reducedMotionStyles } from '../styles/reduced-motion';
 import type { CaseKind, CaseLink, CaseRecord } from '../work-case-api';
 import { CHAIN_LABELS } from '../case-labels';
 import { retentionText } from '../work-case-api';
+import { focusConsoleHeading } from '../console-transition';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 
@@ -103,6 +104,8 @@ export class WorkCase extends LitElement {
   /** The person asked to see the whole heading. */
   @state() private titleOpen = false;
   private titleObserver?: ResizeObserver;
+  /** Whether the loaded title has had its one chance to take focus. */
+  private headingFocused = false;
 
   private query?: MediaQueryList;
   private readonly onMedia = (event: MediaQueryListEvent | MediaQueryList) => {
@@ -366,8 +369,14 @@ export class WorkCase extends LitElement {
         border: 1px solid var(--sl-color-neutral-300);
         border-radius: var(--sl-border-radius-medium);
         color: inherit;
-        padding: 4px 10px;
+        padding: 4px 12px;
+        min-height: 32px;
+        min-width: 64px;
         cursor: pointer;
+      }
+      .notice button:focus-visible {
+        outline: var(--sl-focus-ring);
+        outline-offset: var(--sl-focus-ring-offset);
       }
       .stroke {
         display: inline-block;
@@ -422,6 +431,10 @@ export class WorkCase extends LitElement {
         ::slotted([slot='actions']) {
           min-height: 44px;
         }
+        /* Buttons a case draws inside a step, such as Inspect model reply. */
+        .chain sl-button {
+          --sl-input-height-small: 44px;
+        }
       }
     `,
   ];
@@ -454,6 +467,22 @@ export class WorkCase extends LitElement {
     }
     if (changed.has('heading') || changed.has('compact'))
       requestAnimationFrame(() => this.measureTitle());
+    if (changed.has('heading') || changed.has('noAccess')) this.takeLoadFocus();
+  }
+
+  /**
+   * On a full load nothing holds focus, so it rests on the page body. Move
+   * it to the case title once the title (or the no-access heading) exists.
+   * Focus anything else already holds, such as a field or a link the person
+   * reached while the case loaded, is left where it is.
+   */
+  private takeLoadFocus(): void {
+    if (this.headingFocused || !(this.heading || this.noAccess)) return;
+    this.headingFocused = true;
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    const h1 = this.renderRoot.querySelector<HTMLElement>('h1');
+    if (h1) focusConsoleHeading(h1);
   }
 
   /** Whether the two-line clamp hides part of the heading right now. */
@@ -583,9 +612,14 @@ export class WorkCase extends LitElement {
           ? links
           : this.loading
             ? html`<div class="side-obj">${this.stroke()}</div>`
-            : html`<div class="meta">
-                Nothing else in this case is visible to you.
-              </div>`
+            : this.recordFailed || this.error
+              ? // A failed read says so; it is not a lack of access.
+                html`<div class="meta" data-testid="links-failed">
+                  Case details could not load, so related items are not shown.
+                </div>`
+              : html`<div class="meta">
+                  Nothing else in this case is visible to you.
+                </div>`
       }`;
     if (this.medium)
       return html`<details class="side card" data-testid="in-this-case">
@@ -717,9 +751,16 @@ export class WorkCase extends LitElement {
                       : nothing
                   }
                   <slot name="reader"></slot>
-                  <div class="meta" data-testid="record-line">
-                    ${this.renderRecordLine(this.record)}
-                  </div>`
+                  ${
+                    // The side panel's Record block states retention; the
+                    // line under the body is only for the compact window,
+                    // which has no side panel.
+                    this.compact
+                      ? html`<div class="meta" data-testid="record-line">
+                          ${this.renderRecordLine(this.record)}
+                        </div>`
+                      : nothing
+                  }`
               : nothing
           }
           <slot></slot>

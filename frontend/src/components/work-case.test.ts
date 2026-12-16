@@ -1,6 +1,7 @@
 import { expect, fixture, html, oneEvent } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
 import './work-case';
+import '@shoelace-style/shoelace/dist/components/button/button.js';
 import { CHAIN_LABELS, type WorkCase } from './work-case';
 import type { CaseRecord } from '../work-case-api';
 
@@ -107,6 +108,12 @@ describe('work-case', () => {
     el.loading = false;
     await el.updateComplete;
     expect(el.shadowRoot!.querySelector('[data-skeleton-row]')).to.equal(null);
+    // With the side panel shown its Record block states retention.
+    expect(el.shadowRoot!.querySelector('[data-testid="record-line"]')).to.not
+      .exist;
+    // The compact window has no side panel, so the line returns.
+    el.compact = true;
+    await el.updateComplete;
     expect(
       el.shadowRoot!.querySelector('[data-testid="record-line"]')!.textContent
     ).to.include('Kept 365 days');
@@ -171,6 +178,30 @@ describe('work-case', () => {
     expect(summary.getBoundingClientRect().height).to.be.at.least(44);
     const tab = el.shadowRoot!.querySelector('nav.tabs button')!;
     expect(tab.getBoundingClientRect().height).to.be.at.least(44);
+    // A button drawn inside a step and the error banner's Retry.
+    el.steps = [
+      {
+        id: 'calls',
+        label: 'Calls',
+        body: html`<sl-button size="small" variant="text"
+          >Inspect model reply</sl-button
+        >`,
+      },
+    ];
+    el.error = 'Case details could not load.';
+    el.retry = () => {};
+    await el.updateComplete;
+    const inspect = el.shadowRoot!.querySelector('.chain sl-button')!;
+    await (inspect as HTMLElement & { updateComplete: Promise<unknown> })
+      .updateComplete;
+    expect(
+      inspect
+        .shadowRoot!.querySelector('[part~="base"]')!
+        .getBoundingClientRect().height
+    ).to.be.at.least(44);
+    const retry = el.shadowRoot!.querySelector('.notice button')!;
+    expect(retry.getBoundingClientRect().height).to.be.at.least(44);
+    expect(retry.getBoundingClientRect().width).to.be.at.least(44);
   });
 
   it('moves between tabs by keyboard and reports the choice', async () => {
@@ -228,6 +259,44 @@ describe('work-case', () => {
       .shadowRoot!.querySelector<HTMLButtonElement>('[role="alert"] button')!
       .click();
     expect(retried).to.equal(1);
+  });
+
+  it('takes focus from the page body once its title loads', async () => {
+    (document.activeElement as HTMLElement | null)?.blur();
+    const el = await fixture<WorkCase>(
+      html`<work-case kind="run" loading></work-case>`
+    );
+    expect(document.activeElement).to.equal(document.body);
+    el.heading = 'Check refund retries';
+    el.loading = false;
+    await el.updateComplete;
+    expect(el.shadowRoot!.activeElement?.tagName).to.equal('H1');
+  });
+
+  it('leaves focus a person already placed while the case loaded', async () => {
+    const input = document.createElement('input');
+    document.body.append(input);
+    input.focus();
+    const el = await fixture<WorkCase>(
+      html`<work-case kind="session" loading></work-case>`
+    );
+    el.heading = 'Check refund retries';
+    await el.updateComplete;
+    expect(document.activeElement).to.equal(input);
+    expect(el.shadowRoot!.activeElement).to.equal(null);
+    input.remove();
+  });
+
+  it('says a failed read failed, not that nothing is visible', async () => {
+    const el = await fixture<WorkCase>(
+      html`<work-case kind="run" heading="x" recordFailed></work-case>`
+    );
+    const side = el.shadowRoot!.querySelector('[data-testid="in-this-case"]')!;
+    expect(side.textContent).to.include('Case details could not load');
+    expect(side.textContent).not.to.include('visible to you');
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="record-line"]')
+    ).to.equal(null);
   });
 
   it('focuses its title for focus return', async () => {
