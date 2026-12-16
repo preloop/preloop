@@ -1,6 +1,4 @@
 import { consoleHref } from '../console-route-aliases';
-import { toolMatchStyles, toolMatchPreview } from './tool-match-preview';
-import { getConsoleAuthIdentity } from '../utils/console-auth-identity';
 import { REST_API_PREFIX } from '../api-path';
 import { LitElement, html, css, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';

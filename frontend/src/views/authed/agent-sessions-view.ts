@@ -1,3 +1,4 @@
+import { SessionsRoute } from './sessions-route';
 import { consoleHref } from '../../console-route-aliases';
 import { isNewConsole } from '../../utils/console-preferences';
 import '../../components/view-header';
@@ -129,9 +130,10 @@ export class AgentSessionsView extends LitElement {
     `,
   ];
 
-  connectedCallback(): void {
-    super.connectedCallback();
-    void this.load();
+  private readonly route = new SessionsRoute(this, () => void this.load());
+
+  onAfterEnter(): void {
+    this.route.enter();
   }
 
   protected override updated(): void {
@@ -219,6 +221,8 @@ export class AgentSessionsView extends LitElement {
   }
 
   render() {
+    const collection = this.route.render();
+    if (collection !== null) return collection;
     return html`
       <div class="console-page">
         ${

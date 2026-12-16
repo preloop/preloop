@@ -141,58 +141,6 @@ export class ConsoleHeader extends LitElement {
   @property({ type: Boolean, reflect: true, attribute: 'new-frame' })
   newFrame = false;
 
-  /** Empty outside an authorized, resolved Inbox. */
-  @property({ attribute: false }) inboxScope = '';
-  @property({ attribute: false }) inboxRevision = '';
-  /** Independent, scoped counts. The preview only loads ten decisions. */
-  @property({ attribute: false }) inboxAdvisories?: number;
-  @property({ attribute: false }) inboxDecisions?: number;
-  @property({ attribute: false }) canDecide = false;
-  @property({ attribute: false }) canViewRuns = false;
-  @state() private reviewing = false;
-  private reviewOpener?: HTMLElement;
-  private previewVersion = 0;
-  private countRequest?: AbortController;
-  private countTimer?: ReturnType<typeof setTimeout>;
-
-  private cancelCount(): void {
-    this.countRequest?.abort();
-    clearTimeout(this.countTimer);
-  }
-
-  private async refreshCount(): Promise<void> {
-    this.cancelCount();
-    if (!this.newFrame || !this.inboxScope || !this.isConnected) return;
-    const { signal } = (this.countRequest = new AbortController());
-    try {
-      const result = await fetchInboxCount(signal);
-      if (signal.aborted) return;
-      if (
-        !result ||
-        result.scope !== this.inboxScope ||
-        !Number.isSafeInteger(result.count) ||
-        result.count < 0
-      ) {
-        this.publishWaiting(undefined);
-        return;
-      }
-      this.publishWaiting(result.count);
-      const expiry = result.next_expiry && Date.parse(result.next_expiry);
-      if (expiry && Number.isFinite(expiry)) {
-        this.countTimer = setTimeout(
-          () => this.refreshPendingApprovals(),
-          Math.min(Math.max(expiry - Date.now(), 1000), 2147483647)
-        );
-      }
-    } catch {
-      if (!signal.aborted) this.publishWaiting(undefined);
-    }
-  }
-
-  private publishWaiting(count: number | undefined): void {
-    this.dispatchEvent(new CustomEvent('inbox-count', { detail: count }));
-  }
-
   @state() private approvalsCheck: BellCheck = 'checking';
   @state() private runsCheck: BellCheck = 'checking';
   @state() private noticesCheck: BellCheck = 'checking';
@@ -414,7 +362,7 @@ export class ConsoleHeader extends LitElement {
       padding: 0.4rem;
       border-bottom: 1px solid var(--console-hairline);
     }
-    /* The new frame has account, Find, Add and the person menu. */
+    /* New frame top bar: account, Find, (grow), Add, bell, person. */
     :host([new-frame]) .header-container {
       height: 56px;
       box-sizing: border-box;
@@ -502,18 +450,9 @@ export class ConsoleHeader extends LitElement {
         width: calc(100vw - var(--sl-spacing-medium));
       }
     }
-    /* Today's frame keeps its own sizes; only the new frame's person menu
-       gets 44 px targets and the frame's 14 px type. */
-    :host([new-frame]) .person-menu {
-      --sl-font-size-medium: 14px;
-      font-size: 14px;
-    }
     @media (max-width: 767px), (pointer: coarse) {
-      :host([new-frame])
-        sl-dropdown:has(console-frame-switch:not([hidden]))
-        .user-menu-trigger,
-      :host([new-frame])
-        sl-menu:has(> console-frame-switch:not([hidden]))
+      sl-dropdown:has(console-frame-switch:not([hidden])) .user-menu-trigger,
+      sl-menu:has(> console-frame-switch:not([hidden]))
         sl-menu-item::part(base) {
         min-width: 44px;
         min-height: 44px;
