@@ -1,5 +1,6 @@
 import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { navOwner } from '../../components/console-navigation';
 import { invalidateApiCaches } from '../../api';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
@@ -118,6 +119,48 @@ describe('Hosted agent owner controls', () => {
     localStorage.clear();
     invalidateApiCaches();
   });
+  it('places private conversations under Sessions', () => {
+    expect(navOwner('/console/agent')).to.equal('sessions');
+    expect(navOwner('/console/agents')).to.equal('agents');
+  });
+  for (const page of ['conversations', 'agent', 'rule']) {
+    it(
+      'explains installation disablement without retry or private links on ' +
+        page,
+      async () => {
+        Object.assign(state, {
+          instance_enabled: false,
+          available: false,
+          rollout: false,
+          reason: 'instance_off',
+        });
+        const root = await mount(page);
+        await waitUntil(() => !root.querySelector('[aria-busy]'));
+        expect(root.textContent).to.include('not enabled');
+        expect(root.textContent).to.include('installation administrator');
+        expect(root.querySelector('a,sl-button,dialog,[role=alert]')).to.equal(
+          null
+        );
+        expect(queries).to.have.length(0);
+      }
+    );
+  }
+  it('offers retry for a failed read and clears the error on recovery', async () => {
+    read = async () => response({}, 503);
+    const root = await mount('conversations');
+    await waitUntil(() => !!root.querySelector('[role=alert] sl-button'));
+    read = async () => response(state);
+    root.querySelector<HTMLElement>('[role=alert] sl-button')!.click();
+    await waitUntil(() => !!root.querySelector('console-windowed-list'));
+    expect(root.textContent).not.to.include('Retry');
+  });
+  it('clears disabled content on a new permission denial without retry', async () => {
+    read = async () => response({}, 403);
+    const root = await mount('conversations');
+    await waitUntil(() => !!root.querySelector('[role=alert]'));
+    expect(root.textContent).not.to.include('Retry');
+    expect(root.querySelector('a')).to.equal(null);
+  });
   it('does not request agent data in the old frame', async () => {
     setNewConsoleForTest(false);
     const root = await mount();
@@ -133,6 +176,7 @@ describe('Hosted agent owner controls', () => {
     await waitUntil(() => !!root.querySelector('[role=alert]'));
     expect(root.querySelector('dialog')).to.equal(null);
     expect(root.textContent).not.to.include(state.model);
+    expect(root.textContent).not.to.include('Retry');
   });
   it('removes private cached data on denied refresh', async () => {
     const first = await mount();
@@ -218,6 +262,43 @@ describe('Hosted agent owner controls', () => {
     ]);
     expect(root.textContent).to.include('Agent settings saved');
     expect(fetch.callCount).to.equal(3);
+  });
+  it('preserves a saved pair without implicitly adding dry runs', async () => {
+    state.tools = ['preloop_find_operations', 'preloop_call'];
+    const root = await mount();
+    await waitUntil(() => !!root.querySelector('[data-settings]'));
+    root.querySelector<HTMLElement>('[data-settings]')!.click();
+    await nextFrame();
+    const dialog = root.querySelector('dialog')!;
+    expect(dialog.querySelector('select')?.value).to.equal(
+      state.tools.join(',')
+    );
+    const submit = dialog.querySelector<HTMLElement>('[data-save]')!;
+    submit.click();
+    await nextFrame();
+    submit.click();
+    await waitUntil(() => !dialog.open);
+    expect(writes[0].tools).to.deep.equal([
+      'preloop_find_operations',
+      'preloop_call',
+    ]);
+  });
+  it('shows authorized dry runs without a conflicting unavailable message', async () => {
+    state.tools.push('preloop_call', 'preloop_code_mode');
+    const root = await mount('agent', 'extensions');
+    await waitUntil(() => !!root.textContent?.includes('Approved tools'));
+    expect(root.textContent).to.include('Dry run');
+    expect(root.textContent).not.to.include('Unavailable on this installation');
+  });
+  it('keeps only the classic fallback when the new console is off', async () => {
+    setNewConsoleForTest(false);
+    const el = await fixture<HTMLElement>(
+      html`<agent-conversations-view></agent-conversations-view>`
+    );
+    expect(el.shadowRoot!.querySelector('a')?.getAttribute('href')).to.equal(
+      '/console/sessions'
+    );
+    expect(fetch.called).to.equal(false);
   });
   it('requires explicit human confirmation to narrow the rule', async () => {
     const root = await mount('rule');

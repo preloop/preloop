@@ -60,6 +60,8 @@ class Admission:
     new_console: bool = False
     human_release: UUID | None = None
     available_tools: frozenset[str] | None = None
+    batch: dict[str, Any] | None = None
+    turn: int | None = None
 
     def enabled(self, caller: UserContext, name: str) -> bool:
         """Require affirmative rollout, identity, scope and tool-set evidence."""

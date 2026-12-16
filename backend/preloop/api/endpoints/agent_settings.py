@@ -39,7 +39,7 @@ class AgentSettingsUpdate(Review):
     daily_usd: Decimal | None = Field(
         default=None, gt=0, max_digits=18, decimal_places=8
     )
-    tools: set[Literal["preloop_find_operations", "preloop_call"]]
+    tools: set[Literal["preloop_find_operations", "preloop_call", "preloop_code_mode"]]
 
 
 class AgentRuleUpdate(Review):
@@ -161,6 +161,7 @@ def pending(
     state = agent.eligibility(db, user)
     if (
         not hold
+        or "plan_id" in hold.payload
         or hold.status != "held"
         or hold.payload.get("agent_id") != agent.AGENT
         or not hold.payload.get("runtime_key_id")
@@ -236,6 +237,17 @@ def preview_agent_hold(
         raise HTTPException(403, "You cannot test this call.")
     if not hmac.compare_digest(review["revision"], body.revision):
         raise HTTPException(409, agent_review.CHANGED)
+    return preview_example(request, db, current_user, body, draft)
+
+
+def preview_example(
+    request: Request,
+    db: Session,
+    current_user: models.User,
+    body: agent_review.Example,
+    draft: dict[str, Any],
+) -> effective_access.PreviewView:
+    """Evaluate one proposed call with the server-selected recipient."""
     try:
         payload = effective_access.PreviewRequest(
             subject=draft["subject"],

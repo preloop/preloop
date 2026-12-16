@@ -22,7 +22,12 @@ import type { ConsoleRow } from './console-windowed-list';
 
 const agentPath = '/console/agents/preloop_agent';
 const rulePath = '/console/rules/edit?builtin=preloop_agent';
-const tools = ['preloop_find_operations', 'preloop_call'];
+const tools = ['preloop_find_operations', 'preloop_call', 'preloop_code_mode'];
+const toolNames: Record<string, string> = {
+  preloop_call: 'Call an operation',
+  preloop_find_operations: 'Find operations',
+  preloop_code_mode: 'Dry run',
+};
 const tabs = ['Activity', 'Access', 'Rules', 'Cost', 'Extensions'];
 const readKey = { resource: 'agent.eligibility' };
 interface Action {
@@ -79,7 +84,8 @@ interface Page {
   total: number;
 }
 const reasons: Record<string, string> = {
-  instance_off: 'The Preloop agent is unavailable on this installation.',
+  instance_off:
+    'The Preloop agent is not enabled here. Your installation administrator can enable it.',
   account_off: 'The Preloop agent is off.',
   rollout: 'The Preloop agent is not available for your role.',
   no_model: 'Choose one visible default model that uses the hosted gateway.',
@@ -131,6 +137,8 @@ export class BuiltinAgentSettings extends LitElement {
   @property() tab = 'activity';
   @state() private access?: Access;
   @state() private error = '';
+  @state() private disabledHere = false;
+  @state() private retryRead = false;
   @state() private notice = '';
   @state() private busy = false;
   @state() private mode: 'settings' | 'rule' | 'ask' | 'end' = 'settings';
@@ -147,7 +155,7 @@ export class BuiltinAgentSettings extends LitElement {
       ? tools
       : this.scope === 'none'
         ? []
-        : [this.scope];
+        : this.scope.split(',');
   }
   @state() private held = new Set<string>();
   @state() private sample = 'flow.pause';
@@ -502,6 +510,7 @@ export class BuiltinAgentSettings extends LitElement {
     clearTimeout(this.timer);
     this.dialog?.close();
     this.access = undefined;
+    this.retryRead = this.disabledHere = false;
     this.prompt =
       this.query =
       this.model =
@@ -531,6 +540,7 @@ export class BuiltinAgentSettings extends LitElement {
       return;
     }
     this.error = '';
+    this.retryRead = false;
     this.unsubscribe?.();
     this.unsubscribe = session.cache.onDispose(() => {
       this.clear();
@@ -548,19 +558,39 @@ export class BuiltinAgentSettings extends LitElement {
       if (this.dialog?.open && data.revision !== this.access?.revision)
         this.dialog.close();
       this.apply(data);
-    } catch {
-      if (!signal.aborted)
+    } catch (error) {
+      if (signal.aborted) return;
+      const status = (error as ApiError).status;
+      this.retryRead =
+        !status || status >= 500 || status === 408 || status === 429;
+      if (!this.retryRead) {
+        this.clear();
         this.error =
-          this.page === 'rule'
-            ? 'Could not load the built-in rule.'
-            : this.page === 'conversations'
-              ? 'Could not load Preloop agent conversations.'
-              : 'Could not load Preloop agent settings.';
+          status === 404
+            ? 'This page is unavailable.'
+            : 'Access changed. Check your permissions.';
+        return;
+      }
+      this.disabledHere = false;
+      this.error =
+        this.page === 'rule'
+          ? 'Could not load the built-in rule.'
+          : this.page === 'conversations'
+            ? 'Could not load Preloop agent conversations.'
+            : 'Could not load Preloop agent settings.';
     }
   }
 
   private apply(data: Access): void {
-    if (!data.can_view || !data.instance_enabled || !data.rollout) {
+    this.retryRead = false;
+    this.disabledHere =
+      data.instance_enabled === false && data.reason === 'instance_off';
+    if (
+      !data.can_view ||
+      !data.instance_enabled ||
+      !data.rollout ||
+      (this.page === 'conversations' && !data.can_sessions)
+    ) {
       this.pager?.disconnect();
       this.pager = undefined;
       this.dialog?.close();
@@ -568,8 +598,9 @@ export class BuiltinAgentSettings extends LitElement {
       this.prompt = this.requestId = this.cap = '';
       this.held = new Set();
       this.access = undefined;
-      this.error =
-        reasons[data.reason] ?? 'You do not have access to this agent.';
+      this.error = this.disabledHere
+        ? ''
+        : (reasons[data.reason] ?? 'You do not have access to this agent.');
       return;
     }
     const changed = this.access?.revision !== data.revision;
@@ -590,8 +621,9 @@ export class BuiltinAgentSettings extends LitElement {
 
   private resetDraft(data: Access): void {
     this.enabled = data.enabled;
-    this.scope =
-      data.tools.length === tools.length ? 'all' : (data.tools[0] ?? 'none');
+    this.scope = tools.every((name) => data.tools.includes(name))
+      ? 'all'
+      : tools.filter((name) => data.tools.includes(name)).join(',') || 'none';
     this.held = new Set(data.held);
     this.cap = data.daily_usd ? String(Number(data.daily_usd)) : '';
   }
@@ -1083,8 +1115,7 @@ export class BuiltinAgentSettings extends LitElement {
       case 'extensions':
         return html`<section>
           <h2>Approved tools</h2>
-          ${(data.effective_tools ?? data.tools).map((tool) => this.item(tool === 'preloop_call' ? 'Call an operation' : 'Find operations', tool))}
-          ${this.item('Code mode', 'Unavailable on this installation.')}
+          ${(data.effective_tools ?? data.tools).map((tool) => this.item(toolNames[tool] ?? tool, tool))}
           <p>No unmanaged extensions.</p>
         </section>`;
       default:
@@ -1197,8 +1228,15 @@ export class BuiltinAgentSettings extends LitElement {
                               value="all"
                               ?selected=${this.scope === 'all'}
                             >
-                              Management tools
+                              All management tools, including dry runs
                             </option>
+                            <option
+                              value="preloop_find_operations,preloop_call"
+                              ?selected=${this.scope === 'preloop_find_operations,preloop_call'}
+                            >
+                              Find and call operations
+                            </option>
+                            ${this.scope.includes('preloop_code_mode') ? html`<option value=${this.scope} selected>${this.allowedTools.map((name) => toolNames[name]).join(', ')}</option>` : nothing}
                             <option
                               value="preloop_find_operations"
                               ?selected=${this.scope === 'preloop_find_operations'}
@@ -1268,12 +1306,17 @@ export class BuiltinAgentSettings extends LitElement {
       : rule
         ? 'Agent changes to people, rules, credentials and limits need your OK'
         : 'Preloop agent';
+    if (this.disabledHere)
+      return html`<main>
+        <header><h1>${rule ? 'Built-in rule' : title}</h1></header>
+        <section role="status">${reasons.instance_off}</section>
+      </main>`;
     const changed = data?.actions.some(
       (a) => this.held.has(a.id) !== data.held.includes(a.id)
     );
     return html`<main>
       <header>
-        ${sessions ? nothing : html`<a href=${rule ? '/console/rules' : '/console/agents'}>${rule ? 'Rules' : 'Agents'}</a>`}
+        ${sessions || !data || (rule && !data.can_rules) ? nothing : html`<a href=${rule ? '/console/rules' : '/console/agents'}>${rule ? 'Rules' : 'Agents'}</a>`}
         <div class="row">
           <div>
             <h1>${title}</h1>
@@ -1302,8 +1345,8 @@ export class BuiltinAgentSettings extends LitElement {
           }
         </div>
         ${this.notice ? html`<p role="status">${this.notice}</p>` : nothing}
-        ${this.error && !this.dialog?.open ? html`<div class="info" role="alert">${this.error} <sl-button @click=${this.load}>Retry</sl-button></div>` : nothing}
-        ${data && !data.available ? html`<div class="info">${data.reason === 'no_model' ? setup : reasons[data.reason]} ${!data.model && data.can_models ? html`<a href="/console/models">Open Models</a>` : nothing}</div>` : nothing}
+        ${this.error && !this.dialog?.open ? html`<div class="info" role="alert">${this.error} ${this.retryRead ? html`<sl-button @click=${this.load}>Retry</sl-button>` : nothing}</div>` : nothing}
+        ${data && !data.available ? html`<div class="info">${data.reason === 'no_model' ? setup : reasons[data.reason]} ${!data.model && data.can_models && ['no_model', 'account_off'].includes(data.reason) ? html`<a href="/console/models">Open Models</a>` : nothing}</div>` : nothing}
         ${
           data && this.page === 'agent'
             ? html`<nav aria-label="Agent sections">
@@ -1343,8 +1386,8 @@ export class BuiltinAgentSettings extends LitElement {
                     <p>
                       ${rule ? 'This rule adds your confirmation to the approvals already required by your account.' : 'The agent uses your access. A model cannot decide an approval or change its own controls.'}
                     </p>
-                    ${this.page === 'agent' ? (this.tab !== 'access' && data.can_manage ? html`<a href=${agentPath + '?tab=access'}>Agent settings</a>` : nothing) : html`<a href=${agentPath}>Preloop agent</a>`}
-                    ${!rule ? html`<a href=${rulePath}>Built-in rule</a>` : html`<a href="/console/rules/approval-workflows">Approval workflows</a>`}
+                    ${this.page === 'agent' ? (this.tab !== 'access' && data.can_manage ? html`<a href=${agentPath + '?tab=access'}>Agent settings</a>` : nothing) : data.can_view ? html`<a href=${agentPath}>Preloop agent</a>` : nothing}
+                    ${data.can_rules ? (!rule ? html`<a href=${rulePath}>Built-in rule</a>` : html`<a href="/console/rules/approval-workflows">Approval workflows</a>`) : nothing}
                     ${!sessions && data.can_sessions ? html`<a href="/console/agent">Preloop agent conversations</a>` : nothing}
                   </section>
                   ${!sessions ? html`<section>${this.examples(data)}</section>` : nothing}

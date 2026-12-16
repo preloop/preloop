@@ -33378,6 +33378,172 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/agent/plans/{plan_id}:
+    get:
+      tags:
+      - Preloop agent
+      summary: Read Action Plan
+      description: Page the signed object list. Never return credentials or proof
+        material.
+      operationId: read_action_plan_api_v1_agent_plans__plan_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: plan_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Plan Id
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 10
+          title: Limit
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Read Action Plan Api V1 Agent Plans  Plan Id  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    post:
+      tags:
+      - Preloop agent
+      summary: Decide Action Plan
+      description: Claim the exact digest once, then return a hint for verified readback.
+      operationId: decide_action_plan_api_v1_agent_plans__plan_id__post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: plan_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Plan Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlanDecision'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Decide Action Plan Api V1 Agent Plans  Plan Id  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agent/plans/{plan_id}/preview:
+    post:
+      tags:
+      - Preloop agent
+      summary: Preview Plan Access
+      description: Check an example for the exact invitation awaiting the owner's
+        decision.
+      operationId: preview_plan_access_api_v1_agent_plans__plan_id__preview_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: plan_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Plan Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Example'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PreviewView'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/agent/conversations/{conversation_id}/events:
     get:
       tags:
@@ -55243,6 +55409,7 @@ components:
             enum:
             - preloop_find_operations
             - preloop_call
+            - preloop_code_mode
           type: array
           uniqueItems: true
           title: Tools
@@ -87689,6 +87856,12 @@ components:
             format: uuid
           - type: 'null'
           title: Change Id
+        plan_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Plan Id
         kind:
           type: string
           enum:
@@ -87771,6 +87944,13 @@ components:
             $ref: '#/components/schemas/PanelHold'
           type: array
           title: Holds
+        plan:
+          anyOf:
+          - additionalProperties:
+              type: string
+            type: object
+          - type: 'null'
+          title: Plan
         review_scope:
           anyOf:
           - type: string
@@ -88233,6 +88413,38 @@ components:
       - filters
       title: PinnedView
       description: A restorable selection on one canonical list.
+    PlanDecision:
+      properties:
+        digest:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Digest
+        action:
+          type: string
+          enum:
+          - apply
+          - approve
+          - deny
+          title: Action
+        reason:
+          anyOf:
+          - type: string
+            maxLength: 500
+          - type: 'null'
+          title: Reason
+        revision:
+          anyOf:
+          - type: string
+            pattern: ^[0-9a-f]{64}$
+          - type: 'null'
+          title: Revision
+      additionalProperties: false
+      type: object
+      required:
+      - digest
+      - action
+      title: PlanDecision
+      description: Apply and consent are distinct human actions on one immutable digest.
     PlatformReview:
       properties:
         enabled:

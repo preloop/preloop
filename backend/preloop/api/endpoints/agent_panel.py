@@ -18,6 +18,7 @@ from preloop.api.auth import get_current_active_user
 from preloop.models import models
 from preloop.models.crud import (
     access_request,
+    action_plan,
     action_receipt,
     agent_hold,
     flow_conversation,
@@ -62,6 +63,7 @@ class PanelChange(BaseModel):
 
     audit_id: UUID
     change_id: UUID | None
+    plan_id: UUID | None = None
     kind: Literal["change", "undo"]
     sentence: str
     object_id: str
@@ -84,6 +86,7 @@ class PanelEvents(BaseModel):
     pending_turn: bool
     messages: list[PanelMessage]
     holds: list[PanelHold]
+    plan: dict[str, str] | None = None
     review_scope: str | None = None
     changes: list[PanelChange]
     revision: str
@@ -169,6 +172,7 @@ def _changes(
             PanelChange(
                 audit_id=row.id,
                 change_id=row.change_id,
+                plan_id=row.plan_id,
                 kind="undo" if row.action == "management_undo" else "change",
                 sentence=_sentence(row),
                 object_id=str((details.get("change") or {}).get("id") or ""),
@@ -233,7 +237,13 @@ def conversation_events(
     # Discard open reviews when either operation or preview rights change,
     # even if the owner can still read this conversation's history.
     review_scope = None
-    if any(h.status == "held" for h in holds):
+    plan = (
+        action_plan.latest(db, thread)
+        if state["available"]
+        and {"preloop_code_mode", "preloop_call"}.issubset(state["effective_tools"])
+        else None
+    )
+    if plan or any(h.status == "held" for h in holds):
         from preloop.services.agent_holds import digest as review_digest
 
         review_scope = review_digest(
@@ -258,6 +268,7 @@ def conversation_events(
         pending_turn=any(m.status == "pending" for m in messages),
         messages=messages,
         holds=holds,
+        plan=plan,
         review_scope=review_scope,
         changes=changes,
         revision="",

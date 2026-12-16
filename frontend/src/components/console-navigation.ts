@@ -483,6 +483,7 @@ const OWNERS: ReadonlyArray<[RegExp, NavEntryId]> = [
   [/^\/console\/(attention|approvals|approval)(\/|$)/, 'inbox'],
   // A Talk page continues a conversation: Sessions owns it.
   [/^\/console\/agents\/[^/]+\/talk$/, 'sessions'],
+  [/^\/console\/agent\/?$/, 'sessions'],
   [/^\/console\/flow-conversations\//, 'sessions'],
   [/^\/console\/agents(\/|$)/, 'agents'],
   [

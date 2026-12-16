@@ -47,16 +47,32 @@ def plan_for(
 ) -> tuple[frozenset[str], dict[str, WritePlan]]:
     """Offer no mutation for ambiguous, compound, absent or unsupported intent."""
     intent = message.agent_intent or {}
+    if intent.get("action") == "code.preview":
+        operations = READS
+        plans = {}
+        for target in intent["targets"]:
+            ids, selected = _target(row, target, state)
+            operations = operations | ids
+            plans.update(selected)
+        return operations, plans
+    return _target(row, intent, state)
+
+
+def _target(
+    row: models.FlowConversation, intent: dict[str, Any], state: dict[str, Any]
+) -> tuple[frozenset[str], dict[str, WritePlan]]:
+    """Build the same checked projection for a single or selected operation."""
     action = next(
         (a for a in definitions().actions if a.id == intent.get("action")), None
     )
     if (
         not action
-        or action.id not in {"flow.pause", "person.invite"}
+        or action.id not in {"flow.pause", "flow.retire", "person.invite"}
         or not action.operation_id
     ):
         return READS, {}
     invite = action.id == "person.invite"
+    retire = action.id == "flow.retire"
     read = INVITATIONS if invite else FLOW
     args = intent["arguments"]
     target = intent["target"]
@@ -87,8 +103,11 @@ def plan_for(
                 target,
                 intent["name"],
                 str(intent["version"]),
-                {"is_enabled": current["is_enabled"]},
-                args["body"],
+                {
+                    "is_enabled": current["is_enabled"],
+                    **({"retired": False} if retire else {}),
+                },
+                {"is_enabled": False, "retired": True} if retire else args["body"],
             )
         return Projection(
             (change,),
@@ -120,7 +139,8 @@ def plan_for(
         return bool(
             flow
             and flow.config_revision == intent["version"]
-            and flow.is_enabled
+            and flow.retired_at is None
+            and (retire or flow.is_enabled)
             and flow.name == intent["name"]
         )
 
@@ -194,6 +214,10 @@ def admission(
         human_release=human_release,
         available_tools=frozenset(state["effective_tools"]),
         plans=plans,
+        turn=row.turns,
+        batch=message.agent_intent
+        if (message.agent_intent or {}).get("action") == "code.preview"
+        else None,
         reserved=frozenset({str(row.flow_id)}),
         attempt_id=attempt,
         preloop_agent=True,
@@ -209,7 +233,9 @@ async def admit(caller: UserContext) -> Admission | None:
     return await run_db_async(lambda db: admission(db, caller))
 
 
-def runtime_caller(db: Session, hold: models.AgentHold) -> UserContext:
+def runtime_caller(
+    db: Session, hold: models.AgentHold | models.ActionPlan
+) -> UserContext:
     """Resolve the original credential for both review and release."""
     from preloop.models.crud import crud_api_key, tool_sets
 
@@ -274,4 +300,7 @@ def release(
     # Never install a human decision on the shared MCP bridge.
     dispatcher = copy(bridge)
     dispatcher.admit = verify
-    return from_thread.run(dispatcher.release, caller, request_id, decision)
+    result: dict[str, Any] = from_thread.run(
+        dispatcher.release, caller, request_id, decision
+    )
+    return result
