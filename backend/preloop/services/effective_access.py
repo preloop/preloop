@@ -18,7 +18,9 @@ same ownership and inventory checks as saving the set, and nothing is written.
 The result never contains argument values, credentials or connection ids.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 from uuid import UUID
 
@@ -39,7 +41,7 @@ from preloop.models.crud.tool_configuration import get_tool_config_for_route
 
 Outcome = Literal["allowed", "approval_required", "blocked", "indeterminate"]
 StageOutcome = Literal["pass", "approval", "block", "unknown"]
-SubjectKind = Literal["member", "agent", "client"]
+SubjectKind = Literal["member", "agent", "client", "invitee"]
 
 UPSTREAM_LIMIT = (
     "The upstream service applies its own permissions when the call runs; "
@@ -64,6 +66,20 @@ class ProposedSet:
     rules: dict[tool_sets.Member, str]
 
 
+@dataclass(frozen=True)
+class Invitee:
+    """A person who is not a member yet, previewed with their planned access.
+
+    Nothing about them is stored. ``tool_set_id`` is their direct set; with
+    ``no_tools`` they get an explicit empty set instead. ``team_ids`` add the
+    teams' sets, which intersect with the direct one at runtime.
+    """
+
+    tool_set_id: UUID | None = None
+    no_tools: bool = False
+    team_ids: tuple[UUID, ...] = ()
+
+
 @dataclass
 class Stage:
     """One runtime check and its outcome."""
@@ -86,6 +102,10 @@ class Preview:
     credential: dict[str, Any] = field(default_factory=dict)
     approval_route: dict[str, Any] | None = None
     unknowns: list[str] = field(default_factory=list)
+    #: Servers the caller must sign in to with their own account.
+    signin: list[dict[str, Any]] = field(default_factory=list)
+    #: The outcome once those sign-ins exist; never a verified result.
+    if_signed_in: Outcome | None = None
 
 
 @dataclass
@@ -224,6 +244,9 @@ def _surface(
         return None
     surfaces = []
     for set_id in ids:
+        if set_id == NO_TOOLS:
+            surfaces.append(tool_sets.ToolSurface(True, False, frozenset(), "No tools"))
+            continue
         if proposal is not None and proposal.tool_set_id == set_id:
             surfaces.append(
                 tool_sets.surface_from(
@@ -274,6 +297,29 @@ def _credential_stage(
 ) -> tuple[Stage, dict[str, Any]]:
     """Resolve which upstream credential a call would use, without decrypting it."""
     auth_type = server.auth_type or "none"
+    if caller.user_id is None and caller.managed_agent_id is None:
+        if server.connection_mode != "per_member":
+            mode = "shared" if auth_type != "none" else "none"
+            return (
+                Stage(
+                    "credential",
+                    "Upstream credential",
+                    "pass",
+                    "Shared server credential"
+                    if mode == "shared"
+                    else "Server needs no credential",
+                ),
+                {"mode": mode, "auth_type": auth_type},
+            )
+        return (
+            Stage(
+                "credential",
+                "Sign-in",
+                "unknown",
+                f"Signs in to {server.name} with their own account after joining",
+            ),
+            {"mode": "pending_signin", "auth_type": auth_type},
+        )
     if server.connection_mode != "per_member":
         mode = "shared" if auth_type != "none" else "none"
         return (
@@ -300,9 +346,12 @@ def _credential_stage(
             {"mode": "none", "auth_type": auth_type},
         )
     except connections.ConnectionUnavailableError as exc:
+        upstream = {"mode": "none", "auth_type": auth_type}
+        if getattr(exc, "reason", None) == "sign_in_required":
+            upstream["missing"] = "own_sign_in"
         return (
             Stage("credential", "Upstream credential", "block", str(exc)),
-            {"mode": "none", "auth_type": auth_type},
+            upstream,
         )
     mode = "member" if row.user_id else "service"
     if caller.managed_agent_id and row.user_id:
@@ -329,6 +378,7 @@ def preview_access(
     arguments: dict[str, Any],
     proposal: ProposedSet | None = None,
     assign_proposal: bool = False,
+    invitee: Invitee | None = None,
 ) -> Preview:
     """Explain the decision a live call would get, without side effects.
 
@@ -341,6 +391,8 @@ def preview_access(
         arguments: Sample arguments; used for conditions, never returned.
         proposal: Unsaved settings for one of the account's sets.
         assign_proposal: Treat the proposed set as also assigned to the subject.
+        invitee: Planned access of a person who is not a member yet; used when
+            ``subject_kind`` is ``invitee``. Nothing about them is stored.
 
     Returns:
         The combined outcome and every check that contributed to it.
@@ -361,9 +413,18 @@ def preview_access(
     from preloop.services.tool_set_access import builtin_enabled_for_replay
 
     server_id, tool_name = parse_tool_id(tool_id)
-    caller, membership, user_id, agent_id, bound = _resolve_subject(
-        db, account_id, subject_kind, subject_id
-    )
+    invitee_sources: list[tool_sets.AssignmentSource] | None = None
+    if subject_kind == "invitee":
+        caller = _Caller(str(account_id), None)
+        membership = Stage(
+            "membership", "Membership", "pass", "Joins when the invitation is accepted"
+        )
+        user_id = agent_id = bound = None
+        invitee_sources = _invitee_sources(db, account_id, invitee or Invitee())
+    else:
+        caller, membership, user_id, agent_id, bound = _resolve_subject(
+            db, account_id, subject_kind, subject_id
+        )
     if (
         proposal is not None
         and tool_sets.get_set(db, account_id, proposal.tool_set_id) is None
@@ -399,8 +460,12 @@ def preview_access(
         else:
             stages.append(Stage("tool", "Tool", "pass", f"Discovered on {server.name}"))
 
-    sources = tool_sets.assignment_sources(
-        db, account_id, user_id=user_id, agent_id=agent_id, bound_id=bound
+    sources = (
+        invitee_sources
+        if invitee_sources is not None
+        else tool_sets.assignment_sources(
+            db, account_id, user_id=user_id, agent_id=agent_id, bound_id=bound
+        )
     )
     if proposal is not None and assign_proposal:
         sources = [s for s in sources if s.source != subject_kind] + [
@@ -412,7 +477,12 @@ def preview_access(
     names = tool_sets.set_names(db, account_id, {s.tool_set_id for s in sources})
     if proposal is not None:
         names[proposal.tool_set_id] = proposal.name
-    direct_kind = subject_kind
+    names[NO_TOOLS] = "No tools"
+    if invitee_sources is not None:
+        unknowns.append(
+            "Rules that name a specific person apply once they have joined."
+        )
+    direct_kind = "member" if subject_kind == "invitee" else subject_kind
     has_direct = any(s.source == direct_kind for s in sources)
     assignments = [
         {
@@ -481,6 +551,7 @@ def preview_access(
             "member": "Member sign-in or personal key",
             "agent": "Agent credential",
             "client": "Client sign-in (OAuth)",
+            "invitee": "Their own sign-in after joining",
         }[subject_kind]
     }
     if server is not None:
@@ -597,6 +668,9 @@ def preview_access(
     if server is not None:
         unknowns.append(UPSTREAM_LIMIT)
     outcome, controlling = _combine(stages)
+    signin, if_signed_in = _signin(
+        stages, server, credential.get("upstream", {}).get("missing") == "own_sign_in"
+    )
     route = None
     if outcome in {"approval_required", "indeterminate"} and any(
         s.outcome == "approval" for s in stages
@@ -614,4 +688,224 @@ def preview_access(
         credential=credential,
         approval_route=route,
         unknowns=unknowns,
+        signin=signin,
+        if_signed_in=if_signed_in,
     )
+
+
+NO_TOOLS = UUID(int=0)
+
+
+def _invitee_sources(
+    db: Session, account_id: UUID, invitee: Invitee
+) -> list[tool_sets.AssignmentSource]:
+    """The sets a planned member would get: their own and their teams'.
+
+    Raises:
+        PreviewNotFoundError: A team or set is not in this account.
+    """
+    from preloop.models.crud import crud_team
+
+    sources: list[tool_sets.AssignmentSource] = []
+    if invitee.no_tools:
+        sources.append(tool_sets.AssignmentSource("member", "No tools", NO_TOOLS))
+    elif invitee.tool_set_id is not None:
+        if tool_sets.get_set(db, account_id, invitee.tool_set_id) is None:
+            raise PreviewNotFoundError("Tool set not found")
+        sources.append(
+            tool_sets.AssignmentSource(
+                "member", "Planned assignment", invitee.tool_set_id
+            )
+        )
+    for team_id in invitee.team_ids:
+        team = crud_team.get(db, id=team_id, account_id=account_id)
+        if team is None or team.account_id != account_id:
+            raise PreviewNotFoundError("Team not found")
+        if team.tool_set_id is not None:
+            sources.append(
+                tool_sets.AssignmentSource("team", team.name, team.tool_set_id)
+            )
+    return sources
+
+
+def _signin(
+    stages: list[Stage], server: models.MCPServer | None, missing_own: bool
+) -> tuple[list[dict[str, Any]], Outcome | None]:
+    """Name a missing own sign-in and the outcome once it exists.
+
+    The saved outcome is never changed: a member without a connection stays
+    refused, and an invitee's pending sign-in stays Cannot tell yet. The
+    conditional outcome swaps only that credential check for a pass, so any
+    other refusal still wins.
+    """
+    if server is None or server.connection_mode != "per_member":
+        return [], None
+    credential = next((s for s in stages if s.key == "credential"), None)
+    if credential is None or credential.outcome == "pass":
+        return [], None
+    pending = credential.outcome == "unknown"
+    if not pending and not missing_own:
+        return [], None
+    hypothetical = [
+        Stage(s.key, s.label, "pass", "Signed in") if s is credential else s
+        for s in stages
+    ]
+    outcome, _ = _combine(hypothetical)
+    return [
+        {"server_id": str(server.id), "server_name": server.name, "pending": pending}
+    ], outcome
+
+
+MAX_SAMPLES = 5
+HISTORY_DAYS = 30
+SampleReason = Literal["recent", "rule", "read", "write", "outside"]
+
+
+@dataclass
+class Sample:
+    """One example call and its preview. Carries no argument values."""
+
+    tool_id: str
+    tool_name: str
+    server_name: str
+    reason: SampleReason
+    read_only: bool
+    preview: Preview
+
+
+def choose_samples(
+    recent: list[Any],
+    rules: list[tuple[UUID | None, str]],
+    inventory: list[Any],
+    selected: Callable[[Any], bool],
+    limit: int = MAX_SAMPLES,
+) -> list[tuple[Any, SampleReason]]:
+    """Pick up to ``limit`` distinct tools in the shared sample order.
+
+    1. Tools the principal called recently (already newest first, ties by
+       name), 2. one tool per rule that could match, in rule order, 3. a read
+       and a write per server among the selected tools, 4. one tool outside
+       the selection if space remains. Each tool appears once.
+
+    Args:
+        recent: ``RecentCall`` rows, newest first.
+        rules: ``(server id, upstream name)`` in rule order.
+        inventory: ``InventoryTool`` rows in stable server and name order.
+        selected: Whether the subject's ceiling selects a tool.
+        limit: Most samples returned.
+
+    Returns:
+        ``(tool, reason)`` pairs in display order.
+    """
+    from preloop.services.mcp_tool_collisions import exposed_tool_name
+
+    by_exposed = {
+        (t.server_name, exposed_tool_name(t.tool_prefix, t.tool_name)): t
+        for t in inventory
+    }
+    by_identity = {(t.server_id, t.tool_name): t for t in inventory}
+    chosen: list[tuple[Any, SampleReason]] = []
+    seen: set[tuple[UUID, str]] = set()
+
+    def add(tool: Any, reason: SampleReason) -> None:
+        key = (tool.server_id, tool.tool_name)
+        if tool is not None and key not in seen and len(chosen) < limit:
+            seen.add(key)
+            chosen.append((tool, reason))
+
+    for call in recent:
+        tool = by_exposed.get((call.server_name, call.exposed_name))
+        if tool is not None:
+            add(tool, "recent")
+    for server_id, name in rules:
+        tool = by_identity.get((server_id, name)) if server_id else None
+        if tool is not None:
+            add(tool, "rule")
+    servers: dict[UUID, list[Any]] = {}
+    for tool in inventory:
+        if selected(tool):
+            servers.setdefault(tool.server_id, []).append(tool)
+    for tools in servers.values():
+        read = next((t for t in tools if t.read_only), None)
+        write = next((t for t in tools if not t.read_only), None)
+        if read is not None:
+            add(read, "read")
+        if write is not None:
+            add(write, "write")
+    outside = next((t for t in inventory if not selected(t)), None)
+    if outside is not None:
+        add(outside, "outside")
+    return chosen
+
+
+def preview_samples(
+    db: Session,
+    *,
+    account_id: UUID,
+    subject_kind: SubjectKind,
+    subject_id: str,
+    proposal: ProposedSet | None = None,
+    assign_proposal: bool = False,
+    invitee: Invitee | None = None,
+    now: datetime | None = None,
+) -> list[Sample]:
+    """Preview up to five example calls for one subject, without side effects.
+
+    Samples use blank arguments: history supplies only which tools were
+    called, never what they were called with.
+
+    Raises:
+        PreviewNotFoundError: A reference is not in this account.
+        ValueError: An identifier is malformed.
+    """
+    from preloop.models.crud import access_samples
+
+    now = now or datetime.now(timezone.utc)
+    if subject_kind == "invitee":
+        sources = _invitee_sources(db, account_id, invitee or Invitee())
+        principals: list[str] = []
+    else:
+        _, _, user_id, agent_id, bound = _resolve_subject(
+            db, account_id, subject_kind, subject_id
+        )
+        sources = tool_sets.assignment_sources(
+            db, account_id, user_id=user_id, agent_id=agent_id, bound_id=bound
+        )
+        principals = [subject_id.partition(":")[0]]
+    if proposal is not None and assign_proposal:
+        sources = [s for s in sources if s.source != subject_kind] + [
+            tool_sets.AssignmentSource(
+                subject_kind, "Proposed assignment", proposal.tool_set_id
+            )
+        ]
+    surface = _surface(db, account_id, sources, proposal)
+    inventory = access_samples.inventory(db, account_id)
+    picks = choose_samples(
+        access_samples.recent_calls(
+            db, account_id, principals, now - timedelta(days=HISTORY_DAYS)
+        ),
+        access_samples.rule_targets(db, account_id),
+        inventory,
+        lambda t: surface is None or surface.allows(t.server_id, t.tool_name),
+    )
+    return [
+        Sample(
+            tool_id=f"{tool.server_id}/{tool.tool_name}",
+            tool_name=tool.tool_name,
+            server_name=tool.server_name,
+            reason=reason,
+            read_only=tool.read_only,
+            preview=preview_access(
+                db,
+                account_id=account_id,
+                subject_kind=subject_kind,
+                subject_id=subject_id,
+                tool_id=f"{tool.server_id}/{tool.tool_name}",
+                arguments={},
+                proposal=proposal,
+                assign_proposal=assign_proposal,
+                invitee=invitee,
+            ),
+        )
+        for tool, reason in picks
+    ]

@@ -1,0 +1,348 @@
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { setViewport } from '@web/test-runner-commands';
+import sinon from 'sinon';
+import type { LitElement } from 'lit';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
+import {
+  MembersView,
+  peopleSource,
+  projectPerson,
+  roleText,
+} from './members-view';
+import './members-view';
+
+const scope = {
+  person: 'p',
+  effectivePerson: 'm',
+  account: 'a',
+  scope: 'account',
+  accessRevision: '1',
+};
+
+const role = (label: 'admin' | 'member' | 'approver', owner = false) => ({
+  label,
+  owner,
+  extra: [],
+  enforced: true,
+});
+
+const items = [
+  {
+    key: 'm:1',
+    kind: 'member',
+    id: '1',
+    name: 'Jane Doe',
+    email: 'jane@example.com',
+    state: 'active',
+    role: role('admin', true),
+    teams: [{ id: 't', name: 'Support' }],
+    tool_set_name: 'Account tools',
+    last_activity: null,
+    expires_at: null,
+    accepted_user_id: null,
+  },
+  {
+    key: 'i:2',
+    kind: 'invitation',
+    id: '2',
+    name: null,
+    email: 'new@example.com',
+    state: 'pending',
+    role: role('approver'),
+    teams: [],
+    tool_set_name: 'Support tools',
+    last_activity: null,
+    expires_at: '2026-12-23T00:00:00Z',
+    accepted_user_id: null,
+  },
+  {
+    key: 'i:3',
+    kind: 'invitation',
+    id: '3',
+    name: null,
+    email: 'joined@example.com',
+    state: 'accepted',
+    role: role('member'),
+    teams: [],
+    tool_set_name: null,
+    last_activity: null,
+    expires_at: null,
+    accepted_user_id: '9',
+  },
+];
+
+function page(rows = items, counts = { members: 1, invitations: 2 }) {
+  return {
+    items: rows,
+    next_cursor: null,
+    counts: { ...counts, all_members: 4, open_invitations: 1 },
+  };
+}
+
+function session(permissions: string[] = ['view_users', 'invite_users']) {
+  setConsoleSession({
+    enabled: true,
+    permissions,
+    cache: new ConsoleReadCache(scope),
+  });
+}
+
+async function mount(): Promise<MembersView> {
+  const el = await fixture<MembersView>(html`<members-view></members-view>`);
+  await waitUntil(() =>
+    el.shadowRoot!.querySelector('console-windowed-list:not([loading])')
+  );
+  return el;
+}
+
+function listText(el: MembersView): string {
+  const list = el.shadowRoot!.querySelector('console-windowed-list')!;
+  return (list.shadowRoot!.textContent ?? '').replace(/\s+/g, ' ');
+}
+
+describe('members-view', () => {
+  afterEach(async () => {
+    sinon.restore();
+    setConsoleSession(null);
+    window.history.replaceState({}, '', '/');
+    await setViewport({ width: 1280, height: 800 });
+  });
+
+  it('projects labels, planned scope and never a live grant for invitations', () => {
+    expect(roleText(role('admin', true))).to.equal('Admin · Owner');
+    expect(
+      roleText({ ...role('member'), extra: ['tracker_manager'] })
+    ).to.equal('Member + tracker_manager');
+    const pending = projectPerson(items[1] as never);
+    expect(pending).to.include({
+      id: 'i:2',
+      name: 'new@example.com',
+      role: 'Approver',
+      toolSet: 'Support tools',
+    });
+    // A legacy invitation without a set says so instead of implying access.
+    expect(
+      projectPerson({ ...items[1], tool_set_name: null } as never).toolSet
+    ).to.equal('Not set');
+  });
+
+  it('reads pages and counts with the same filters and independent totals', async () => {
+    const urls: string[] = [];
+    localStorage.setItem('accessToken', 't');
+    sinon.stub(window, 'fetch').callsFake(async (input) => {
+      urls.push(String(input));
+      return new Response(
+        JSON.stringify(page(items, { members: 1, invitations: 1 }))
+      );
+    });
+    const source = peopleSource({
+      q: 'ja',
+      state: 'pending',
+      role: 'approver',
+    });
+    const signal = new AbortController().signal;
+    const first = await source.page('abc', 50, signal);
+    const count = await source.count(signal);
+    expect(first.items.map((r) => r.id)).to.deep.equal(['m:1', 'i:2', 'i:3']);
+    expect(count).to.deep.equal({ matched: 2, total: 5 });
+    const [pageUrl, countUrl] = urls.map((u) => new URL(u, location.origin));
+    expect(pageUrl!.searchParams.get('cursor')).to.equal('abc');
+    for (const url of [pageUrl!, countUrl!]) {
+      expect(url.pathname).to.match(/\/people$/);
+      expect(url.searchParams.get('q')).to.equal('ja');
+      expect(url.searchParams.get('state')).to.equal('pending');
+      expect(url.searchParams.get('role')).to.equal('approver');
+    }
+    localStorage.removeItem('accessToken');
+  });
+
+  it('shows members and invitations in one table with one primary', async () => {
+    localStorage.setItem('accessToken', 't');
+    session();
+    sinon
+      .stub(window, 'fetch')
+      .callsFake(async () => new Response(JSON.stringify(page())));
+    const el = await mount();
+    await waitUntil(() => listText(el).includes('Jane Doe'));
+    const text = listText(el);
+    expect(text).to.contain('Admin · Owner');
+    expect(text).to.contain('new@example.com');
+    expect(text).to.contain('Pending');
+    const skeleton = el.shadowRoot!.querySelector('console-route-skeleton')!;
+    const header = skeleton.shadowRoot!.querySelector('header')!;
+    expect(header.textContent).to.contain('People');
+    expect(header.textContent).to.contain(
+      'Manage members and invitations together.'
+    );
+    expect(header.querySelectorAll('.primary').length).to.equal(1);
+    expect(header.querySelector('.primary')!.textContent).to.equal(
+      'Invite a person'
+    );
+    const tabs = [...skeleton.shadowRoot!.querySelectorAll('nav a')].map(
+      (a) => [a.textContent, a.getAttribute('aria-current')]
+    );
+    expect(tabs).to.deep.equal([
+      ['Members', 'page'],
+      ['Teams', 'false'],
+      ['Roles', 'false'],
+      ['Access', 'false'],
+    ]);
+    localStorage.removeItem('accessToken');
+  });
+
+  it('offers Resend and Cancel only on outstanding invitations', async () => {
+    localStorage.setItem('accessToken', 't');
+    session();
+    sinon
+      .stub(window, 'fetch')
+      .callsFake(async () => new Response(JSON.stringify(page())));
+    const el = await mount();
+    await waitUntil(() => listText(el).includes('Jane Doe'));
+    const list = el.shadowRoot!.querySelector(
+      'console-windowed-list'
+    )!.shadowRoot!;
+    const menus: string[][] = [];
+    for (const row of list.querySelectorAll<HTMLElement>('tr.data')) {
+      row.querySelector<HTMLButtonElement>('td.action button')!.click();
+      await el.updateComplete;
+      await (
+        el.shadowRoot!.querySelector('console-windowed-list') as LitElement
+      ).updateComplete;
+      const open = list.querySelector('td.details')!;
+      menus.push(
+        [...open.querySelectorAll('a, button')].map((i) =>
+          i.textContent!.trim()
+        )
+      );
+    }
+    expect(menus).to.deep.equal([
+      ['Open person', 'Change access'],
+      ['Resend', 'Cancel invitation'],
+      ['Open person'],
+    ]);
+    localStorage.removeItem('accessToken');
+  });
+
+  it('opens the accepted person when a cancel races acceptance', async () => {
+    localStorage.setItem('accessToken', 't');
+    session();
+    const fetch = sinon.stub(window, 'fetch');
+    fetch.callsFake(async (input, init) => {
+      if (init?.method === 'POST')
+        return new Response(
+          JSON.stringify({
+            detail: { code: 'invitation_not_pending', accepted_user_id: '9' },
+          }),
+          { status: 409 }
+        );
+      return new Response(JSON.stringify(page()));
+    });
+    const el = await mount();
+    await waitUntil(() => listText(el).includes('Jane Doe'));
+    const list = el.shadowRoot!.querySelector(
+      'console-windowed-list'
+    )!.shadowRoot!;
+    list.querySelectorAll<HTMLButtonElement>('td.action button')[1]!.click();
+    await (el.shadowRoot!.querySelector('console-windowed-list') as LitElement)
+      .updateComplete;
+    const resend = [...list.querySelectorAll('td.details button')].find(
+      (i) => i.textContent!.trim() === 'Resend'
+    ) as HTMLElement;
+    resend.click();
+    await waitUntil(() =>
+      document
+        .querySelector('sl-alert')
+        ?.textContent?.includes('has already joined')
+    );
+    document.querySelectorAll('sl-alert').forEach((a) => a.remove());
+    localStorage.removeItem('accessToken');
+  });
+
+  it('shows the empty state and Clear filters on a filter miss', async () => {
+    localStorage.setItem('accessToken', 't');
+    session();
+    sinon
+      .stub(window, 'fetch')
+      .callsFake(
+        async () =>
+          new Response(JSON.stringify(page([], { members: 0, invitations: 0 })))
+      );
+    const el = await fixture<MembersView>(html`<members-view></members-view>`);
+    await waitUntil(() =>
+      el.shadowRoot!.textContent!.includes(
+        'Invite someone to work under the account’s rules.'
+      )
+    );
+    window.history.replaceState({}, '', '/console/people?q=nobody');
+    const filtered = await fixture<MembersView>(
+      html`<members-view></members-view>`
+    );
+    await waitUntil(() =>
+      filtered.shadowRoot!.textContent!.includes(
+        'No one matches these filters.'
+      )
+    );
+    expect(
+      filtered.shadowRoot!.querySelector('.empty a')!.textContent
+    ).to.equal('Clear filters');
+    localStorage.removeItem('accessToken');
+  });
+
+  it('keeps the invitations address as Members filtered to pending', async () => {
+    localStorage.setItem('accessToken', 't');
+    session();
+    const urls: string[] = [];
+    sinon.stub(window, 'fetch').callsFake(async (input) => {
+      urls.push(String(input));
+      return new Response(JSON.stringify(page([items[1]!])));
+    });
+    window.history.replaceState({}, '', '/console/people/invitations#row');
+    const el = await mount();
+    const skeleton = el.shadowRoot!.querySelector('console-route-skeleton')!;
+    expect(skeleton.shadowRoot!.querySelector('h1')!.textContent).to.equal(
+      'Pending invitations'
+    );
+    expect(urls.some((u) => u.includes('state=pending'))).to.equal(true);
+    expect(el.shadowRoot!.textContent).to.contain('Clear filters');
+    localStorage.removeItem('accessToken');
+  });
+
+  it('opens Invite a person from ?dialog=invite', async () => {
+    localStorage.setItem('accessToken', 't');
+    session();
+    sinon
+      .stub(window, 'fetch')
+      .callsFake(async () => new Response(JSON.stringify(page())));
+    window.history.replaceState({}, '', '/console/people?dialog=invite');
+    const el = await mount();
+    expect(el.shadowRoot!.querySelector('invite-person')!.open).to.equal(true);
+    localStorage.removeItem('accessToken');
+  });
+
+  it('says what a viewer without access can do', async () => {
+    session(['view_flows']);
+    const el = await fixture<MembersView>(html`<members-view></members-view>`);
+    await waitUntil(() =>
+      el.shadowRoot!.textContent!.includes('You cannot invite a person here.')
+    );
+    expect(el.shadowRoot!.querySelector('console-windowed-list')).to.equal(
+      null
+    );
+  });
+
+  it('keeps 44 px targets on a phone', async () => {
+    await setViewport({ width: 390, height: 844 });
+    localStorage.setItem('accessToken', 't');
+    session();
+    sinon
+      .stub(window, 'fetch')
+      .callsFake(async () => new Response(JSON.stringify(page())));
+    const el = await mount();
+    const search = el.shadowRoot!.querySelector<HTMLInputElement>(
+      'input[type="search"]'
+    )!;
+    expect(search.getBoundingClientRect().height).to.be.at.least(44);
+    localStorage.removeItem('accessToken');
+  });
+});

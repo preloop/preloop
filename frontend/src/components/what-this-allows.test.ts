@@ -1,0 +1,251 @@
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+import {
+  WhatThisAllows,
+  dependsOnSignIn,
+  outcomeLabel,
+  outcomeVariant,
+  sampleSentence,
+  type AccessPreview,
+  type AccessSample,
+  type AllowsState,
+} from './what-this-allows';
+import './what-this-allows';
+
+function preview(over: Partial<AccessPreview>): AccessPreview {
+  return {
+    outcome: 'allowed',
+    scope: 'saved',
+    controlling: null,
+    stages: [],
+    assignments: [],
+    credential: { upstream: { mode: 'member', auth_type: 'oauth' } },
+    approval_route: null,
+    unknowns: [],
+    signin: [],
+    if_signed_in: null,
+    ...over,
+  };
+}
+
+function sample(
+  tool: string,
+  server: string,
+  over: Partial<AccessPreview>
+): AccessSample {
+  return {
+    tool_id: `${server}/${tool}`,
+    tool_name: tool,
+    server_name: server,
+    reason: 'read',
+    read_only: false,
+    preview: preview(over),
+  };
+}
+
+const held = sample('refund', 'Payments', {
+  outcome: 'approval_required',
+  controlling: {
+    key: 'policy',
+    label: 'Policy',
+    outcome: 'approval',
+    detail: 'Large GBP refunds need approval',
+  },
+  approval_route: { workflow_id: 'wf', workflow_name: 'Support review' },
+});
+const allowed = sample('reply', 'Tickets', {});
+const refused = sample('run_code', 'Edge', {
+  outcome: 'blocked',
+  controlling: {
+    key: 'tool_set',
+    label: 'Tool set',
+    outcome: 'block',
+    detail: 'Support tools: Outside selection (direct assignment)',
+  },
+  credential: { upstream: { mode: 'none', auth_type: 'none' } },
+});
+const pending = sample('reply', 'Tickets', {
+  outcome: 'indeterminate',
+  controlling: {
+    key: 'credential',
+    label: 'Sign-in',
+    outcome: 'unknown',
+    detail: 'Signs in to Tickets with their own account after joining',
+  },
+  credential: { upstream: { mode: 'pending_signin', auth_type: 'oauth' } },
+  signin: [{ server_id: 's', server_name: 'Tickets', pending: true }],
+  if_signed_in: 'allowed',
+});
+
+describe('what-this-allows', () => {
+  afterEach(() => {
+    sinon.restore();
+    localStorage.removeItem('accessToken');
+  });
+
+  it('maps the runtime outcomes to four words and colours', () => {
+    expect(outcomeLabel('allowed')).to.equal('Allowed');
+    expect(outcomeLabel('approval_required')).to.equal('Held');
+    expect(outcomeLabel('blocked')).to.equal('Refused');
+    expect(outcomeLabel('indeterminate')).to.equal('Cannot tell yet');
+    expect(outcomeVariant('allowed')).to.equal('success');
+    expect(outcomeVariant('approval_required')).to.equal('warning');
+    // Refused and Cannot tell yet are neutral, never red or green.
+    expect(outcomeVariant('blocked')).to.equal('neutral');
+    expect(outcomeVariant('indeterminate')).to.equal('neutral');
+  });
+
+  it('writes one sentence naming action, identity, check and reviewer', () => {
+    expect(sampleSentence(held, 'Jane')).to.deep.equal({
+      action: 'Refund on Payments.',
+      rest: 'Jane’s own sign-in. Large GBP refunds need approval. Asks Support review.',
+    });
+    expect(sampleSentence(refused, 'Jane')).to.deep.equal({
+      action: 'Run code on Edge.',
+      rest: 'Outside Support tools. No sign-in is used.',
+    });
+    expect(sampleSentence(allowed, 'Jane').rest).to.equal(
+      'Jane’s own sign-in.'
+    );
+  });
+
+  it('never invents a reviewer when only a default route is known', () => {
+    const unnamed = {
+      ...held,
+      preview: { ...held.preview, approval_route: null },
+    };
+    expect(sampleSentence(unnamed, 'Jane').rest).to.contain(
+      'Asks the account’s default workflow'
+    );
+  });
+
+  it('groups only pending sign-in results under the conditional heading', () => {
+    expect(dependsOnSignIn(pending)).to.equal(true);
+    expect(dependsOnSignIn(refused)).to.equal(false);
+    // A known refusal with a missing sign-in stays a refusal.
+    const refusedPending = {
+      ...refused,
+      preview: { ...refused.preview, signin: pending.preview.signin },
+    };
+    expect(dependsOnSignIn(refusedPending)).to.equal(false);
+  });
+
+  it('reads samples for an invitee and shows saved facts apart from sign-in', async () => {
+    localStorage.setItem('accessToken', 'test');
+    const bodies: Record<string, unknown>[] = [];
+    sinon.stub(window, 'fetch').callsFake(async (_url, init) => {
+      bodies.push(JSON.parse(init!.body as string));
+      return new Response(
+        JSON.stringify({ samples: [held, allowed, refused, pending] })
+      );
+    });
+    const states: AllowsState[] = [];
+    const el = await fixture<WhatThisAllows>(
+      html`<what-this-allows
+        .subject=${{ kind: 'invitee', id: 'new' }}
+        .invitee=${{ tool_set_id: 'set-1', team_ids: [] }}
+        subjectName="Jane"
+        @what-this-allows-state=${(e: CustomEvent<AllowsState>) => states.push(e.detail)}
+      ></what-this-allows>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => root.querySelectorAll('li[data-tool]').length === 4);
+    expect(bodies[0]).to.deep.equal({
+      subject: { kind: 'invitee', id: 'new' },
+      invitee: { tool_set_id: 'set-1', team_ids: [] },
+    });
+    const text = (root.textContent ?? '').replace(/\s+/g, ' ');
+    expect(text).to.contain('Proposed');
+    expect(text).to.contain('Before sign-in.');
+    expect(text).to.contain('Jane needs to connect Tickets');
+    expect(text).to.contain('If Jane signs in');
+    const chips = [...root.querySelectorAll('li[data-tool] sl-badge')].map(
+      (b) => b.textContent!.trim()
+    );
+    expect(chips).to.deep.equal(['Held', 'Allowed', 'Refused', 'Allowed']);
+    expect(states.at(-1)).to.include({ loading: false, fresh: true });
+  });
+
+  it('keeps the last result and asks for a fresh preview on error', async () => {
+    localStorage.setItem('accessToken', 'test');
+    const fetch = sinon.stub(window, 'fetch');
+    fetch
+      .onFirstCall()
+      .resolves(new Response(JSON.stringify({ samples: [allowed] })));
+    fetch.onSecondCall().resolves(new Response('{}', { status: 500 }));
+    const states: AllowsState[] = [];
+    const el = await fixture<WhatThisAllows>(
+      html`<what-this-allows
+        .subject=${{ kind: 'member', id: 'user-1' }}
+        @what-this-allows-state=${(e: CustomEvent<AllowsState>) => states.push(e.detail)}
+      ></what-this-allows>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => root.querySelector('li[data-tool]') !== null);
+    expect(root.textContent).to.contain('Saved');
+    await el.refresh();
+    await el.updateComplete;
+    expect(root.querySelector('[role="alert"]')!.textContent).to.contain(
+      'Could not load a reliable preview.'
+    );
+    expect(root.querySelector('li[data-tool]')).to.not.equal(null);
+    expect(states.at(-1)!.fresh).to.equal(false);
+  });
+
+  it('ignores a stale response after the inputs change', async () => {
+    localStorage.setItem('accessToken', 'test');
+    let release!: (r: Response) => void;
+    const fetch = sinon.stub(window, 'fetch');
+    fetch.onFirstCall().returns(new Promise((r) => (release = r)));
+    fetch
+      .onSecondCall()
+      .resolves(new Response(JSON.stringify({ samples: [refused] })));
+    const el = await fixture<WhatThisAllows>(
+      html`<what-this-allows
+        .subject=${{ kind: 'member', id: 'user-1' }}
+      ></what-this-allows>`
+    );
+    el.subject = { kind: 'member', id: 'user-2' };
+    await waitUntil(() => el.shadowRoot!.querySelector('li[data-tool]'));
+    release(new Response(JSON.stringify({ samples: [allowed] })));
+    await new Promise((r) => setTimeout(r, 20));
+    const chips = [
+      ...el.shadowRoot!.querySelectorAll('li[data-tool] sl-badge'),
+    ];
+    expect(chips.map((c) => c.textContent!.trim())).to.deep.equal(['Refused']);
+  });
+
+  it('says so when the viewer cannot test calls', async () => {
+    localStorage.setItem('accessToken', 'test');
+    sinon.stub(window, 'fetch').resolves(new Response('{}', { status: 403 }));
+    const el = await fixture<WhatThisAllows>(
+      html`<what-this-allows
+        .subject=${{ kind: 'member', id: 'user-1' }}
+      ></what-this-allows>`
+    );
+    await waitUntil(() =>
+      el.shadowRoot!.textContent!.includes('You cannot test a call here.')
+    );
+    expect(el.shadowRoot!.textContent).to.not.contain('Test a call');
+  });
+
+  it('shows the empty state and keeps Test a call secondary', async () => {
+    localStorage.setItem('accessToken', 'test');
+    sinon
+      .stub(window, 'fetch')
+      .resolves(new Response(JSON.stringify({ samples: [] })));
+    const el = await fixture<WhatThisAllows>(
+      html`<what-this-allows
+        .subject=${{ kind: 'member', id: 'user-1' }}
+      ></what-this-allows>`
+    );
+    await waitUntil(() =>
+      el.shadowRoot!.textContent!.includes(
+        'Choose a tool to try a sample call.'
+      )
+    );
+    expect(
+      el.shadowRoot!.querySelector('sl-button[variant="primary"]')
+    ).to.equal(null);
+  });
+});

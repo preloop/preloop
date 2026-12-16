@@ -21,6 +21,12 @@ export interface ConsoleRouteShape {
   filters?: readonly string[];
   tools?: readonly Link[];
   columns?: readonly ConsoleColumn[];
+  /** The tab to mark current when it is not named like the heading. */
+  current?: string;
+  /** Page actions behind More, before the primary action. */
+  more?: readonly Link[];
+  /** Count noun; with it the count always reads "N of M <noun>". */
+  noun?: string;
 }
 
 export function skeletonStroke(): unknown {
@@ -43,20 +49,34 @@ export class ConsoleRouteSkeleton extends LitElement {
   }
 
   render(): unknown {
-    const { heading, state, action, tabs, filters, columns, tools } =
+    const { heading, state, action, tabs, filters, columns, tools, more } =
       this.shape;
+    const current = this.shape.current ?? heading;
+    const noun = this.shape.noun;
     return html`<section aria-busy=${this.busy && !this.retry}>
       <header>
         <div>
           <h1 tabindex="-1">${heading || skeletonStroke()}</h1>
           <div class="state">${state ?? skeletonStroke()}</div>
         </div>
-        ${action ? html`<a class="primary" href=${action.href}>${action.label}</a>` : nothing}
+        <div class="actions">
+          ${
+            more?.length
+              ? html`<details class="more">
+                  <summary class="tool">More</summary>
+                  <div class="menu">
+                    ${more.map((link) => html`<a href=${link.href}>${link.label}</a>`)}
+                  </div>
+                </details>`
+              : nothing
+          }
+          ${action ? html`<a class="primary" href=${action.href}>${action.label}</a>` : nothing}
+        </div>
       </header>
       ${
         tabs?.length
           ? html`<nav aria-label=${heading}>
-              ${tabs.map((tab) => html`<a href=${tab.href} aria-current=${tab.label === heading ? 'page' : 'false'}>${tab.label}</a>`)}
+              ${tabs.map((tab) => html`<a href=${tab.href} aria-current=${tab.label === current ? 'page' : 'false'}>${tab.label}</a>`)}
             </nav>`
           : nothing
       }
@@ -77,13 +97,15 @@ export class ConsoleRouteSkeleton extends LitElement {
                       <span class="count" role="status" data-skeleton-count
                         >${
                           this.count && (this.count.total || !this.busy)
-                            ? this.count.matched === this.count.total
-                              ? this.count.total.toLocaleString() +
-                                ' ' +
-                                heading.toLowerCase()
-                              : this.count.matched.toLocaleString() +
-                                ' of ' +
-                                this.count.total.toLocaleString()
+                            ? noun
+                              ? `${this.count.matched.toLocaleString()} of ${this.count.total.toLocaleString()} ${noun}`
+                              : this.count.matched === this.count.total
+                                ? this.count.total.toLocaleString() +
+                                  ' ' +
+                                  heading.toLowerCase()
+                                : this.count.matched.toLocaleString() +
+                                  ' of ' +
+                                  this.count.total.toLocaleString()
                             : this.busy
                               ? skeletonStroke()
                               : nothing
@@ -120,6 +142,41 @@ export class ConsoleRouteSkeleton extends LitElement {
       header {
         justify-content: space-between;
         margin-bottom: var(--sl-spacing-medium);
+      }
+      .actions {
+        display: flex;
+        gap: var(--sl-spacing-small);
+        align-items: center;
+      }
+      .more {
+        position: relative;
+      }
+      .more summary {
+        list-style: none;
+        display: inline-flex;
+        align-items: center;
+        min-height: var(--hit);
+        box-sizing: border-box;
+      }
+      .more summary::-webkit-details-marker {
+        display: none;
+      }
+      .more .menu {
+        position: absolute;
+        inset-inline-end: 0;
+        z-index: 2;
+        display: grid;
+        min-width: 12rem;
+        padding: var(--sl-spacing-2x-small);
+        background: var(--console-surface);
+        border: var(--console-card-border);
+        border-radius: var(--console-card-radius);
+        box-shadow: var(--console-card-shadow);
+      }
+      .more .menu a {
+        justify-content: flex-start;
+        padding-inline: var(--sl-spacing-small);
+        color: inherit;
       }
       h1 {
         margin: 0;
