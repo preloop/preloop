@@ -335,7 +335,14 @@ class CRUDDiscoveredAgentCandidate(CRUDBase[DiscoveredAgentCandidate]):
         )
         if candidate is None:
             return None
+        from . import discovery_review
+        from .expected_device import crud_expected_device
+
+        crud_expected_device.lock_account(db, account_id=account_id)
         candidate.status = status
+        discovery_review.refresh(
+            db, account_id, subjects={(candidate.agent_kind, "agent", "")}
+        )
         db.commit()
         db.refresh(candidate)
         return candidate

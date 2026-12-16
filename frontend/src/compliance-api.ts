@@ -816,6 +816,7 @@ export function extensionDecisionRow(
 }
 
 export function agentDecisionRow(event: {
+  exact_version?: string | null;
   id: string;
   created_at: string;
   agent_kind: string;
@@ -827,6 +828,7 @@ export function agentDecisionRow(event: {
   decided_by: string | null;
 }): DecisionRow {
   const rules = [
+    event.exact_version ? `pinned to ${event.exact_version}` : '',
     event.min_version ? `minimum ${event.min_version}` : '',
     event.blocked_versions.length
       ? `blocked ${event.blocked_versions.join(', ')}`

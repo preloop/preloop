@@ -2157,3 +2157,102 @@ actions:
   status: existing
   operation_id: update_content_settings_api_v1_account_extension_content_settings_put
   body_fields: [collect_enabled]
+
+- id: extension.configure
+  title: New extensions need approval
+  phrases: [route new discoveries]
+  permission: manage_agents
+  requires: [manage_agents]
+  sources: [rules, extensions]
+  inputs:
+    type: object
+    properties:
+      draft: {type: object}
+      token: {type: string}
+    required: [draft, token]
+    additionalProperties: false
+  preview:
+    sentence: Send the selected discoveries to {reviewers} for {account}.
+    what_this_allows: true
+  held_for_agent: true
+  addable: false
+  apply: PUT /api/v1/agents/discovery-rule
+  status: existing
+  operation_id: save_discovery_rule_api_v1_agents_discovery_rule_put
+  body_fields: [draft, token]
+
+- id: device.check
+  title: Check device evidence
+  phrases: [check device delivery]
+  permission: view_agents
+  requires: [view_agents]
+  sources: [devices, inbox]
+  inputs:
+    type: object
+    properties:
+      fingerprint: {type: string}
+    required: [fingerprint]
+    additionalProperties: false
+  preview:
+    sentence: Check the latest report for {device}.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: GET /api/v1/agents/discovery-devices/{fingerprint}/evidence
+  status: existing
+  operation_id: device_proof_api_v1_agents_discovery_devices__fingerprint__evidence_get
+
+- id: device.followup
+  title: Ask an owner to check a device
+  phrases: [assign a device repair]
+  permission: manage_agents
+  requires: [view_agents, manage_agents]
+  sources: [devices, inbox]
+  inputs:
+    type: object
+    properties:
+      fingerprint: {type: string}
+      recipient_id: {type: string, format: uuid}
+      reason: {enum: [failed, stale, removed, missing, version]}
+      token: {type: string}
+      withdraw: {type: boolean}
+    required: [fingerprint, recipient_id, reason, token]
+    additionalProperties: false
+  preview:
+    sentence: Ask {recipient} to check {reason} on {device}.
+    what_this_allows: false
+  held_for_agent: true
+  addable: false
+  apply: PUT /api/v1/agents/discovery-devices/{fingerprint}/follow-up
+  status: existing
+  operation_id: assign_device_api_v1_agents_discovery_devices__fingerprint__follow_up_put
+  body_fields: [recipient_id, reason, token, withdraw]
+
+- id: agent.decide
+  title: Review agent type
+  phrases: [review an agent version]
+  aliases: [agent.review, agent.approve, agent.deny, agent.pin, agent.reset]
+  permission: manage_agents
+  requires: [view_agents, manage_agents]
+  sources: [agents, devices, inbox]
+  inputs:
+    type: object
+    properties:
+      agent_kind: {type: string}
+      approval_state: {enum: [approved, unapproved, unknown]}
+      exact_version: {type: string}
+      min_version: {type: string}
+      blocked_versions: {type: array, items: {type: string}}
+      expected_revision: {type: integer, minimum: 0}
+      note: {type: string, maxLength: 512}
+    required: [agent_kind, approval_state, expected_revision]
+    additionalProperties: false
+  preview:
+    sentence: Apply {decision} to this agent type across {account}.
+    what_this_allows: true
+  held_for_agent: true
+  addable: false
+  apply: PUT /api/v1/agents/agent-approvals/{agent_kind}
+  status: existing
+  operation_id: set_agent_approval_api_v1_agents_agent_approvals__agent_kind__put
+  body_fields: [approval_state, exact_version, min_version, blocked_versions, expected_revision, note]

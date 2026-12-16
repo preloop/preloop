@@ -361,6 +361,22 @@ describe('compliance items', () => {
     );
   });
 
+  it('keeps the complete pinned release in type history and exports', () => {
+    const row = agentDecisionRow({
+      id: '1',
+      created_at: '2026-01-01T00:00:00Z',
+      agent_kind: 'claude_code',
+      previous_state: null,
+      new_state: 'approved',
+      exact_version: '2.0-beta',
+      min_version: null,
+      blocked_versions: [],
+      note: null,
+      decided_by: null,
+    });
+    expect(row.change).to.equal('Set to Approved (pinned to 2.0-beta)');
+  });
+
   it('describes agent decisions with their version rules', () => {
     // protects=the audit trail wording; fails_when=a version rule is dropped
     // from history; no_claim=none.

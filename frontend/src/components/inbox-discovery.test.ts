@@ -1,9 +1,8 @@
-import { expect, fixture, html, waitUntil } from '@open-wc/testing';
-import sinon from 'sinon';
-import { invalidateApiCaches } from '../api';
-import { resetInboxCountForTest, type InboxRow } from '../console-inbox-item';
+import { expect, fixture, html } from '@open-wc/testing';
+import { setConsoleSession } from '../console-session';
+import { ConsoleReadCache } from '../console-read-cache';
+import type { InboxRow } from '../console-inbox-item';
 import type { InboxDiscovery } from './inbox-discovery';
-import { discoveryConsequence } from './inbox-discovery';
 import './inbox-discovery';
 
 function discovery(evidence: Record<string, unknown> = {}): InboxRow {
@@ -39,50 +38,25 @@ function discovery(evidence: Record<string, unknown> = {}): InboxRow {
   };
 }
 
-function json(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: { 'Content-Type': 'application/json' },
-  });
-}
-
 describe('inbox-discovery', () => {
-  const writes: Array<{ url: string; body: Record<string, unknown> }> = [];
-  let status = 200;
-
   const mount = (row: InboxRow) =>
     fixture<InboxDiscovery>(
       html`<inbox-discovery .row=${row}></inbox-discovery>`
     );
-  const click = async (el: InboxDiscovery, label: string) => {
-    Array.from(el.shadowRoot!.querySelectorAll<HTMLElement>('sl-button'))
-      .find((b) => b.textContent!.trim() === label)!
-      .click();
-    await el.updateComplete;
-  };
-
-  beforeEach(() => {
-    localStorage.setItem('accessToken', 'test-only');
-    writes.length = 0;
-    status = 200;
-    resetInboxCountForTest();
-    sinon.stub(window, 'fetch').callsFake(async (input, init) => {
-      const url = String(input);
-      if (init?.method === 'PUT') {
-        writes.push({ url, body: JSON.parse(String(init.body)) });
-        return json({ approval_state: 'approved' }, status);
-      }
-      if (url.includes('/console/inbox/count'))
-        return json({ waiting: 1, decided: 0, mine: 0, by_kind: {} });
-      return json({}, 404);
+  const scope = (permissions: string[] | null = null) =>
+    setConsoleSession({
+      enabled: true,
+      permissions,
+      cache: new ConsoleReadCache({
+        scope: 'one',
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        accessRevision: '1',
+      }),
     });
-  });
-  afterEach(() => {
-    sinon.restore();
-    localStorage.clear();
-    invalidateApiCaches();
-  });
-
+  beforeEach(() => scope());
+  afterEach(() => setConsoleSession(null));
   for (const kind of ['skill', 'plugin', 'mcp_server', 'hook']) {
     it(`shows the reported scope for a ${kind}`, async () => {
       const el = await mount(discovery({ extension_kind: kind }));
@@ -90,42 +64,60 @@ describe('inbox-discovery', () => {
       expect(text).to.contain('2 devices');
       expect(text).to.contain('laptop-a, laptop-b');
       expect(text).to.contain('1.2.0');
-      expect(text).to.contain('codex');
+      expect(text).to.contain('Codex');
     });
   }
 
-  it('names the consequence and affected devices before saving', async () => {
-    const el = await mount(discovery());
-    await click(el, 'Pin this version');
-    expect(writes).to.have.length(0);
-    expect(el.shadowRoot!.querySelector('p')!.textContent).to.contain(
-      'Only this version will be allowed on matching devices after delivery. 2 devices reported it.'
+  it('routes one encoded identity with the original review and hash', async () => {
+    const el = await mount(
+      discovery({
+        extension_id: 'a b?#',
+        review_id: 'r1',
+        content_hash: 'sha256:one',
+      })
     );
-    await click(el, 'Save');
-    await waitUntil(() => writes.length === 1);
-    expect(writes[0].url).to.contain(
-      '/agents/extension-approvals/codex/skill/review-notes'
+    expect(
+      el.shadowRoot!.querySelector('.decide a')?.getAttribute('href')
+    ).to.equal(
+      '/console/agents/extensions/codex/skill/a%20b%3F%23?review=1&reviewId=r1&hash=sha256%3Aone'
     );
-    expect(writes[0].body).to.include({
-      approval_state: 'approved',
-      content_scope: 'exact',
-    });
-    await waitUntil(() =>
-      el.shadowRoot!.textContent!.includes('Saved. Waiting for the device.')
+    expect(
+      el.shadowRoot!.querySelector('.links a')?.getAttribute('href')
+    ).to.equal(
+      '/console/agents/extensions/codex/skill/a%20b%3F%23?reviewId=r1&hash=sha256%3Aone'
+    );
+    expect(el.shadowRoot!.querySelector('sl-button')).to.equal(null);
+  });
+  it('keeps type decisions separate from enrollment or a name approval', async () => {
+    const el = await mount(
+      discovery({ extension_kind: 'agent', review_id: 'r2' })
+    );
+    expect(
+      el.shadowRoot!.querySelector('.decide a')?.getAttribute('href')
+    ).to.equal('/console/agents?reviewType=codex&reviewId=r2');
+  });
+  it('keeps withdrawn, incomplete and read-only items out of review', async () => {
+    for (const r of [
+      { ...discovery(), eligible: false },
+      discovery({ evidence_only: true }),
+      discovery({ extension_id: '' }),
+    ]) {
+      const el = await mount(r);
+      expect(el.shadowRoot!.querySelector('.decide')).not.to.exist;
+    }
+    scope(['view_agents']);
+    expect((await mount(discovery())).shadowRoot!.querySelector('.decide')).not
+      .to.exist;
+  });
+  it('sends an assignment to exact device evidence', async () => {
+    const fp = 'f'.repeat(64);
+    const el = await mount(
+      discovery({ extension_kind: 'device', fingerprint: fp, reason: 'failed' })
+    );
+    expect(el.shadowRoot!.querySelector('a')?.getAttribute('href')).to.equal(
+      '/console/devices/' + fp + '?tab=evidence'
     );
   });
-
-  it('cancels before saving and denies through the shared writer', async () => {
-    const el = await mount(discovery());
-    await click(el, 'Deny');
-    await click(el, 'Cancel');
-    expect(writes).to.have.length(0);
-    await click(el, 'Deny');
-    await click(el, 'Save');
-    await waitUntil(() => writes.length === 1);
-    expect(writes[0].body.approval_state).to.equal('unapproved');
-  });
-
   it('warns that content changed outside the pin', async () => {
     const el = await mount(
       discovery({ effective_state: 'content_changed', pin_count: 1 })
@@ -135,44 +127,17 @@ describe('inbox-discovery', () => {
     );
     expect(el.shadowRoot!.textContent).to.contain('1 pinned version');
   });
-
-  it('decides a pending agent type through agent approvals', async () => {
+  it('distinguishes a denial from a pin', async () => {
     const el = await mount(
       discovery({
-        extension_kind: 'agent',
-        agent_kind: 'claude_code',
-        devices: 1,
+        approval_state: 'unapproved',
+        effective_state: 'content_changed',
       })
     );
-    await click(el, 'Approve');
-    expect(el.shadowRoot!.querySelector('p')!.textContent).to.contain(
-      'Approving allows this agent type on 1 device after delivery.'
+    expect(el.shadowRoot!.textContent).to.contain(
+      'Content changed since denial'
     );
-    await click(el, 'Save');
-    await waitUntil(() => writes.length === 1);
-    expect(writes[0].url).to.contain('/agents/agent-approvals/claude_code');
-  });
-
-  it('keeps the choice and says why when the save fails', async () => {
-    status = 403;
-    const el = await mount(discovery());
-    await click(el, 'Approve');
-    await click(el, 'Save');
-    await waitUntil(() => el.shadowRoot!.querySelector('[role="alert"]'));
-    expect(
-      el.shadowRoot!.querySelector('[role="alert"]')!.textContent
-    ).to.contain('permission');
-    expect(el.shadowRoot!.textContent).not.to.contain('Saved.');
-  });
-
-  it('words each consequence', () => {
-    const evidence = discovery().evidence as never;
-    expect(discoveryConsequence(evidence, 'approve')).to.contain(
-      'in any version on 2 devices'
-    );
-    expect(discoveryConsequence(evidence, 'deny')).to.contain(
-      'Denying blocks Review notes'
-    );
+    expect(el.shadowRoot!.textContent).not.to.contain('previous pins');
   });
 
   describe('compact on Home', () => {
@@ -200,28 +165,12 @@ describe('inbox-discovery', () => {
       expect(el.shadowRoot!.querySelector('dl')).to.equal(null);
     });
 
-    it('reads link, then Deny, then Approve, and still confirms before saving', async () => {
+    it('uses the same review link from Home', async () => {
       const el = await compact(discovery());
-      const actions = el.shadowRoot!.querySelector('.actions')!;
       expect(
-        Array.from(actions.querySelectorAll('a, sl-button')).map((c) =>
-          c.textContent!.trim()
-        )
-      ).to.deep.equal([
-        'Open in Agents',
-        'Pin this version',
-        'Deny',
-        'Approve',
-      ]);
-      await click(el, 'Approve');
-      expect(writes).to.have.length(0);
-      expect(el.shadowRoot!.querySelector('.what')!.textContent).to.contain(
-        'Approving allows Review notes in any version on 2 devices'
-      );
-      await click(el, 'Save');
-      await waitUntil(() => writes.length === 1);
+        el.shadowRoot!.querySelector('.decide a')?.getAttribute('href')
+      ).to.contain('review=1');
     });
-
     it('stays a short row with the actions at the right on wide', async () => {
       const el = await fixture<InboxDiscovery>(
         html`<inbox-discovery

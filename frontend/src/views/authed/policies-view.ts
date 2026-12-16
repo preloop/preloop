@@ -6,6 +6,7 @@ import {
   rulesMore,
 } from '../../components/rule-navigation';
 import '../../components/rule-directory';
+import '../../components/discovery-rule-form';
 import './rule-panels';
 import { hasFileDraft, discardFileDraft } from './rule-files';
 import {
@@ -3891,154 +3892,32 @@ defaults:
     );
   };
 
-  private coverageHeader(session: ConsoleSession): unknown {
-    const actions = html`
-      <sl-menu-item
-        ?disabled=${this._loading || (!this._canManageTools && !this._canManagePolicies)}
-        @click=${(event: Event) => openRuleEditor(event.currentTarget as HTMLElement)}
-        >Add rule</sl-menu-item
-      >
-      <sl-menu-item ?disabled=${this._isUploading} @click=${this._triggerImport}
-        >Import YAML</sl-menu-item
-      >
-      <sl-menu-item ?disabled=${this._isExporting} @click=${this.exportPolicies}
-        >Export YAML</sl-menu-item
-      >
-    `;
-    return html`<div class="coverage-header">
-      <div class="page">
-        <header>
-          <div>
-            <h1 tabindex="-1">Model rules and server coverage</h1>
-            <div class="state">
-              Check tool calls and model input and output.
-            </div>
-          </div>
-          <div class="actions">
-            ${rulesMore(session.permissions, capabilitiesOf(this._features), this._features.preloop_agent === true, actions)}
-            ${this._canManagePolicies ? html`<sl-button size="small" variant="primary" ?disabled=${this._loading} @click=${this._openGenerateDialog}>Describe a change</sl-button>` : nothing}
-          </div>
-        </header>
-        ${rulesTabs('Rules', session.permissions)}
-      </div>
-    </div>`;
-  }
-
-  private classicTabs(): unknown {
-    return html`
-      <sl-tab-group
-        ?page-tabs=${isNewConsole()}
-        @sl-tab-show=${this._handleTabShow}
-      >
-        <sl-tab slot="nav" panel="rules" ?active=${this._activeTab === 'rules'}>
-          Rules
-        </sl-tab>
-        <sl-tab slot="nav" panel="files" ?active=${this._activeTab === 'files'}>
-          YAML
-        </sl-tab>
-        <sl-tab
-          slot="nav"
-          panel="sensitive-data"
-          ?active=${this._activeTab === 'sensitive-data'}
-        >
-          Sensitive data
-        </sl-tab>
-        ${
-          // Tag based access rules come from an extension plugin;
-          // the tab exists only where /features reports them.
-          hasCapability(this._features, 'abac_rules')
-            ? html`<sl-tab
-                slot="nav"
-                panel="access-rules"
-                ?active=${this._activeTab === 'access-rules'}
-              >
-                Access rules
-              </sl-tab>`
-            : ''
-        }
-        ${
-          // The governance review is an extension plugin too.
-          hasCapability(this._features, 'governance_review')
-            ? html`<sl-tab
-                slot="nav"
-                panel="governance"
-                ?active=${this._activeTab === 'governance'}
-              >
-                AI usage policy
-              </sl-tab>`
-            : ''
-        }
-
-        <sl-tab
-          slot="nav"
-          panel="tools-seen"
-          ?active=${this._activeTab === 'tools-seen'}
-          >Tools seen</sl-tab
-        >
-        <sl-tab-panel name="tools-seen"
-          >${this._activeTab === 'tools-seen' ? this._renderRegistry() : nothing}</sl-tab-panel
-        >
-        <sl-tab-panel name="rules">
-          ${this._activeTab === 'rules' ? this.renderRulesTab() : nothing}
-        </sl-tab-panel>
-        <sl-tab-panel name="files">
-          ${this._activeTab === 'files' ? this.renderPolicyFilesTab() : nothing}
-        </sl-tab-panel>
-        <sl-tab-panel name="sensitive-data">
-          ${
-            this._activeTab === 'sensitive-data' || this._sensitivePanelVisited
-              ? html`<sensitive-data-panel
-                  .policyYaml=${this._currentExportYaml}
-                  .agents=${this._sensitiveAgents}
-                  .tools=${[...new Set(this._tools.map((tool) => tool.name))]}
-                  .servers=${this._sensitiveServers}
-                  .optionsError=${this._sensitiveOptionsError}
-                  .saving=${this._isUploading}
-                  @sensitive-data-save=${this._handleSensitiveSave}
-                ></sensitive-data-panel>`
-              : nothing
-          }
-        </sl-tab-panel>
-        ${
-          hasCapability(this._features, 'abac_rules')
-            ? html`<sl-tab-panel name="access-rules">
-                ${
-                  this._activeTab === 'access-rules'
-                    ? html`<capability-extension
-                        name="access-rules"
-                        .context=${{
-                          resourceType: new URLSearchParams(
-                            window.location.search
-                          ).get('resource_type'),
-                          resourceId: new URLSearchParams(
-                            window.location.search
-                          ).get('resource_id'),
-                        }}
-                      ></capability-extension>`
-                    : ''
-                }
-              </sl-tab-panel>`
-            : ''
-        }
-        ${
-          hasCapability(this._features, 'governance_review')
-            ? html`<sl-tab-panel name="governance">
-                ${
-                  this._activeTab === 'governance'
-                    ? html`<governance-policy-panel
-                        .canManage=${this._canManagePolicies}
-                        .canManageAccount=${this._canManageAccount}
-                      ></governance-policy-panel>`
-                    : ''
-                }
-              </sl-tab-panel>`
-            : ''
-        }
-      </sl-tab-group>
-    `;
-  }
-
-  private classicHeader(): unknown {
+  render() {
+    if (this.resolvingRules)
+      return html`<sl-skeleton effect="none"></sl-skeleton>`;
+    if (this.rulesSession && this._activeTab !== 'rules')
+      return html`<rule-panels
+        .session=${this.rulesSession}
+        .address=${this.rulesAddress}
+        .panel=${this._activeTab}
+      ></rule-panels>`;
+    if (
+      this.rulesSession &&
+      new URL(this.rulesAddress).searchParams.get('discovery') === '1'
+    )
+      return html`<discovery-rule-form
+        .session=${this.rulesSession}
+      ></discovery-rule-form>`;
+    if (this.rulesSession)
+      return html`<rule-directory
+        .session=${this.rulesSession}
+        .address=${this.rulesAddress}
+      ></rule-directory>`;
+    if (this._permissionDenied) {
+      return html`<permission-denied
+        required-permission="view_policies"
+      ></permission-denied>`;
+    }
     return html`
       <view-header
         headerText="Policies"

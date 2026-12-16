@@ -36,7 +36,7 @@ import {
   updateExtensionContentSettings,
   type ExtensionContentSettings,
 } from '../extension-content-api';
-import { EXTENSION_MODE_HREF } from '../compliance-settings';
+
 import { extensionsRoute } from '../views/authed/agent-routes';
 import { pressConsoleLink } from '../console-transition';
 import './view-header';
@@ -365,7 +365,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
         <sl-menu-item value="history">Decision history</sl-menu-item>
         <sl-menu-item value="export">Export decisions</sl-menu-item>
         <sl-menu-item value="coverage">Coverage</sl-menu-item>
-        ${this.can('manage_agents') ? html`<sl-menu-item value="enforcement">New extensions need approval</sl-menu-item><sl-menu-item value="onboard">Onboard agents</sl-menu-item><sl-menu-item value="types">Review agent type</sl-menu-item>` : nothing}
+        ${this.can('manage_agents') ? html`<sl-menu-item value="approval">New extensions need approval</sl-menu-item><sl-menu-item value="enforcement">Device settings</sl-menu-item><sl-menu-item value="onboard">Onboard agents</sl-menu-item><sl-menu-item value="types">Review agent type</sl-menu-item>` : nothing}
         <sl-menu-item value="settings"
           >Inventory and content settings</sl-menu-item
         >
@@ -375,7 +375,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
   private dialogs(): unknown {
     if (!this.panel) return nothing;
     const title = {
-      enforcement: 'New extensions need approval',
+      enforcement: 'Device settings',
       settings: 'Inventory and content settings',
       export: 'Export decisions',
       history: 'Decision history',
@@ -404,7 +404,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
                   }}
                 ></extension-collection-settings>
                 <div class="links">
-                  <a href=${EXTENSION_MODE_HREF}
+                  <a href="/console/rules?discovery=1"
                     >New extensions need approval</a
                   >
                   <a href="/console/settings/account#extension-content"

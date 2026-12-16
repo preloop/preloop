@@ -1,3 +1,9 @@
+import './discovery-rule-form';
+import {
+  directoryColumns,
+  rulesTabs,
+  ruleDirectoryLayout,
+} from './tools-route';
 import { pinControl } from './pin-view';
 import './policy-proposals';
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
@@ -852,21 +858,28 @@ export class RuleDirectory extends LitElement {
           if (path) Router.go(path);
         }}
       >
-        <sl-menu-item value="/console/agents/connections?dialog=connect"
-          >Connect an agent</sl-menu-item
-        >
-        <sl-menu-item value="/console/tools?setup=mcp"
-          >Connection setup</sl-menu-item
-        >
-        ${this.can('manage_tools') ? html`<sl-menu-item value="import">Import configuration</sl-menu-item>` : nothing}
-        <sl-menu-item value="export" ?disabled=${this.exporting}
-          >Export configuration</sl-menu-item
-        >
-        ${this.can('manage_tools') ? html`<sl-menu-item @click=${() => this.openNative(true)}>Apply shell preset</sl-menu-item>` : nothing}
-        <sl-menu-item value=${this.advancedNativeUrl()}
-          >Usage and tool settings</sl-menu-item
-        >
-        ${this.can('view_approvals') ? html`<sl-menu-item value="/console/rules/approval-workflows">Approval workflows</sl-menu-item>` : nothing}
+        ${
+          this.native
+            ? html`${this.can('manage_tools') ? html`<sl-menu-item @click=${() => this.openNative(true)}>Apply shell preset</sl-menu-item>` : nothing}
+                <sl-menu-item value=${this.advancedNativeUrl()}
+                  >Usage and tool settings</sl-menu-item
+                >
+                ${this.can('view_approvals') ? html`<sl-menu-item value="/console/rules/approval-workflows">Approval workflows</sl-menu-item>` : nothing}`
+            : html`${hasCapability(this.features, 'abac_rules') ? html`<sl-menu-item value="/console/rules?tab=access-rules">Access rules</sl-menu-item>` : nothing}
+                ${hasCapability(this.features, 'governance_review') ? html`<sl-menu-item value="/console/rules?tab=governance">AI usage policy</sl-menu-item>` : nothing}
+                <sl-menu-item value="/console/rules?tab=tools-seen"
+                  >Tools seen</sl-menu-item
+                >
+                <sl-menu-item value="/console/rules?defaults=1"
+                  >Policy defaults</sl-menu-item
+                >
+                <sl-menu-item value="/console/rules?editor=advanced"
+                  >Model rules and server coverage</sl-menu-item
+                >
+                ${this.can('manage_tools') ? html`<sl-menu-item value="/console/rules/edit?editor=advanced">Advanced conditions and past calls</sl-menu-item>` : nothing}
+                ${this.can('manage_agents') ? html`<sl-menu-item value="/console/rules?discovery=1">New extensions need approval</sl-menu-item>` : nothing}
+                ${this.features.preloop_agent === true ? html`<sl-menu-item value="/console/rules/edit?builtin=preloop_agent">Preloop agent · Built-in rule</sl-menu-item>` : nothing}`
+        }
       </sl-menu></sl-dropdown
     >`;
   }
@@ -1167,6 +1180,7 @@ export class RuleDirectory extends LitElement {
         </div>
       </header>
       ${this.navigation()}
+      ${this.kind === 'rules' && this.can('manage_agents') ? html`<discovery-rule-form summary .session=${this.session}></discovery-rule-form>` : nothing}
       ${
         this.native && this.can('view_policies')
           ? html`<details @toggle=${this.toggleExceptions}>

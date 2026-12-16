@@ -80,6 +80,12 @@ def review_url(base_url: str, agent_kind: str, kind: str, extension_id: str) -> 
     return f"{base_url.rstrip('/')}/console/settings/compliance/extensions/{path}"
 
 
+def discovery_url(base_url: str, agent_kind: str, kind: str, extension_id: str) -> str:
+    """Open the canonical account-wide review and never retry the original call."""
+    path = "/".join(quote(part, safe="") for part in (agent_kind, kind, extension_id))
+    return f"{base_url.rstrip('/')}/console/agents/extensions/{path}?review=1"
+
+
 def with_review_hint(reason: str, url: str | None) -> str:
     """Append the CLI's "review it in Console > Extensions" sentence.
 

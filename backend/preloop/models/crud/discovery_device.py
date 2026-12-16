@@ -447,6 +447,19 @@ class CRUDDiscoveryDevice:
             Counts for the deletion audit. The caller commits the transaction.
         """
         counts = {}
+        db.execute(
+            delete(models.DiscoveryReceipt).where(
+                models.DiscoveryReceipt.account_id == account_id,
+                models.DiscoveryReceipt.workstation_fingerprint == fingerprint,
+            )
+        )
+        db.execute(
+            delete(models.DiscoveryReview).where(
+                models.DiscoveryReview.account_id == account_id,
+                models.DiscoveryReview.kind == "device",
+                models.DiscoveryReview.subject == fingerprint,
+            )
+        )
         for model in (
             models.DiscoveredExtension,
             models.DiscoveryObservation,

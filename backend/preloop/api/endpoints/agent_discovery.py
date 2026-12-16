@@ -349,6 +349,24 @@ def record_discovery_report(
         if outcome.created:
             created += 1
             emit_agent_discovered(db, outcome.candidate)
+    from preloop.models.crud import discovery_review
+
+    discovery_review.reported(
+        db,
+        account.id,
+        payload.workstation_fingerprint,
+        folded=bool(payload.replaces_workstation_id or org_runner_device),
+    )
+    if (
+        payload.evidence is not None
+        and payload.evidence.schema_version >= 3
+        and payload.evidence.completeness == "complete"
+    ):
+        from preloop.models.crud import device_evidence
+
+        device_evidence.received(
+            db, account.id, payload.workstation_fingerprint, observation=observation
+        )
     db.commit()
     evaluate_fleet_findings(db, account_id=account.id)
     return DiscoveryReportResponse(

@@ -945,7 +945,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "console_proposal_backfill",
         "extension_load_link",
         "extension_decision_revision",
-        "extension_receipt",
+        "discovery_rule",
+        "discovery_review",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name
