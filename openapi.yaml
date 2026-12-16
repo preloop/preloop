@@ -20669,9 +20669,9 @@ paths:
       description: 'Add choices idempotently. Writes no setup and grants nothing.
 
 
-        A stale ``revision`` is not refused: the merge is a union, so a second
+        Choices always merge. Replacing a resource requires the current revision
 
-        editor''s choices join the first editor''s instead of replacing them.'
+        since two different resources cannot be merged into one target.'
       operationId: merge_outcomes_api_v1_console_outcomes_put
       requestBody:
         content:
@@ -20732,23 +20732,38 @@ paths:
       summary: Read Plan
       description: Return derived rails, the team plan and the personal plan as allowed.
       operationId: read_plan_api_v1_console_plan_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: provider_offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Provider Offset
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
-                additionalProperties: true
                 type: object
+                additionalProperties: true
                 title: Response Read Plan Api V1 Console Plan Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
         '401':
           description: Invalid or expired credential
         '403':
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
-      security:
-      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/console/plan/steps/{key}:
     patch:
@@ -20829,6 +20844,66 @@ paths:
                 type: object
                 additionalProperties: true
                 title: Response Find People Api V1 Console Plan People Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/plan/targets/{choice}:
+    get:
+      tags:
+      - Console
+      summary: Find Targets
+      description: Page permitted setup resources without reading the full plan or
+        secrets.
+      operationId: find_targets_api_v1_console_plan_targets__choice__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: choice
+        in: path
+        required: true
+        schema:
+          enum:
+          - approve
+          - review
+          - govern
+          - automate
+          type: string
+          title: Choice
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+          default: ''
+          title: Q
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Find Targets Api V1 Console Plan Targets  Choice  Get
         '422':
           description: Validation Error
           content:

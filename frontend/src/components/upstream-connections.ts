@@ -55,6 +55,11 @@ async function request(path: string, method = 'GET', body?: object) {
 @customElement('upstream-connections')
 export class UpstreamConnections extends LitElement {
   @property() serverId = '';
+  /** Home supplies one permitted provider, without loading the admin roster. */
+  @property({ attribute: false }) personal?: Pick<
+    Connection,
+    'server_id' | 'name' | 'auth_type' | 'state'
+  >;
   @property() principalId = '';
   @property() kind: 'agent' | 'key' = 'agent';
   @state() private rows: Connection[] = [];
@@ -123,6 +128,13 @@ export class UpstreamConnections extends LitElement {
   `;
 
   protected updated(changed: PropertyValues<this>) {
+    if (this.personal) {
+      if (changed.has('personal'))
+        this.rows = [
+          { ...this.personal, can_administer: false, assignments: [] },
+        ];
+      return;
+    }
     if (
       changed.has('serverId') ||
       changed.has('principalId') ||
@@ -195,7 +207,9 @@ export class UpstreamConnections extends LitElement {
     try {
       await work();
       this.editing = '';
-      await this.load();
+      if (this.personal)
+        this.dispatchEvent(new CustomEvent('personal-connection-changed'));
+      else await this.load();
     } catch (e) {
       this.error = (e as Error).message;
     } finally {
@@ -391,6 +405,8 @@ export class UpstreamConnections extends LitElement {
 
   render() {
     if (!this.rows.length && !this.error) return nothing;
+    if (this.personal)
+      return html`${this.rows.map((row) => this.row(row))}${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
     return html`<section>
       <h2>${this.principalId ? 'Upstream connections' : 'Your connections'}</h2>
       ${this.rows.map((row) => this.row(row))}${this.error ? html`<p role="alert">${this.error}</p>` : nothing}

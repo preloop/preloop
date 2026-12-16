@@ -39,7 +39,7 @@ export function primaryAction(steps: PlanStep[]): {
       href: actionable.key === 'controls' ? null : stepAction(actionable).href,
       key: actionable.key,
     };
-  const waiting = nextStep(steps);
+  const waiting = nextStep(steps.filter((s) => s.facts.reason !== 'no_access'));
   return {
     label: 'View evidence',
     href: waiting ? stepAction(waiting).href : null,
@@ -217,7 +217,8 @@ export class RolloutPlan extends LitElement {
   }
 
   private renderPrimary(steps: PlanStep[]): unknown {
-    if (!steps.length) return nothing;
+    if (!steps.length || steps.every((s) => s.facts.reason === 'no_access'))
+      return nothing;
     const action = primaryAction(steps);
     return action.href
       ? html`<sl-button variant="primary" href=${action.href}
@@ -241,6 +242,10 @@ export class RolloutPlan extends LitElement {
     const team = this.plan?.team;
     if (!team) {
       if (this.failed) return nothing;
+      if (this.plan?.personal || this.plan?.rails.length)
+        return html`<div class="note">
+          <a href="/console">Continue your plan on Home</a>
+        </div>`;
       return html`<div class="note">
         Choose what the team needs first.
         <a href="/console/start">Open Start</a>

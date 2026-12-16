@@ -189,6 +189,31 @@ describe('Home in the new frame', () => {
     );
   });
 
+  it('continues a chosen outcome and returns to the card on query-only moves', async () => {
+    plan = {
+      ...railPlan,
+      kind: 'team',
+      team: {
+        steps: railPlan.rails[0].steps,
+        progress: railPlan.rails[0].progress,
+        next: null,
+        rails: ['approve'],
+      },
+    };
+    const view = await mount();
+    expect(view.shadowRoot!.querySelector('plan-card')).to.exist;
+    view.onAfterEnter({ searchParams: new URLSearchParams('outcome=approve') });
+    await view.updateComplete;
+    expect(
+      view.shadowRoot!.querySelector('outcome-rail')?.rail?.outcome
+    ).to.equal('approve');
+    expect(view.shadowRoot!.querySelector('a[href="/console/plan"]')).to.exist;
+    expect(view.shadowRoot!.querySelector('plan-card')).not.to.exist;
+    view.onAfterEnter({ searchParams: new URLSearchParams() });
+    await view.updateComplete;
+    expect(view.shadowRoot!.querySelector('plan-card')).to.exist;
+  });
+
   it('gives an invited member the personal Home', async () => {
     read = outcomes({ landing: 'member', can_edit: false });
     plan = {
@@ -212,6 +237,7 @@ describe('Home in the new frame', () => {
     const view = await mount();
     await waitUntil(() => view.shadowRoot!.querySelector('member-home'));
     expect(view.shadowRoot!.querySelector('a.start')).to.equal(null);
+    expect(view.shadowRoot!.querySelector('dashboard-view')).to.equal(null);
     expect(go.called).to.be.false;
   });
 

@@ -402,4 +402,34 @@ describe('invite-person', () => {
       )
     );
   });
+
+  it('blocks an ineligible role and never repeats an uncertain handoff send', async () => {
+    localStorage.setItem('accessToken', 'test');
+    const writes = stubApi({ sendStatus: 503 });
+    const el = await openDialog();
+    el.handoffStep = 'agents';
+    el.handoffPermission = 'manage_agents';
+    await fillPerson(el);
+    primary(el).click();
+    await el.updateComplete;
+    expect(root(el).textContent).to.contain('This person needs more access');
+    el.handoffPermission = 'view_tools';
+    primary(el).click();
+    await el.updateComplete;
+    root(el).querySelector<HTMLInputElement>('input[name="set"]')!.click();
+    await el.updateComplete;
+    primary(el).click();
+    await waitUntil(
+      () =>
+        primary(el).textContent!.trim() === 'Send invite' &&
+        !primary(el).hasAttribute('disabled')
+    );
+    const sent = sinon.spy();
+    el.addEventListener('invite-person-sent', sent);
+    primary(el).click();
+    await waitUntil(() => root(el).textContent!.includes('Check People'));
+    await el.send();
+    expect(sent.called).to.be.false;
+    expect(writes.length).to.equal(1);
+  });
 });

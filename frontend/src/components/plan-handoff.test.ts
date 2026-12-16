@@ -63,6 +63,12 @@ describe('Hand off', () => {
         patches.push(JSON.parse(String(init.body)));
         return assign();
       }
+      if (url.pathname.endsWith('/invitations/issued-id'))
+        return json({
+          id: 'issued-id',
+          email: 'confirmed@example.com',
+          status: 'pending',
+        });
       const q = url.searchParams.get('q') ?? '';
       return json({
         people: people.filter((p) =>
@@ -74,6 +80,7 @@ describe('Hand off', () => {
   });
 
   afterEach(() => {
+    sessionStorage.clear();
     setConsoleSession(null);
     sinon.restore();
     localStorage.clear();
@@ -124,7 +131,7 @@ describe('Hand off', () => {
     );
   });
 
-  it('explains a concurrent change and a refused recipient', async () => {
+  it('requires another review after a concurrent change', async () => {
     assign = () => json({ detail: { message: 'x' } }, 409);
     const view = await mount();
     root(view).querySelector<HTMLElement>('li[role="option"]')!.click();
@@ -132,12 +139,19 @@ describe('Hand off', () => {
     primary(view).click();
     await waitUntil(() => root(view).querySelector('.error'));
     expect(root(view).querySelector('.error')!.textContent).to.contain(
-      'This step changed. Review it again.'
+      'This step changed.'
     );
+    expect(primary(view).disabled).to.be.true;
+  });
+
+  it('explains why a recipient cannot take the step', async () => {
+    const view = await mount();
+    root(view).querySelector<HTMLElement>('li[role="option"]')!.click();
+    await view.updateComplete;
     assign = () => json({ detail: 'Choose someone in this account.' }, 422);
     primary(view).click();
     await waitUntil(() =>
-      root(view).querySelector('.error')!.textContent!.includes('more access')
+      root(view).querySelector('.error')?.textContent?.includes('more access')
     );
   });
 
@@ -217,5 +231,108 @@ describe('Hand off', () => {
     root(view).querySelector<HTMLElement>('button.more')!.click();
     expect((await invited).detail.email).to.equal('new.person@example.com');
     expect(patches).to.have.length(0);
+  });
+
+  it('requires fresh confirmation if the owner changed during interruption', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'current',
+      account: 'a',
+      person: 'p',
+      effectivePerson: 'p',
+      accessRevision: '1',
+    });
+    setConsoleSession({
+      enabled: true,
+      permissions: ['invite_users', 'view_users'],
+      cache,
+    });
+    sessionStorage.setItem(
+      'plan.invite.current.1.agents',
+      JSON.stringify({ id: 'issued-id', revision: 2 })
+    );
+    const host = await fixture<PlanStepDialogs>(
+      html`<plan-step-dialogs></plan-step-dialogs>`
+    );
+    host.dispatchEvent(new CustomEvent('plan-handoff', { detail: step }));
+    const view = host.shadowRoot!.querySelector('plan-handoff')!;
+    await waitUntil(() =>
+      root(view)
+        .querySelector('.summary')
+        ?.textContent?.includes('This step changed')
+    );
+    expect(patches).to.be.empty;
+    primary(view).click();
+    await waitUntil(() => patches.length === 1);
+    expect(patches[0]).to.eql({
+      action: 'hand_off',
+      revision: step.revision,
+      invitation_id: 'issued-id',
+    });
+  });
+
+  it('recovers only the returned ID after interruption without resending mail', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'test',
+      person: 'p',
+      effectivePerson: 'p',
+      account: 'a',
+      accessRevision: '1',
+    });
+    setConsoleSession({
+      enabled: true,
+      permissions: ['invite_users', 'view_users'],
+      cache,
+    });
+    const host = await fixture<PlanStepDialogs>(
+      html`<plan-step-dialogs></plan-step-dialogs>`
+    );
+    host.dispatchEvent(new CustomEvent('plan-handoff', { detail: step }));
+    await host.updateComplete;
+    host.dispatchEvent(
+      new CustomEvent('plan-invite', {
+        detail: { step, email: 'draft@example.com' },
+      })
+    );
+    await host.updateComplete;
+    const form = host.shadowRoot!.querySelector('invite-person')!;
+    form.dispatchEvent(
+      new CustomEvent('invite-person-sent', {
+        detail: { id: 'issued-id', email: 'confirmed@example.com' },
+      })
+    );
+    expect(JSON.stringify(sessionStorage)).not.to.contain('@');
+    host.remove();
+    const again = await fixture<PlanStepDialogs>(
+      html`<plan-step-dialogs></plan-step-dialogs>`
+    );
+    again.dispatchEvent(new CustomEvent('plan-handoff', { detail: step }));
+    const view = again.shadowRoot!.querySelector('plan-handoff')!;
+    await waitUntil(() =>
+      root(view)
+        .querySelector('.summary')
+        ?.textContent?.includes('confirmed@example.com')
+    );
+    expect(patches).to.be.empty;
+    assign = () => json({}, 503);
+    primary(view).click();
+    await waitUntil(() => root(view).querySelector('.error'));
+    assign = () => json({ team: null });
+    primary(view).click();
+    await waitUntil(() => patches.length === 2);
+    expect(patches[0]).to.eql({
+      action: 'hand_off',
+      revision: 3,
+      invitation_id: 'issued-id',
+    });
+    expect(patches[1]).to.eql(patches[0]);
+    expect(
+      (window.fetch as sinon.SinonStub)
+        .getCalls()
+        .some(
+          (c) =>
+            c.args[1]?.method === 'POST' &&
+            String(c.args[0]).endsWith('/invitations')
+        )
+    ).to.be.false;
   });
 });

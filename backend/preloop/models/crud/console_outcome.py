@@ -48,6 +48,17 @@ def revision(rows: Sequence[models.ConsoleOutcome], account_id: UUID) -> str:
     return sha256(f"{account_id}:{parts}".encode()).hexdigest()
 
 
+def lock_selection(db: Session, account_id: UUID) -> list[models.ConsoleOutcome]:
+    """Lock in stable order before replacing a target another editor may have seen."""
+    db.execute(
+        select(models.ConsoleOutcome.id)
+        .where(models.ConsoleOutcome.account_id == account_id)
+        .order_by(models.ConsoleOutcome.choice)
+        .with_for_update()
+    ).all()
+    return list_outcomes(db, account_id)
+
+
 def merge(
     db: Session,
     user: models.User,

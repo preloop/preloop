@@ -55,7 +55,24 @@ export interface Progress {
   total: number;
 }
 
+export interface TargetOption {
+  id: string;
+  name: string;
+}
+
+export interface TargetPage {
+  items: TargetOption[];
+  total: number;
+}
+
 export interface OutcomeRail {
+  target?:
+    | (Partial<TargetOption> & {
+        key: string;
+        label: string;
+        revision: string;
+      })
+    | null;
   outcome: Exclude<OutcomeChoice, 'team'>;
   steps: PlanStep[];
   progress: Progress;
@@ -68,16 +85,36 @@ export interface TeamPlan {
   rails: OutcomeChoice[];
 }
 
+export interface PersonalSample {
+  tool_name: string;
+  server_name: string;
+  outcome: import('./components/effective-access-preview').PreviewOutcome;
+  identity: string | null;
+  rule: string | null;
+  workflow: string | null;
+}
+
+export interface PersonalPlan {
+  steps: PlanStep[];
+  progress: Progress;
+  provider_offset?: number;
+  role?: { label: string; owner: boolean; extra: string[]; enforced: boolean };
+  sets?: string[];
+  samples?: PersonalSample[] | null;
+  first_call?: { href: string; status: string } | null;
+}
+
 export interface ConsolePlan {
   outcomes: OutcomeChoice[];
   can_edit: boolean;
   kind: 'none' | 'rail' | 'team' | 'personal';
   rails: OutcomeRail[];
   team: TeamPlan | null;
-  personal: { steps: PlanStep[]; progress: Progress } | null;
+  personal: PersonalPlan | null;
 }
 
 export interface PlanPerson {
+  role?: string;
   id: string;
   name: string | null;
   email: string;
@@ -132,24 +169,58 @@ export function mergeOutcomes(
   });
 }
 
+/** Search only the resources the current editor may use. */
+export function findTargets(
+  outcome: OutcomeRail['outcome'],
+  q: string,
+  offset: number,
+  signal: AbortSignal
+): Promise<TargetPage> {
+  const params = new URLSearchParams({ q, offset: String(offset) });
+  return call(`/plan/targets/${outcome}?${params}`, { signal });
+}
+
+/** Change only this choice and require the selection revision shown on Home. */
+export function saveTarget(
+  rail: OutcomeRail,
+  id: string,
+  signal: AbortSignal
+): Promise<ConsoleOutcomes> {
+  const target = rail.target;
+  if (!target) throw new Error('You cannot change this selection.');
+  return call('/outcomes', {
+    method: 'PUT',
+    body: JSON.stringify({
+      choices: [rail.outcome],
+      revision: target.revision,
+      targets: { [rail.outcome]: { [target.key]: id } },
+    }),
+    signal,
+  });
+}
+
 /** "Look around first" for this membership only. */
 export function dismissStart(signal?: AbortSignal): Promise<ConsoleOutcomes> {
   return call('/outcomes/dismiss', { method: 'POST', signal });
 }
 
-export function fetchPlan(signal?: AbortSignal): Promise<ConsolePlan> {
-  return call('/plan', { signal });
+export function fetchPlan(
+  signal?: AbortSignal,
+  offset = 0
+): Promise<ConsolePlan> {
+  return call(offset ? '/plan?provider_offset=' + offset : '/plan', { signal });
 }
 
 /** Paint the cached plan at once and refresh it in the background. */
 export function readPlan(
   cache: ConsoleReadCache | undefined,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  offset = 0
 ): { hit?: ConsolePlan; refresh: Promise<ConsolePlan> } {
-  if (!cache || cache.disposed) return { refresh: fetchPlan(signal) };
+  if (!cache || cache.disposed) return { refresh: fetchPlan(signal, offset) };
   const { hit, refresh } = cache.read<ConsolePlan>(
-    { resource: 'console.plan' },
-    (inner) => fetchPlan(inner),
+    { resource: 'console.plan', ...(offset ? { filters: { offset } } : {}) },
+    (inner) => fetchPlan(inner, offset),
     signal
   );
   return { hit: hit?.value, refresh };
