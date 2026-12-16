@@ -28785,6 +28785,22 @@ paths:
               type: string
           - type: 'null'
           title: Status
+      - name: exact_status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Exact Status
+      - name: cause
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cause
       - name: include_skipped
         in: query
         required: false
@@ -28893,6 +28909,22 @@ paths:
               type: string
           - type: 'null'
           title: Status
+      - name: exact_status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Exact Status
+      - name: cause
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cause
       - name: include_skipped
         in: query
         required: false
@@ -28977,6 +29009,13 @@ paths:
           - type: string
           - type: 'null'
           title: Cursor
+      - name: sort
+        in: query
+        required: false
+        schema:
+          type: string
+          default: -started
+          title: Sort
       - name: limit
         in: query
         required: false
@@ -29030,6 +29069,22 @@ paths:
               type: string
           - type: 'null'
           title: Status
+      - name: exact_status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Exact Status
+      - name: cause
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cause
       - name: include_skipped
         in: query
         required: false
@@ -29150,6 +29205,22 @@ paths:
               type: string
           - type: 'null'
           title: Status
+      - name: exact_status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Exact Status
+      - name: cause
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cause
       - name: include_skipped
         in: query
         required: false
@@ -82921,6 +82992,71 @@ components:
       description: The newest run of a group.
     RunGroupMember:
       properties:
+        agent_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Agent Type
+          description: Execution's recorded harness; null when not recorded.
+        ai_model_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Ai Model Id
+          description: Execution's recorded catalog model id; not the current flow
+            model.
+        model_alias:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model Alias
+          description: Alias of the model that served most of this execution's gateway
+            requests, or the model identifier recorded at dispatch when no gateway
+            usage exists. Null when neither was recorded.
+        provider_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Provider Name
+          description: Provider behind ``model_alias``, when recorded
+        models_used:
+          items:
+            $ref: '#/components/schemas/ExecutionModelUsage'
+          type: array
+          title: Models Used
+          description: Every distinct model alias this execution used with its request
+            count, most used first.
+        token_usage:
+          anyOf:
+          - $ref: '#/components/schemas/GatewayTokenUsage'
+          - type: 'null'
+          description: Tokens this execution's gateway traffic consumed, split by
+            direction and cache participation. Null when the run has no attributable
+            gateway usage, which is not the same as zero.
+        cost_priced_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Cost Priced At
+          description: When the usage rows behind ``estimated_cost`` were last priced
+            or repriced. Null when the run has no attributable gateway usage.
+        resume_of:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Resume Of
+          description: Publishing execution this repair resumes. Null when the row
+            is not a review/CI resumption. Distinct from parent_execution_id (delegation).
+        resume_totals:
+          anyOf:
+          - $ref: '#/components/schemas/ExecutionResumeTotals'
+          - type: 'null'
+          description: Summed total_tokens and estimated_cost for the publishing execution
+            and every repair that points at it. Null when the execution is not part
+            of a multi-turn resume chain.
         id:
           type: string
           format: uuid
@@ -82978,6 +83114,76 @@ components:
           - type: string
           - type: 'null'
           title: Runner Name
+        trigger_subject_ci:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Trigger Subject Ci
+        trigger_subject_ci_url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Trigger Subject Ci Url
+        runner:
+          anyOf:
+          - $ref: '#/components/schemas/ExecutionRunnerSummary'
+          - type: 'null'
+        queued_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Queued Reason
+        routing_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Routing Reason
+        parked_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Parked At
+        park_expires_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Park Expires At
+        park_resume_of:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Park Resume Of
+        tool_calls_count:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Tool Calls Count
+        precheck_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Precheck Reason
+        precheck_skip_count:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Precheck Skip Count
+        precheck_summary:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Precheck Summary
+        waiting_for_owner:
+          type: boolean
+          title: Waiting For Owner
+          default: false
+        has_session:
+          type: boolean
+          title: Has Session
+          default: false
         can_stop:
           type: boolean
           title: Can Stop

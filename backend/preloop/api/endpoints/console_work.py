@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
@@ -22,7 +23,12 @@ from preloop.models.crud import (
     crud_work_selection,
 )
 from preloop.models.crud.flow import CRUDFlow
-from preloop.models.crud.flow_execution import RUN_OUTCOME_STATUSES
+from preloop.models.crud.flow_execution import (
+    RUN_OUTCOME_STATUSES,
+    STOPPABLE_RUN_STATES,
+    RunGroupRow,
+    RunGroupFilter,
+)
 from preloop.models.crud.work_selection import selection_id_or_none
 from preloop.models.db.session import get_db_session as get_db
 from preloop.models.models.user import User
@@ -63,8 +69,20 @@ def _page(rows: List[Any], offset: int, limit: int) -> tuple[List[Any], Optional
 
 def _http_url(value: Optional[str]) -> Optional[str]:
     """Keep only http(s) subject links."""
-    if value and value.lower().startswith(("http://", "https://")):
-        return value
+    if not value or "\\" in value or any(char.isspace() for char in value):
+        return None
+    try:
+        parts = urlsplit(value)
+        if (
+            parts.scheme in ("http", "https")
+            and parts.hostname
+            and parts.username is None
+        ):
+            # Accessing port also validates its range and syntax.
+            if parts.port is None or parts.port > 0:
+                return value
+    except ValueError:
+        return None
     return None
 
 
@@ -80,11 +98,13 @@ def _run_filter(
     runner_id: Optional[UUID],
     tracker_id: Optional[str],
     status: Optional[List[str]],
+    exact_status: str | None,
+    cause: str | None,
     include_skipped: bool,
     started_after: Optional[datetime],
     started_before: Optional[datetime],
     as_of: Optional[datetime],
-) -> Any:
+) -> RunGroupFilter:
     try:
         return console_groups.build_run_filter(
             db,
@@ -95,6 +115,8 @@ def _run_filter(
             runner_id=runner_id,
             tracker_id=tracker_id,
             status=status,
+            exact_status=exact_status,
+            cause=cause,
             include_skipped=include_skipped,
             started_after=started_after,
             started_before=started_before,
@@ -120,6 +142,8 @@ class _RunQuery:
         runner_id: Optional[UUID] = None,
         tracker_id: Optional[str] = None,
         status: Optional[List[str]] = Query(default=None),
+        exact_status: str | None = None,
+        cause: str | None = None,
         include_skipped: bool = True,
         started_after: Optional[datetime] = None,
         started_before: Optional[datetime] = None,
@@ -131,6 +155,8 @@ class _RunQuery:
             "runner_id": runner_id,
             "tracker_id": tracker_id,
             "status": status,
+            "exact_status": exact_status,
+            "cause": cause,
             "include_skipped": include_skipped,
             "started_after": started_after,
             "started_before": started_before,
@@ -138,7 +164,7 @@ class _RunQuery:
         }
 
 
-def _group_label(by: str, row: Any) -> str:
+def _group_label(by: str, row: RunGroupRow) -> str:
     if by == "flow":
         return row.latest_flow_name or "Flow"
     if by == "outcome":
@@ -230,14 +256,44 @@ def _outcome_of(status: str) -> str:
     return "waiting"
 
 
-@flow_router.get(
-    "/runs/groups/{by}/{key}/runs", response_model=rg.RunGroupMemberPage
-)
+def _run_member(row: Any, may_execute: bool) -> rg.RunGroupMember:
+    """Expose the same batched facts as a case, without session credentials."""
+    outcome = _outcome_of(row.status)
+    cause = (row.failure_category or "unknown") if outcome == "failed" else "none"
+    runner = rg.ExecutionRunnerSummary.model_validate(row.runner)
+    return rg.RunGroupMember.model_validate(
+        {
+            **vars(row),
+            "flow_name": row.flow.name,
+            "outcome": outcome,
+            "cause_label": failure_category_label(cause),
+            "subject": row.trigger_subject,
+            "subject_url": _http_url(row.trigger_subject_url),
+            "trigger_subject_ci_url": _http_url(row.trigger_subject_ci_url),
+            "estimated_cost_usd": row.estimated_cost
+            if getattr(row, "token_usage", None)
+            else row.estimated_cost or None,
+            "runner_name": runner.name if runner.kind != "unknown" else None,
+            "waiting_for_owner": row.error_message == "Waiting for runner owner",
+            "has_session": bool(row.agent_session_reference),
+            "can_stop": may_execute and row.status in STOPPABLE_RUN_STATES,
+            "can_retry": may_execute
+            and row.status in TERMINAL
+            and row.flow.retired_at is None
+            and row.flow.publication_mode != "read_only"
+            and not row.resume_of
+            and not row.park_resume_of,
+        }
+    )
+
+
+@flow_router.get("/runs/groups/{by}/{key}/runs", response_model=rg.RunGroupMemberPage)
 @require_permission("view_flows")
 def read_run_group_members(
     by: str,
     key: str,
     cursor: Optional[str] = None,
+    sort: str = "-started",
     limit: int = LIMIT,
     query: _RunQuery = Depends(),
     db: Session = Depends(get_db),
@@ -246,66 +302,51 @@ def read_run_group_members(
     """One group's runs, newest first, keyset paged."""
     _check_by(by)
     run_filter = _run_filter(db, current_user, **query.params)
+    from preloop.api.endpoints.flows import (
+        _project_execution_runners,
+        _project_models_used,
+    )
+    from preloop.services.execution_metrics import (
+        project_execution_totals,
+        project_resume_lineage,
+    )
+
     try:
         position = rg.decode_cursor(cursor)
+        if position and position.get("sort", "-started") != sort:
+            raise ValueError("Sort changed")
+        offset = _offset(cursor) if sort != "-started" else 0
         after = (
             (datetime.fromisoformat(position["t"]), UUID(position["i"]))
-            if position
+            if position and sort == "-started"
             else None
         )
+        rows = crud_flow_execution.run_group_members(
+            db,
+            run_filter=run_filter,
+            by=by,
+            key=key,
+            after=after,
+            limit=limit + 1,
+            sort=sort,
+            offset=offset,
+        )
     except (ValueError, KeyError, TypeError) as exc:
-        raise HTTPException(422, "Invalid cursor") from exc
-    rows = crud_flow_execution.run_group_members(
-        db, run_filter=run_filter, by=by, key=key, after=after, limit=limit + 1
-    )
+        raise HTTPException(422, "Invalid cursor or sort") from exc
     page = rows[:limit]
-    runners = {
-        row.id: row.name
-        for row in crud_flow_runner.get_by_ids(
-            db, ids=[row.runner_id for row in page if row.runner_id]
-        )
-    }
+    _project_models_used(db, page, account_id=current_user.account_id)
+    _project_execution_runners(db, page)
+    project_execution_totals(db, page)
+    project_resume_lineage(db, page, account_id=current_user.account_id)
     may_execute = work_selection.holds_permission(db, current_user, "execute_flows")
-    items = []
-    for row in page:
-        outcome = _outcome_of(row.status)
-        terminal = str(row.status).upper() in TERMINAL
-        cause = (
-            (row.failure_category or "unknown") if outcome == "failed" else "none"
-        )
-        items.append(
-            rg.RunGroupMember(
-                id=row.id,
-                flow_id=row.flow_id,
-                flow_name=row.flow.name if row.flow else None,
-                status=row.status,
-                outcome=outcome,
-                failure_category=row.failure_category,
-                cause_label=failure_category_label(cause),
-                start_time=row.start_time,
-                end_time=row.end_time,
-                subject=row.trigger_subject,
-                subject_url=_http_url(row.trigger_subject_url),
-                estimated_cost_usd=(
-                    float(row.estimated_cost)
-                    if row.estimated_cost is not None
-                    else None
-                ),
-                runner_name=runners.get(row.runner_id),
-                can_stop=may_execute and not terminal,
-                can_retry=bool(
-                    may_execute
-                    and terminal
-                    and row.flow is not None
-                    and row.flow.retired_at is None
-                ),
-            )
-        )
+    items = [_run_member(row, may_execute) for row in page]
     next_cursor = None
     if len(rows) > limit and page:
         last = page[-1]
         next_cursor = rg.encode_cursor(
             {"t": last.start_time.isoformat(), "i": str(last.id)}
+            if sort == "-started"
+            else {"sort": sort, "o": offset + limit}
         )
     return rg.RunGroupMemberPage(items=items, next_cursor=next_cursor)
 
@@ -507,7 +548,14 @@ def _selection(db: Session, user: User, selection_id: str) -> Any:
 
 
 def _item_page(
-    db: Session, selection_id: Any, cursor: Optional[str], limit: int, outcome: Any
+    db: Session,
+    selection_id: Any,
+    cursor: Optional[str],
+    limit: int,
+    outcome: Any,
+    *,
+    viewer: User | None = None,
+    kind: str = "",
 ) -> tuple[List[ws.SelectionItem], Optional[str]]:
     try:
         position = rg.decode_cursor(cursor)
@@ -521,7 +569,12 @@ def _item_page(
     next_cursor = (
         rg.encode_cursor({"p": page[-1].position}) if len(rows) > limit else None
     )
-    return [ws.SelectionItem(**work_selection.item_view(r)) for r in page], next_cursor
+    views = (
+        work_selection.receipt_views(db, viewer, kind, page)
+        if viewer is not None
+        else [work_selection.item_view(r) for r in page]
+    )
+    return [ws.SelectionItem(**view) for view in views], next_cursor
 
 
 @flow_router.post("/work-selections/preview", response_model=ws.SelectionPreview)
@@ -579,7 +632,15 @@ def read_work_selection_items(
 ) -> ws.SelectionItemPage:
     """A page of a selection's items with their current outcome."""
     selection = _selection(db, current_user, selection_id)
-    items, next_cursor = _item_page(db, selection.id, cursor, limit, outcome)
+    items, next_cursor = _item_page(
+        db,
+        selection.id,
+        cursor,
+        limit,
+        outcome,
+        viewer=current_user,
+        kind=selection.kind,
+    )
     return ws.SelectionItemPage(items=items, next_cursor=next_cursor)
 
 

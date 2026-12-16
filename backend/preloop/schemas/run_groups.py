@@ -12,6 +12,11 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from preloop.models.schemas.flow_execution import (
+    ExecutionModelProjection,
+    ExecutionRunnerSummary,
+)
+
 
 def encode_cursor(value: Dict[str, Any]) -> str:
     """Encode a page position as an opaque URL-safe string.
@@ -98,7 +103,7 @@ class RunCount(BaseModel):
     groups: RunGroupCounts
 
 
-class RunGroupMember(BaseModel):
+class RunGroupMember(ExecutionModelProjection):
     """One run row inside a group."""
 
     id: UUID
@@ -114,6 +119,20 @@ class RunGroupMember(BaseModel):
     subject_url: Optional[str] = None
     estimated_cost_usd: Optional[float] = None
     runner_name: Optional[str] = None
+    trigger_subject_ci: str | None = None
+    trigger_subject_ci_url: str | None = None
+    runner: ExecutionRunnerSummary | None = None
+    queued_reason: str | None = None
+    routing_reason: str | None = None
+    parked_at: datetime | None = None
+    park_expires_at: datetime | None = None
+    park_resume_of: UUID | None = None
+    tool_calls_count: int | None = None
+    precheck_reason: str | None = None
+    precheck_skip_count: int | None = None
+    precheck_summary: str | None = None
+    waiting_for_owner: bool = False
+    has_session: bool = False
     can_stop: bool = False
     can_retry: bool = False
 

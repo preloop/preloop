@@ -1,3 +1,6 @@
+import { sendKeys, setViewport } from '@web/test-runner-commands';
+import { defaultRunsState, runFilters } from './grouped-runs';
+import type { WorkSelectionRequest } from '../../run-groups-api';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { invalidateApiCaches } from '../../api';
@@ -258,5 +261,538 @@ describe('Runs grouped behind the personal switch', () => {
     const second = calls.find((url) => url.searchParams.get('cursor') === '50')!;
     // Every later read of the view repeats the first read's snapshot.
     expect(second.searchParams.get('as_of')).to.equal(AS_OF);
+  });
+
+  it('distinguishes legacy statuses, skipped, cause and bounded Inbox links', () => {
+    for (const exact of [
+      'PENDING',
+      'WAITING_FOR_HUMAN',
+      'STOPPED',
+      'TIMEOUT',
+      'TIMED_OUT',
+    ]) {
+      const state = defaultRunsState(
+        '?status=' + exact + '&range=week&flow_id=flow-a'
+      );
+      expect(runFilters(state).exact_status).to.equal(
+        exact === 'TIMED_OUT' ? 'TIMEOUT' : exact
+      );
+      expect(state.range).to.equal('7d');
+    }
+    const params = runFilters(
+      defaultRunsState(
+        '?group=cause&status=FAILED&cause=timeout&from=2026-01-01&to=2026-01-30'
+      )
+    );
+    expect(params).to.deep.include({
+      status: ['failed'],
+      cause: 'timeout',
+      started_after: '2026-01-01',
+      started_before: '2026-01-30',
+    });
+    expect(
+      runFilters(defaultRunsState('?status=SKIPPED&skipped=hidden'))
+        .include_skipped
+    ).to.equal(true);
+  });
+
+  it('hides data on access loss, including an open review', async () => {
+    const view = await mount(true);
+    await waitUntil(() =>
+      page(view)?.shadowRoot?.querySelector('button.toggle')
+    );
+    const root = page(view)!.shadowRoot!;
+    root.querySelector<HTMLButtonElement>('button.toggle')!.click();
+    await waitUntil(() => root.querySelector('.member'));
+    cache.dispose();
+    await waitUntil(() => root.querySelector('[role=alert]'));
+    expect(root.textContent).to.contain('You cannot see runs in this scope.');
+    expect(root.querySelector('.member,work-selection-dialog')).not.to.exist;
+  });
+
+  it('never reads runs without view permission and never offers Stop without execute', async () => {
+    const hidden = await mount(true, ['view_trackers']);
+    await waitUntil(() =>
+      page(hidden)?.shadowRoot?.querySelector('[role=alert]')
+    );
+    expect(calls.filter((url) => url.pathname.includes('/runs/'))).to.be.empty;
+    const reader = await mount(true, ['view_flows']);
+    await waitUntil(() =>
+      page(reader)?.shadowRoot?.querySelector('button.toggle')
+    );
+    const root = page(reader)!.shadowRoot!;
+    root.querySelector<HTMLButtonElement>('button.toggle')!.click();
+    await waitUntil(() => root.querySelector('.member'));
+    expect(root.querySelector('[data-anchor^="stop:"],.menu')).to.equal(null);
+  });
+
+  it('preserves filters, focus and a windowed multi-page expansion on Back', async () => {
+    history.replaceState(
+      null,
+      '',
+      '?group=cause&status=FAILED&range=week#work'
+    );
+    const view = await mount(true);
+    await waitUntil(() =>
+      page(view)?.shadowRoot?.querySelector('button.toggle')
+    );
+    const root = page(view)!.shadowRoot!;
+    root.querySelector<HTMLButtonElement>('button.toggle')!.click();
+    await waitUntil(() => root.querySelector('[data-more=members]'));
+    root.querySelector<HTMLButtonElement>('[data-more=members]')!.click();
+    await waitUntil(() =>
+      root.querySelector('.group-tools')?.textContent?.includes('100')
+    );
+    expect(root.querySelectorAll('.member').length).to.be.lessThan(50);
+    const link = root.querySelector<HTMLAnchorElement>('.member a.case')!;
+    const anchor = link.dataset.anchor;
+    link.focus();
+    view.remove();
+    const restored = await mount(true);
+    await waitUntil(
+      () =>
+        page(restored)?.shadowRoot?.activeElement?.getAttribute(
+          'data-anchor'
+        ) === anchor
+    );
+    const back = page(restored)!.shadowRoot!;
+    expect(
+      back.querySelector('button.toggle')!.getAttribute('aria-expanded')
+    ).to.equal('true');
+    expect(back.querySelector('.group-tools')!.textContent).to.include('100');
+    expect(back.querySelector('[aria-selected=true]')!.textContent).to.contain(
+      'Cause'
+    );
+    expect(location.hash).to.equal('#work');
+  });
+
+  it('keeps 44px targets, keyboard menus, filters and focus return at 390px', async () => {
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    try {
+      await setViewport({ width: 390, height: 844 });
+      const view = await mount(true);
+      await waitUntil(() =>
+        page(view)?.shadowRoot?.querySelector('button.toggle')
+      );
+      const root = page(view)!.shadowRoot!;
+      const tab = root.querySelector<HTMLButtonElement>(
+        '[aria-selected=true]'
+      )!;
+      tab.focus();
+      await sendKeys({ press: 'ArrowRight' });
+      await waitUntil(
+        () => root.activeElement?.textContent?.trim() === 'Outcome'
+      );
+      const filters = root.querySelector<HTMLButtonElement>(
+        '[aria-controls=run-filters]'
+      )!;
+      filters.focus();
+      await sendKeys({ press: 'Enter' });
+      await waitUntil(() => root.querySelector('sl-drawer[open]'));
+      await sendKeys({ press: 'Escape' });
+      await waitUntil(
+        () =>
+          root.activeElement === filters &&
+          !root.querySelector('sl-drawer[open]')
+      );
+      root.querySelector<HTMLButtonElement>('button.toggle')!.click();
+      await waitUntil(() => root.querySelector('.member button.icon'));
+      const more = root.querySelector<HTMLButtonElement>(
+        '.member button.icon'
+      )!;
+      more.focus();
+      await sendKeys({ press: 'Enter' });
+      await waitUntil(() => root.activeElement?.matches('[role=menuitem]'));
+      await sendKeys({ press: 'Escape' });
+      await waitUntil(() => root.activeElement === more);
+      for (const node of root.querySelectorAll<HTMLElement>(
+        'button,.case,summary,.execution-subject-link,select'
+      )) {
+        const box = node.getBoundingClientRect();
+        if (!box.width) continue;
+        expect(box.width, node.className).to.be.at.least(44);
+        expect(box.height, node.className).to.be.at.least(44);
+      }
+    } finally {
+      await setViewport(viewport);
+    }
+  });
+
+  it('sends exact group scope and shows stopped, finished and rejected attempts separately', async () => {
+    history.replaceState(
+      null,
+      '',
+      '?flow=flow-a&range=day&exact_status=PENDING&runner_id=r&tracker_id=t'
+    );
+    const stub = window.fetch as sinon.SinonStub;
+    const receipts = ['applied', 'already', 'rejected'];
+    let body: WorkSelectionRequest | undefined;
+    const view = await mount(true);
+    await waitUntil(() =>
+      page(view)?.shadowRoot?.querySelector('button.toggle')
+    );
+    const root = page(view)!.shadowRoot!;
+    root.querySelector<HTMLButtonElement>('button.toggle')!.click();
+    await waitUntil(() => root.querySelector('.member'));
+    stub.callsFake(async (input: string, init: RequestInit) => {
+      const url = new URL(input, location.origin);
+      if (url.pathname.endsWith('/preview')) {
+        body = JSON.parse(String(init.body));
+        return json({
+          id: 's',
+          eligible_count: 3,
+          already_count: 0,
+          changed_count: 0,
+          blocked_count: 0,
+          items_preview: [
+            {
+              target_id: 'a',
+              outcome: 'eligible',
+              name: 'Flow',
+              subject: 'Specific change',
+            },
+          ],
+          next_cursor: null,
+        });
+      }
+      if (url.pathname.endsWith('/apply'))
+        return json({
+          id: 's',
+          state: 'applied',
+          counts: { eligible: 3, already: 1, applied: 1, rejected: 1 },
+        });
+      const outcome = url.searchParams.get('outcome');
+      return json({
+        items: [
+          {
+            target_id: outcome,
+            name: 'Flow',
+            subject: 'Change ' + outcome,
+            outcome,
+          },
+        ],
+        next_cursor: null,
+      });
+    });
+    const trigger = root.querySelector<HTMLButtonElement>(
+      '[data-anchor^="stop:"]'
+    )!;
+    trigger.click();
+    const dialog = root.querySelector('work-selection-dialog')!.shadowRoot!;
+    await waitUntil(() => dialog.querySelector('.confirm'));
+    expect(dialog.textContent).to.contain('Specific change');
+    expect(body?.scope.type).to.equal('query');
+    if (body?.scope.type === 'query') {
+      expect(body.scope.as_of).to.equal(AS_OF);
+      expect(body.scope.group).to.deep.equal({ by: 'flow', key: 'flow-a' });
+      expect(body.scope.filters).to.deep.include({
+        flow_id: 'flow-a',
+        exact_status: 'PENDING',
+        active_only: true,
+        runner_id: 'r',
+        tracker_id: 't',
+      });
+    }
+    dialog.querySelector<HTMLButtonElement>('.confirm')!.click();
+    await waitUntil(
+      () => dialog.querySelectorAll('.receipts .item').length === 3
+    );
+    for (const [index, label] of [
+      'Stopped',
+      'Already finished',
+      'Rejected',
+    ].entries())
+      expect(
+        dialog.querySelector('[data-outcome=' + receipts[index] + ']')!
+          .textContent
+      ).to.include(label);
+  });
+
+  it('keeps the previous snapshot on refresh failure and retries counts separately', async () => {
+    const view = await mount(true);
+    await waitUntil(() =>
+      page(view)?.shadowRoot?.querySelector('button.toggle')
+    );
+    const root = page(view)!.shadowRoot!;
+    root.querySelector<HTMLButtonElement>('button.toggle')!.click();
+    await waitUntil(() => root.querySelector('.member a.case'));
+    const stub = window.fetch as sinon.SinonStub;
+    stub.callsFake(async () => json({}, 503));
+    root.querySelector<HTMLButtonElement>('.refresh')!.click();
+    await waitUntil(() =>
+      root.textContent?.includes('Run groups could not refresh.')
+    );
+    expect(root.textContent).to.contain('Last updated');
+    expect(root.querySelector('.member a.case')).to.exist;
+    expect(
+      root.querySelector<HTMLButtonElement>('[data-anchor^="stop:"]')!.disabled
+    ).to.be.true;
+    stub.callsFake(async (input: string) => {
+      const url = new URL(input, location.origin);
+      if (url.pathname.endsWith('/runs/groups'))
+        return json({
+          as_of: AS_OF,
+          items: [group('flow-a', 'Updated', 3, 1)],
+          next_cursor: null,
+        });
+      if (url.pathname.endsWith('/runs'))
+        return json({ items: [run(2)], next_cursor: null });
+      return json({}, 503);
+    });
+    root.querySelector<HTMLButtonElement>('.notice button')!.click();
+    await waitUntil(() =>
+      root.textContent?.includes('Run count could not refresh.')
+    );
+    expect(root.textContent).to.contain('Updated');
+    expect(root.textContent).to.contain('Count unavailable');
+    stub.callsFake(async () =>
+      json({ matched: 3, total: 7, groups: { flow: 1 } })
+    );
+    root.querySelector<HTMLButtonElement>('.notice button')!.click();
+    await waitUntil(() => root.textContent?.includes('3 of 7 runs'));
+    expect(root.textContent).not.to.contain('Run count could not refresh.');
+  });
+
+  it('distinguishes no runs from no matches and offers the appropriate exit', async () => {
+    history.replaceState(null, '', '?range=all&q=missing');
+    (window.fetch as sinon.SinonStub).callsFake(async (input: string) =>
+      input.includes('/runs/groups')
+        ? json({ as_of: AS_OF, items: [], next_cursor: null })
+        : json({ matched: 0, total: 0, groups: { flow: 0 } })
+    );
+    const view = await mount(true);
+    await waitUntil(() =>
+      page(view)?.shadowRoot?.querySelector('.empty button')
+    );
+    const root = page(view)!.shadowRoot!;
+    expect(root.textContent).to.contain('No matching runs');
+    root.querySelector<HTMLButtonElement>('.empty button')!.click();
+    await waitUntil(() =>
+      root.querySelector('.empty a[href="/console/flows"]')
+    );
+    expect(root.querySelector('.count')?.textContent?.trim()).to.equal('');
+  });
+
+  it('shows a partial subtotal and keeps subject and CI links distinct from case navigation', async () => {
+    const stub = window.fetch as sinon.SinonStub;
+    stub.callsFake(async (input: string) => {
+      if (input.includes('/runs/groups?'))
+        return json({
+          as_of: AS_OF,
+          items: [{ ...group('flow-a', 'Review work', 3, 1), priced_runs: 2 }],
+          next_cursor: null,
+        });
+      if (input.includes('/runs?'))
+        return json({
+          items: [
+            {
+              ...run(1),
+              trigger_subject_ci: 'Build',
+              trigger_subject_ci_url: 'https://example.com/build',
+            },
+            {
+              ...run(2),
+              subject_url: 'javascript:void(0)',
+              estimated_cost_usd: null,
+            },
+          ],
+          next_cursor: null,
+        });
+      return json({ matched: 3, total: 3, groups: { flow: 1 } });
+    });
+    const view = await mount(true);
+    await waitUntil(() =>
+      page(view)?.shadowRoot?.querySelector('button.toggle')
+    );
+    const root = page(view)!.shadowRoot!;
+    expect(root.textContent).to.contain('2 of 3 priced');
+    root.querySelector<HTMLButtonElement>('button.toggle')!.click();
+    await waitUntil(() => root.querySelector('.member a.case'));
+    const external = root.querySelectorAll<HTMLAnchorElement>(
+      '.member a.execution-subject-link'
+    );
+    expect(external).to.have.length(2);
+    for (const a of external) {
+      expect(a.target).to.equal('_blank');
+      expect(a.rel).to.equal('noopener noreferrer');
+    }
+    expect(root.querySelector('a[href^="javascript:"]')).not.to.exist;
+    expect(root.textContent).to.contain('No price');
+  });
+
+  it('keeps every legacy column available and requests multi-column sorting from the server', async () => {
+    const prior = { width: window.innerWidth, height: window.innerHeight };
+    try {
+      await setViewport({ width: 1440, height: 900 });
+      const view = await mount(true);
+      await waitUntil(() =>
+        page(view)?.shadowRoot?.querySelector('button.toggle')
+      );
+      const root = page(view)!.shadowRoot!;
+      root.querySelector<HTMLButtonElement>('button.toggle')!.click();
+      await waitUntil(() => root.querySelector('column-picker'));
+      const picker = root.querySelector('column-picker')!;
+      for (const id of ['tokens-in', 'tokens-out', 'tokens-cached'])
+        picker.dispatchEvent(
+          new CustomEvent('column-toggle', { detail: { id, visible: true } })
+        );
+      const ids = [
+        'flow',
+        'subject',
+        'status',
+        'started',
+        'duration',
+        'model',
+        'tools',
+        'tokens',
+        'tokens-in',
+        'tokens-out',
+        'tokens-cached',
+        'cost',
+      ];
+      await waitUntil(
+        () => root.querySelectorAll('[data-sort-key]').length === ids.length
+      );
+      expect(
+        Array.from(
+          root.querySelectorAll<HTMLElement>('[data-sort-key]'),
+          (el) => el.dataset.sortKey
+        )
+      ).to.deep.equal(ids);
+      root.querySelector<HTMLButtonElement>('[data-sort-key="cost"]')!.click();
+      await waitUntil(() =>
+        calls.some((c) => c.searchParams.get('sort') === '-cost')
+      );
+      root
+        .querySelector<HTMLButtonElement>('[data-sort-key="subject"]')!
+        .dispatchEvent(new MouseEvent('click', { shiftKey: true }));
+      await waitUntil(() =>
+        calls.some((c) => c.searchParams.get('sort') === '-cost,-subject')
+      );
+      expect(root.querySelectorAll('[aria-sort="descending"]')).to.have.length(
+        2
+      );
+    } finally {
+      await setViewport(prior);
+    }
+  });
+
+  it('keeps the legacy raw status distinct from a linked failure bucket', () => {
+    for (const exact of [
+      'RUNNING',
+      'SUCCEEDED',
+      'FAILED',
+      'CANCELLED',
+      'SKIPPED',
+    ]) {
+      const legacy = defaultRunsState('?flow_id=flow-a&status=' + exact);
+      expect(runFilters(legacy).exact_status).to.equal(exact);
+      expect(legacy.range).to.equal('all');
+    }
+    const inbox = defaultRunsState('?group=cause&status=FAILED');
+    expect(runFilters(inbox).exact_status).to.equal(undefined);
+    expect(inbox.range).to.equal('30d');
+  });
+
+  it('rejects late counts from a superseded failure filter', async () => {
+    const view = await mount(true);
+    await waitUntil(() =>
+      page(view)?.shadowRoot?.querySelector('button.toggle')
+    );
+    const root = page(view)!.shadowRoot!;
+    let late!: (value: Response) => void;
+    (window.fetch as sinon.SinonStub).callsFake(async (input: string) => {
+      const url = new URL(input, location.origin);
+      if (url.pathname.endsWith('/runs/groups'))
+        return json({
+          as_of: AS_OF,
+          items: [group('flow-a', 'Review work', 3, 1)],
+          next_cursor: null,
+        });
+      if (url.searchParams.get('status') === 'failed')
+        return new Promise<Response>((resolve) => {
+          late = resolve;
+        });
+      return json({ matched: 17, total: 20, groups: { flow: 1, cause: 1 } });
+    });
+    const action = root.querySelector<HTMLButtonElement>(
+      '.page-head .primary'
+    )!;
+    action.click();
+    await waitUntil(() => !!late);
+    action.click();
+    await waitUntil(() =>
+      root.querySelector('.count')?.textContent?.includes('17 of 20')
+    );
+    late(json({ matched: 1, total: 20, groups: { cause: 1 } }));
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(root.querySelector('.count')?.textContent).to.contain('17 of 20');
+  });
+
+  it('previews a retry, keeps it pending and returns focus on refusal', async () => {
+    const view = await mount(true);
+    await waitUntil(() =>
+      page(view)?.shadowRoot?.querySelector('button.toggle')
+    );
+    const root = page(view)!.shadowRoot!;
+    root.querySelector<HTMLButtonElement>('button.toggle')!.click();
+    await waitUntil(() => root.querySelector('.member .menu button'));
+    let finish!: (value: Response) => void;
+    let sends = 0;
+    (window.fetch as sinon.SinonStub).callsFake(async (input: string) => {
+      if (input.endsWith('/retry')) {
+        sends++;
+        return new Promise<Response>((resolve) => {
+          finish = resolve;
+        });
+      }
+      return json({});
+    });
+    root.querySelector<HTMLButtonElement>('.member .menu button')!.click();
+    await waitUntil(() => root.querySelector('.menu-list button'));
+    root.querySelector<HTMLButtonElement>('.menu-list button')!.click();
+    const confirm = () =>
+      document
+        .querySelector('confirm-dialog')
+        ?.shadowRoot?.querySelector<HTMLElement>(
+          '[data-testid=confirm-dialog-confirm]'
+        );
+    await waitUntil(() => confirm());
+    expect(sends).to.equal(0);
+    confirm()!.click();
+    await waitUntil(() =>
+      root.querySelector('.member')?.textContent?.includes('Starting')
+    );
+    expect(root.querySelector('.member')!.querySelector('.menu')).not.to.exist;
+    finish(json({ detail: 'This flow was retired.' }, 409));
+    await waitUntil(() => root.querySelector('.member .refusal'));
+    expect(root.querySelector('.member')!.textContent).to.contain(
+      'This flow was retired.'
+    );
+    expect(sends).to.equal(1);
+    await waitUntil(
+      () => root.activeElement === root.querySelector('.member .menu button')
+    );
+    document.querySelector('confirm-dialog')?.remove();
+  });
+
+  it('wraps the toolbar before the count can extend past a narrow pane', async () => {
+    const viewport = { width: innerWidth, height: innerHeight };
+    try {
+      await setViewport({ width: 767, height: 844 });
+      const view = await mount(true);
+      await waitUntil(() =>
+        page(view)
+          ?.shadowRoot?.querySelector('.count')
+          ?.textContent?.includes('412')
+      );
+      const root = page(view)!.shadowRoot!;
+      const search = root.querySelector('.search')!.getBoundingClientRect();
+      const count = root.querySelector('.count')!.getBoundingClientRect();
+      expect(count.top).to.be.at.least(search.bottom);
+      expect(count.right).to.be.at.most(innerWidth);
+    } finally {
+      await setViewport(viewport);
+    }
   });
 });
