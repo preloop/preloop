@@ -67,6 +67,99 @@ describe('inbox-notice', () => {
     localStorage.removeItem('accessToken');
   });
 
+  it('keeps the full setup command, inspectable before copying, in Inbox', async () => {
+    const notice = await mount(
+      row(
+        'failures',
+        {
+          source: 'agent',
+          agent_id: 'one',
+          agent_kind: 'codex',
+          onboarding_state: 'incomplete',
+          can_manage: true,
+        },
+        { title: 'Example agent', id: 'agent:one' }
+      ),
+      ['view_agents', 'manage_agents']
+    );
+    expect(notice.shadowRoot!.querySelector('code')!.textContent).to.equal(
+      "preloop agents onboard 'Example agent'"
+    );
+    expect(
+      notice
+        .shadowRoot!.querySelector('sl-copy-button')!
+        .getAttribute('copy-label')
+    ).to.equal('Copy command');
+  });
+
+  it('puts the compact agent links on the title line with one short sentence', async () => {
+    const started = new Date(Date.now() - 3600 * 1000).toISOString();
+    const notice = await fixture<InboxNotice>(
+      html`<inbox-notice
+        compact
+        .row=${row(
+          'failures',
+          {
+            source: 'agent',
+            agent_id: 'one',
+            agent_kind: 'codex',
+            failed: 3,
+            total: 12,
+            started_at: started,
+            session_id: 's1',
+            live_validation_status: 'failed',
+            last_validated_at: started,
+          },
+          { title: 'Example agent', id: 'agent:one' }
+        )}
+        .permissions=${['view_agents', 'view_runtime_sessions']}
+        ><p slot="title">Example agent</p></inbox-notice
+      >`
+    );
+    const root = notice.shadowRoot!;
+    const head = root.querySelector('.head')!;
+    expect(head.querySelector('slot[name="title"]')).to.exist;
+    const links = [...head.querySelectorAll('nav a')].map((a) => a.textContent);
+    expect(links).to.deep.equal([
+      'Open agent',
+      'Open session',
+      'Open in Inbox',
+    ]);
+    const short = root.querySelectorAll('p.short');
+    expect(short).to.have.length(1);
+    expect(short[0].textContent!.replace(/\s+/g, ' ')).to.contain(
+      '3 of 12 requests failed in the session started'
+    );
+    expect(short[0].textContent).to.contain('Live check failed');
+    // No dismissal or removal from Home: those stay in Inbox.
+    expect(root.querySelector('sl-dropdown, sl-button')).to.equal(null);
+  });
+
+  it('hides Open session from a person who may not read sessions', async () => {
+    const notice = await fixture<InboxNotice>(
+      html`<inbox-notice
+        compact
+        .row=${row('failures', {
+          source: 'agent',
+          agent_id: 'one',
+          agent_kind: 'custom',
+          onboarding_state: 'incomplete',
+          failed: 1,
+          total: 2,
+          session_id: 's1',
+        })}
+        .permissions=${['view_agents']}
+      ></inbox-notice>`
+    );
+    const links = [...notice.shadowRoot!.querySelectorAll('nav a')].map(
+      (a) => a.textContent
+    );
+    expect(links).to.deep.equal(['Open agent', 'Open in Inbox']);
+    expect(notice.shadowRoot!.textContent).to.contain(
+      'Not started on its machine yet.'
+    );
+  });
+
   it('limits custom agent repair, session and dismissal actions to their readers', async () => {
     const item = row('failures', {
       source: 'agent',
