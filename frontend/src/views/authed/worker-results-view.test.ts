@@ -69,15 +69,13 @@ describe('Worker results', () => {
       accessRevision: '1',
     });
     setConsoleSession({ enabled: true, permissions: null, cache });
-    const fetch = sinon
-      .stub(window, 'fetch')
-      .callsFake(async (input) =>
-        String(input).includes('/counts')
-          ? Response.json({
-              counts: { all: 12, exceptions: 3, needs_owner: 1 },
-            })
-          : Response.json({ items: [child], has_more: false })
-      );
+    const fetch = sinon.stub(window, 'fetch').callsFake(async (input) =>
+      String(input).includes('/counts')
+        ? Response.json({
+            counts: { all: 12, exceptions: 3, needs_owner: 1 },
+          })
+        : Response.json({ items: [child], has_more: false })
+    );
     try {
       const view = await fixture<WorkerResultsView>(
         html`<worker-results-view></worker-results-view>`
