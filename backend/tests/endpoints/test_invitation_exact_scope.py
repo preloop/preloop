@@ -689,12 +689,65 @@ def test_new_approvers_must_be_active_account_members(
     assert added.status_code == 400
 
 
+@pytest.mark.parametrize("reviewed", [False, True])
+@pytest.mark.parametrize("stored_repeat", [False, True])
+def test_repeated_invitation_roles_are_granted_once(
+    client: TestClient,
+    db_session: Session,
+    admin: models.User,
+    mail: MagicMock,
+    reviewed: bool,
+    stored_repeat: bool,
+) -> None:
+    """New and pending invitations preserve each distinct role in request order."""
+    first = _role(db_session, admin.account_id)
+    second = crud_role.create(
+        db_session, obj_in={"account_id": admin.account_id, "name": "Operator"}
+    )
+    roles = [str(first.id), str(second.id)]
+    repeated = [*roles, roles[0]]
+    response = client.post(
+        API,
+        json={
+            "email": EMAIL,
+            "role_ids": roles if stored_repeat else repeated,
+            "no_tools": reviewed,
+        },
+    )
+    assert response.status_code == 201
+    data = response.json()
+    assert data["role_ids"] == ",".join(roles)
+    assert (data["scope_digest"] is not None) == reviewed
+    invitation = _invitation(db_session, data["id"])
+    assert invitation.role_ids == data["role_ids"]
+    if stored_repeat:
+        # Older invitations can have repeated entries with the same scope digest.
+        crud_user_invitation.update(
+            db_session, db_obj=invitation, obj_in={"role_ids": ",".join(repeated)}
+        )
+
+    result = _accept(db_session, mail, username="new_member")
+    assert _invitation(db_session, data["id"]).role_ids == ",".join(roles)
+    grants = crud_user_role.get_by_user(db_session, user_id=UUID(result["user_id"]))
+    assert sorted(str(grant.role_id) for grant in grants) == sorted(roles)
+    receipts = crud_audit_log.get_by_account(
+        db_session, account_id=admin.account_id, action="invitation_accepted"
+    )
+    assert len(receipts) == 1
+    details = receipts[0].details
+    assert details is not None
+    assert details["role_ids"] == roles
+    assert details["scope_digest"] == data["scope_digest"]
+
+
+@pytest.mark.parametrize("reviewed", [False, True])
 @pytest.mark.parametrize("fail_after_grant", [False, True])
 def test_provider_assignment_cannot_publish_partial_membership(
     client: TestClient,
     db_session: Session,
     admin: models.User,
     mail: MagicMock,
+    reviewed: bool,
     fail_after_grant: bool,
 ) -> None:
     """The role CRUD may commit its assignment without publishing an incomplete invite."""
@@ -709,24 +762,49 @@ def test_provider_assignment_cannot_publish_partial_membership(
                 db, user_id=user.id, role_id=UUID(invitation.role_ids)
             )
 
-    data = _exact(client, db_session, admin)
+    if reviewed:
+        data = _exact(client, db_session, admin)
+    else:
+        response = client.post(
+            API,
+            json={
+                "email": EMAIL,
+                "role_ids": [str(_role(db_session, admin.account_id).id)],
+                "team_ids": [str(_team(db_session, admin.account_id).id)],
+            },
+        )
+        assert response.status_code == 201
+        data = response.json()
     public = client.get(f"{API}/public/{mail.call_args.kwargs['token']}").json()
     assert public["tool_set_name"] == data["tool_set_name"]
     assert public["workflow_name"] == data["workflow_name"]
-    with patch.object(multiuser, "access_control", return_value=RoleProvider()):
+    with (
+        patch.object(multiuser, "access_control", return_value=RoleProvider()),
+        patch.object(db_session, "commit", wraps=db_session.commit) as commit,
+    ):
         if fail_after_grant:
             with patch.object(crud_team, "add_member_flush", side_effect=_boom):
                 with pytest.raises(RuntimeError):
-                    _accept(db_session, mail)
-            assert crud_user.get_by_username(db_session, username="jane") is None
+                    _accept(db_session, mail, username="new_member")
+            commit.assert_not_called()
+            assert crud_user.get_by_username(db_session, username="new_member") is None
             assert _invitation(db_session, data["id"]).status == "pending"
-        else:
-            result = _accept(db_session, mail)
-            roles = crud_user_role.get_by_user(
-                db_session, user_id=UUID(result["user_id"])
+            assert not crud_audit_log.get_by_account(
+                db_session, account_id=admin.account_id, action="invitation_accepted"
             )
-            assert [str(grant.role_id) for grant in roles] == [data["role_ids"]]
-            assert _invitation(db_session, data["id"]).status == "accepted"
+        result = _accept(db_session, mail, username="new_member")
+        commit.assert_called_once_with()
+        user_id = UUID(result["user_id"])
+        roles = crud_user_role.get_by_user(db_session, user_id=user_id)
+        assert [str(grant.role_id) for grant in roles] == [data["role_ids"]]
+        assert crud_team.get_membership(
+            db_session, team_id=UUID(data["team_ids"]), user_id=user_id
+        )
+        assert _invitation(db_session, data["id"]).status == "accepted"
+        receipts = crud_audit_log.get_by_account(
+            db_session, account_id=admin.account_id, action="invitation_accepted"
+        )
+        assert len(receipts) == 1
 
 
 def test_legacy_writer_cannot_accept_a_reviewed_set(
