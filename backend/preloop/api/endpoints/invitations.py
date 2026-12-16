@@ -40,7 +40,6 @@ from preloop.schemas.invitation import (
 from preloop.services import multiuser
 from preloop.services.multiuser import (
     InvitationScopeUnavailableError,
-    apply_exact_invitation_roles,
     apply_invitation_roles,
     email_exists,
     enforce_seat_available,
@@ -137,6 +136,11 @@ def _no_tools_set(db: Session, current_user: User) -> models.ToolSet:
         A set with no members, no rules and no built-in tools.
     """
     return tool_sets.protected_empty(db, current_user)
+
+
+def _unique_role_ids(role_ids: list[UUID]) -> list[str]:
+    """Keep the first occurrence of each role, matching the scope digest's set."""
+    return [str(role_id) for role_id in dict.fromkeys(role_ids)]
 
 
 def _plan_exact_scope(
@@ -295,12 +299,9 @@ def issue_invitation(
         )
 
     # Roles are an access control overlay; core rejects them with 402.
-    validated_role_ids = [
-        str(role_id)
-        for role_id in validate_invitation_roles(
-            db, current_user, invitation_data.role_ids
-        )
-    ]
+    validated_role_ids = _unique_role_ids(
+        validate_invitation_roles(db, current_user, invitation_data.role_ids)
+    )
 
     # Validate that all team_ids belong to the current account
     # Security: Prevent cross-account team assignment
@@ -932,8 +933,16 @@ def _redeem(
         if crud_user_invitation.current_digest(db, locked) != locked.scope_digest:
             raise _stale()
         user_dict = {**user_dict, "tool_set_id": locked.tool_set_id}
+
+    # Older invitations may repeat a role. Keep the provider and receipt in sync.
+    stored_roles = split_ids(locked.role_ids)
+    role_ids = _unique_role_ids(stored_roles)
+    if len(role_ids) < len(stored_roles):
+        crud_user_invitation.update(
+            db, db_obj=locked, obj_in={"role_ids": ",".join(role_ids)}, commit=False
+        )
     receipt: dict[str, Any] = {
-        "role_ids": [str(r) for r in split_ids(locked.role_ids)],
+        "role_ids": role_ids,
         "team_ids": [str(t) for t in split_ids(locked.team_ids)],
         "tool_set_id": str(locked.tool_set_id) if locked.tool_set_id else None,
         "workflow_id": str(locked.workflow_id) if locked.workflow_id else None,
@@ -945,14 +954,10 @@ def _redeem(
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    if exact:
-        try:
-            apply_exact_invitation_roles(db, user, locked)
-        except InvitationScopeUnavailableError as exc:
-            raise _stale() from exc
-    else:
-        # Legacy: stored roles are granted by the overlay, if any.
+    try:
         apply_invitation_roles(db, user, locked)
+    except InvitationScopeUnavailableError as exc:
+        raise _stale() from exc
 
     for team_id in split_ids(locked.team_ids):
         try:
