@@ -883,6 +883,7 @@ def _page_viewable_flows(
     lightweight: bool,
     catalogue: FlowListQuery | None = None,
     lookup: Literal["ci", "chat"] | None = None,
+    name_query: str = "",
 ) -> list[Any]:
     """Return one page of the flows the caller may view, and set the total.
 
@@ -898,18 +899,22 @@ def _page_viewable_flows(
         limit: Maximum number of flows to return.
         lightweight: Load only the summary columns.
         lookup: Load only selector inputs.
-        catalogue: Optional interactive summary filters and order.
+        name_query: Literal substring of the display name.
 
     Returns:
         The requested page of visible flows, in creation order by default.
     """
     projection: dict[str, Any] = {"lookup": lookup} if lookup else {}
-    scope: dict[str, Any] = {"catalogue": catalogue} if catalogue else {}
+    if name_query:
+        projection["name_query"] = name_query
     if get_authorizer() is None:
         # Nothing is hidden per row, so page and count in SQL.
         response.headers["X-Total-Count"] = str(
             crud_flow.count_multi(
-                db, account_id=current_user.account_id, include_shared=True, **scope
+                db,
+                account_id=current_user.account_id,
+                include_shared=True,
+                **({"name_query": name_query} if name_query else {}),
             )
         )
         if limit == 0:
@@ -1121,6 +1126,7 @@ def read_flow_summaries(
     limit: int = Query(100, ge=0, le=500),
     include_stats: bool = False,
     stats_since: Optional[datetime] = None,
+    q: Annotated[str, Query(max_length=200, description="Match flow names")] = "",
     current_user: User = Depends(get_current_active_user),
     search: str = "",
     types: Annotated[
@@ -1183,7 +1189,7 @@ def read_flow_summaries(
         skip=skip,
         limit=limit,
         lightweight=True,
-        catalogue=catalogue,
+        name_query=q.strip(),
     )
     if include_stats:
         # The list prints the window's spend and tokens, never the lifetime

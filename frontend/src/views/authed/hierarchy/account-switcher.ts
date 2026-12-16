@@ -153,6 +153,18 @@ export class AccountSwitcher extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
+    const { memberships, accountId } = this.context;
+    if (
+      this.newFrame &&
+      Array.isArray(memberships) &&
+      typeof accountId === 'string' &&
+      memberships.some((m) => m.account_id === accountId)
+    ) {
+      this.memberships = memberships;
+      this.currentId = accountId;
+      this.loaded = true;
+      return;
+    }
     void this.load();
   }
 

@@ -1,3 +1,9 @@
+import {
+  currentConsoleSession,
+  publishInboxAdvisories,
+  inboxTotal,
+} from '../../console-session';
+import { isNewConsole } from '../../utils/console-preferences';
 import { isHistoryUnavailable } from '../../utils/history-window';
 import { clearOnboardingStep } from '../../utils/cli-install';
 import {
@@ -78,6 +84,7 @@ import {
   type ToolSummary,
   getTrackers,
   getUsers,
+  APPROVAL_DECIDED,
   getDiscoveryCandidates,
   getFeatures,
   getUserProfile,
@@ -2396,7 +2403,15 @@ export class DashboardView extends AuthedElement {
         this.scheduleTopicRefresh(route.key, route.run)
       )
     );
+    const onDecision = (): void => {
+      if (currentConsoleSession()?.enabled)
+        this.scheduleTopicRefresh('approvals', () =>
+          this.refreshPendingApprovals()
+        );
+    };
+    window.addEventListener(APPROVAL_DECIDED, onDecision);
     this.unsubscribeRealtime = () => {
+      window.removeEventListener(APPROVAL_DECIDED, onDecision);
       for (const unsubscribe of unsubscribers) {
         unsubscribe();
       }
@@ -4094,6 +4109,7 @@ export class DashboardView extends AuthedElement {
     if (status) {
       params.set('status', status);
     }
+    if (status === 'pending' && isNewConsole()) params.set('inbox', 'true');
     const response = await fetchWithAuth(
       `${REST_API_PREFIX}/approval-requests?${params.toString()}`
     );
@@ -4338,7 +4354,8 @@ export class DashboardView extends AuthedElement {
     shared: PrefetchedAttentionInputs = {}
   ): Promise<void> {
     try {
-      this.attentionInputs = await loadAttentionInputs({
+      const source = currentConsoleSession()?.cache;
+      const inputs = await loadAttentionInputs({
         now: this.overviewLoadTime,
         includeAnsweredItems: false,
         prefetched: {
@@ -4348,6 +4365,10 @@ export class DashboardView extends AuthedElement {
           ...shared,
         },
       });
+      if (!this.isConnected || source !== currentConsoleSession()?.cache)
+        return;
+      this.attentionInputs = inputs;
+      publishInboxAdvisories(this, source, this.attentionItems);
       this.publishAttentionCounts();
     } catch (error) {
       console.error('Failed to load attention inputs', error);
@@ -4731,7 +4752,7 @@ export class DashboardView extends AuthedElement {
   private renderAttentionLink(inStrip = false) {
     return html`<a
       class="attention-strip-all"
-      href="/console/attention"
+      href=${isNewConsole() ? '/console/inbox' : '/console/attention'}
       aria-label=${inStrip ? 'View all items needing attention' : 'Attention'}
       @pointerenter=${this.scheduleAttentionPreload}
       @pointerleave=${this.cancelAttentionPreload}
@@ -4743,7 +4764,12 @@ export class DashboardView extends AuthedElement {
 
   /** Keep the highest-priority issue readable and the full queue one click away. */
   private renderAttentionStrip() {
-    const all = this.attentionItems;
+    const session = currentConsoleSession();
+    const waiting = session?.waiting;
+    const all =
+      waiting === 0
+        ? this.attentionItems.filter((item) => item.kind !== 'approval')
+        : this.attentionItems;
     // Low-tone items (a model priced at $0) are a question, not a problem.
     // They never take a slot from something that is actually wrong, so the
     // strip shows them only when nothing louder is open.
@@ -4754,6 +4780,13 @@ export class DashboardView extends AuthedElement {
       return nothing;
     }
     const [item] = items;
+    const total = inboxTotal();
+    const countLabel =
+      session?.enabled && !lowOnly
+        ? total
+          ? `${this.formatNumber(total)} waiting`
+          : 'Needs attention'
+        : `${this.formatNumber(items.length)} ${lowOnly ? 'worth a look' : 'need attention'}`;
 
     return html`
       <div class="attention-strip ${lowOnly ? 'low-only' : item.severity}">
@@ -4762,10 +4795,7 @@ export class DashboardView extends AuthedElement {
           name=${lowOnly ? 'info-circle' : 'exclamation-triangle'}
           aria-hidden="true"
         ></sl-icon>
-        <span class="attention-strip-count"
-          >${this.formatNumber(items.length)}
-          ${lowOnly ? 'worth a look' : 'need attention'}</span
-        >
+        <span class="attention-strip-count">${countLabel}</span>
         <div class="attention-strip-items">
           <a class="attention-chip-link" href=${attentionItemAnchor(item.id)}
             >${item.title}</a

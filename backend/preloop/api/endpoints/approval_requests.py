@@ -830,6 +830,9 @@ def list_approval_requests(
         bool,
         Query(description="Only answered human items awaiting later delivery"),
     ] = False,
+    inbox: Annotated[
+        bool, Query(description="Only waiting requests routed to this member")
+    ] = False,
     awaiting_me: Annotated[
         bool,
         Query(
@@ -859,6 +862,7 @@ def list_approval_requests(
         tool_name: Filter by tool name
         q: Text search
         uncollected_human_items: Only answered human items awaiting later delivery.
+        inbox: Limit the pending preview to the current recipient.
         awaiting_me: Leave out requests the caller already voted on
         limit: Maximum number of results
         skip: Number of results to skip
@@ -896,6 +900,8 @@ def list_approval_requests(
     }
     if uncollected_human_items:
         filters["uncollected_human_items"] = True
+    if inbox:
+        filters["inbox_user"] = current_user
     if awaiting_me:
         filters["not_voted_by"] = current_user.id
     rows = crud_approval_request.get_multi_by_account(
