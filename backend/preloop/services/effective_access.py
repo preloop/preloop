@@ -106,6 +106,7 @@ class Preview:
     signin: list[dict[str, Any]] = field(default_factory=list)
     #: The outcome once those sign-ins exist; never a verified result.
     if_signed_in: Outcome | None = None
+    matched_rule_id: str | None = None
 
 
 @dataclass
@@ -232,6 +233,18 @@ def _resolve_subject(
     return caller, stage, user_id, None, bound
 
 
+def _assign(
+    sources: list[tool_sets.AssignmentSource], kind: SubjectKind, set_id: UUID
+) -> list[tool_sets.AssignmentSource]:
+    """Replace the direct assignment only. An invitee joins as a member."""
+    direct: Literal["member", "agent", "client"] = (
+        "member" if kind == "invitee" else kind
+    )
+    return [s for s in sources if s.source != direct] + [
+        tool_sets.AssignmentSource(direct, "Proposed assignment", set_id)
+    ]
+
+
 def _surface(
     db: Session,
     account_id: UUID,
@@ -347,7 +360,11 @@ def _credential_stage(
         )
     except connections.ConnectionUnavailableError as exc:
         upstream = {"mode": "none", "auth_type": auth_type}
-        if getattr(exc, "reason", None) == "sign_in_required":
+        if not caller.managed_agent_id and exc.reason in {
+            "sign_in_required",
+            "authorization_incomplete",
+            "reconnect_required",
+        }:
             upstream["missing"] = "own_sign_in"
         return (
             Stage("credential", "Upstream credential", "block", str(exc)),
@@ -468,11 +485,7 @@ def preview_access(
         )
     )
     if proposal is not None and assign_proposal:
-        sources = [s for s in sources if s.source != subject_kind] + [
-            tool_sets.AssignmentSource(
-                subject_kind, "Proposed assignment", proposal.tool_set_id
-            )
-        ]
+        sources = _assign(sources, subject_kind, proposal.tool_set_id)
     surface = _surface(db, account_id, sources, proposal)
     names = tool_sets.set_names(db, account_id, {s.tool_set_id for s in sources})
     if proposal is not None:
@@ -491,7 +504,8 @@ def preview_access(
             "tool_set_id": str(s.tool_set_id),
             "tool_set_name": names.get(s.tool_set_id, ""),
             "inherited": s.source != direct_kind,
-            "proposed": bool(proposal and proposal.tool_set_id == s.tool_set_id),
+            "proposed": invitee_sources is not None
+            or bool(proposal and proposal.tool_set_id == s.tool_set_id),
         }
         for s in sources
     ]
@@ -639,14 +653,16 @@ def preview_access(
             )
         )
     rule_label = decision.rule_description or "Access rule"
+    if rule_label.startswith("Rule matched:"):
+        # The evaluator falls back to the full expression on unnamed rules.
+        rule_label = "Access rule"
     if errors or getattr(decision, "source", None) == "rule_evaluation_error":
-        missing = ", ".join(sorted({str(r["id"]) for r in errors})) or "a rule"
         stages.append(
             Stage(
                 "policy",
                 "Policy",
                 "block" if decision.action == "deny" else "unknown",
-                f"Missing or invalid context for {missing}; a call fails closed",
+                "Supply the missing arguments to check the access rule",
             )
         )
         unknowns.append("Supply the arguments the access rules read.")
@@ -672,16 +688,18 @@ def preview_access(
         stages, server, credential.get("upstream", {}).get("missing") == "own_sign_in"
     )
     route = None
-    if outcome in {"approval_required", "indeterminate"} and any(
-        s.outcome == "approval" for s in stages
-    ):
+    if (
+        outcome == "approval_required"
+        or if_signed_in == "approval_required"
+        or outcome == "indeterminate"
+    ) and any(s.outcome == "approval" for s in stages):
         workflow_id = (
             approval_workflow if decision.action == "require_approval" else None
         )
         route = _workflow_route(db, account_id, workflow_id)
     return Preview(
         outcome=outcome,
-        scope="proposed" if applied else "saved",
+        scope="proposed" if applied or invitee_sources is not None else "saved",
         controlling=controlling,
         stages=stages,
         assignments=assignments,
@@ -690,6 +708,11 @@ def preview_access(
         unknowns=unknowns,
         signin=signin,
         if_signed_in=if_signed_in,
+        matched_rule_id=(
+            next((str(r["id"]) for r in trace if r.get("matched")), None)
+            if getattr(decision, "source", None) == "rule" and not errors
+            else None
+        ),
     )
 
 
@@ -718,7 +741,7 @@ def _invitee_sources(
             )
         )
     for team_id in invitee.team_ids:
-        team = crud_team.get(db, id=team_id, account_id=account_id)
+        team = crud_team.get(db, id=team_id, account_id=str(account_id))
         if team is None or team.account_id != account_id:
             raise PreviewNotFoundError("Team not found")
         if team.tool_set_id is not None:
@@ -873,11 +896,7 @@ def preview_samples(
         )
         principals = [subject_id.partition(":")[0]]
     if proposal is not None and assign_proposal:
-        sources = [s for s in sources if s.source != subject_kind] + [
-            tool_sets.AssignmentSource(
-                subject_kind, "Proposed assignment", proposal.tool_set_id
-            )
-        ]
+        sources = _assign(sources, subject_kind, proposal.tool_set_id)
     surface = _surface(db, account_id, sources, proposal)
     inventory = access_samples.inventory(db, account_id)
     picks = choose_samples(

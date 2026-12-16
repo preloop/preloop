@@ -14,7 +14,14 @@ from preloop.models.crud import crud_account, crud_mcp_server, crud_mcp_tool, to
 from preloop.models.crud.access_samples import InventoryTool, RecentCall
 from preloop.services.effective_access import choose_samples
 
-from .test_effective_access import ROOT, _counts, _preview, _refund_rule, _server
+from .test_effective_access import (
+    ROOT,
+    _agent,
+    _counts,
+    _preview,
+    _refund_rule,
+    _server,
+)
 
 
 @pytest.fixture
@@ -121,6 +128,8 @@ def test_invitee_sees_all_four_outcomes_without_side_effects(
         )
         upstream.assert_not_called()
 
+    assert small["scope"] == "proposed"
+    assert all(a["proposed"] for a in small["assignments"])
     assert small["outcome"] == "allowed"
     assert large["outcome"] == "approval_required"
     assert outside["outcome"] == "blocked"
@@ -420,3 +429,73 @@ def test_samples_reject_unknown_subjects(
 ) -> None:
     response = admin_client.post(f"{ROOT}/samples", json={"subject": subject})
     assert response.status_code == 404
+
+
+def test_personal_signin_comparison_keeps_the_decision_and_visible_rule(
+    admin_client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Future and missing personal connections use the same policy and route."""
+    server = _server(db_session, test_user.account_id, mode="per_member", auth="bearer")
+    _refund_rule(db_session, test_user.account_id, server)
+    call = {
+        "tool_id": f"{server.id}/refund",
+        "arguments": {"amount_minor": 24000, "currency": "GBP"},
+    }
+    member = {"subject": {"kind": "member", "id": str(test_user.id)}}
+    saved = _preview(admin_client, **member, **call)
+    future = _preview(admin_client, **_invitee(), **call)
+    assert saved["outcome"] == "blocked"
+    assert future["outcome"] == "indeterminate"
+    assert saved["if_signed_in"] == future["if_signed_in"] == "approval_required"
+    assert saved["approval_route"] == future["approval_route"]
+    assert saved["approval_route"] is not None
+    assert saved["rule"]["description"] == "Large GBP refunds need approval"
+    assert "condition_expression" not in saved["rule"]
+    with patch(
+        "preloop.api.endpoints.effective_access.has_permission", return_value=False
+    ):
+        hidden = _preview(admin_client, **member, **call)
+    assert hidden["rule"] is None
+    assert "matched_rule_id" not in hidden
+    assert "Large GBP refunds" not in str(hidden)
+
+
+def test_confirmed_and_unassigned_connections_have_no_hypothetical(
+    admin_client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """An existing personal connection is distinct from an unassigned agent."""
+    from preloop.models.crud import upstream_connections
+
+    server = _server(db_session, test_user.account_id, mode="per_member", auth="bearer")
+    agent = _agent(db_session, test_user.account_id, test_user.id)
+    row = upstream_connections.owned(
+        db_session, server, {"user_id": test_user.id}, create=True
+    )
+    assert row is not None
+    row.state = "connected"
+    db_session.commit()
+    with patch.object(upstream_connections, "credentials") as read_secret:
+        for kind, subject_id, expected in (
+            ("member", test_user.id, "allowed"),
+            ("agent", agent.id, "blocked"),
+        ):
+            result = _preview(
+                admin_client,
+                subject={"kind": kind, "id": str(subject_id)},
+                tool_id=f"{server.id}/lookup",
+                arguments={},
+            )
+            assert result["outcome"] == expected
+            assert not result["signin"]
+            assert result["if_signed_in"] is None
+        row.state = "connecting"
+        db_session.commit()
+        incomplete = _preview(
+            admin_client,
+            subject={"kind": "member", "id": str(test_user.id)},
+            tool_id=f"{server.id}/lookup",
+            arguments={},
+        )
+        assert incomplete["outcome"] == "blocked"
+        assert incomplete["if_signed_in"] == "allowed"
+        read_secret.assert_not_called()

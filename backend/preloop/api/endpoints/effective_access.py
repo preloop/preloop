@@ -1,23 +1,31 @@
 """Preview a caller's effective access to one tool without calling it."""
 
+import hashlib
 import json
+import re
 from dataclasses import asdict
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from jsonschema import Draft202012Validator
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.orm import Session
 
+from preloop.api.auth.permissions import has_permission
 from preloop.api.endpoints.tool_sets import SetInput, admin
+from preloop.api.endpoints.tools import BUILTIN_TOOLS
 from preloop.models import models
-from preloop.models.crud import crud_mcp_server, crud_mcp_tool, tool_sets
+from preloop.models.crud import access_samples, crud_tool_access_rule, tool_sets
 from preloop.models.db.session import get_db_session
+from preloop.services.agent_guard import secret_field
 from preloop.services.effective_access import (
     MAX_SAMPLES,
     Invitee,
+    Preview,
     PreviewNotFoundError,
     ProposedSet,
+    parse_tool_id,
     preview_access,
     preview_samples,
 )
@@ -61,6 +69,7 @@ class PreviewRequest(BaseModel):
     subject: Subject
     tool_id: str = Field(min_length=3, max_length=600)
     arguments: dict[str, Any] = Field(default_factory=dict)
+    schema_revision: str | None = Field(default=None, max_length=64)
     tool_set_id: UUID | None = None
     proposed: SetInput | None = None
     assign: bool = False
@@ -90,6 +99,15 @@ class StageView(BaseModel):
     detail: str
 
 
+class PreviewRule(BaseModel):
+    """Visible rule information only, without expressions or argument values."""
+
+    id: UUID
+    action: str
+    priority: int
+    description: str | None
+
+
 class PreviewView(BaseModel):
     """Decision explanation. Never contains arguments or credentials."""
 
@@ -101,6 +119,7 @@ class PreviewView(BaseModel):
     credential: dict[str, Any]
     approval_route: dict[str, Any] | None
     unknowns: list[str]
+    rule: PreviewRule | None = None
     signin: list[dict[str, Any]] = Field(default_factory=list)
     if_signed_in: (
         Literal["allowed", "approval_required", "blocked", "indeterminate"] | None
@@ -159,6 +178,156 @@ class Choices(BaseModel):
     tools: list[Choice]
 
 
+class SampleField(BaseModel):
+    """Safe input metadata. Example values and defaults never leave the server."""
+
+    name: str
+    types: list[str]
+    required: bool
+    minor_units: bool
+
+
+class SampleSchema(BaseModel):
+    """A missing field list means the tool needs the typed fallback editor."""
+
+    fields: list[SampleField] | None
+    additional: bool
+    requires_secret: bool
+    revision: str
+
+    def accepts(self, arguments: dict[str, Any]) -> bool:
+        """Check custom input against the projection, never untrusted schema code."""
+        if self.requires_secret or any(secret_field(key) for key in arguments):
+            return False
+        for key, value in arguments.items():
+            if (
+                re.fullmatch("currency(_?code)?", key, re.I)
+                and value is not None
+                and not re.fullmatch("[a-zA-Z]{3}", str(value))
+            ):
+                return False
+        if self.fields is None:
+            return True
+        if not self.additional and arguments.keys() - {f.name for f in self.fields}:
+            return False
+        for field in self.fields:
+            if field.name not in arguments:
+                if field.required:
+                    return False
+                continue
+            value = arguments[field.name]
+            if field.types and not any(
+                Draft202012Validator.TYPE_CHECKER.is_type(value, kind)
+                for kind in field.types
+            ):
+                return False
+            if (
+                value is not None
+                and field.minor_units
+                and not re.fullmatch(r"-?[0-9]+", str(value))
+            ):
+                return False
+        return True
+
+
+_INPUT_TYPES = ("string", "integer", "number", "boolean", "object", "array", "null")
+
+
+def _field_types(spec: dict[str, Any]) -> list[str]:
+    """Project primitive and nullable types without forwarding arbitrary metadata."""
+    types = spec.get("type")
+    if types is None:
+        variants = spec.get("anyOf", spec.get("oneOf"))
+        if isinstance(variants, list) and all(isinstance(v, dict) for v in variants):
+            types = [v.get("type") for v in variants]
+    if not isinstance(types, list):
+        types = [types]
+    if not all(t in _INPUT_TYPES for t in types):
+        return []
+    return [t for t in _INPUT_TYPES if t in types]
+
+
+def _sample_schema(db: Session, account_id: UUID, tool_id: str) -> SampleSchema:
+    """Resolve exactly one choice. Discard descriptions, defaults and credentials."""
+    try:
+        server_id, name = parse_tool_id(tool_id)
+    except ValueError as exc:
+        raise HTTPException(404, "Tool not found") from exc
+    if server_id is None:
+        builtin = next((t for t in BUILTIN_TOOLS if t["name"] == name), None)
+        raw = (builtin.get("schema") or {}) if builtin else None
+    else:
+        raw = access_samples.tool_schema(db, account_id, server_id, name)
+    if raw is None:
+        raise HTTPException(404, "Tool not found")
+
+    properties = raw.get("properties") if isinstance(raw, dict) else None
+    if isinstance(raw, dict) and raw.get("additionalProperties") is False:
+        properties = raw.get("properties", {})
+    required = raw.get("required", []) if isinstance(raw, dict) else []
+    fields: list[SampleField] | None = None
+    requires_secret = False
+    additional = True
+    if (
+        isinstance(properties, dict)
+        and isinstance(required, list)
+        and all(isinstance(key, str) and key in properties for key in required)
+    ):
+        fields = []
+        additional = raw.get("additionalProperties") is not False
+        for key, definition in properties.items():
+            spec = definition if isinstance(definition, dict) else {}
+            if (
+                secret_field(key.replace("-", "_"))
+                or key.startswith("_preloop_")
+                or spec.get("writeOnly")
+                or spec.get("format") in ("password", "secret")
+            ):
+                requires_secret |= key in required
+                # Extra rows must not reintroduce a hidden field.
+                additional = False
+                continue
+            hint = " ".join(
+                str(spec.get(k, "")) for k in ("description", "title", "unit")
+            )
+            fields.append(
+                SampleField(
+                    name=key,
+                    types=_field_types(spec),
+                    required=key in required,
+                    minor_units=bool(
+                        re.search(r"minor[ _-]?units?|\bcents?\b|\bpence\b", hint, re.I)
+                        or re.search(r"(?:minor(?:_units?)?|_cents|_pence)$", key, re.I)
+                    ),
+                )
+            )
+        fields.sort(key=lambda f: (not f.required, not f.minor_units))
+    # Compare only the public input contract. A private default must never
+    # influence a value a caller can observe.
+    shape = [f.model_dump() for f in fields] if fields is not None else None
+    revision = hashlib.sha256(
+        json.dumps([shape, additional, requires_secret]).encode()
+    ).hexdigest()
+    return SampleSchema(
+        fields=fields,
+        requires_secret=requires_secret,
+        additional=additional,
+        revision=revision,
+    )
+
+
+@router.get("/schema")
+def sample_schema(
+    response: Response,
+    tool_id: str = Query(min_length=3, max_length=600),
+    user: models.User = Depends(admin),
+    db: Session = Depends(get_db_session),
+) -> SampleSchema:
+    """Get safe input fields for a single tool visible to this previewer."""
+    response.headers["Cache-Control"] = "no-store"
+    return _sample_schema(db, user.account_id, tool_id)
+
+
 def _proposal(
     db: Session, account_id: UUID, payload: "PreviewRequest | SamplesRequest"
 ) -> ProposedSet | None:
@@ -205,6 +374,16 @@ def preview(
     db: Session = Depends(get_db_session),
 ) -> PreviewView:
     """Explain the runtime decision for a caller and tool. Writes nothing."""
+    if payload.schema_revision is not None:
+        current = _sample_schema(db, user.account_id, payload.tool_id)
+        if current.revision != payload.schema_revision:
+            raise HTTPException(
+                409, "Tool inputs changed. Review the fields and retry."
+            )
+        if not current.accepts(payload.arguments):
+            raise HTTPException(
+                422, "Supply the missing arguments and check their types."
+            )
     try:
         proposal = _proposal(db, user.account_id, payload)
         result = preview_access(
@@ -222,7 +401,23 @@ def preview(
         raise HTTPException(404, str(exc) or "Not found") from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
-    return PreviewView.model_validate(asdict(result))
+    return _view(db, user, result)
+
+
+def _view(db: Session, user: models.User, result: Preview) -> PreviewView:
+    """Expose the matching rule only when visible within this account."""
+    view = PreviewView.model_validate(asdict(result))
+    if result.matched_rule_id and has_permission(user, "view_tools", db):
+        rule = crud_tool_access_rule.get(
+            db, id=result.matched_rule_id, account_id=str(user.account_id)
+        )
+        if rule and rule.is_enabled:
+            view.rule = PreviewRule.model_validate(rule, from_attributes=True)
+    if result.matched_rule_id and not view.rule:
+        for stage in [view.controlling, *view.stages]:
+            if stage and stage.key == "policy":
+                stage.detail = "Access rule"
+    return view
 
 
 @router.post("/samples")
@@ -260,7 +455,7 @@ def samples(
                 server_name=r.server_name,
                 reason=r.reason,
                 read_only=r.read_only,
-                preview=PreviewView.model_validate(asdict(r.preview)),
+                preview=_view(db, user, r.preview),
             )
             for r in rows
         ]
@@ -272,8 +467,6 @@ def choices(
     user: models.User = Depends(admin), db: Session = Depends(get_db_session)
 ) -> Choices:
     """List the account's members, agents, clients and discovered tools."""
-    from preloop.services.dynamic_fastmcp import BUILTIN_TOOLS
-
     kinds = {"users": "member", "agents": "agent", "clients": "client"}
     subjects = []
     for row in tool_sets.assignment_choices(db, user.account_id):
@@ -286,24 +479,8 @@ def choices(
         Choice(kind="builtin", id=f"builtin/{t['name']}", name=t["name"])
         for t in sorted(BUILTIN_TOOLS, key=lambda t: t["name"])
     ]
-    servers = {
-        server.id: server.name
-        for server in crud_mcp_server.get_multi_by_account(
-            db, account_id=str(user.account_id), limit=None
-        )
-    }
-    for tool in sorted(
-        crud_mcp_tool.get_by_servers_for_account(
-            db, account_id=str(user.account_id), server_ids=list(servers)
-        ),
-        key=lambda t: (servers[t.mcp_server_id], t.name),
-    ):
-        tools.append(
-            Choice(
-                kind="mcp",
-                id=f"{tool.mcp_server_id}/{tool.name}",
-                name=tool.name,
-                detail=servers[tool.mcp_server_id],
-            )
-        )
+    tools.extend(
+        Choice(kind="mcp", id=f"{server_id}/{name}", name=name, detail=server)
+        for server_id, server, name in access_samples.tool_choices(db, user.account_id)
+    )
     return Choices(subjects=subjects, tools=tools)

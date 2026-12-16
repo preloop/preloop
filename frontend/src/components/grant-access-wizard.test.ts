@@ -10,6 +10,10 @@ import {
   withReadMode,
 } from '../services/grant-access';
 import type { ToolSet } from '../services/tool-sets';
+import {
+  setNewConsoleForTest,
+  resetConsolePreferencesForTest,
+} from '../utils/console-preferences';
 import { GrantAccessWizard } from './grant-access-wizard';
 import './grant-access-wizard';
 import { ToolSetsPanel } from './tool-sets-panel';
@@ -68,6 +72,37 @@ function stubApi(fail: Record<string, number> = {}): Call[] {
       });
     const json = (value: unknown, status = 200) =>
       new Response(JSON.stringify(value), { status });
+    if (path === '/effective-access/choices')
+      return json({
+        subjects: [],
+        tools: [{ id: 'desk/read', name: 'read', detail: 'Desk' }],
+      });
+    if (path === '/effective-access/schema')
+      return json({
+        revision: 's1',
+        fields: [{ name: 'item', types: ['string'], required: true }],
+        additional: false,
+      });
+    if (path === '/effective-access/preview')
+      return json({
+        scope: body?.assign ? 'proposed' : 'saved',
+        outcome: 'blocked',
+        controlling: {
+          key: 'credential',
+          outcome: 'block',
+          label: 'Sign-in',
+          detail: 'Sign-in required',
+        },
+        credential: { upstream: { mode: 'none', auth_type: 'oauth' } },
+        signin: [{ server_id: 'desk', server_name: 'Desk', pending: false }],
+        if_signed_in: body?.assign ? 'approval_required' : 'allowed',
+        approval_route: body?.assign
+          ? { workflow_name: 'Support review' }
+          : null,
+        stages: [],
+        assignments: [],
+        unknowns: [],
+      });
     if (path === '/tool-sets/callers')
       return json([
         {
@@ -522,6 +557,59 @@ describe('Grant access wizard', () => {
     expect(preview.collapsed).to.equal(true);
     expect(preview.toolId).to.equal('');
     expect(preview.arguments).to.deep.equal({});
+  });
+
+  it('compares a fixed member’s saved and proposed checks without applying the plan', async () => {
+    setNewConsoleForTest(true);
+    try {
+      const calls = stubApi();
+      const el = await mount();
+      await loaded(el);
+      await go(el, 'Next');
+      await go(el, 'Next');
+      await choose(el, 'Member', 'u-1');
+      await choose(el, 'Role', 'r-dev');
+      await go(el, 'Next');
+      const blocks = el.shadowRoot!.querySelectorAll(
+        'effective-access-preview'
+      );
+      expect(blocks.length).to.equal(1);
+      const root = blocks[0].shadowRoot!;
+      root.querySelector('sl-button')!.click();
+      await waitUntil(() => root.querySelector('form'));
+      expect(root.querySelector('[aria-label=Who]')).to.equal(null);
+      const tool = root.querySelector('select')!;
+      tool.value = 'desk/read';
+      tool.dispatchEvent(new Event('change'));
+      await waitUntil(() => root.querySelector('input[name=item]'));
+      const item = root.querySelector<HTMLInputElement>('input[name=item]')!;
+      item.value = 'true';
+      item.dispatchEvent(new Event('input'));
+      root.querySelector('form')!.requestSubmit();
+      await waitUntil(() => root.querySelector('.result'));
+      const checks = calls.filter((c) => c.method === 'POST');
+      expect(checks.length).to.equal(2);
+      for (const check of checks) {
+        expect(check.path).to.equal('/effective-access/preview');
+        expect(check.body).to.deep.include({
+          arguments: { item: 'true' },
+          subject: { kind: 'member', id: 'u-1' },
+        });
+      }
+      expect(checks.map((c) => c.body?.tool_set_id)).to.deep.equal([
+        'set-1',
+        null,
+      ]);
+      expect(
+        [...root.querySelectorAll('[data-outcome]')].map((e) =>
+          e.textContent?.trim()
+        )
+      ).to.deep.equal(['Refused', 'Allowed', 'Refused', 'Held']);
+      expect(root.textContent).to.contain('Support review would be asked');
+      expect(root.querySelector('a')).to.equal(null);
+    } finally {
+      resetConsolePreferencesForTest();
+    }
   });
 
   it('opens from the tool set panel on ?setup=access', async () => {
