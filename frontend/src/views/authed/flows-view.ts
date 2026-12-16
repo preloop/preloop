@@ -2720,8 +2720,6 @@ export class FlowsView extends LitElement {
         .catch(() => undefined);
     };
     const sort = this.query.sort[0];
-    const headers = renderListHeaders(this.table);
-    const headerIds = this.table.headers.map((header) => header.column.id);
     const detail = this.pageRows.find((row) => row.id === this.detailId);
     const grouped = this.groupBy !== '';
     // Keep the shared loading rows until the initial layout is known. A
@@ -2732,9 +2730,14 @@ export class FlowsView extends LitElement {
       !pager.ready &&
       !pager.pageFailed &&
       !pager.countFailed;
+    // The outlet already reserves the toolbar and rows. Avoid building a
+    // hidden filter form and flat table headers before the layout decision.
+    const flat = !grouped && !choosing;
+    const headers = flat ? renderListHeaders(this.table) : [];
+    const headerIds = flat ? this.table.headers.map((h) => h.column.id) : [];
     return html`<console-route-skeleton
         class="paged"
-        ?flat=${!grouped && !choosing}
+        ?flat=${flat}
         @focusin=${warmDecision}
         @pointerover=${warmDecision}
         .shape=${{ ...shape, columns: choosing ? shape.columns : undefined, tools: undefined, filters: [] }}
@@ -2758,7 +2761,7 @@ export class FlowsView extends LitElement {
             )}
         </div>
         <div slot="filters" class="flow-tools" ?hidden=${choosing}>
-          ${this.renderToolbar()}
+          ${choosing ? nothing : this.renderToolbar()}
           <div class="page-links" ?hidden=${this.selection.count > 0}>
             ${
               grouped
@@ -2799,7 +2802,7 @@ export class FlowsView extends LitElement {
               : nothing
           }
           ${
-            !grouped && (this.phone || cards || this.paneWidth < 940)
+            flat && (this.phone || cards || this.paneWidth < 940)
               ? html` <label class="flow-sort"
                   >Sort by
                   <select

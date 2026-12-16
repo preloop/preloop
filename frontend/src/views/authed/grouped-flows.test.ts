@@ -542,9 +542,11 @@ describe('Grouped Flows and retirement on the new console', () => {
       const header = view.shadowRoot!.querySelector('console-route-skeleton')!;
       expect(header.shadowRoot!.querySelector('console-windowed-list')).to
         .exist;
+      const tools = view.shadowRoot!.querySelector('.flow-tools')!;
+      expect(tools.getClientRects()).to.have.length(0);
       expect(
-        view.shadowRoot!.querySelector('list-toolbar')!.getClientRects()
-      ).to.have.length(0);
+        tools.querySelectorAll('list-toolbar, .flow-sort').length
+      ).to.equal(0);
       const count = header.shadowRoot!.querySelector('[part=count]')!;
       const countTop = count.getBoundingClientRect().top;
       finishSize(json([], 200, '500'));
@@ -553,6 +555,9 @@ describe('Grouped Flows and retirement on the new console', () => {
       );
       const root = groupRoot(view);
       const first = root.querySelector('.group[data-anchor]')!;
+      expect(
+        tools.querySelector('list-toolbar')!.getClientRects()
+      ).to.have.length(1);
       const top = first.getBoundingClientRect().top;
       expect(count.getBoundingClientRect().top).to.equal(countTop);
       const selected = root.querySelector('.selected-count')!;

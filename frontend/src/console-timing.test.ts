@@ -8,6 +8,7 @@ import {
   frameTimeline,
   measureFrames,
   timingTick,
+  projectTrace,
   type FrameMatch,
   type Sample,
   type Tick,
@@ -347,6 +348,108 @@ describe('Chromium presentation identity', () => {
     expect(match(ticks)).to.deep.equal({ unverified: 'shared submission' });
   });
 
+  function linked(): Tick[] {
+    const ticks = trace();
+    const surface = '-8200000000000000001';
+    const display = '-8200000000000000002';
+    Object.assign(
+      ticks.find((t) => t.name === 'PipelineReporter')!,
+      {
+        surface,
+        display,
+      }
+    );
+    function step(step: Tick['step'], ts: number, fields: Partial<Tick>): Tick {
+      return tick('Graphics.Pipeline', ts, {
+        pid: 4,
+        tid: 5,
+        ph: 'X',
+        dur: 20,
+        step,
+        ...fields,
+      });
+    }
+    return [
+      ...ticks,
+      step('STEP_RECEIVE_BEGIN_FRAME', 45500, {
+        pid: 1,
+        tid: 3,
+        sequence: 7,
+        surface,
+      }),
+      step('STEP_SUBMIT_COMPOSITOR_FRAME', 68743, { pid: 1, tid: 3, surface }),
+      step('STEP_RECEIVE_COMPOSITOR_FRAME', 68799, { surface }),
+      step('STEP_DRAW_AND_SWAP', 68810, { display, dur: 510 }),
+      step('STEP_SURFACE_AGGREGATION', 68812, { display, surfaces: [surface] }),
+      step('STEP_SEND_BUFFER_SWAP', 69300, { display }),
+      step('STEP_FINISH_BUFFER_SWAP', 69780, { display }),
+    ];
+  }
+
+  it('keeps the input and full display delay through the exact Viz submission', () => {
+    const ticks = linked();
+    expect(match(ticks)).to.deep.equal({ time: 68.789 });
+    for (const t of ticks) if (t.ts >= 69780) t.ts += 17000;
+    expect(match(ticks)).to.deep.equal({ time: 85.789 });
+    for (const t of ticks.filter((t) => t.step)) {
+      expect(
+        match(ticks.filter((other) => other !== t)),
+        t.step
+      ).to.have.property('unverified');
+      expect(match([...ticks, t]), t.step).to.have.property('unverified');
+    }
+  });
+
+  it('rejects stale surfaces, unrelated displays and nearby swaps', () => {
+    for (const [step, fields] of [
+      ['STEP_RECEIVE_BEGIN_FRAME', { sequence: 6 }],
+      ['STEP_SUBMIT_COMPOSITOR_FRAME', { tid: 5 }],
+      ['STEP_RECEIVE_COMPOSITOR_FRAME', { surface: '-8200000000000000000' }],
+      ['STEP_SURFACE_AGGREGATION', { surfaces: ['-8200000000000000000'] }],
+      ['STEP_SURFACE_AGGREGATION', { display: '-8200000000000000003' }],
+      ['STEP_SEND_BUFFER_SWAP', { ts: 68800 }],
+      ['STEP_FINISH_BUFFER_SWAP', { ts: 69790 }],
+      ['STEP_FINISH_BUFFER_SWAP', { tid: 6 }],
+    ] as const) {
+      const ticks = linked();
+      Object.assign(
+        ticks.find((t) => t.step === step)!,
+        fields
+      );
+      expect(match(ticks), step).to.have.property('unverified');
+    }
+  });
+
+  it('cannot promote a partial carrier via a matching Viz display', () => {
+    const ticks = linked();
+    const main = ticks.find((t) => t.name === 'PipelineReporter')!;
+    const surface = main.surface;
+    main.surface = '-8200000000000000000';
+    const begin = ticks.find((t) => t.step === 'STEP_RECEIVE_BEGIN_FRAME')!;
+    begin.surface = main.surface;
+    ticks.push({ ...begin, surface, sequence: 8, ts: 60500 });
+    ticks.find((t) => t.name === 'AnimationFrame::Presentation')!.sequence = 8;
+    const carrier = span('PipelineReporter', 60000, 69789, {
+      ...frame,
+      id: '0x3',
+      sequence: 8,
+      presented: false,
+      incomplete: 'STATE_PRESENTED_PARTIAL',
+      surface,
+      display: main.display,
+    });
+    ticks.push(...carrier, ...span(submit, 68744, 69789, { id: '0x3' }));
+    expect(match(ticks)).to.deep.equal({ unverified: 'shared submission' });
+    carrier[0].presented = true;
+    delete carrier[0].incomplete;
+    expect(match(ticks)).to.deep.equal({ time: 68.789, coalesced: true });
+    carrier[0].display = '-8200000000000000003';
+    expect(match(ticks)).to.have.property('unverified');
+    carrier[0].display = main.display;
+    main.surface = surface;
+    expect(match(ticks)).to.have.property('unverified');
+  });
+
   it('requires every link, including the independent display, and never substitutes TouchStart', () => {
     for (const name of [
       'Commit',
@@ -472,5 +575,37 @@ describe('Chromium presentation identity', () => {
     );
     expect(timingTick({ ...event, dur: -1 })).to.be.undefined;
     expect(timingTick({ ...event, name: 'Other' })).to.be.undefined;
+  });
+
+  it('projects adjacent signed IDs losslessly without retaining trace payloads', () => {
+    const ticks: Tick[] = [];
+    const json = `{"traceEvents":[
+      {"name":"Graphics.Pipeline","ts":10,"dur":1,"pid":2,"tid":3,"ph":"X",
+       "args":{"text":"discard","chrome_graphics_pipeline":{
+         "step":"STEP_SURFACE_AGGREGATION","display_trace_id":-8200000000000000001,
+         "aggregated_surface_frame_trace_ids":[-8200000000000000002,-8200000000000000003]}}},
+      {"name":"PipelineReporter","ts":5,"pid":1,"tid":1,"ph":"b","id2":{"local":"0x7"},
+       "args":{"frame_reporter":{"state":"STATE_PRESENTED_ALL",
+         "display_trace_id":-8200000000000000001,"surface_frame_trace_id":-8200000000000000002}}}
+    ]}`;
+    expect(projectTrace(json, ticks)).to.be.true;
+    expect(ticks[0].surfaces).to.deep.equal([
+      '-8200000000000000002',
+      '-8200000000000000003',
+    ]);
+    expect(ticks[1].surface).to.equal(ticks[0].surfaces![0]);
+    expect(ticks[0].display).to.equal('-8200000000000000001');
+    expect(ticks[1].display).to.equal(ticks[0].display);
+    expect(JSON.stringify(ticks)).not.to.contain('discard');
+    expect(projectTrace(json.slice(0, -1), [])).to.be.false;
+    expect(
+      projectTrace(json.replace('STEP_SURFACE_AGGREGATION', 'discard'), [])
+    ).to.be.false;
+    for (const id of ['"discard"', '"123"', '9223372036854775808', '0']) {
+      const bad: Tick[] = [];
+      projectTrace(json.replaceAll('-8200000000000000001', id), bad);
+      expect(bad[0].display).to.be.undefined;
+      expect(bad[1].display).to.be.undefined;
+    }
   });
 });

@@ -119,6 +119,8 @@ export interface LoadingSlot {
   /** Destination parameters before the router commits history. */
   search?: string;
   hash?: string;
+  /** A previous load of this route has already succeeded. */
+  moduleReady?: boolean;
   /** Let the arriving page continue this navigation's pending transition. */
   onTransitionStart?: (time: number) => void;
 }
@@ -337,7 +339,7 @@ export class Router {
   #restoringHistoryUrl: string | null = null;
   #listening = false;
   #loading: LoadingRenderer | null = null;
-  #loaded = new WeakMap<Route, Promise<unknown>>();
+  #loaded = new WeakMap<Route, { pending: Promise<unknown>; ready: boolean }>();
   /** Teardown for the in-flight pending renderer, if one is armed. */
   #pendingStop: (() => void) | null = null;
 
@@ -713,26 +715,31 @@ export class Router {
     renderId: number
   ): Promise<'ok' | 'failed'> {
     if (!route.load) return 'ok';
-    const pending = this.#loaded.get(route) ?? route.load();
-    this.#loaded.set(route, pending);
+    const chunk = this.#loaded.get(route) ?? {
+      pending: route.load(),
+      ready: false,
+    };
+    this.#loaded.set(route, chunk);
     const stopPending =
       renderId === this.#renderId
         ? this.#loading?.pending({
             ...slot,
             ...target,
+            moduleReady: chunk.ready,
             isCurrent: () => renderId === this.#renderId,
           })
         : undefined;
     if (stopPending) this.#pendingStop = stopPending;
     try {
-      await pending;
+      await chunk.pending;
+      chunk.ready = true;
       return 'ok';
     } catch (error) {
       // A failed chunk is usually a stale asset hash against a build that has
       // since been redeployed. Offer the retry in place: a blank outlet reads
       // as a broken app. The rejected promise must not stay cached, or the
       // retry would replay the same failure without asking the network.
-      this.#loaded.delete(route);
+      if (this.#loaded.get(route) === chunk) this.#loaded.delete(route);
       console.error('Failed to load route module', target.pathname, error);
       // Without a renderer there is nothing to show, so the caller gets the
       // error instead of a silently empty outlet. A navigation that has
