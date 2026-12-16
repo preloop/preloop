@@ -39159,8 +39159,10 @@ paths:
         \ the flow, its scope or the draft makes the apply refuse.\n\nArgs:\n    db:\
         \ Database session.\n    response: For private cache controls.\n    execution_id:\
         \ The failed run.\n    body: Draft edit.\n    current_user: Caller.\n\nReturns:\n\
-        \    The plan, its blockers and earlier repairs of this run.\n\nRaises:\n\
-        \    HTTPException: 404 when the run or flow is outside the caller's scope."
+        \    HTTP 200 with the plan, its blockers and earlier repairs of this run.\n\
+        \    A blocked plan has ``can_retry=false``. Applying it while still blocked\n\
+        \    returns HTTP 409 without saving or starting a run.\n\nRaises:\n    HTTPException:\
+        \ 404 when the run or flow is outside the caller's scope."
       operationId: preview_run_repair_api_v1_flows_executions__execution_id__repair_preview_post
       security:
       - bearerAuth: []
@@ -39299,6 +39301,8 @@ paths:
                 additionalProperties: true
                 title: Response Apply Run Repair Api V1 Flows Executions  Execution
                   Id  Repair Post
+        '409':
+          description: Blocked retry, changed plan or reused request id.
         '422':
           description: Validation Error
           content:
