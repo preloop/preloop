@@ -430,7 +430,8 @@ export class ConsoleShell extends LitElement {
         align-items: center;
         gap: 8px;
         min-width: 0;
-        max-width: 220px;
+        /* Keep Find stationary while the account name is loading. */
+        width: 220px;
         padding: 0 10px;
         font-size: var(--console-text-body, 14px);
         font-weight: 500;
