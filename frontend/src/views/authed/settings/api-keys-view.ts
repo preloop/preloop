@@ -70,6 +70,7 @@ import {
   dataTableStyles,
   listTableStyles,
   renderDataTableToolbar,
+  renderHeaderColumnPicker,
 } from '../../../table';
 import type { ListColumn, ListQuery } from '../../../table';
 import '../../../table/data-table';
@@ -1039,6 +1040,19 @@ export class ApiKeysView extends LitElement {
     void pager.refresh();
   }
 
+  private get inventoryColumns() {
+    return [
+      { id: 'name', label: 'Key', sort: 'name' },
+      { id: 'status', label: 'State' },
+      { id: 'connection', label: 'Connection' },
+      { id: 'created', label: 'Created', sort: 'created' },
+      { id: 'last_activity', label: 'Last activity' },
+      { id: 'expires', label: 'Expires', sort: 'expires' },
+      { id: 'tool_set', label: 'Tool set' },
+      { id: 'usage', label: 'Recent usage' },
+    ].filter(({ id }) => id === 'connection' || this.table.isVisible(id));
+  }
+
   private keyRow = (key: ApiKey): ConsoleRow => {
     const retired = this.isRetired(key);
     const session = currentConsoleSession();
@@ -1051,6 +1065,24 @@ export class ApiKeysView extends LitElement {
           >`
         : 'Restricted connection'
       : 'Personal';
+    const facts: Record<string, unknown> = {
+      status: settingsBadge(
+        this.getActivityLabel(key),
+        this.getActivityVariant(key)
+      ),
+      connection,
+      created: relativeTime(key.created_at),
+      last_activity: relativeTime(
+        key.last_activity_at || key.last_used_at,
+        'Never'
+      ),
+      expires: relativeTime(key.expires_at, 'Never'),
+      tool_set: key.tool_set_id
+        ? (this.sets?.find((set) => set.id === key.tool_set_id)?.name ??
+          'Assigned')
+        : 'No direct set',
+      usage: (key.recent_model_calls ?? 0) + (key.recent_tool_calls ?? 0),
+    };
     return {
       id: key.id,
       name: apiKeyDisplayName(key.name).name,
@@ -1064,13 +1096,7 @@ export class ApiKeysView extends LitElement {
           )
           .refresh.catch(() => undefined);
       },
-      facts: [
-        settingsBadge(this.getActivityLabel(key), this.getActivityVariant(key)),
-        connection,
-        relativeTime(key.created_at),
-        relativeTime(key.last_activity_at || key.last_used_at, 'Never'),
-        relativeTime(key.expires_at, 'Never'),
-      ],
+      facts: this.inventoryColumns.slice(1).map(({ id }) => facts[id]),
       actions: html` <p>
           Recent usage · ${key.recent_model_calls ?? 0} model calls ·
           ${key.recent_tool_calls ?? 0} tool calls
@@ -1145,6 +1171,7 @@ export class ApiKeysView extends LitElement {
             <option value="retired">Retired</option>
             <option value="all">Any state</option>
           </select>
+          ${renderHeaderColumnPicker(this.table)}
           <span class="settings-meta key-count" aria-live="polite">
             ${count ? count.matched + ' of ' + count.total + ' keys' : pager?.countFailed || this.error ? 'Count unavailable' : html`<sl-skeleton data-skeleton-count effect="none"></sl-skeleton>`}
           </span>
@@ -1201,14 +1228,8 @@ export class ApiKeysView extends LitElement {
                 </div>`
               : html` <console-windowed-list
                   label="API keys"
-                  .columns=${[
-                    { label: 'Key', sort: 'name' },
-                    { label: 'State' },
-                    { label: 'Connection' },
-                    { label: 'Created', sort: 'created' },
-                    { label: 'Last activity' },
-                    { label: 'Expires', sort: 'expires' },
-                  ]}
+                  .columns=${this.inventoryColumns}
+                  .compact=${this.table.density === 'compact'}
                   .rows=${this.apiKeys}
                   .present=${this.keyRow}
                   .count=${count}
@@ -1485,6 +1506,11 @@ export class ApiKeysView extends LitElement {
       listTableStyles,
       dataTableStyles,
       css`
+        @media (max-width: 767px), (pointer: coarse) {
+          .settings-controls column-picker {
+            --column-picker-target: 44px;
+          }
+        }
         .key-name {
           display: flex;
           align-items: center;

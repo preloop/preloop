@@ -664,3 +664,58 @@ def test_fifty_thousand_runs_group_quickly(
     started = time.monotonic()
     assert client.get("/api/v1/runs/count").json()["matched"] == 50000
     print("count", round(time.monotonic() - started, 3))
+
+
+def test_flow_link_scopes_groups_paging_and_stop(
+    client: TestClient, run_seed: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A linked flow narrows counts, search, members and the frozen stop set."""
+    params = {"flow_id": str(run_seed["b"].id), "search": "triage"}
+    assert client.get("/api/v1/runs/count", params=params).json()["matched"] == 10
+    assert _groups(client, "cause", **params, status="failed")["items"]
+    assert not _groups(client, "flow", **{**params, "search": "Alpha"})["items"]
+    foreign = str(run_seed["foreign"].id)
+    assert not _groups(client, "flow", flow_id=foreign)["items"]
+    page = client.get(
+        "/api/v1/runs/groups/outcome/failed/runs", params={**params, "limit": 1}
+    ).json()
+    assert page["next_cursor"] and page["items"][0]["flow_id"] == params["flow_id"]
+    preview = _preview(
+        client,
+        {
+            "kind": "run",
+            "action": "stop",
+            "scope": {"type": "query", "filters": params},
+        },
+    )
+    assert preview["eligible_count"] == 2 and preview["already_count"] == 8
+    monkeypatch.setattr(
+        "preloop.services.console_groups.filter_viewable", lambda *_: []
+    )
+    assert _apply(client, preview["id"]).json()["counts"]["rejected"] == 2
+
+
+def test_runner_visibility_is_rechecked_before_apply(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An owner losing access after preview cannot retire the hidden runner."""
+    runner = _runner(db_session, test_user, "Build", ["cpu"])
+    db_session.commit()
+    preview = _preview(
+        client,
+        {
+            "kind": "runner",
+            "action": "retire",
+            "scope": {"type": "ids", "ids": [str(runner.id)]},
+        },
+    )
+    assert preview["eligible_count"] == 1
+    monkeypatch.setattr(
+        "preloop.services.console_groups.filter_viewable", lambda *_: []
+    )
+    assert _apply(client, preview["id"]).json()["counts"]["rejected"] == 1
+    db_session.refresh(runner)
+    assert runner.retired_at is None

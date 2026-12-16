@@ -1586,3 +1586,43 @@
   get_weekly_report_preferences_api_v1_weekly_report_preferences_get
 - W PUT /api/v1/weekly-report/preferences
   put_weekly_report_preferences_api_v1_weekly_report_preferences_put
+- P POST /api/v1/work-selections/preview
+  preview_work_selection_api_v1_work_selections_preview_post
+- R GET /api/v1/work-selections/{selection_id}
+  read_work_selection_api_v1_work_selections__selection_id__get
+- P POST /api/v1/work-selections/{selection_id}/apply
+  apply_work_selection_api_v1_work_selections__selection_id__apply_post
+- R GET /api/v1/work-selections/{selection_id}/items
+  read_work_selection_items_api_v1_work_selections__selection_id__items_get
+- P PATCH /api/v1/work/compliance/{issue_id}
+  apply_wording_api_v1_work_compliance__issue_id__patch
+- R GET /api/v1/work/installations/{installation_id}/projects
+  installation_projects_api_v1_work_installations__installation_id__projects_get
+- R GET /api/v1/work/issues
+  issue_inventory_api_v1_work_issues_get
+- P POST /api/v1/work/link
+  commit_reviewed_link_api_v1_work_link_post
+- R GET /api/v1/work/requirements
+  requirements_api_v1_work_requirements_get
+- P POST /api/v1/work/resolve
+  resolve_reviewed_pair_api_v1_work_resolve_post
+- R GET /api/v1/work/trackers
+  tracker_inventory_api_v1_work_trackers_get
+- P POST /api/v1/work/trackers/{tracker_id}/hooks/{project_id}
+  check_project_hook_api_v1_work_trackers__tracker_id__hooks__project_id__post
+- R GET /api/v1/work/trackers/{tracker_id}/issues/{issue_id}
+  issue_detail_api_v1_work_trackers__tracker_id__issues__issue_id__get
+- H POST /api/v1/auth/api-keys/review
+  review_key_api_v1_auth_api_keys_review_post
+- H POST /api/v1/auth/api-keys/reveal
+  reveal_key_api_v1_auth_api_keys_reveal_post
+- R GET /api/v1/auth/api-keys/inventory/count
+  inventory_counts_api_v1_auth_api_keys_inventory_count_get
+- R GET /api/v1/auth/api-keys/inventory
+  inventory_api_v1_auth_api_keys_inventory_get
+- R GET /api/v1/account/subscriptions/seats/count
+  count_seats_api_v1_account_subscriptions_seats_count_get
+- R GET /api/v1/account/subscriptions/seats
+  page_seats_api_v1_account_subscriptions_seats_get
+- H GET /api/v1/agent/conversations/{conversation_id}/{section}
+  conversation_activity_api_v1_agent_conversations__conversation_id___section__get

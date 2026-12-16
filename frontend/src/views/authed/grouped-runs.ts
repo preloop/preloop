@@ -9,6 +9,7 @@
 import { html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
+import { statusBadge, type StatusTone } from '../../utils/status-badge';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/drawer/drawer.js';
 import { getRunners, getTrackers, retryFlowExecution } from '../../api';
@@ -23,7 +24,7 @@ import {
   type WorkDialogOptions,
 } from '../../components/work-selection';
 import '../../components/work-selection';
-import { enterConsolePage } from '../../console-transition';
+import { enterConsolePage, pressConsoleLink } from '../../console-transition';
 import { hasPermission } from '../../permissions';
 import { Router } from '../../router';
 import {
@@ -64,17 +65,20 @@ import {
   type MenuItem,
 } from './grouped-list';
 
-export type RunRange = '24h' | '7d' | '30d' | '90d';
+export type RunRange = '24h' | '7d' | '30d' | '90d' | '1y' | 'all';
 const RANGES: Record<RunRange, { ms: number; words: string }> = {
   '24h': { ms: 864e5, words: 'in the last 24 hours' },
   '7d': { ms: 7 * 864e5, words: 'in the last 7 days' },
   '30d': { ms: 30 * 864e5, words: 'in the last 30 days' },
+  all: { ms: 0, words: 'across all dates' },
+  '1y': { ms: 365 * 864e5, words: 'in the last year' },
   '90d': { ms: 90 * 864e5, words: 'in the last 90 days' },
 };
 
 export interface RunsState {
   by: RunGroupBy;
   search: string;
+  flow: string;
   runner: string;
   tracker: string;
   outcomes: RunOutcome[];
@@ -94,7 +98,7 @@ const OUTCOME_LABEL: Record<RunOutcome, string> = {
   skipped: 'Skipped',
 };
 
-function outcomeVariant(outcome: RunOutcome): string {
+function outcomeVariant(outcome: RunOutcome): StatusTone {
   if (outcome === 'failed') return 'danger';
   if (outcome === 'succeeded') return 'success';
   return 'neutral';
@@ -116,7 +120,17 @@ export function defaultRunsState(search = ''): RunsState {
   const outcomes = RUN_OUTCOMES.filter((outcome) =>
     status.split(',').includes(outcome)
   );
-  const range = params.get('range') as RunRange | null;
+  const flow = params.get('flow_id') || params.get('flow') || '';
+  const legacy: Record<string, RunRange> = {
+    day: '24h',
+    week: '7d',
+    month: '30d',
+    year: '1y',
+  };
+  const raw = params.get('range') ?? '';
+  const range = Object.keys(legacy).includes(raw)
+    ? legacy[raw]
+    : (raw as RunRange);
   return {
     by: group === 'outcome' || group === 'cause' ? group : 'flow',
     search: params.get('q') ?? '',
@@ -124,7 +138,13 @@ export function defaultRunsState(search = ''): RunsState {
     tracker: params.get('tracker_id') ?? '',
     outcomes,
     skipped: params.get('skipped') !== 'hidden',
-    range: range && range in RANGES ? range : '30d',
+    flow,
+    range:
+      range && Object.keys(RANGES).includes(range)
+        ? range
+        : flow
+          ? 'all'
+          : '30d',
     anchor: new Date().toISOString(),
   };
 }
@@ -133,19 +153,24 @@ export function defaultRunsState(search = ''): RunsState {
 export function runFilters(state: RunsState): RunFilters {
   return {
     search: state.search.trim() || undefined,
+    flow_id: state.flow || undefined,
     runner_id: state.runner || undefined,
     tracker_id: state.tracker || undefined,
     status: state.outcomes.length ? state.outcomes : undefined,
     include_skipped: state.skipped,
-    started_after: new Date(
-      Date.parse(state.anchor) - RANGES[state.range].ms
-    ).toISOString(),
+    started_after:
+      state.range === 'all'
+        ? undefined
+        : new Date(
+            Date.parse(state.anchor) - RANGES[state.range].ms
+          ).toISOString(),
     as_of: state.asOf,
   };
 }
 
 function filtered(state: RunsState): boolean {
   return Boolean(
+    state.flow ||
     state.search.trim() ||
       state.runner ||
       state.tracker ||
@@ -349,12 +374,23 @@ export class ConsoleRunsPage extends LitElement {
   private writeUrl(): void {
     const url = new URL(location.href);
     const params = url.searchParams;
-    for (const name of ['group', 'status', 'q', 'runner_id', 'tracker_id', 'skipped', 'range'])
+    for (const name of [
+      'group',
+      'status',
+      'q',
+      'flow',
+      'flow_id',
+      'runner_id',
+      'tracker_id',
+      'skipped',
+      'range',
+    ])
       params.delete(name);
     if (this.state.by !== 'flow') params.set('group', this.state.by);
     if (this.state.outcomes.length)
       params.set('status', this.state.outcomes.join(','));
     if (this.state.search.trim()) params.set('q', this.state.search.trim());
+    if (this.state.flow) params.set('flow_id', this.state.flow);
     if (this.state.runner) params.set('runner_id', this.state.runner);
     if (this.state.tracker) params.set('tracker_id', this.state.tracker);
     if (!this.state.skipped) params.set('skipped', 'hidden');
@@ -528,9 +564,7 @@ export class ConsoleRunsPage extends LitElement {
         ${second.length ? html`<span class="meta">${second.join(' · ')}</span>` : nothing}
       </span>
       <span class="facts">
-        <sl-badge class="chip" pill variant=${pending ? 'neutral' : outcomeVariant(run.outcome)}
-          >${pending ?? OUTCOME_LABEL[run.outcome]}</sl-badge
-        >
+        ${statusBadge(pending ?? OUTCOME_LABEL[run.outcome], pending ? 'neutral' : outcomeVariant(run.outcome))}
         ${
           run.start_time
             ? html`<time datetime=${run.start_time} title=${formatLocalDateTime(run.start_time)}
@@ -545,6 +579,7 @@ export class ConsoleRunsPage extends LitElement {
         class="btn text case"
         data-anchor=${'case:' + run.id}
         href=${caseHref}
+        @pointerdown=${pressConsoleLink}
         @pointerenter=${() => void consoleRouteLoaders['flow-execution-view']().catch(() => undefined)}
         @focus=${() => void consoleRouteLoaders['flow-execution-view']().catch(() => undefined)}
         >Open case</a
@@ -719,7 +754,7 @@ export class ConsoleRunsPage extends LitElement {
           type="button"
           class="btn"
           ?disabled=${!filtered(state) && state.range === '30d'}
-          @click=${() => this.change({ search: '', runner: '', tracker: '', outcomes: [], skipped: true, range: '30d' })}
+          @click=${() => this.change({ flow: '', search: '', runner: '', tracker: '', outcomes: [], skipped: true, range: '30d' })}
         >
           Clear filters
         </button>
@@ -742,16 +777,24 @@ export class ConsoleRunsPage extends LitElement {
     if (!groups.ready && !groups.failed) return placeholderGroups();
     if (groups.ready && !groups.rows.length)
       return filtered(this.state)
-        ? html`<div class="card"><div class="empty">
-            No matching runs.
-            <button type="button" class="btn" @click=${() => this.change({ search: '', runner: '', tracker: '', outcomes: [], skipped: true })}>
-              Show all runs
-            </button>
-          </div></div>`
-        : html`<div class="card"><div class="empty">
-            Runs show what happened when a flow started.
-            <a class="btn" href="/console/flows">Open Flows</a>
-          </div></div>`;
+        ? html`<div class="card">
+            <div class="empty">
+              No matching runs.
+              <button
+                type="button"
+                class="btn"
+                @click=${() => this.change({ flow: '', search: '', runner: '', tracker: '', outcomes: [], skipped: true })}
+              >
+                Show all runs
+              </button>
+            </div>
+          </div>`
+        : html`<div class="card">
+            <div class="empty">
+              Runs show what happened when a flow started.
+              <a class="btn" href="/console/flows">Open Flows</a>
+            </div>
+          </div>`;
     return html`<div class="card" role="list" aria-label="Run groups">
         ${groups.rows.map((group) => html`<div role="listitem">${this.renderGroup(group)}</div>`)}
       </div>
@@ -768,7 +811,7 @@ export class ConsoleRunsPage extends LitElement {
 
   private countText(): unknown {
     const count = this.count;
-    if (!count) return html`<span class="stroke"></span>`;
+    if (!count) return html`<span class="stroke" data-skeleton-count></span>`;
     return `${formatCount(count.matched)} of ${plural(count.total, 'run')} · ${this.state.range}`;
   }
 
@@ -786,6 +829,8 @@ export class ConsoleRunsPage extends LitElement {
       ? `${plural(this.count.total, 'run')} ${RANGES[state.range].words}. Open a group to inspect individual attempts.`
       : null;
     const activeChips: Array<[string, () => void]> = [];
+    if (state.flow)
+      activeChips.push(['One flow', () => this.change({ flow: '' })]);
     if (state.outcomes.length)
       activeChips.push([
         state.outcomes.map((o) => OUTCOME_LABEL[o]).join(', '),
@@ -905,12 +950,21 @@ export class ConsoleRunsPage extends LitElement {
     ...groupedStyles,
     unsafeCSS(executionSubjectCss),
     unsafeCSS(`
+      /* Reserve the count and summary space while their separate read settles. */
+      .count { min-inline-size: 24ch; text-align: end; }
+      @media (max-width: 767px) {
+        .sentence { min-height: 2lh; }
+      }
+      @media (min-width: 768px) and (max-width: 1023px) {
+        .search { flex-basis: min(29rem, 50%); }
+      }
       .subject { display: block; min-width: 0; }
       .subject .execution-subject { max-width: 100%; }
       .active-filters { margin-bottom: var(--sl-spacing-small); }
       .chip-button { border-radius: 999px; }
       .more-row.bare { border-top: none; padding-left: 0; }
       .case { padding-inline: var(--sl-spacing-x-small); }
+      .case.pending, .case:active { background: var(--console-hover-tint); }
       sl-drawer::part(panel) { background: var(--console-surface-raised, var(--console-surface)); }
       sl-drawer .filters { background: none; padding: 0; }
     `),

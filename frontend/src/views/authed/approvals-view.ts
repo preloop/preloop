@@ -1,3 +1,4 @@
+import '../../components/conversation-activity';
 import { consoleHref } from '../../console-route-aliases';
 import { approvalRuleHref } from '../../utils/approval-question';
 import { testedArguments } from '../../utils/rule-words';
@@ -637,6 +638,10 @@ export class ApprovalsView extends AuthedElement {
   /** True once the new console hands this address to the unified Inbox. */
   @state() private unified = false;
   @state() private choosing = false;
+
+  onAfterEnter(): void {
+    this.requestUpdate();
+  }
 
   async connectedCallback() {
     super.connectedCallback();
@@ -1853,6 +1858,12 @@ export class ApprovalsView extends AuthedElement {
       // The unified Inbox owns the page's padding and width.
       this.style.padding = '0';
       this.style.maxWidth = 'none';
+      const params = new URLSearchParams(location.search);
+      if (params.has('conversation_id'))
+        return html`<conversation-activity
+          section="decisions"
+          .conversation=${params.get('conversation_id')}
+        ></conversation-activity>`;
       return html`<inbox-view></inbox-view>`;
     }
     if (this.choosing) return nothing;

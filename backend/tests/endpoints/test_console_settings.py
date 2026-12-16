@@ -1,6 +1,8 @@
 """Exercise the person-only Settings actions through the API."""
 
 from datetime import UTC, datetime, timedelta
+from unittest.mock import Mock
+from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 
 import pytest
@@ -336,3 +338,57 @@ def test_decline_callback(client: TestClient, person: models.User) -> None:
         "state": ["example"],
     }
     assert client.post(path + "/allow", json=body, headers=headers).status_code == 409
+
+
+def test_registered_native_consent_return(
+    client: TestClient, person: models.User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bind the native return to the exact registration at review and decision."""
+    from preloop.api.auth.jwt import create_access_token
+    from preloop.models.crud.oauth_mcp_client import crud_oauth_mcp_client
+
+    native = "com.example.app:/oauth/return"
+    app = models.OAuthMCPClient(client_id="sample", redirect_uris=[native])
+    monkeypatch.setattr(crud_oauth_mcp_client, "get_by_client_id", lambda *a, **k: app)
+    path = "/api/v1/auth/oauth-consent"
+    body = {
+        "client_id": "sample",
+        "redirect_uri": native,
+        "state": "example",
+        "code_challenge": "a" * 43,
+    }
+    for change in (
+        {"redirect_uri": native + "x"},
+        {"code_challenge": ""},
+        {"state": ""},
+    ):
+        assert client.post(path + "/review", json={**body, **change}).status_code == 400
+    review = client.post(path + "/review", json=body)
+    assert review.status_code == 200
+    headers = {
+        "X-Console-Review": review.json()["handle"],
+        "X-Console-Decision": "decline",
+    }
+    app.redirect_uris = []
+    assert client.post(path + "/allow", json=body, headers=headers).status_code == 400
+    app.redirect_uris = [native]
+    result = client.post(path + "/allow", json=body, headers=headers)
+    assert result.status_code == 200
+    assert result.json()["redirect_url"].split("?")[0] == native
+
+    provider = Mock()
+    provider.create_authorization_code_for_user.return_value = "synthetic"
+    monkeypatch.setattr(
+        "preloop.api.endpoints.oauth_consent._get_oauth_provider", lambda: provider
+    )
+    headers = {
+        "X-Console-Review": client.post(path + "/review", json=body).json()["handle"]
+    }
+    headers["Authorization"] = "Bearer " + create_access_token({"sub": str(person.id)})
+    allowed = client.post(path + "/allow", json=body, headers=headers)
+    assert allowed.status_code == 200
+    callback = urlparse(allowed.json()["redirect_url"])
+    assert callback.geturl().split("?")[0] == native
+    assert parse_qs(callback.query) == {"code": ["synthetic"], "state": ["example"]}
+    assert client.post(path + "/allow", json=body, headers=headers).status_code == 409
+    provider.create_authorization_code_for_user.assert_called_once()

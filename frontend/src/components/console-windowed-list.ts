@@ -96,6 +96,7 @@ export class ConsoleWindowedList<
     index: number
   ) => ConsoleRow;
   @property({ attribute: false }) count?: ConsoleCount;
+  @property({ type: Boolean, reflect: true }) compact = false;
   @property() label = '';
   @property() sort = '';
   @property({ type: Boolean }) loading = false;
@@ -213,8 +214,11 @@ export class ConsoleWindowedList<
   }
 
   protected willUpdate(changes: PropertyValues): void {
-    if (changes.has('rows')) {
-      const before = changes.get('rows') as Row[] | undefined;
+    if (changes.has('compact')) this.heights.clear();
+    if (changes.has('rows') || changes.has('compact')) {
+      const before = changes.has('rows')
+        ? (changes.get('rows') as Row[] | undefined)
+        : this.rows;
       const top = this.scroller?.scrollTop ?? 0;
       const index = this.indexAt(top);
       if (before?.[index] && top > 0) {
@@ -581,6 +585,12 @@ export class ConsoleWindowedList<
         box-sizing: border-box;
         border-top: 1px solid var(--console-hairline);
         min-height: calc(var(--hit) + 1rem);
+      }
+      :host([compact]) .data {
+        min-height: calc(var(--hit) + var(--sl-spacing-x-small));
+      }
+      tr:has(.action:nth-child(3)) {
+        grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) 5rem;
       }
       .data:hover {
         background: var(--console-hover-tint);

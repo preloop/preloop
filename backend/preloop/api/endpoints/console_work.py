@@ -76,6 +76,7 @@ def _run_filter(
     user: User,
     *,
     search: Optional[str],
+    flow_id: Optional[UUID],
     runner_id: Optional[UUID],
     tracker_id: Optional[str],
     status: Optional[List[str]],
@@ -90,6 +91,7 @@ def _run_filter(
             user,
             as_of=as_of,
             search=search,
+            flow_id=flow_id,
             runner_id=runner_id,
             tracker_id=tracker_id,
             status=status,
@@ -114,6 +116,7 @@ class _RunQuery:
     def __init__(
         self,
         search: Optional[str] = None,
+        flow_id: Optional[UUID] = None,
         runner_id: Optional[UUID] = None,
         tracker_id: Optional[str] = None,
         status: Optional[List[str]] = Query(default=None),
@@ -124,6 +127,7 @@ class _RunQuery:
     ) -> None:
         self.params: Dict[str, Any] = {
             "search": search,
+            "flow_id": flow_id,
             "runner_id": runner_id,
             "tracker_id": tracker_id,
             "status": status,

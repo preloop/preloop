@@ -347,6 +347,7 @@ class RunGroupFilter:
         owner_user_id: Member scope: only runs of flows this user created.
         visible_flow_ids: Per-row authorizer result, when one is installed.
         search: Flow name or subject text, case-insensitive.
+        flow_id: A linked flow, intersected with the visible scope.
         runner_id: Only runs held or recorded on this runner.
         tracker_id: Only runs of flows triggered by this tracker.
         outcomes: Outcome buckets to keep; empty keeps all.
@@ -360,6 +361,7 @@ class RunGroupFilter:
     owner_user_id: Any = None
     visible_flow_ids: Optional[Tuple[Any, ...]] = None
     search: Optional[str] = None
+    flow_id: Optional[uuid.UUID] = None
     runner_id: Any = None
     tracker_id: Optional[str] = None
     outcomes: Tuple[str, ...] = ()
@@ -408,6 +410,8 @@ def _run_filter_clauses(run_filter: RunGroupFilter) -> List[ColumnElement[bool]]
         clauses.append(run_outcome_expression().in_(run_filter.outcomes))
     if not run_filter.include_skipped:
         clauses.append(FlowExecution.status != "SKIPPED")
+    if run_filter.flow_id is not None:
+        clauses.append(FlowExecution.flow_id == run_filter.flow_id)
     if run_filter.runner_id is not None:
         clauses.append(FlowExecution.runner_id == run_filter.runner_id)
     if run_filter.tracker_id:

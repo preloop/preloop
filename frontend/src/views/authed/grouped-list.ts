@@ -306,7 +306,7 @@ export function placeholderGroups(count = 6): TemplateResult {
     ${Array.from(
       { length: count },
       () =>
-        html`<div class="group placeholder">
+        html`<div class="group placeholder" data-skeleton-row>
           <span class="toggle"
             ><span class="grow"
               ><span class="stroke wide"></span
@@ -488,7 +488,7 @@ export const groupedStyles = [
       font-weight: 600;
       line-height: 1.25;
     }
-    h1:focus {
+    h1[tabindex='-1']:focus {
       outline: none;
     }
     .sentence {
@@ -628,7 +628,8 @@ export const groupedStyles = [
       box-shadow: var(--console-card-shadow);
       overflow: clip;
     }
-    .block + .block {
+    .block + .block,
+    .card > [role='listitem'] + [role='listitem'] {
       border-top: 1px solid var(--console-hairline);
     }
     .group {

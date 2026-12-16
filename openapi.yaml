@@ -27767,6 +27767,71 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/agent/conversations/{conversation_id}/{section}:
+    get:
+      tags:
+      - Preloop agent
+      summary: Conversation Activity
+      description: Follow a conversation link without broadening it to the whole account.
+      operationId: conversation_activity_api_v1_agent_conversations__conversation_id___section__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: conversation_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Conversation Id
+      - name: section
+        in: path
+        required: true
+        schema:
+          enum:
+          - spend
+          - decisions
+          type: string
+          title: Section
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - $ref: '#/components/schemas/ConversationSpend'
+                - $ref: '#/components/schemas/ConversationDecisions'
+                title: Response Conversation Activity Api V1 Agent Conversations  Conversation
+                  Id   Section  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/flows/{flow_id}/conversations:
     post:
       tags:
@@ -28684,6 +28749,15 @@ paths:
           - type: string
           - type: 'null'
           title: Search
+      - name: flow_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Flow Id
       - name: runner_id
         in: query
         required: false
@@ -28783,6 +28857,15 @@ paths:
           - type: string
           - type: 'null'
           title: Search
+      - name: flow_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Flow Id
       - name: runner_id
         in: query
         required: false
@@ -28911,6 +28994,15 @@ paths:
           - type: string
           - type: 'null'
           title: Search
+      - name: flow_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Flow Id
       - name: runner_id
         in: query
         required: false
@@ -29022,6 +29114,15 @@ paths:
           - type: string
           - type: 'null'
           title: Search
+      - name: flow_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Flow Id
       - name: runner_id
         in: query
         required: false
@@ -56736,6 +56837,50 @@ components:
       - allowed_recovery_modes
       - warnings
       title: ContinuationPreview
+    ConversationDecision:
+      properties:
+        action:
+          type: string
+          title: Action
+        status:
+          type: string
+          title: Status
+        requested_at:
+          type: string
+          format: date-time
+          title: Requested At
+        audit_ids:
+          items:
+            type: string
+            format: uuid
+          type: array
+          title: Audit Ids
+      type: object
+      required:
+      - action
+      - status
+      - requested_at
+      - audit_ids
+      title: ConversationDecision
+      description: Only server-owned status and receipt identifiers leave the journal.
+    ConversationDecisions:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/ConversationDecision'
+          type: array
+          title: Items
+        next_offset:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Next Offset
+      type: object
+      required:
+      - items
+      - next_offset
+      title: ConversationDecisions
+      description: A bounded page of the signed-in owner's changes and holds.
     ConversationMessage:
       properties:
         id:
@@ -56880,6 +57025,26 @@ components:
       - request_id
       title: ConversationSend
       description: A stable request ID makes retries safe across tabs and mobile clients.
+    ConversationSpend:
+      properties:
+        measured:
+          type: string
+          pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
+          title: Measured
+        reserved:
+          type: string
+          pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
+          title: Reserved
+        requests:
+          type: integer
+          title: Requests
+      type: object
+      required:
+      - measured
+      - reserved
+      - requests
+      title: ConversationSpend
+      description: Confirmed cost and the remaining reservations are distinct amounts.
     ConversationStart:
       properties:
         message:
