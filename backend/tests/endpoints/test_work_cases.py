@@ -124,7 +124,12 @@ def _request(
 
 
 def _audit(
-    db: Session, account_id: Any, *, age_days: int = 0, user_id: Any = None, **details: Any
+    db: Session,
+    account_id: Any,
+    *,
+    age_days: int = 0,
+    user_id: Any = None,
+    **details: Any,
 ) -> AuditLog:
     """Store one audit row naming a case."""
     row = AuditLog(
@@ -160,7 +165,9 @@ def test_approval_case_reads_rule_routing_and_record(
 ) -> None:
     """Rule, approvers, timeout, receipt, links and record in one read."""
     colleague = _member(db_session, test_user.account_id, "Jane Doe")
-    row = _request(db_session, test_user.account_id, approvers=[test_user.id, colleague.id])
+    row = _request(
+        db_session, test_user.account_id, approvers=[test_user.id, colleague.id]
+    )
     audit = _audit(db_session, test_user.account_id, approval_id=str(row.id))
 
     response = client.get(f"/api/v1/cases/approval/{row.id}")
@@ -376,7 +383,9 @@ def test_two_votes_keep_the_first_rule_snapshot(
 ) -> None:
     """Concurrent approvers both land; a later rule edit does not rewrite why."""
     colleague = _member(db_session, test_user.account_id)
-    row = _request(db_session, test_user.account_id, approvers=[test_user.id, colleague.id])
+    row = _request(
+        db_session, test_user.account_id, approvers=[test_user.id, colleague.id]
+    )
     for actor, decision in ((test_user.id, "approved"), (colleague.id, "declined")):
         crud_work_case.record_decision_evidence(
             db_session,
@@ -488,7 +497,11 @@ def _metrics(**overrides: Any) -> dict[str, Any]:
     return {
         "tool_calls": 4,
         "api_requests": 3,
-        "token_usage": {"total_tokens": 40100, "input_tokens": 38200, "output_tokens": 1900},
+        "token_usage": {
+            "total_tokens": 40100,
+            "input_tokens": 38200,
+            "output_tokens": 1900,
+        },
         "estimated_cost": 0.04,
         "has_pricing": True,
         "cost_is_partial": False,
@@ -504,9 +517,7 @@ def test_run_case_links_attempts_both_ways_and_counts_cost_once(
     flow = _flow(db_session, test_user)
     first = _run(db_session, flow, estimated_cost=0.03)
     second = _run(db_session, flow, retry_of_execution_id=first.id, estimated_cost=0.04)
-    third = _run(
-        db_session, flow, status="SUCCEEDED", retry_of_execution_id=second.id
-    )
+    third = _run(db_session, flow, status="SUCCEEDED", retry_of_execution_id=second.id)
     with patch(
         "preloop.services.execution_metrics.ExecutionMetricsService.get_execution_metrics",
         return_value=_metrics(),
@@ -538,7 +549,9 @@ def test_run_case_marks_partial_price_and_unmetered(
     flow = _flow(db_session, test_user)
     run = _run(db_session, flow)
     target = "preloop.services.execution_metrics.ExecutionMetricsService.get_execution_metrics"
-    with patch(target, return_value=_metrics(cost_is_partial=True, unpriced_requests=2)):
+    with patch(
+        target, return_value=_metrics(cost_is_partial=True, unpriced_requests=2)
+    ):
         cost = client.get(f"/api/v1/cases/run/{run.id}").json()["cost"]
     assert cost["partial"] is True and cost["unpriced_requests"] == 2
 
@@ -627,9 +640,7 @@ def test_run_record_reads_resource_and_detail_links(
         timestamp=_now(),
     )
     db_session.add(by_resource)
-    by_detail = _audit(
-        db_session, test_user.account_id, flow_execution_id=str(run.id)
-    )
+    by_detail = _audit(db_session, test_user.account_id, flow_execution_id=str(run.id))
 
     record = client.get(f"/api/v1/cases/run/{run.id}/record").json()
 

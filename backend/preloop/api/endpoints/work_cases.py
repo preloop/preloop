@@ -458,7 +458,9 @@ def read_approval_case(
     workflow = crud_work_case.workflow(
         db, account_id=current_user.account_id, workflow_id=row.approval_workflow_id
     )
-    approver_ids = [str(value) for value in (workflow.approver_user_ids or [])] if workflow else []
+    approver_ids = (
+        [str(value) for value in (workflow.approver_user_ids or [])] if workflow else []
+    )
     people = crud_work_case.users(
         db,
         account_id=current_user.account_id,
@@ -474,9 +476,7 @@ def read_approval_case(
         expires_at=_aware(row.expires_at),
         votes=_votes(db, current_user, row, visible),
     )
-    my_decision = next(
-        (vote.decision for vote in routing.votes if vote.mine), None
-    )
+    my_decision = next((vote.decision for vote in routing.votes if vote.mine), None)
     reason = _cannot_decide(db, current_user, row)
     if reason is None and my_decision is not None:
         reason = "You already voted."
@@ -540,7 +540,9 @@ def read_approval_case(
         )
     execution = getattr(row, "flow_execution", None)
     execution_id = (
-        execution.get("id") if isinstance(execution, dict) else getattr(execution, "id", None)
+        execution.get("id")
+        if isinstance(execution, dict)
+        else getattr(execution, "id", None)
     )
     if execution_id:
         links.append(
@@ -822,7 +824,9 @@ def read_case_record(
     if not _may(db, current_user, "view_flows"):
         raise HTTPException(status_code=403, detail="Permission denied")
     ensure_execution_visible(db, current_user, case_id)
-    rows = crud_work_case.run(db, account_id=current_user.account_id, execution_id=case_id)
+    rows = crud_work_case.run(
+        db, account_id=current_user.account_id, execution_id=case_id
+    )
     if rows is None:
         raise HTTPException(status_code=404, detail="Flow execution not found")
     return _record(
@@ -832,4 +836,3 @@ def read_case_record(
         subject_id=rows.execution.id,
         record_class=CLASS_EVIDENCE,
     )
-

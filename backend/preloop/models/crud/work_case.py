@@ -176,7 +176,9 @@ class CRUDWorkCase:
             else {"version": DECISION_EVIDENCE_VERSION, "votes": []}
         )
         if "rule" not in evidence:
-            context = request.rule_context if isinstance(request.rule_context, dict) else {}
+            context = (
+                request.rule_context if isinstance(request.rule_context, dict) else {}
+            )
             evidence["rule"] = {
                 key: context[key] for key in _RULE_KEYS if context.get(key) is not None
             }
@@ -307,7 +309,9 @@ class CRUDWorkCase:
                 & (AuditLog.resource_id == subject),
             ]
             if correlation_id:
-                names.append(AuditLog.details["correlation_id"].astext == correlation_id)
+                names.append(
+                    AuditLog.details["correlation_id"].astext == correlation_id
+                )
         else:
             names = [
                 (AuditLog.resource_type == "flow_execution")
