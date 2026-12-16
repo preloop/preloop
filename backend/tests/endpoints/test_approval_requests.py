@@ -155,6 +155,7 @@ class TestListApprovalRequests:
             mock_crud.expire_stale_pending.assert_not_called()
             mock_crud.get_multi_by_account.assert_called_once_with(
                 mock_db_session,
+                viewer_id=mock_user.id,
                 account_id=mock_user.account_id,
                 viewer_id=mock_user.id,
                 runtime_session_id=None,
@@ -191,6 +192,7 @@ class TestListApprovalRequests:
 
             mock_crud.get_multi_by_account.assert_called_once_with(
                 mock_db_session,
+                viewer_id=mock_user.id,
                 account_id=mock_user.account_id,
                 viewer_id=mock_user.id,
                 runtime_session_id=None,
@@ -228,6 +230,7 @@ class TestListApprovalRequests:
 
             mock_crud.get_multi_by_account.assert_called_once_with(
                 mock_db_session,
+                viewer_id=mock_user.id,
                 account_id=mock_user.account_id,
                 viewer_id=mock_user.id,
                 runtime_session_id=None,
@@ -263,6 +266,7 @@ class TestListApprovalRequests:
             )
             mock_crud.get_multi_by_account.assert_called_once_with(
                 mock_db_session,
+                viewer_id=mock_user.id,
                 account_id=mock_user.account_id,
                 viewer_id=mock_user.id,
                 execution_id="execution-example",

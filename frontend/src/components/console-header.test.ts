@@ -25,6 +25,7 @@ import { invalidateApiCaches } from '../api';
 
 const USER = {
   id: 'user-1',
+  account_id: 'current',
   username: 'alice',
   email: 'alice@example.com',
   full_name: 'Alice Smith',
@@ -926,6 +927,39 @@ describe('console-header bell approvals', () => {
       row.querySelector('.approval-actions a')?.getAttribute('href')
     ).to.equal('/console/approval/form-1');
   });
+
+  for (const newFrame of [false, true]) {
+    it(`discards other accounts' approvals before notifying (new frame ${newFrame})`, async () => {
+      const el = await header();
+      el.newFrame = newFrame;
+      el.inboxScope = 'current';
+      await el.updateComplete;
+      const notice = Object.assign(sinon.stub(), { permission: 'granted' });
+      const close = sinon.spy();
+      notice.prototype.close = close;
+      const stub = sinon.stub(window, 'Notification').value(notice);
+      try {
+        const event = {
+          type: 'approval_created',
+          tool_name: 'example_tool',
+          approval_request_id: 'another',
+          account_id: 'previous',
+        };
+        emit(event);
+        emit({ ...event, type: 'approval_declined' });
+        await el.updateComplete;
+        expect(notice.called).to.be.false;
+        expect(names(el)).not.to.include(event.tool_name);
+        emit({ ...event, account_id: 'current' });
+        expect(notice.calledOnce).to.be.true;
+        window.dispatchEvent(new Event('auth-change'));
+        expect(close.calledOnce).to.be.true;
+        expect(el['shownApprovalNotifications'].size).to.equal(0);
+      } finally {
+        stub.restore();
+      }
+    });
+  }
 
   it('closes the old browser question notification when a console answer settles it', async () => {
     const close = sinon.spy();
