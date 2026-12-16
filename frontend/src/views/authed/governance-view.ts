@@ -1875,7 +1875,7 @@ class WeeklyFindings extends ReportsPage<WeeklyRow, WeeklyRow> {
         <p>
           ${this.settings?.model_analysis_enabled === false ? 'Model analysis is off. Usage checks run Mondays at 07:00 UTC.' : off ? 'Model review is off.' : 'Next review · Monday at 07:00 UTC'}
         </p>
-        ${policy ? html`<a href="/console/rules?tab=governance">Rules</a>` : nothing}
+        ${policy ? html`<a href="/console/rules?tab=governance">AI usage policy</a>` : nothing}
         <details>
           <summary>More</summary>
           ${

@@ -1,4 +1,6 @@
 import '../../components/rule-directory';
+import './rule-panels';
+import { hasFileDraft, discardFileDraft } from './rule-files';
 import {
   consoleSessionReady,
   consoleSessionResolving,
@@ -848,14 +850,20 @@ export class PoliciesView extends LitElement {
    * same discard question the flow form asks.
    */
   async onBeforeLeave(next: RouterLocation, commands: RouterCommands) {
-    if (!this._yamlDirty) return;
+    if (!this._yamlDirty && !hasFileDraft(this.rulesSession?.cache)) return;
     if (
       isNewConsole() &&
       next.route?.reuseAcrossAliases &&
       next.route.component === this.localName
     )
       return;
+    if (
+      this.rulesSession &&
+      next.pathname === '/console/rules/approval-workflows'
+    )
+      return;
     if (!(await this._confirmDiscardYaml())) return commands.prevent();
+    discardFileDraft(this.rulesSession?.cache);
     this._yamlDirty = false;
   }
 
@@ -870,7 +878,7 @@ export class PoliciesView extends LitElement {
   }
 
   private _beforeUnload = (event: BeforeUnloadEvent): void => {
-    if (!this._yamlDirty) return;
+    if (!this._yamlDirty && !hasFileDraft(this.rulesSession?.cache)) return;
     event.preventDefault();
     event.returnValue = '';
   };
@@ -885,6 +893,19 @@ export class PoliciesView extends LitElement {
   @state() private resolvingRules = false;
   private routeRules(params: URLSearchParams): boolean {
     const session = currentConsoleSession();
+    const panel = this._linkedPanel(params);
+    if (
+      session?.enabled &&
+      isNewConsole() &&
+      panel !== 'rules' &&
+      !this._yamlDirty
+    ) {
+      this._activeTab = panel;
+      this.rulesAddress = location.href;
+      this.rulesSession = session;
+      this._loading = false;
+      return true;
+    }
     if (
       session?.enabled &&
       isNewConsole() &&
@@ -901,6 +922,7 @@ export class PoliciesView extends LitElement {
         Router.go('/console/rules/edit?' + params.toString() + location.hash);
         return true;
       }
+      this._activeTab = 'rules';
       this.rulesAddress = location.href;
       this.rulesSession = session;
       this._loading = false;
@@ -3761,6 +3783,12 @@ defaults:
   render() {
     if (this.resolvingRules)
       return html`<sl-skeleton effect="none"></sl-skeleton>`;
+    if (this.rulesSession && this._activeTab !== 'rules')
+      return html`<rule-panels
+        .session=${this.rulesSession}
+        .address=${this.rulesAddress}
+        .panel=${this._activeTab}
+      ></rule-panels>`;
     if (this.rulesSession)
       return html`<rule-directory
         .session=${this.rulesSession}
