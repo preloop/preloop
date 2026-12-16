@@ -90,7 +90,9 @@ def build_run_filter(
         flows = crud_flow.get_multi(
             db, account_id=user.account_id, limit=None, lightweight=True
         )
-        visible = tuple(row.id for row in filter_viewable(db, user, VISIBLE_FLOW, flows))
+        visible = tuple(
+            row.id for row in filter_viewable(db, user, VISIBLE_FLOW, flows)
+        )
     snapshot = naive_utc(as_of) or naive_utc(datetime.now(timezone.utc))
     assert snapshot is not None
     return RunGroupFilter(
@@ -146,9 +148,7 @@ def flow_state(flow: Any) -> str:
     return "enabled" if flow.is_enabled else "paused"
 
 
-def _tracker_key(
-    flow: Any, trackers: Dict[str, str]
-) -> Tuple[str, str, Optional[str]]:
+def _tracker_key(flow: Any, trackers: Dict[str, str]) -> Tuple[str, str, Optional[str]]:
     """Tracker group of a flow: one repository, ``multiple`` or ``unassigned``."""
     config = flow.git_clone_config if isinstance(flow.git_clone_config, dict) else {}
     pairs = []
@@ -333,6 +333,9 @@ class RunnerFilter:
     pool: Optional[str] = None
     owner_id: Optional[str] = None
     include_retired: bool = False
+    #: ``available`` (online with a free slot, not paused), ``busy`` (online,
+    #: every slot taken) or ``unknown`` (no recent heartbeat).
+    availability: Optional[str] = None
 
 
 def runner_online(runner: Any) -> bool:
@@ -352,6 +355,30 @@ def runner_state(runner: Any) -> str:
     if runner.paused:
         return "paused"
     return "online" if runner_online(runner) else "offline"
+
+
+def runner_availability(runner: Any) -> str:
+    """``available``, ``busy``, ``paused``, ``retired`` or ``unknown``."""
+    if runner.retired_at is not None:
+        return "retired"
+    if not runner_online(runner):
+        return "unknown"
+    if runner.paused:
+        return "paused"
+    return "available" if runner.free_slots > 0 else "busy"
+
+
+def flows_by_pool(db: Session, account_id: Any) -> Dict[str, int]:
+    """Enabled, unretired flows per effective pool key."""
+    account = crud_account.get(db, id=account_id)
+    default_pool = getattr(account, "default_runner_pool", None)
+    counts: Dict[str, int] = {}
+    for flow in crud_flow.grouping_rows(db, account_id=account_id):
+        if not flow.is_enabled or flow.retired_at is not None:
+            continue
+        key, _ = _pool_key(flow.runner_pool, default_pool)
+        counts[key] = counts.get(key, 0) + 1
+    return counts
 
 
 def runner_pool_key(runner: Any) -> str:
@@ -390,6 +417,10 @@ def runner_entries(
             runner_filter.owner_id
         ):
             continue
+        if runner_filter.availability and (
+            runner_availability(row) != runner_filter.availability
+        ):
+            continue
         owner = owners.get(str(row.registered_by_user_id))
         if search and not any(
             search in (text or "").lower()
@@ -417,10 +448,21 @@ def runner_group_key(runner: Any, by: str, owners: Dict[str, Any]) -> Tuple[str,
 
 
 def runner_groups(
-    runners: List[Any], by: str, owners: Dict[str, Any]
+    runners: List[Any],
+    by: str,
+    owners: Dict[str, Any],
+    flow_pools: Optional[Dict[str, int]] = None,
 ) -> List[Dict[str, Any]]:
-    """One group per key with state counts, ordered by label then key."""
+    """One group per key with state counts, ordered by label then key.
+
+    Args:
+        runners: Matching runners.
+        by: ``pool`` or ``owner``.
+        owners: Owner users by id.
+        flow_pools: Enabled flows per pool key, for the pool grouping.
+    """
     groups: Dict[str, Dict[str, Any]] = {}
+    owner_sets: Dict[str, set[str]] = {}
     for row in runners:
         key, label = runner_group_key(row, by, owners)
         group = groups.setdefault(
@@ -435,8 +477,12 @@ def runner_groups(
                 "paused": 0,
                 "available": 0,
                 "retired": 0,
+                "flows": (flow_pools or {}).get(key, 0) if by == "pool" else 0,
+                "owners": 0,
             },
         )
+        owner_sets.setdefault(key, set()).add(str(row.registered_by_user_id))
+        group["owners"] = len(owner_sets[key])
         if by == "owner" and key != "none":
             group["detail"] = getattr(owners.get(key), "email", None)
         group["runners"] += 1
