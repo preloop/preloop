@@ -1359,13 +1359,7 @@ export class AgentsView extends LitElement {
     this.extensionSessionIdentity = getConsoleAuthIdentity();
     void this.loadExtensionCount();
     if (this.extensionsPage && !this.inlineExtensions) this.openExtensions();
-    this.unsubscribeCacheReset = watchAgentAccess((reason) => {
-      // On entry the pending page already awaits this profile. Restarting it
-      // here would issue the same list request twice on a cost revision.
-      if (reason === 'cost' && this.loading && !this.access && !this.agents)
-        return;
-      forgetAgentSnapshots(this.access?.scope ?? null);
-      this.access = null;
+    this.unsubscribeCacheReset = onApiCachesInvalidated(() => {
       const identity = getConsoleAuthIdentity();
       if (identity !== this.extensionSessionIdentity) {
         this.extensionsMounted = false;

@@ -1,5 +1,4 @@
 import { consoleHref } from '../../console-route-aliases';
-import { argumentInspection } from '../../utils/argument-language';
 import { approvalRuleHref } from '../../utils/approval-question';
 import { testedArguments } from '../../utils/rule-words';
 import { approvalDecisionCause } from '../../utils/approvals';

@@ -1,5 +1,4 @@
 import { consoleHref } from '../../../console-route-aliases';
-import { normalizePath } from '../../../router';
 import '../../../components/preloop-invite-dialog';
 import './invitation-management-view';
 import type { InvitationManagementView } from './invitation-management-view';
@@ -871,7 +870,8 @@ export class UserManagementView extends LitElement {
         <div class="user-actions" slot="main-column">
           ${this.advancedRolesEnabled && this.editPermissions.allows('view_users') ? html`<a href=${consoleHref('/console/settings/roles')}>Roles</a>` : nothing}
           ${
-            this.editPermissions.allows('view_users')
+            this.editPermissions.allows('view_users') ||
+            this.editPermissions.allows('invite_users')
               ? html`<a
                   href=${consoleHref('/console/settings/invitations?tab=accepted')}
                   >Accepted invitations</a

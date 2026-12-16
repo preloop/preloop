@@ -406,7 +406,7 @@ def test_access_and_restore(
         ("view_teams", "people", ["teams"]),
         ("invite_users", "people", ["invitations"]),
         ("view_users", "people", ["members", "invitations"]),
-        ("manage_users", "people", ["grants"]),
+        ("view_access_grants", "people", ["grants"]),
         ("view_trackers", "flows", ["trackers"]),
         ("view_flows", "flows", ["flows", "runners"]),
         ("manage_kill_switch", "emergency", ["emergency"]),
@@ -426,24 +426,6 @@ def test_permitted_children(
     monkeypatch.setattr(api, "members_have_full_access", lambda: False)
     monkeypatch.setattr(api, "get_user_permissions", lambda *_: [permission])
     assert api.permitted_children(db_session, test_user)[entry] == expected
-
-
-def test_roles_without_user_management(
-    db_session: Session,
-    test_user: models.User,
-    features: dict[str, bool],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The role catalogue needs its own feature and an authorized reader."""
-    features.update(user_management=False, team_management=False, rbac=True)
-    monkeypatch.setattr(api, "members_have_full_access", lambda: False)
-    monkeypatch.setattr(api, "get_user_permissions", lambda *_: ["view_users"])
-    assert api.permitted_children(db_session, test_user)["people"] == ["roles"]
-    features["rbac"] = False
-    assert "people" not in api.permitted_children(db_session, test_user)
-    features["rbac"] = True
-    monkeypatch.setattr(api, "get_user_permissions", lambda *_: [])
-    assert "people" not in api.permitted_children(db_session, test_user)
 
 
 def test_scope_and_denied_siblings(

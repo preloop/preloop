@@ -100,8 +100,8 @@ export class ConsoleWindowedList<
   @state() private expanded?: string;
   @state() private first = 0;
   @state() private end = 20;
-  @state() protected pinned?: string;
-  protected lastFocused?: string;
+  @state() private pinned?: string;
+  private lastFocused?: string;
   // A detached scroller reports zero in disconnectedCallback.
   private lastScrollTop = 0;
 
@@ -266,20 +266,6 @@ export class ConsoleWindowedList<
     }
   }
 
-  /** Bring an offscreen item into the window before keyboard focus moves. */
-  protected async focusRow(index: number): Promise<void> {
-    const body = this.scroller;
-    const id = this.rows[index]?.id;
-    if (!body || !id) return;
-    if (this.offsets[index] < body.scrollTop)
-      body.scrollTop = this.offsets[index];
-    else if (this.offsets[index + 1] > body.scrollTop + body.clientHeight)
-      body.scrollTop = this.offsets[index + 1] - body.clientHeight;
-    this.windowRows();
-    await this.updateComplete;
-    body.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)?.focus();
-  }
-
   private windowRows(): void {
     const body = this.scroller;
     if (!body || this.loading) return;
@@ -291,7 +277,7 @@ export class ConsoleWindowedList<
     );
   }
 
-  protected handleScroll(): void {
+  private handleScroll(): void {
     this.windowRows();
     const body = this.scroller!;
     if (
@@ -301,7 +287,7 @@ export class ConsoleWindowedList<
       this.requestMore();
   }
 
-  protected requestMore(event?: MouseEvent): void {
+  private requestMore(event?: MouseEvent): void {
     if (!this.more || this.fetching) return;
     if (event?.detail === 0) this.focusAfterLoad = this.rows.length;
     this.dispatchEvent(new CustomEvent('load-more'));
@@ -311,7 +297,7 @@ export class ConsoleWindowedList<
     this.dispatchEvent(new CustomEvent('sort-change', { detail: sort }));
   }
 
-  protected renderRow(row: ConsoleRow, index: number): unknown {
+  private renderRow(row: ConsoleRow, index: number): unknown {
     const open = this.expanded === row.id;
     const detailId = 'row-' + index;
     return html`<tr
@@ -359,7 +345,7 @@ export class ConsoleWindowedList<
     </tr>`;
   }
 
-  protected renderBody(): unknown {
+  private renderBody(): unknown {
     if (this.loading)
       return Array.from(
         { length: 16 },

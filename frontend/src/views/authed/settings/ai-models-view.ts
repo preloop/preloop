@@ -556,7 +556,6 @@ export class AIModelsView extends LitElement {
   ];
 
   onAfterEnter(): void {
-    if (!isNewConsole()) return;
     this.search = new URLSearchParams(location.search).get('q') ?? '';
   }
 

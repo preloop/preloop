@@ -1850,6 +1850,41 @@ def _empty_human_approver_default(
     return None
 
 
+def _require_active_new_approvers(
+    db: Session,
+    account_id: UUID,
+    approver_user_ids: Optional[List[UUID]],
+    existing: Optional[List[UUID]] = None,
+) -> None:
+    """Refuse adding an approver who is not an active member of the account.
+
+    Approvers already on the workflow are left alone so an unrelated edit
+    does not fail because one of them was deactivated later.
+
+    Args:
+        db: Database session.
+        account_id: Account that owns the workflow.
+        approver_user_ids: Requested approvers.
+        existing: Approvers currently on the workflow.
+
+    Raises:
+        HTTPException: 400 when a newly added approver is not an active
+            member of this account.
+    """
+    from preloop.models.crud import crud_user
+
+    current = {str(user_id) for user_id in existing or []}
+    for user_id in approver_user_ids or []:
+        if str(user_id) in current:
+            continue
+        user = crud_user.get(db, id=user_id)
+        if user is None or user.account_id != account_id or not user.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Approval recipients must belong to this account",
+            )
+
+
 @router.post("/approval-workflows", status_code=status.HTTP_201_CREATED)
 @require_permission("manage_approval_workflows")
 async def create_approval_workflow(
@@ -1892,6 +1927,12 @@ async def create_approval_workflow(
         workflow_data = workflow_data.model_copy(
             update={"approver_user_ids": default_approvers}
         )
+    await run_in_threadpool(
+        _require_active_new_approvers,
+        db,
+        account.id,
+        workflow_data.approver_user_ids,
+    )
     await run_in_threadpool(
         authorize_team_approval_configuration,
         db,
@@ -2051,6 +2092,14 @@ async def update_approval_workflow(
     )
     if default_approvers is not None:
         update_data["approver_user_ids"] = default_approvers
+    if "approver_user_ids" in update_data:
+        await run_in_threadpool(
+            _require_active_new_approvers,
+            db,
+            account.id,
+            update_data["approver_user_ids"],
+            workflow.approver_user_ids,
+        )
     try:
         await run_in_threadpool(
             crud_approval_workflow.validate_configuration_references,
