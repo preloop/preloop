@@ -29,6 +29,32 @@ pytest backend/tests/utils backend/tests/schemas backend/tests/models/test_db_se
 cd frontend && npm run test
 ```
 
+### Preloop agent release fixture
+
+Run the complete fixture on every release candidate and after changing a
+model adapter, policy evaluator, tool or renderer. Use an isolated, migrated
+local PostgreSQL database with system roles. The tests supply synthetic
+memberships and fake transports. A skipped case, a missing suite or a failed
+assertion leaves release verification incomplete.
+
+```bash
+export PRELOOP_DISABLE_TELEMETRY=true
+PYTHONPATH="$PWD/backend" .venv/bin/pytest -q \
+  backend/tests/services/test_agent_injection.py \
+  backend/tests/services/test_agent_panel.py \
+  backend/tests/services/test_action_plans.py \
+  backend/tests/services/test_contribution.py
+(cd frontend && ./node_modules/.bin/web-test-runner \
+  src/views/authed/agent-injection.test.ts \
+  src/components/preloop-agent-panel.test.ts \
+  src/components/agent-plan.test.ts \
+  src/components/contribution-confirm.test.ts)
+```
+
+Keep publication adapters disconnected during verification. The worker and
+bot tests check the approved bytes, funding, retries, release inclusion and
+effective availability without sending a proposal to a remote repository.
+
 ### CLI Hook Latency
 
 The CLI suite measures the pre-tool-use hook's p95 with a single-file pin and,
