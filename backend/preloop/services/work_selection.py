@@ -551,10 +551,17 @@ async def _stop_runs(db: Session, user: Any, selection: Any, items: List[Any]) -
     except Exception:  # noqa: BLE001 - stop still writes the status without NATS
         nats_client = None
     for item in items:
+        target_id = item.target_id
         try:
             outcome, reason = await _stop_one(db, user, item, nats_client)
-        except Exception:
-            logger.exception("Bulk stop failed for one execution")
+        except Exception as exc:
+            logger.error(
+                "Bulk stop failed for one execution",
+                extra={
+                    "execution_id": str(target_id),
+                    "error_type": type(exc).__name__,
+                },
+            )
             db.rollback()
             outcome, reason = "failed", "stop_failed"
         # The single stop commits. Persist its receipt before the next

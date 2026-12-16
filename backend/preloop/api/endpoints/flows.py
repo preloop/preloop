@@ -6179,7 +6179,11 @@ async def apply_run_repair(
             import logging
 
             logging.getLogger(__name__).warning(
-                "Repair save failed for %s", execution_id, exc_info=True
+                "Repair save failed",
+                extra={
+                    "execution_id": str(execution_id),
+                    "error_type": type(exc).__name__,
+                },
             )
             run_repair.record(
                 db, row, state="save_failed", error="Check failed. Correct the change."

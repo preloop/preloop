@@ -349,26 +349,24 @@ async def test_tracker_client_scan_issues_updated_issue(
 @patch("preloop.sync.scanner.core.crud_organization")
 @patch("os.getenv")
 async def test_process_organization_github(
-    mock_getenv,
-    mock_crud_org,
-    mock_db_session,
-    mock_organization,
-    mock_project,
-):
-    """Test the _process_organization function for GitHub."""
-    # Arrange
-    mock_getenv.return_value = "http://test.com"
+    mock_getenv: MagicMock,
+    mock_crud_org: MagicMock,
+    mock_db_session: MagicMock,
+    mock_organization: MagicMock,
+    mock_project: MagicMock,
+    mock_tracker: MagicMock,
+) -> None:
+    """A legacy tracker without repository opt-in keeps its organization hook."""
+    mock_getenv.return_value = "https://example.com"
+    mock_tracker.meta_data = None
     mock_client = AsyncMock(spec=TrackerClient)
+    mock_client.tracker = mock_tracker
     mock_client.client = AsyncMock()
     mock_client.scan_projects.return_value = [mock_project]
     mock_client.scan_issues.return_value = ([], 0)
     mock_client.tracker_type = "github"
-    mock_client.client.is_webhook_registered_for_organization = AsyncMock(
-        return_value=False
-    )
-    mock_client.client.register_webhook = AsyncMock()
+    mock_client.client.is_webhook_registered_for_organization.return_value = False
 
-    # Act
     stats = await _process_organization(
         db=mock_db_session,
         client=mock_client,
@@ -377,9 +375,58 @@ async def test_process_organization_github(
         force_update=False,
     )
 
-    # Assert
     mock_client.client.register_webhook.assert_called_once()
+    mock_client.client.register_webhook.assert_awaited_once()
     assert stats["projects"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("opt_in", [True, False, "true"])
+async def test_github_repository_hooks_require_explicit_opt_in(
+    mock_db_session: MagicMock,
+    mock_organization: MagicMock,
+    mock_project: MagicMock,
+    mock_tracker: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    opt_in: bool | str,
+) -> None:
+    """Only a boolean opt-in replaces organization hooks with selected repositories."""
+    monkeypatch.setenv("PRELOOP_URL", "https://example.com")
+    mock_tracker.meta_data = {"repository_hooks": opt_in}
+    mock_tracker.account_id = 42
+    client = AsyncMock(spec=TrackerClient)
+    client.tracker = mock_tracker
+    client.tracker_type = "github"
+    client.client = AsyncMock()
+    client.client.is_webhook_registered_for_organization.return_value = False
+    other = MagicMock(spec=Project, id=1002, identifier="other")
+    client.scan_projects.return_value = [mock_project, other]
+    client.scan_issues.return_value = ([], 0)
+    with (
+        patch(
+            "preloop.models.crud.tracker.visible_project_ids",
+            return_value={mock_project.id},
+        ) as visible,
+        patch("preloop.services.tracker_hooks.reconcile_project") as reconcile,
+        patch("preloop.sync.scanner.core.crud_organization"),
+    ):
+        stats = await _process_organization(
+            db=mock_db_session,
+            client=client,
+            org=mock_organization,
+            since=None,
+            force_update=False,
+        )
+    assert stats["projects"] == 2
+    if opt_in is True:
+        visible.assert_called_once_with(mock_db_session, 42, mock_organization.id)
+        reconcile.assert_awaited_once_with(mock_db_session, client.client, mock_project)
+        client.client.is_webhook_registered_for_organization.assert_not_called()
+        client.client.register_webhook.assert_not_called()
+    else:
+        visible.assert_not_called()
+        reconcile.assert_not_awaited()
+        client.client.register_webhook.assert_awaited_once()
 
 
 @pytest.mark.asyncio
