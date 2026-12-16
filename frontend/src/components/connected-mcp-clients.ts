@@ -7,6 +7,8 @@ import {
   type ConnectedMcpClient,
 } from '../api';
 import './tool-set-binding';
+import './effective-access-preview';
+import type { EffectiveAccessPreview } from './effective-access-preview';
 import { toolSetRequest, type ToolSet } from '../services/tool-sets';
 import { confirmDialog } from './confirm-dialog';
 
@@ -36,7 +38,62 @@ export class ConnectedMcpClients extends LitElement {
     .count {
       font-variant-numeric: tabular-nums;
     }
+    .inherited {
+      display: block;
+      margin-top: 0.25rem;
+      color: var(--console-meta-color);
+      font-size: var(--console-text-meta, 0.8125rem);
+    }
+    section.preview {
+      margin-top: 1.5rem;
+    }
+    section.preview h3 {
+      margin: 0 0 0.25rem;
+      font-size: var(--console-text-card-title, 0.9375rem);
+      font-weight: 600;
+    }
+    section.preview p {
+      margin: 0 0 0.75rem;
+      color: var(--console-meta-color);
+      font-size: var(--console-text-meta, 0.8125rem);
+    }
   `;
+
+  private previewClient(client: ConnectedMcpClient): void {
+    const preview = this.renderRoot.querySelector<EffectiveAccessPreview>(
+      'effective-access-preview'
+    );
+    preview?.chooseSubject({
+      kind: 'client',
+      id: `${client.user_id}:${client.client_id}`,
+    });
+    preview?.scrollIntoView({ block: 'nearest' });
+    preview?.focus();
+  }
+
+  private renderInherited(client: ConnectedMcpClient) {
+    const inherited = client.inherited_tool_sets ?? [];
+    if (client.tool_set_id || !inherited.length) return nothing;
+    return html`<span class="inherited"
+      >Inherits
+      ${inherited
+        .map((set) => `${set.name} from ${set.source} ${set.label}`)
+        .join(', ')}</span
+    >`;
+  }
+
+  private renderPreview() {
+    // Tool sets load only for administrators; previews need the same rights.
+    if (this.sets === null) return nothing;
+    return html`<section class="preview" aria-labelledby="preview-title">
+      <h3 id="preview-title">Preview effective access</h3>
+      <p>
+        See what the runtime would decide for a member, agent or client and one
+        tool. Nothing is called, saved or sent for approval.
+      </p>
+      <effective-access-preview tabindex="-1"></effective-access-preview>
+    </section>`;
+  }
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -119,8 +176,10 @@ export class ConnectedMcpClients extends LitElement {
                             .path=${'/clients/' + encodeURIComponent(client.user_id) + '/' + encodeURIComponent(client.client_id)}
                             @binding-changed=${(event: CustomEvent<string>) => {
                               client.tool_set_id = event.detail || null;
+                              this.requestUpdate();
                             }}
                           ></tool-set-binding>
+                          ${this.renderInherited(client)}
                         </td>
                         <td>
                           ${client.first_use ? new Date(client.first_use).toLocaleString() : 'Unobserved'}
@@ -130,6 +189,15 @@ export class ConnectedMcpClients extends LitElement {
                         </td>
                         <td class="count">${client.tool_calls}</td>
                         <td>
+                          ${
+                            this.sets === null
+                              ? nothing
+                              : html`<sl-button
+                                  size="small"
+                                  @click=${() => this.previewClient(client)}
+                                  >Preview</sl-button
+                                >`
+                          }
                           <sl-button
                             size="small"
                             variant="danger"
@@ -145,6 +213,7 @@ export class ConnectedMcpClients extends LitElement {
               </table>`
             : html`<p>No signed-in clients.</p>`
       }
+      ${this.connections === null ? nothing : this.renderPreview()}
     `;
   }
 }
