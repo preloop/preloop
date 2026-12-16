@@ -41,7 +41,7 @@ export class ConsolePager<Row extends { id: string }> {
   private readonly unsubscribe: () => void;
   rows: Row[] = [];
   count?: ConsoleCount;
-  loading = false;
+  private loadingKind?: 'refresh' | 'append';
   pageFailed = false;
   countFailed = false;
 
@@ -58,6 +58,13 @@ export class ConsolePager<Row extends { id: string }> {
 
   get ready(): boolean {
     return this.blocks.length > 0;
+  }
+  get loading(): boolean {
+    return this.loadingKind !== undefined;
+  }
+  /** Revalidating a cached cursor does not add a page. */
+  get loadingMore(): boolean {
+    return this.loadingKind === 'append';
   }
   get hasMore(): boolean {
     return this.blocks[this.blocks.length - 1]?.nextCursor != null;
@@ -76,7 +83,7 @@ export class ConsolePager<Row extends { id: string }> {
     this.blocks = [];
     this.rows = [];
     this.count = undefined;
-    this.loading = false;
+    this.loadingKind = undefined;
     this.changed();
   }
 
@@ -168,7 +175,8 @@ export class ConsolePager<Row extends { id: string }> {
 
   /** A changed continuation invalidates its suffix, even if it is still cached. */
   private async load(start: number, generation: number): Promise<void> {
-    this.loading = true;
+    this.loadingKind =
+      start > 0 && start === this.blocks.length ? 'append' : 'refresh';
     this.pageFailed = false;
     this.changed();
     try {
@@ -199,7 +207,7 @@ export class ConsolePager<Row extends { id: string }> {
       }
     } finally {
       if (generation === this.generation) {
-        this.loading = false;
+        this.loadingKind = undefined;
         this.changed();
       }
     }

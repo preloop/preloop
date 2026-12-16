@@ -846,6 +846,48 @@ describe('Inbox, the routed queue', () => {
     expect(root(view).querySelector('.more sl-button')).to.exist;
   });
 
+  it('keeps Show more readable on a cached refresh and shows progress for a new page', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'one',
+      person: 'p',
+      effectivePerson: 'p',
+      account: 'a',
+      accessRevision: '1',
+    });
+    setConsoleSession({ enabled: true, permissions: [], cache });
+    const page = () => json({ items: [approval(1)], next_cursor: 'c1' });
+    let refresh!: (response: Response) => void;
+    let append!: (response: Response) => void;
+    try {
+      pages = page;
+      const first = await mount();
+      await ready(first);
+      first.remove();
+      pages = (url) =>
+        new Promise((resolve) => {
+          if (url.searchParams.has('cursor')) append = resolve;
+          else refresh = resolve;
+        });
+      const view = await mount();
+      await ready(view);
+      const more = root(view).querySelector<HTMLElement>('.more sl-button')!;
+      expect(more.hasAttribute('loading')).to.be.false;
+      expect(more.hasAttribute('disabled')).to.be.true;
+      expect(more.shadowRoot!.querySelector('sl-spinner')).to.equal(null);
+      refresh(page());
+      await waitUntil(() => !more.hasAttribute('disabled'));
+      more.click();
+      await waitUntil(() => more.hasAttribute('loading'));
+      expect(more.shadowRoot!.querySelector('sl-spinner')).to.exist;
+      append(json({ items: [approval(2)], next_cursor: null }));
+      await waitUntil(() => !more.isConnected);
+      expect(view['pager']?.rows).to.have.length(2);
+    } finally {
+      cache.dispose();
+      setConsoleSession(null);
+    }
+  });
+
   it('pages by cursor and keeps the rows above in place', async () => {
     pages = (url) =>
       url.searchParams.get('cursor')
