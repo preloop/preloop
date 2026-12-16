@@ -351,6 +351,8 @@ crud_webauthn_credential = CRUDWebAuthnCredential(WebAuthnCredential)
 crud_webhook = CRUDWebhook(Webhook)
 crud_flow = CRUDFlow()  # Instantiate CRUDFlow
 crud_flow_execution = CRUDFlowExecution()  # Instantiate CRUDFlowExecution
+from .work_case import crud_work_case  # noqa: E402
+
 crud_flow_execution_log = CRUDFlowExecutionLog()
 crud_tracker_scope_rule = CRUDTrackerScopeRule(TrackerScopeRule)
 crud_issue_relationship = CRUDIssueRelationship(IssueRelationship)
@@ -531,6 +533,7 @@ __all__ = [
     "crud_webhook",
     "crud_flow",
     "crud_flow_execution",
+    "crud_work_case",
     "crud_flow_execution_log",
     "crud_issue_relationship",
     "issue_compliance_result",

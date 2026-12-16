@@ -896,11 +896,15 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     console_preference = script.get_revision("20270218_console_preference")
     assert console_preference.down_revision == set_rules.revision
     holds = script.get_revision("agent_holds")
-    assert holds.down_revision == console_preference.revision
+    assert holds.down_revision == set_rules.revision
     sessions = script.get_revision("work_16")
-    assert sessions.down_revision == holds.revision
+    assert sessions.down_revision == set_rules.revision
     console_merge = script.get_revision("20270218_console_merge")
-    assert console_merge.down_revision == sessions.revision
-    reader_revisions = script.get_revision("20270219_reader_revisions")
-    assert reader_revisions.down_revision == console_merge.revision
-    assert script.get_heads() == [reader_revisions.revision]
+    assert set(console_merge.down_revision) == {
+        console_preference.revision,
+        holds.revision,
+        sessions.revision,
+    }
+    decision_evidence = script.get_revision("work_07")
+    assert decision_evidence.down_revision == console_merge.revision
+    assert script.get_heads() == [decision_evidence.revision]
