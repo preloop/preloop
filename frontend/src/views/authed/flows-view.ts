@@ -1260,6 +1260,11 @@ export class FlowsView extends LitElement {
         this.isLoading = busy;
         this.requestUpdate();
       }));
+      window.addEventListener('popstate', this.onGroupingPop);
+      this.defaultApplied = !!(addressGrouping() || savedGrouping());
+      this.groupBy = addressGrouping()
+        ? readGrouping()
+        : (paged.backGrouping ?? readGrouping());
       const back = paged.backQuery;
       if (back) {
         this.filters = back.filters;
@@ -2671,11 +2676,19 @@ export class FlowsView extends LitElement {
     const headerIds = this.table.headers.map((header) => header.column.id);
     const detail = this.pageRows.find((row) => row.id === this.detailId);
     const grouped = this.groupBy !== '';
+    // Keep the shared loading rows until the initial layout is known. A
+    // delayed or failed count must never hide an available page or an error.
+    const choosing =
+      !grouped &&
+      !this.defaultApplied &&
+      !pager.ready &&
+      !pager.pageFailed &&
+      !pager.countFailed;
     return html`<console-route-skeleton
         class="paged"
         @focusin=${warmDecision}
         @pointerover=${warmDecision}
-        .shape=${{ ...shape, columns: undefined, tools: undefined, filters: [] }}
+        .shape=${{ ...shape, columns: choosing ? shape.columns : undefined, tools: undefined, filters: [] }}
         .busy=${grouped ? !this.groupCount : !pager.ready && !pager.pageFailed}
         .empty=${grouped ? false : empty && !this.hasActiveFilters}
         .count=${grouped ? this.groupCount : pager.count}
@@ -2690,7 +2703,7 @@ export class FlowsView extends LitElement {
                 >`
             )}
         </div>
-        <div slot="filters" class="flow-tools">
+        <div slot="filters" class="flow-tools" ?hidden=${choosing}>
           ${this.renderToolbar()}
           <div class="page-links" ?hidden=${this.selection.count > 0}>
             ${
@@ -2800,50 +2813,52 @@ export class FlowsView extends LitElement {
                   this.filters = { ...EMPTY_FLOW_FILTERS };
                 }}
               ></console-flow-groups>`
-            : empty
-              ? this.hasActiveFilters
-                ? html`<p>No matching flows.</p>
-                    <sl-button
-                      @click=${() => {
-                        this.filters = { ...EMPTY_FLOW_FILTERS };
-                      }}
-                      >Clear filters</sl-button
-                    >`
-                : html`<h2>No flows yet</h2>
-                    <p>Flows run agents when an event happens.</p>`
-              : pager.ready || !pager.pageFailed
-                ? html` <flow-windowed-list
-                    style=${'--flow-columns:' + grid}
-                    .loading=${!pager.ready}
-                    .phone=${this.phone}
-                    .cards=${cards}
-                    .compact=${this.table.density === 'compact'}
-                    .count=${pager.count}
-                    .rows=${this.pageRows}
-                    .header=${html`
-                      <th class="check" scope="col">
-                        <list-select-checkbox
-                          label="Select loaded flows"
-                          ?checked=${this.selection.allSelected}
-                          ?indeterminate=${this.selection.someSelected}
-                          ?disabled=${this.selection.busy || !this.selection.order.length}
-                          @selection-toggle=${this.selection.handleToggleEvent}
-                        ></list-select-checkbox>
-                      </th>
-                      ${columns.map((column) => headers[headerIds.indexOf(column.id)])}
-                      <th scope="col" class="action">
-                        ${renderHeaderColumnPicker(this.table)}
-                      </th>
-                    `}
-                    .activate=${(row: FlowListRow, event: MouseEvent | KeyboardEvent) => this.handleRowClick(event, row)}
-                    .select=${(id: string, range: boolean) => this.selection.toggle(id, range)}
-                    .selected=${(id: string) => this.selection.isSelected(id)}
-                    .present=${(row: FlowListRow) => this.presentFlow(row, paged, columns, cards)}
-                    .more=${pager.hasMore}
-                    .fetching=${pager.loading}
-                    @load-more=${() => pager.loadMore()}
-                  ></flow-windowed-list>`
-                : nothing
+            : choosing
+              ? nothing
+              : empty
+                ? this.hasActiveFilters
+                  ? html`<p>No matching flows.</p>
+                      <sl-button
+                        @click=${() => {
+                          this.filters = { ...EMPTY_FLOW_FILTERS };
+                        }}
+                        >Clear filters</sl-button
+                      >`
+                  : html`<h2>No flows yet</h2>
+                      <p>Flows run agents when an event happens.</p>`
+                : pager.ready || !pager.pageFailed
+                  ? html` <flow-windowed-list
+                      style=${'--flow-columns:' + grid}
+                      .loading=${!pager.ready}
+                      .phone=${this.phone}
+                      .cards=${cards}
+                      .compact=${this.table.density === 'compact'}
+                      .count=${pager.count}
+                      .rows=${this.pageRows}
+                      .header=${html`
+                        <th class="check" scope="col">
+                          <list-select-checkbox
+                            label="Select loaded flows"
+                            ?checked=${this.selection.allSelected}
+                            ?indeterminate=${this.selection.someSelected}
+                            ?disabled=${this.selection.busy || !this.selection.order.length}
+                            @selection-toggle=${this.selection.handleToggleEvent}
+                          ></list-select-checkbox>
+                        </th>
+                        ${columns.map((column) => headers[headerIds.indexOf(column.id)])}
+                        <th scope="col" class="action">
+                          ${renderHeaderColumnPicker(this.table)}
+                        </th>
+                      `}
+                      .activate=${(row: FlowListRow, event: MouseEvent | KeyboardEvent) => this.handleRowClick(event, row)}
+                      .select=${(id: string, range: boolean) => this.selection.toggle(id, range)}
+                      .selected=${(id: string) => this.selection.isSelected(id)}
+                      .present=${(row: FlowListRow) => this.presentFlow(row, paged, columns, cards)}
+                      .more=${pager.hasMore}
+                      .fetching=${pager.loading}
+                      @load-more=${() => pager.loadMore()}
+                    ></flow-windowed-list>`
+                  : nothing
         }
       </console-route-skeleton>
       <work-selection-dialog class="flat"></work-selection-dialog>
