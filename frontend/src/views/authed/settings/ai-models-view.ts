@@ -1,3 +1,7 @@
+import {
+  focusFormTitle,
+  type FormRequest,
+} from '../../../services/console-form';
 import { isNewConsole } from '../../../utils/console-preferences';
 import { replaceListFilters } from '../../../utils/list-filter-url';
 import { consoleHref } from '../../../console-route-aliases';
@@ -2254,7 +2258,13 @@ export class AIModelsView extends LitElement {
     `;
   }
 
-  private takenGatewayAliases: ReadonlySet<string> = new Set();
+  async openConsoleForm({ id, signal }: FormRequest): Promise<void> {
+    if (id !== 'model.add' || signal.aborted) return;
+    this.openAddModelModal();
+    if (!this.isModalOpen) return;
+    signal.addEventListener('abort', () => this.closeModal(), { once: true });
+    await focusFormTitle(this, signal, 'add-ai-model-modal');
+  }
 
   openAddModelModal() {
     if (!this.editPermissions.allows('create_ai_models')) return;

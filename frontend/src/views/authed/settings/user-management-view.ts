@@ -1,3 +1,8 @@
+import { isNewConsole } from '../../../utils/console-preferences';
+import {
+  focusFormTitle,
+  type FormRequest,
+} from '../../../services/console-form';
 import { consoleHref } from '../../../console-route-aliases';
 import '../../../components/preloop-invite-dialog';
 import './invitation-management-view';
@@ -295,37 +300,46 @@ export class UserManagementView extends LitElement {
   @state()
   private subaccounts: Subaccount[] = [];
 
-  private async loadDirectory(
-    featuresResponse?: FeaturesResponse
-  ): Promise<void> {
-    const generation = this.editPermissions.generation;
-    this.featureEnabled =
-      !featuresResponse || !!featuresResponse.features?.user_management;
-    this.advancedRolesEnabled = featuresResponse?.features?.rbac === true;
-    if (!this.featureEnabled || !this.editPermissions.allows('view_users')) {
-      if (this.rolesLink) this.featureEnabled = false;
-      if (!this.editPermissions.loaded)
-        this.error = 'Could not verify access to users.';
-      this.isLoading = false;
-      return;
-    }
+  private initialEmail = '';
+
+  async openConsoleForm({ id, email, signal }: FormRequest): Promise<void> {
     if (
-      featuresResponse &&
-      hasCapability(featuresResponse.features, 'account_hierarchy')
-    ) {
-      // Loaded on demand, so the gated hierarchy code stays out of this
-      // chunk where the capability is off.
-      void import('../hierarchy/subaccount-access-dialog')
-        .then((module) =>
-          this.editPermissions.current(generation)
-            ? module.subaccountsOfCurrentAccount()
-            : []
-        )
-        .then((subaccounts) => {
-          if (this.editPermissions.current(generation))
-            this.subaccounts = subaccounts;
-        })
-        .catch(() => undefined);
+      id !== 'person.invite' ||
+      signal.aborted ||
+      !this.editPermissions.allows('invite_users')
+    )
+      return;
+    this.initialEmail = email ?? '';
+    this.inviting = true;
+    signal.addEventListener('abort', this.closeInvitation, { once: true });
+    await focusFormTitle(this, signal, 'preloop-invite-dialog');
+  }
+
+  private closeInvitation = (): void => {
+    this.initialEmail = '';
+    this.inviting = false;
+  };
+
+  async connectedCallback() {
+    super.connectedCallback();
+    try {
+      const featuresResponse = await getFeatures();
+      if (!featuresResponse.features?.['user_management']) {
+        this.featureEnabled = false;
+        this.isLoading = false;
+        return;
+      }
+      this.advancedRolesEnabled = featuresResponse.features?.['rbac'] === true;
+      if (hasCapability(featuresResponse.features, 'account_hierarchy')) {
+        // Loaded on demand, so the gated hierarchy code stays out of this
+        // chunk where the capability is off.
+        void import('../hierarchy/subaccount-access-dialog')
+          .then((module) => module.subaccountsOfCurrentAccount())
+          .then((subaccounts) => (this.subaccounts = subaccounts))
+          .catch(() => undefined);
+      }
+    } catch {
+      // If features endpoint fails, proceed optimistically
     }
     await Promise.all([
       this.fetchUsers(),
@@ -817,32 +831,7 @@ export class UserManagementView extends LitElement {
   }
 
   render() {
-    const canInvite =
-      this.featureEnabled &&
-      this.editPermissions.allows('view_users') &&
-      this.editPermissions.allows('invite_users');
-    return html`
-      ${this.renderDirectory(canInvite)}
-      ${
-        canInvite || this.editPermissions.keepEditor
-          ? html`<preloop-invite-dialog
-              resume="users"
-              ?open=${this.inviting}
-              @close=${() => (this.inviting = false)}
-              @invitations-sent=${() =>
-                this.renderRoot
-                  .querySelector<InvitationManagementView>(
-                    'invitation-management-view'
-                  )
-                  ?.fetchInvitations()}
-            ></preloop-invite-dialog>`
-          : nothing
-      }
-    `;
-  }
-
-  private renderDirectory(canInvite: boolean) {
-    if (this.isLoading) {
+    if (this.isLoading && !(isNewConsole() && this.inviting)) {
       return html`
         <div class="loading">
           <sl-spinner style="font-size: 3rem;"></sl-spinner>
@@ -965,6 +954,13 @@ export class UserManagementView extends LitElement {
             </section>`
           : nothing
       }
+
+      <preloop-invite-dialog
+        .initialEmail=${this.initialEmail}
+        ?open=${this.inviting}
+        @close=${this.closeInvitation}
+      ></preloop-invite-dialog>
+
       ${
         this.editPermissions.allows('manage_users')
           ? html` <details class="people-options">

@@ -1,3 +1,4 @@
+import { focusFormTitle, type FormRequest } from '../../services/console-form';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { LitElement, css, html, unsafeCSS } from 'lit';
 import { customElement, state, query } from 'lit/decorators.js';
@@ -212,6 +213,27 @@ export class TrackersView extends LitElement {
     }
   }
 
+  private launchingTracker = false;
+
+  async openConsoleForm({ id, signal }: FormRequest): Promise<void> {
+    if (id !== 'tracker.connect' || signal.aborted) return;
+    // A launcher must never resume an earlier provider callback.
+    this.githubInstallationId = this.githubTargetLogin = null;
+    this.bitbucketConnectHandle = this.jiraConnectHandle = null;
+    this.bitbucketReconnectTrackerId = this.jiraReconnectTrackerId = null;
+    this.launchingTracker = true;
+    this._openAddTrackerForm();
+    signal.addEventListener(
+      'abort',
+      () => {
+        this.launchingTracker = false;
+        this.isAddingTracker = false;
+      },
+      { once: true }
+    );
+    await focusFormTitle(this, signal, 'add-tracker-modal');
+  }
+
   private _openAddTrackerForm() {
     this.isAddingTracker = true;
     this.editingTracker = null;
@@ -264,6 +286,7 @@ export class TrackersView extends LitElement {
   }
 
   private _closeAddTrackerForm() {
+    this.launchingTracker = false;
     this.isAddingTracker = false;
     this.editingTracker = null;
     this.bitbucketConnectHandle = null;
@@ -283,6 +306,7 @@ export class TrackersView extends LitElement {
 
     // Don't close modal if there are warnings to display
     if (!event.detail?.hasWarnings) {
+      this.launchingTracker = false;
       this.isAddingTracker = false;
 
       if (this._maybeRedirectAfterTrackerModal()) {
@@ -304,6 +328,7 @@ export class TrackersView extends LitElement {
 
   private _handleTrackerEdit(event: CustomEvent) {
     this.editingTracker = event.detail.tracker;
+    this.launchingTracker = false;
     this.isAddingTracker = false;
   }
 
@@ -404,6 +429,7 @@ export class TrackersView extends LitElement {
           ${
             this.isAddingTracker
               ? html`<add-tracker-modal
+                  .focusTitle=${this.launchingTracker}
                   .githubInstallationId=${this.githubInstallationId}
                   .githubTargetLogin=${this.githubTargetLogin}
                   .bitbucketConnectHandle=${this.bitbucketConnectHandle}

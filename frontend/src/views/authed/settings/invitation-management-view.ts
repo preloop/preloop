@@ -1,3 +1,8 @@
+import { isNewConsole } from '../../../utils/console-preferences';
+import {
+  focusFormTitle,
+  type FormRequest,
+} from '../../../services/console-form';
 import { consoleHref } from '../../../console-route-aliases';
 import { relativeTime } from '../../../utils/relative-time';
 import {
@@ -161,6 +166,28 @@ export class InvitationManagementView extends LitElement {
     if (this.featureEnabled && this.requestId) void this.fetchInvitations();
   }
 
+  private initialEmail = '';
+
+  async openConsoleForm({ id, email, signal }: FormRequest): Promise<void> {
+    if (
+      id !== 'person.invite' ||
+      signal.aborted ||
+      !this.editPermissions.allows('invite_users')
+    )
+      return;
+    this.initialEmail = email ?? '';
+    this.isCreateModalOpen = true;
+    signal.addEventListener(
+      'abort',
+      () => {
+        this.initialEmail = '';
+        this.isCreateModalOpen = false;
+      },
+      { once: true }
+    );
+    await focusFormTitle(this, signal, 'preloop-invite-dialog');
+  }
+
   private tabFromUrl(): 'pending' | 'accepted' | 'all' {
     if (this.directory) return 'pending';
     const tab = new URLSearchParams(window.location.search).get('tab');
@@ -169,15 +196,18 @@ export class InvitationManagementView extends LitElement {
 
   private loadDirectory(features?: FeaturesResponse): void {
     this.activeTab = this.tabFromUrl();
-    this.featureEnabled = !features || !!features.features?.user_management;
-    this.isLoading = false;
-    if (!this.editPermissions.loaded) {
-      this.error = 'Could not verify access to invitations.';
-    } else if (
-      this.featureEnabled &&
-      this.editPermissions.allows('view_users')
-    ) {
-      void this.fetchInvitations();
+    try {
+      const featuresResponse = await getFeatures();
+      if (
+        !featuresResponse.features?.['user_management'] &&
+        !(isNewConsole() && featuresResponse.features?.['team_management'])
+      ) {
+        this.featureEnabled = false;
+        this.isLoading = false;
+        return;
+      }
+    } catch {
+      // If features endpoint fails, proceed optimistically
     }
   }
 
@@ -311,8 +341,7 @@ export class InvitationManagementView extends LitElement {
   }
 
   render() {
-    if (this.directory) {
-      if (this.isLoading || !this.featureEnabled) return nothing;
+    if (this.isLoading && !(isNewConsole() && this.isCreateModalOpen)) {
       return html`
         ${this.error ? html`<div class="error" role="alert">${this.error}</div>` : nothing}
         ${
@@ -423,6 +452,23 @@ export class InvitationManagementView extends LitElement {
         </sl-tab-panel>
         <sl-tab-panel name="all"> ${this.renderInvitations()} </sl-tab-panel>
       </sl-tab-group>
+
+      <!-- Create Invitation Modal -->
+      <preloop-invite-dialog
+        .initialEmail=${this.initialEmail}
+        ?open=${this.isCreateModalOpen}
+        @close=${() => {
+          this.initialEmail = '';
+          this.isCreateModalOpen = false;
+        }}
+        @invitations-sent=${(e: CustomEvent) => {
+          if (!e.detail?.partial) {
+            this.initialEmail = '';
+            this.isCreateModalOpen = false;
+          }
+          this.fetchInvitations();
+        }}
+      ></preloop-invite-dialog>
     `;
   }
 

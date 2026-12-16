@@ -1,3 +1,4 @@
+import { focusFormTitle, type FormRequest } from '../../services/console-form';
 import { consoleHref, consolePanel } from '../../console-route-aliases';
 import { isNewConsole } from '../../utils/console-preferences';
 import '../../components/approval-readiness';
@@ -2709,6 +2710,7 @@ export class ToolsView extends LitElement {
 
   private async _handleServerAdded(e: CustomEvent) {
     this.oauthAlert = null;
+    this.launchingServer = false;
     this.isAddingMCPServer = false;
     this._reportSavedRules(e.detail?.savedRules || [], e.detail?.server);
     if (e.detail?.suggestionNote) {
@@ -2786,6 +2788,7 @@ export class ToolsView extends LitElement {
     event: CustomEvent<{ success: boolean }>
   ): Promise<void> {
     const adding = this.isAddingMCPServer;
+    this.launchingServer = false;
     this.isAddingMCPServer = false;
     this.editingMCPServer = null;
     this._clearMcpSetupReturn();
@@ -2862,6 +2865,7 @@ export class ToolsView extends LitElement {
       this._rememberMcpSetupReturn('discovery', detail.id);
       this.editingWithKey = useApiKey;
       this.editingMCPServer = detail;
+      this.launchingServer = false;
       this.isAddingMCPServer = false;
     } catch (err: any) {
       if (current()) this.error = 'Failed to load MCP server for editing.';
@@ -4581,6 +4585,27 @@ export class ToolsView extends LitElement {
     replaceListFilters({ setup: 'mcp', setup_service: serverId || null });
   }
 
+  private launchingServer = false;
+
+  async openConsoleForm({ id, signal }: FormRequest): Promise<void> {
+    if (id !== 'server.connect' || signal.aborted) return;
+    const user = await getUserProfile();
+    if (signal.aborted || !this.isConnected) return;
+    this.currentUser = user;
+    if (!this._canCreateMcpServer()) return;
+    this.launchingServer = true;
+    this._openMcpServerForm();
+    signal.addEventListener(
+      'abort',
+      () => {
+        this.launchingServer = false;
+        this.isAddingMCPServer = false;
+      },
+      { once: true }
+    );
+    await focusFormTitle(this, signal, 'mcp-server-form');
+  }
+
   private _openMcpServerForm(): void {
     if (!this._canCreateMcpServer()) return;
     if (this.mcpSetupOpen && !this.mcpSetupInventoryReady) return;
@@ -4941,7 +4966,7 @@ export class ToolsView extends LitElement {
           ${
             this.isAddingMCPServer && this._canCreateMcpServer()
               ? html`<mcp-server-form
-                  .canManageConnections=${this.canManageConnections}
+                  .focusTitle=${this.launchingServer}
                   .existingServers=${this.mcpServers.map((server) => ({
                     ...server,
                     tool_count: this._getServerTools(server.id).length,

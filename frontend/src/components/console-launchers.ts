@@ -1,18 +1,25 @@
 import { LitElement, css, html, nothing, type TemplateResult } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
-import { getAccountAgents } from '../api';
+import { fetchWithAuth } from '../api';
+import { REST_API_PREFIX } from '../api-path';
 import { Router } from '../router';
 import { agentKindLabel } from '../utils/agent-kinds';
 import { legacyConsolePath } from '../console-route-aliases';
+import {
+  resolveAction,
+  type ActionCatalogue,
+} from '../services/action-catalogue';
+import type { SessionReads } from '../session-reader-data';
+import { consolePage } from './console-page';
+import { runtimeSessionPathRedirect } from '../utils/runtime-session-route';
 import type { Membership } from '../hierarchy-api';
 import type { NavAccess, NavEntry } from './console-navigation';
 
 /**
  * The top bar's launchers in the new console frame: Find (plain results
  * over permitted pages, Add actions and scoped server matches) and Add
- * (today's creation forms). Neither runs a write: a selection only
- * navigates to the page that holds the existing form.
+ * (the host pages' own forms). Neither runs a write.
  *
  * Phase 1 has no model and no agent here. Ask, the microphone and the
  * catalogue binding arrive in a later phase.
@@ -72,6 +79,8 @@ export interface FindResult {
   href: string;
   /** Leading phrases that select an action (`invite`). */
   phrases?: readonly string[];
+  /** Other authorized names, e.g. a person's username. */
+  aliases?: readonly string[];
 }
 
 export interface FindGroup {
@@ -82,7 +91,13 @@ export interface FindGroup {
 function ranked(query: string, rows: readonly FindResult[]): FindResult[] {
   const seen = new Set<string>();
   return rows
-    .map((row) => ({ row, rank: rankFindLabel(query, row.label, row.phrases) }))
+    .map((row) => ({
+      row,
+      rank: Math.min(
+        rankFindLabel(query, row.label, row.phrases),
+        ...(row.aliases ?? []).map((name) => rankFindLabel(query, name))
+      ),
+    }))
     .filter(({ rank }) => rank < NO_MATCH)
     .sort(
       (a, b) =>
@@ -124,17 +139,48 @@ export function findGroups(
 // ---------------------------------------------------------------------------
 // Pages and Add descriptors
 
+const previousNames: Readonly<Record<string, readonly string[]>> = {
+  '/console': ['overview', 'dashboard'],
+  '/console/inbox': ['attention'],
+  '/console/people': ['users', 'user management'],
+  '/console/rules': ['policies'],
+  '/console/rules/policy-file': ['yaml'],
+  '/console/spend': ['cost', 'costs'],
+  '/console/spend/gateway': ['api usage'],
+  '/console/runs': ['executions', 'flow executions'],
+  '/console/sessions': ['runtime sessions'],
+  '/console/sessions?view=continue': ['resume conversations', 'conversations'],
+  '/console/agents/connections': ['connected clients', 'agent connections'],
+  '/console/people/access': ['access grants'],
+  '/console/agents/connections/ci': ['ci identities'],
+  '/console/tools': ['mcp tools', 'mcp servers'],
+  '/console/models': ['ai models'],
+  '/console/settings/account?tab=sso': ['sso', 'single sign on'],
+  '/console/settings/personal/notifications': ['notification preferences'],
+};
+
 /** Find's page rows for the permitted tree and foot. */
 export function pageResults(
   tree: readonly NavEntry[],
-  foot: readonly NavEntry[]
+  foot: readonly NavEntry[],
+  access: NavAccess,
+  canPreview = false
 ): FindResult[] {
   const rows = new Map<string, FindResult>();
   for (const entry of [...tree, ...foot]) {
+    // The footer shortcut is a verb. Keep Invitations as the page result
+    // and reserve "invite" for the authorized form, including on Enter.
+    if (entry.id === 'invite') continue;
     const add = (label: string, href: string, detail: string) => {
-      if (rows.has(href)) return;
+      const existing = rows.get(href);
+      if (existing) {
+        if (existing.label !== label)
+          existing.aliases = [...(existing.aliases ?? []), label];
+        return;
+      }
       rows.set(href, {
         kind: 'page',
+        aliases: previousNames[href],
         id: href,
         label,
         detail,
@@ -150,6 +196,38 @@ export function pageResults(
     for (const link of entry.links) {
       add(link.label, link.href, `Page · ${entry.label}`);
     }
+    // Read the same tabs as the destination, including sections only
+    // exposed on a nested page. Never synthesize a route from a query.
+    const destinations = [entry.href];
+    if (
+      entry.id === 'flows' &&
+      entry.links.some((link) => link.href === '/console/flows/trackers')
+    )
+      destinations.push('/console/flows/trackers');
+    if (entry.id === 'tools' && !tree.some((item) => item.id === 'rules'))
+      destinations.push('/console/rules/approval-workflows');
+    if (entry.id === 'tools' && !tree.some((item) => item.id === 'agents'))
+      add('Connections', '/console/agents/connections', 'Page · Agents');
+    for (const href of destinations) {
+      const [path, query] = href.split('?');
+      const page = consolePage(path, query ?? '', access, tree, foot);
+      for (const tab of [
+        ...page.tabs,
+        ...(page.sections ?? []),
+        ...(page.more ?? []),
+      ])
+        add(tab.label, tab.href, `Page · ${entry.label}`);
+    }
+  }
+  // The host only renders Test a call for account administrators.
+  const connections = rows.get('/console/agents/connections');
+  if (canPreview && connections && tree.some((entry) => entry.id === 'tools')) {
+    connections.aliases = [
+      ...(connections.aliases ?? []),
+      'preview access',
+      'test a call',
+    ];
+    connections.detail = 'Page · Agents · Test a call';
   }
   return [...rows.values()];
 }
@@ -160,6 +238,7 @@ export interface AddAction {
   label: string;
   /** The page that holds the form. */
   place: string;
+  consequence: string;
   icon: string;
   href: string;
   phrases: readonly string[];
@@ -177,6 +256,7 @@ interface AddSpec extends AddAction {
 const ADD_SPECS: readonly AddSpec[] = [
   {
     id: 'agent.create',
+    consequence: 'Choose a connection and tools.',
     label: 'Add an agent',
     place: 'Agents',
     icon: 'robot',
@@ -188,6 +268,7 @@ const ADD_SPECS: readonly AddSpec[] = [
   },
   {
     id: 'person.invite',
+    consequence: 'Choose a role and invite by email.',
     label: 'Invite a person',
     place: 'People',
     icon: 'people',
@@ -198,6 +279,7 @@ const ADD_SPECS: readonly AddSpec[] = [
   },
   {
     id: 'server.connect',
+    consequence: 'Choose a server and sign-in.',
     label: 'Connect a server',
     place: 'Tools',
     icon: 'hdd-stack',
@@ -208,6 +290,7 @@ const ADD_SPECS: readonly AddSpec[] = [
   },
   {
     id: 'model.create',
+    consequence: 'Choose a provider and model.',
     label: 'Add a model',
     place: 'Models',
     icon: 'cpu',
@@ -218,27 +301,37 @@ const ADD_SPECS: readonly AddSpec[] = [
   },
   {
     id: 'rule.create',
+    consequence: 'Allow, hold or refuse calls.',
     label: 'Write a rule',
     place: 'Rules',
     icon: 'shield',
     href: '/console/rules/edit',
     phrases: ['write a rule', 'new rule', 'add a rule'],
     entry: 'rules',
-    allowed: (a) => a.can(['manage_policies']),
+    allowed: (a) => a.can(['manage_policies']) && a.can(['manage_tools']),
   },
   {
     id: 'flow.create',
+    consequence: 'Start with a preset or a blank flow.',
     label: 'New flow',
     place: 'Flows',
     icon: 'diagram-3',
     href: '/console/flows/new',
-    phrases: ['new flow', 'create a flow', 'add a flow'],
+    phrases: [
+      'new flow',
+      'create a flow',
+      'create flow',
+      'add a flow',
+      'build',
+      'presets',
+    ],
     entry: 'flows',
     link: '/console/flows',
     allowed: (a) => a.can(['create_flows']),
   },
   {
     id: 'tracker.connect',
+    consequence: 'Choose repositories and hooks.',
     label: 'Connect a tracker',
     place: 'Flows',
     icon: 'git',
@@ -246,7 +339,7 @@ const ADD_SPECS: readonly AddSpec[] = [
     phrases: ['connect a tracker', 'add a tracker', 'add tracker'],
     entry: 'flows',
     link: '/console/flows/trackers',
-    allowed: (a) => a.can(['manage_trackers']),
+    allowed: (a) => a.can(['create_trackers']),
   },
 ];
 
@@ -264,15 +357,120 @@ export function addActionsFor(
   return ADD_SPECS.filter((spec) => {
     const entry = entries.get(spec.entry);
     if (!entry || !spec.allowed(access)) return false;
+    if (
+      spec.id === 'person.invite' &&
+      !entries.get('people')?.links.some((link) => link.href === spec.href)
+    )
+      return false;
     return !spec.link || entry.links.some((link) => link.href === spec.link);
-  }).map(({ id, label, place, icon, href, phrases }) => ({
+  }).map(({ id, label, place, consequence, icon, href, phrases }) => ({
     id,
     label,
     place,
+    consequence,
     icon,
     href,
     phrases,
   }));
+}
+
+/** Keep only installed, authorized forms, including the alias permission. */
+export function catalogueActions(
+  forms: AddAction[],
+  catalogue?: ActionCatalogue,
+  members = false
+): AddAction[] {
+  if (!catalogue) return [];
+  return forms.flatMap((form) => {
+    const action = resolveAction(catalogue, form.id);
+    if (!action?.addable) return [];
+    return [
+      {
+        ...form,
+        href:
+          action.id === 'person.invite'
+            ? members
+              ? '/console/people?dialog=invite'
+              : '/console/people/invitations?classic=1&dialog=invite'
+            : action.id === 'tracker.connect'
+              ? '/console/flows/trackers?dialog=connect'
+              : form.href,
+        id: action.id,
+        label: action.title,
+        phrases: [...new Set([...form.phrases, ...action.phrases])],
+      },
+    ];
+  });
+}
+
+/** Role assignment is a Find action, outside the creation menu. */
+export function roleActions(
+  access: NavAccess,
+  members: boolean,
+  catalogue?: ActionCatalogue
+): FindResult[] {
+  if (
+    !members ||
+    !access.feature('rbac') ||
+    !access.can(['assign_roles']) ||
+    !catalogue
+  )
+    return [];
+  const action = resolveAction(catalogue, 'role.assign');
+  return action
+    ? [
+        {
+          kind: 'action',
+          id: action.id,
+          label: action.title,
+          phrases: action.phrases,
+          detail: 'People · Choose a member',
+          icon: 'people',
+          href: '/console/people?classic=1',
+        },
+      ]
+    : [];
+}
+
+export function findOnlyActions(
+  access: NavAccess,
+  tree: readonly NavEntry[],
+  catalogue?: ActionCatalogue
+): AddAction[] {
+  const pause = catalogue && resolveAction(catalogue, 'flow.pause');
+  if (
+    !pause ||
+    !access.can(['edit_flows']) ||
+    !tree.some((entry) =>
+      entry.links.some((link) => link.href === '/console/flows')
+    )
+  )
+    return [];
+  return [
+    {
+      id: pause.id,
+      label: pause.title,
+      place: 'Flows',
+      consequence: 'Stop new starts. Active runs will finish.',
+      phrases: ['pause', ...pause.phrases],
+      href: '/console/flows',
+      icon: 'pause-circle',
+    },
+  ];
+}
+
+export type LaunchAction = (id: string, email?: string) => Promise<void>;
+
+/** Only an unambiguous single address may travel from Find to the form. */
+export function invitationDraft(id: string, text: string): string | undefined {
+  if (id !== 'person.invite') return;
+  const email = /^invite\s+([^\s,;<>]+)$/iu.exec(text.trim())?.[1];
+  if (!email || email.length > 254 || !/^[^@]+@[^@]+\.[^@]+$/u.test(email))
+    return;
+  const field = document.createElement('input');
+  field.type = 'email';
+  field.value = email;
+  return field.validity.valid && field.value === email ? email : undefined;
 }
 
 /** Add actions as Find rows. */
@@ -281,7 +479,7 @@ export function actionResults(actions: readonly AddAction[]): FindResult[] {
     kind: 'action',
     id: action.id,
     label: action.label,
-    detail: `${action.place} · Review before saving`,
+    detail: action.consequence,
     icon: action.icon,
     href: action.href,
     phrases: action.phrases,
@@ -297,20 +495,129 @@ export type ObjectSearch = (
   signal: AbortSignal
 ) => Promise<FindResult[]>;
 
-/** Agents by name, from the agents list the person can already read. */
-export const searchAgents: ObjectSearch = async (query) => {
-  const response = await getAccountAgents({ query, limit: 8 });
-  return response.items.map((agent) => ({
-    kind: 'object',
-    id: `agent:${agent.id}`,
-    label: agent.display_name,
-    detail: ['Agent', agent.agent_kind ? agentKindLabel(agent.agent_kind) : '']
-      .filter(Boolean)
-      .join(' · '),
-    icon: 'robot',
-    href: `/console/agents/${encodeURIComponent(agent.id)}`,
-  }));
-};
+const objectRoutes = {
+  agent: ['Agent', 'robot', '/console/agents/'],
+  flow: ['Flow', 'diagram-3', '/console/flows/'],
+  server: ['Server', 'hdd-stack', '/console/tools?server='],
+  model: ['Model', 'cpu', '/console/models/'],
+  person: ['Person', 'person', '/console/people/'],
+} as const;
+export type SearchKind = keyof typeof objectRoutes;
+
+interface NameMatch {
+  kind: SearchKind;
+  id: string;
+  label: string;
+  detail: string;
+}
+
+/** Never put typed text into request URLs, history, or destination links. */
+export async function searchNames(
+  scope: string,
+  kinds: SearchKind[],
+  query: string,
+  signal: AbortSignal
+): Promise<FindResult[]> {
+  const response = await fetchWithAuth(REST_API_PREFIX + '/console/search', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scope, kinds, query }),
+    signal,
+    passive: true,
+    cache: 'no-store',
+  });
+  if (!response.ok) throw new Error('Could not search names.');
+  const rows: NameMatch[] = await response.json();
+  return rows
+    .filter((row) => kinds.includes(row.kind))
+    .map((row) => {
+      const [type, icon, path] = objectRoutes[row.kind];
+      const fact =
+        row.kind === 'agent' ? agentKindLabel(row.detail) : row.detail;
+      return {
+        kind: 'object',
+        id: row.kind + ':' + row.id,
+        label: row.label,
+        aliases: row.kind === 'person' ? [row.detail] : [],
+        detail: [type, 'This account', fact].filter(Boolean).join(' · '),
+        icon,
+        href: path + encodeURIComponent(row.id),
+      };
+    });
+}
+
+/** Keep the readable half of a partial search, and let the person retry. */
+export class PartialSearchError extends Error {
+  constructor(readonly matches: FindResult[]) {
+    super('More results could not load.');
+  }
+}
+
+/** Keep transcripts out of Find and open only the exact returned target. */
+export async function searchSessions(
+  reads: SessionReads,
+  query: string,
+  signal: AbortSignal
+): Promise<FindResult[]> {
+  const cancel = () => reads.clear();
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    const page = await reads.list({
+      query,
+      limit: 8,
+      include_snippet_text: false,
+    }).fresh;
+    const matches = page.items.flatMap((row) => {
+      const href = row.runtime_session_id
+        ? runtimeSessionPathRedirect(row.runtime_session_id)
+        : row.conversation_id &&
+          `/console/flow-conversations/${encodeURIComponent(row.conversation_id)}/talk`;
+      if (!href) return [];
+      const date = new Date(row.last_activity_at || row.started_at);
+      const time = Number.isFinite(date.valueOf())
+        ? date.toLocaleString(undefined, {
+            month: 'short',
+            day: 'numeric',
+            hour: 'numeric',
+            minute: '2-digit',
+          })
+        : '';
+      const state =
+        row.state && row.state[0].toUpperCase() + row.state.slice(1);
+      const source =
+        row.agent_name ||
+        (row.agent_kind && agentKindLabel(row.agent_kind)) ||
+        (row.flow_id && 'Flow');
+      const detail = ['Session', source || 'This account', time, state]
+        .filter(Boolean)
+        .join(' · ');
+      return [
+        {
+          kind: 'object' as const,
+          id: 'session:' + row.id,
+          label: row.display_title,
+          detail,
+          aliases: row.agent_name ? [row.agent_name] : [],
+          icon: 'chat-left-text',
+          href,
+        },
+      ];
+    });
+    // Preserve a readable label even for sessions started in the same minute.
+    return matches.map((row) =>
+      matches.some(
+        (other) =>
+          other !== row &&
+          other.label === row.label &&
+          other.detail === row.detail
+      )
+        ? { ...row, detail: row.detail + ' · ' + row.id.slice(-6) }
+        : row
+    );
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
+}
 
 const CACHE_LIMIT = 50;
 const objectCache = new Map<string, FindResult[]>();
@@ -416,7 +723,7 @@ const launcherStyles = css`
   }
   .meta {
     display: block;
-    font-size: 12px;
+    font-size: var(--console-text-meta, 13px);
     color: var(--console-meta-color);
   }
   .eyebrow {
@@ -443,6 +750,7 @@ const launcherStyles = css`
   .item .grow {
     flex: 1;
     min-width: 0;
+    overflow-wrap: anywhere;
   }
   .item:hover,
   .item:focus-visible,
@@ -500,14 +808,15 @@ const launcherStyles = css`
 let findDialogSeq = 0;
 
 /**
- * Find or ask, phase 1: the top bar's field-shaped trigger and the dialog
+ * Find: the top bar's field-shaped trigger and the dialog
  * it opens. Cmd/Ctrl+K and the phone bar's Find call {@link open}.
  */
 @customElement('console-find-dialog')
 export class ConsoleFindDialog extends LitElement {
   /** Permitted pages, from the same tree as the sidebar. */
   @property({ attribute: false }) pages: FindResult[] = [];
-  /** Permitted Add actions. */
+  /** Current form dispatcher, bound by the authenticated shell. */
+  @property({ attribute: false }) launch?: LaunchAction;
   @property({ attribute: false }) actions: FindResult[] = [];
   /** Server name search for this person, or none. */
   @property({ attribute: false }) search: ObjectSearch | null = null;
@@ -759,6 +1068,8 @@ export class ConsoleFindDialog extends LitElement {
       this._cancelSearch();
       this._objects = [];
       this._query = '';
+      this._active = 0;
+      this._searchFailed = false;
     }
   }
 
@@ -777,7 +1088,13 @@ export class ConsoleFindDialog extends LitElement {
     this._searchFailed = false;
     this._cancelSearch();
     const q = normalizeFindText(value);
-    if (!q || !this.search) {
+    if (
+      !q ||
+      !this.search ||
+      q.length > 256 ||
+      q.includes('@') ||
+      /^invite(?: |$)/u.test(q)
+    ) {
       this._objects = [];
       return;
     }
@@ -801,10 +1118,14 @@ export class ConsoleFindDialog extends LitElement {
       const rows = await search(q, controller.signal);
       if (generation !== this._generation) return;
       cachePut(key, rows);
-      this._objects = rows;
+      this._replaceObjects(rows);
       this._searchFailed = false;
-    } catch {
+    } catch (error) {
       if (generation !== this._generation) return;
+      this._replaceObjects(
+        error instanceof PartialSearchError ? error.matches : []
+      );
+      clearFindCache();
       this._searchFailed = true;
     } finally {
       if (generation === this._generation) {
@@ -812,6 +1133,21 @@ export class ConsoleFindDialog extends LitElement {
         this._controller = null;
       }
     }
+  }
+
+  private _replaceObjects(rows: FindResult[]): void {
+    const results = (): FindResult[] =>
+      this._flat(
+        findGroups(this._query, this.pages, this.actions, this._objects)
+      );
+    const selected = results()[this._active];
+    this._objects = rows;
+    this._active = Math.max(
+      0,
+      results().findIndex(
+        (row) => row.kind === selected?.kind && row.id === selected.id
+      )
+    );
   }
 
   private _retry(): void {
@@ -825,9 +1161,14 @@ export class ConsoleFindDialog extends LitElement {
 
   private _choose(result: FindResult | undefined): void {
     if (!result) return;
+    const draft = invitationDraft(result.id, this._query);
     this._returnFocus = null;
     this.close();
-    Router.go(result.href);
+    if (result.kind === 'action') void this.launch?.(result.id, draft);
+    else {
+      this.dispatchEvent(new CustomEvent('find-open', { detail: result.href }));
+      Router.go(result.href);
+    }
   }
 
   private _onKeydown(event: KeyboardEvent, flat: FindResult[]): void {
@@ -836,9 +1177,14 @@ export class ConsoleFindDialog extends LitElement {
       if (!flat.length) return;
       const step = event.key === 'ArrowDown' ? 1 : -1;
       this._active = (this._active + step + flat.length) % flat.length;
+      void this.updateComplete.then(() =>
+        this.renderRoot
+          .querySelector('.item.active')
+          ?.scrollIntoView({ block: 'nearest' })
+      );
     } else if (event.key === 'Enter') {
       event.preventDefault();
-      this._choose(flat[this._active]);
+      this._choose(flat[Math.min(this._active, flat.length - 1)]);
     } else if (event.key === 'Escape') {
       event.preventDefault();
       this.close();
@@ -871,6 +1217,13 @@ export class ConsoleFindDialog extends LitElement {
     const listId = `${this._uid}-list`;
     const optionId = (i: number) => `${this._uid}-opt-${i}`;
     const count = flat.length;
+    const prompt = this.search
+      ? this.actions.length
+        ? 'Find a page, object or action'
+        : 'Find a page or object'
+      : this.actions.length
+        ? 'Find a page or action'
+        : 'Find a page';
     return html`${this._renderTrigger()}
       <dialog
         aria-labelledby="${this._uid}-title"
@@ -885,7 +1238,7 @@ export class ConsoleFindDialog extends LitElement {
         ${
           this._open
             ? html`<header>
-                  <h2 id="${this._uid}-title">Find or ask</h2>
+                  <h2 id="${this._uid}-title">Find</h2>
                   <button
                     class="icon-button"
                     type="button"
@@ -904,8 +1257,8 @@ export class ConsoleFindDialog extends LitElement {
                       role="combobox"
                       autocomplete="off"
                       spellcheck="false"
-                      aria-label="Find a page, object or action"
-                      placeholder="Find a page, object or action"
+                      aria-label=${prompt}
+                      placeholder=${prompt}
                       aria-expanded=${count > 0 ? 'true' : 'false'}
                       aria-controls=${listId}
                       aria-autocomplete="list"
@@ -972,9 +1325,7 @@ export class ConsoleFindDialog extends LitElement {
                         >
                           <sl-icon name="search" aria-hidden="true"></sl-icon>
                           <span class="grow"
-                            >Looking for more matches<span class="meta"
-                              >Pages above are ready to open.</span
-                            ></span
+                            >${count ? 'Looking for more matches…' : 'Looking for matches…'}</span
                           >
                         </div>`
                       : nothing
@@ -994,15 +1345,15 @@ export class ConsoleFindDialog extends LitElement {
                       : nothing
                   }
                   ${
-                    hasQuery && !count && !this._searching
-                      ? html`<p class="meta">
-                          No matching page or action. Change the words or choose
-                          a result.
-                        </p>`
+                    hasQuery &&
+                    !count &&
+                    !this._searching &&
+                    !this._searchFailed
+                      ? html`<p class="meta">No matches. Try a page name.</p>`
                       : nothing
                   }
                   <div class="sr-only" role="status" aria-live="polite">
-                    ${hasQuery ? `${count} ${count === 1 ? 'result' : 'results'}` : ''}
+                    ${hasQuery ? `${count} ${count === 1 ? 'result' : 'results'}${active ? ', ' + active.detail : ''}` : ''}
                   </div>
                 </div>
                 <footer>
@@ -1019,7 +1370,7 @@ export class ConsoleFindDialog extends LitElement {
                     ?disabled=${!active}
                     @click=${() => this._choose(active)}
                   >
-                    Open
+                    ${active?.kind === 'action' && active.id !== 'role.assign' ? 'Open dialog' : 'Open'}
                   </button>
                 </footer>`
             : nothing
@@ -1038,6 +1389,7 @@ export class ConsoleFindDialog extends LitElement {
  */
 @customElement('console-add-menu')
 export class ConsoleAddMenu extends LitElement {
+  @property({ attribute: false }) launch?: LaunchAction;
   @property({ attribute: false }) actions: AddAction[] = [];
   @state() private _open = false;
 
@@ -1156,7 +1508,7 @@ export class ConsoleAddMenu extends LitElement {
 
   private _choose(action: AddAction): void {
     this.close(false);
-    Router.go(action.href);
+    void this.launch?.(action.id);
   }
 
   render() {
@@ -1204,7 +1556,7 @@ export class ConsoleAddMenu extends LitElement {
                     <sl-icon name=${action.icon} aria-hidden="true"></sl-icon>
                     <span class="grow"
                       ><span class="label">${action.label}</span
-                      ><span class="meta">${action.place}</span></span
+                      ><span class="meta">${action.consequence}</span></span
                     >
                   </button>`
               )}

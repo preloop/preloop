@@ -1,3 +1,4 @@
+import type { FormRequest } from '../../services/console-form';
 import { PagedFlows } from './paged-flows';
 import { resolvedFlowListSession, type FlowListSession } from './flows-route';
 import { consoleHref } from '../../console-route-aliases';
@@ -1116,6 +1117,10 @@ export class FlowsView extends LitElement {
 
   consoleSession?: FlowListSession;
   private paged?: PagedFlows;
+
+  async openConsoleForm(request: FormRequest): Promise<void> {
+    await this.paged?.openConsoleForm(request);
+  }
 
   async connectedCallback() {
     super.connectedCallback();

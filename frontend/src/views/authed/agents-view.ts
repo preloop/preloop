@@ -1,3 +1,4 @@
+import { focusFormTitle, type FormRequest } from '../../services/console-form';
 import { consoleHref, consolePanel } from '../../console-route-aliases';
 import { isNewConsole } from '../../utils/console-preferences';
 import { confirmAgentOffboard } from '../../components/agent-offboard-dialog';
@@ -5343,6 +5344,20 @@ export class AgentsView extends LitElement {
         </div>
       </div>
     `;
+  }
+
+  async openConsoleForm({ id, signal }: FormRequest): Promise<void> {
+    if (id !== 'agent.add' || signal.aborted) return;
+    this.hasAutoOpenedOnboarding = true;
+    this.showOnboardingDialog = true;
+    signal.addEventListener(
+      'abort',
+      () => {
+        this.showOnboardingDialog = false;
+      },
+      { once: true }
+    );
+    await focusFormTitle(this, signal);
   }
 
   private renderOnboardingDialog() {

@@ -18266,6 +18266,45 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/console/search:
+    post:
+      tags:
+      - Console
+      summary: Search Names
+      description: Read only permitted names in the effective membership's current
+        account.
+      operationId: search_names_api_v1_console_search_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConsoleNameQuery'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/NameMatch'
+                type: array
+                title: Response Search Names Api V1 Console Search Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/guide/me:
     get:
       tags:
@@ -51579,6 +51618,37 @@ components:
           title: Default Flow Id
       type: object
       title: ConnectionUpdate
+    ConsoleNameQuery:
+      properties:
+        scope:
+          type: string
+          maxLength: 64
+          minLength: 64
+          title: Scope
+        query:
+          type: string
+          maxLength: 256
+          minLength: 1
+          title: Query
+        kinds:
+          items:
+            type: string
+            enum:
+            - agent
+            - flow
+            - server
+            - model
+            - person
+          type: array
+          uniqueItems: true
+          title: Kinds
+      type: object
+      required:
+      - scope
+      - query
+      title: ConsoleNameQuery
+      description: Keep typed words in the request body and bind them to the active
+        scope.
     ConsoleNavigation:
       properties:
         scope:
@@ -51587,6 +51657,9 @@ components:
         permission_revision:
           type: string
           title: Permission Revision
+        preview_access:
+          type: boolean
+          title: Preview Access
         children:
           additionalProperties:
             items:
@@ -51608,6 +51681,7 @@ components:
       required:
       - scope
       - permission_revision
+      - preview_access
       - children
       - exists
       - sections
@@ -69729,6 +69803,35 @@ components:
         is a keyword ruleset and works without a live provider. Tests register
 
         a ``fake`` backend.'
+    NameMatch:
+      properties:
+        kind:
+          type: string
+          enum:
+          - agent
+          - flow
+          - server
+          - model
+          - person
+          title: Kind
+        id:
+          type: string
+          format: uuid
+          title: Id
+        label:
+          type: string
+          title: Label
+        detail:
+          type: string
+          title: Detail
+      type: object
+      required:
+      - kind
+      - id
+      - label
+      - detail
+      title: NameMatch
+      description: A destination in this account. The client owns the route.
     NativeShellPreset:
       properties:
         name:
