@@ -47,6 +47,7 @@ import {
   validationStatus,
 } from '../../utils/tracker-status';
 import { formatRelativeTime, formatLocalDateTime } from '../../utils/date';
+import { loadViewMode, saveViewMode } from '../../utils/view-mode';
 import type { CompliancePromptMetadata } from '../../types';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { consoleDialogStyles } from '../../styles/console-dialog';
@@ -267,6 +268,29 @@ const styles = [
     }
     .tools {
       margin-block: var(--sl-spacing-medium);
+    }
+    /* List and Cards read as one segmented switch, as on Flows. */
+    .view-switch {
+      display: inline-flex;
+    }
+    .view-switch button {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--sl-spacing-2x-small);
+    }
+    .view-switch button:first-child {
+      border-start-end-radius: 0;
+      border-end-end-radius: 0;
+    }
+    .view-switch button:last-child {
+      border-start-start-radius: 0;
+      border-end-start-radius: 0;
+      margin-inline-start: -1px;
+    }
+    .view-switch button[aria-pressed='true'] {
+      background: var(--sl-color-primary-600);
+      border-color: var(--sl-color-primary-600);
+      color: var(--sl-color-neutral-0);
     }
     .tools .search {
       position: relative;
@@ -519,6 +543,9 @@ const styles = [
   `,
 ];
 
+/** The key today's Trackers page uses for List or Cards. */
+const TRACKER_VIEW_KEY = 'preloop.trackers.view_mode';
+
 @customElement('tracker-work-line')
 export class TrackerWorkLine extends LitElement {
   static styles = styles;
@@ -638,7 +665,8 @@ export class TrackerWork extends LitElement {
   @state() private outcome = this.params.get('resolution') || 'unresolved';
   @state() private score = this.params.get('threshold') || '';
   @state() private filters = false;
-  @state() private cards = false;
+  /** List or cards for Trackers, remembered like today's Trackers page. */
+  @state() private cards = loadViewMode(TRACKER_VIEW_KEY) === 'cards';
   @state() private prompt = '';
   @state() private prompts: CompliancePromptMetadata[] = [];
   @state() private detail?: WorkItem;
@@ -1817,6 +1845,7 @@ export class TrackerWork extends LitElement {
         ${trackers && can('view_issues') ? html`<a class="btn" href=${root + '/issues'}>Issues</a>` : nothing}
         ${this.analysis && current ? html`<a class="btn" href=${root + '/' + current.tracker_id}>Tracker</a>` : nothing}
         ${!this.tracker ? html`<button aria-label="Filters" aria-expanded=${this.filters} @click=${() => (this.filters = !this.filters)}><sl-icon name="sliders"></sl-icon></button>` : nothing}
+        ${trackers ? this.viewSwitch() : nothing}
         ${
           project
             ? html`<select
@@ -1915,12 +1944,7 @@ export class TrackerWork extends LitElement {
                                     this.since = textInput(e);
                                     this.change();
                                   }}
-                              /></label>
-                              <button
-                                @click=${() => (this.cards = !this.cards)}
-                              >
-                                ${this.cards ? 'List' : 'Cards'}
-                              </button>`
+                              /></label> `
                           : nothing
                       }
                       ${
@@ -2032,6 +2056,28 @@ export class TrackerWork extends LitElement {
         @change=${() => this.toggle(row.id)}
     /></label>`;
   }
+  /** List and Cards, beside the filters like Flows, remembered per person. */
+  private viewSwitch(): TemplateResult {
+    const pick = (cards: boolean): void => {
+      this.cards = cards;
+      saveViewMode(TRACKER_VIEW_KEY, cards ? 'cards' : 'list');
+    };
+    return html`<span class="view-switch" role="group" aria-label="View"
+      >${(['list', 'cards'] as const).map(
+        (view) =>
+          html`<button
+            data-view=${view}
+            aria-pressed=${String(this.cards === (view === 'cards'))}
+            @click=${() => pick(view === 'cards')}
+          >
+            <sl-icon
+              name=${view === 'cards' ? 'grid-3x3-gap' : 'list-ul'}
+            ></sl-icon
+            >${view === 'cards' ? 'Cards' : 'List'}
+          </button>`
+      )}</span
+    >`;
+  }
   private trackerRow(row: WorkItem): TemplateResult {
     const label = providers[row.tracker_type] || row.tracker_type;
     const name = row.name === label ? label : label + ' · ' + row.name;
@@ -2061,7 +2107,7 @@ export class TrackerWork extends LitElement {
           >
         </div>
         ${chip(row.state)}<span class="wide"
-          >${row.projects}${this.cards ? ' projects' : ''}</span
+          >${row.projects}${this.cards ? (Number(row.projects) === 1 ? ' project' : ' projects') : ''}</span
         ><span class="wide end">${time(row.synced)}</span>
         <button
           class="plain"
