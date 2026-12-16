@@ -19,7 +19,7 @@ import { ConsoleStatus } from '../../controllers/console-status';
 import { editionOf } from '../../capabilities';
 import type { Edition } from '../../api';
 import { css, html, nothing, unsafeCSS } from 'lit';
-import { customElement, state } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -568,6 +568,12 @@ const FLEET_MAP_SOURCE_PERMISSIONS = [
 
 @customElement('dashboard-view')
 export class DashboardView extends AuthedElement {
+  /**
+   * Mounted inside the new Home: the host owns the heading, Needs you and
+   * Your plan, so this view renders only the operator sections. The old
+   * frame never sets it and keeps today's page, wizard included.
+   */
+  @property({ type: Boolean }) briefing = false;
   private readonly accessibilityStatus = new ConsoleStatus(this);
   @state() private loading = true;
   @state() private inboxReady = false;
@@ -2141,6 +2147,7 @@ export class DashboardView extends AuthedElement {
    */
   private get showWelcomeCard(): boolean {
     return (
+      !this.briefing &&
       this.guideResolved &&
       !this.welcomeDismissed &&
       this.onboardingResolved &&
@@ -4757,7 +4764,8 @@ export class DashboardView extends AuthedElement {
     steps: ResolvedStep[];
     collapsed: ResolvedStep[];
   } | null {
-    if (this.nextStepsHidden) return null;
+    // The new Home replaces the checklist with Your plan.
+    if (this.briefing || this.nextStepsHidden) return null;
     if (!this.nextStepsInputsResolved || !this.guideResolved) return null;
     if (!guideInputsResolved(this.guideInputs)) return null;
     const steps = this.guideSteps;
@@ -5881,6 +5889,12 @@ export class DashboardView extends AuthedElement {
     }
 
     const modern = isNewConsole();
+    if (this.briefing)
+      return html`${
+        this.error
+          ? html`<sl-alert variant="danger" open>${this.error}</sl-alert>`
+          : nothing
+      }${this.renderOverview(modern)}`;
     return html`
       <view-header headerText="Overview" width="extra-wide">
         <span slot="meta" class="header-meta">
@@ -5930,7 +5944,11 @@ export class DashboardView extends AuthedElement {
   private renderOverview(modern: boolean) {
     // The strip and dashboard read independently. Keep the first fill in
     // skeletons until either one answers, so a slow queue can't block Home.
-    if (modern && !this.inboxReady && this.fetchingMCPAndTools) {
+    if (
+      modern &&
+      (this.briefing || !this.inboxReady) &&
+      this.fetchingMCPAndTools
+    ) {
       return html`<div class="overview-grid extra-wide" aria-busy="true">
         ${this.pendingSection()}${this.pendingSection()}
       </div>`;
@@ -5938,6 +5956,7 @@ export class DashboardView extends AuthedElement {
     const nextSteps = this.nextStepsView;
     const guidePending =
       modern &&
+      !this.briefing &&
       !this.nextStepsHidden &&
       !this.nextStepsPainted &&
       (!this.guideResolved ||
