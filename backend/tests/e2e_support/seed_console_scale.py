@@ -16,7 +16,7 @@ os.environ["PRELOOP_DISABLE_TELEMETRY"] = "true"
 
 from preloop.api.auth.jwt import get_password_hash
 from preloop.models import crud, models
-from preloop.models.crud import audit_chain
+from preloop.models.crud import audit_chain, runtime_session_artifact
 from preloop.models.crud.base import CRUDBase
 from preloop.models.crud.console_inventory import insert_batch, inventory
 from preloop.models.db.session import get_session_factory
@@ -344,6 +344,27 @@ def seed(db: Session, profile: Profile, batch_size: int = BATCH) -> Profile:
             ]
             if insert_batch(db, reader, rows) != len(rows):
                 raise ValueError(f"Incomplete {kind} batch")
+    # Exercise multiple pages of session files with and without retained bytes.
+    for i in range(min(profile.sessions, 120)):
+        file = runtime_session_artifact.store(
+            db,
+            account_id=ACCOUNT,
+            runtime_session_id=fixture_id("sessions", i),
+            kind="document",
+            source="test",
+            source_ref="notes",
+            content_type="text/plain",
+            plaintext=b"Review notes",
+            manifest={},
+            name=f"Review notes {i + 1}.txt",
+            labels={"site": "docs"},
+            expires_at=profile.clock.replace(tzinfo=UTC) + timedelta(days=7),
+            commit=False,
+        )
+        file.created_at = profile.time("sessions", i).replace(tzinfo=UTC)
+        if i % 4 == 0:
+            file.availability = "expired"
+            file.ciphertext = None
     _verify(db, counts, setup_events)
     crud.crud_account.save_metadata(
         db,

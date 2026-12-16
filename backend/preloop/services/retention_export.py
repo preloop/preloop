@@ -497,6 +497,7 @@ def build_period_export(
     generated_at: Optional[datetime] = None,
     record_classes: Sequence[str] = RECORD_CLASSES,
     sign: bool = True,
+    include_files: bool = True,
     runtime_session_id: Any = None,
 ) -> PeriodExport:
     """Build the archive for one account and one half-open period.
@@ -529,14 +530,18 @@ def build_period_export(
     bodies[MEMBER_HOLDS] = _jsonl(holds)
     counts["legal_holds"] = len(holds)
 
-    plans = _plan_artifacts(
-        _artifact_rows(
-            db,
-            account_id=account_id,
-            start=start,
-            end=end,
-            runtime_session_id=runtime_session_id,
-        ),
+    plans = (
+        _plan_artifacts(
+            _artifact_rows(
+                db,
+                account_id=account_id,
+                start=start,
+                end=end,
+                runtime_session_id=runtime_session_id,
+            ),
+        )
+        if include_files
+        else []
     )
     # Resolve against the same server-side timebase as GET media-sync. Only
     # recordings in this export are included; no extra content path is added.
@@ -611,6 +616,7 @@ def build_period_export(
         # Which artifacts the bundle carries. A session-limited export says
         # so under the signature, so it cannot pass for the whole period.
         "artifact_scope": {
+            **({} if include_files else {"include_files": False}),
             "runtime_session_id": (
                 str(runtime_session_id) if runtime_session_id is not None else None
             ),

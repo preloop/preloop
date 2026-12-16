@@ -8,7 +8,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.crud import crud_audit_log
+from preloop.models.crud import action_receipt
 
 
 def get(
@@ -70,27 +70,8 @@ def stage_receipts(db: Session, row: models.AgentHold) -> None:
     versions under lock. A handler rollback also rolls back these audit rows.
     """
     receipts = []
-    for index, change in enumerate(row.payload["changes"]):
-        event = crud_audit_log.log_action(
-            db,
-            account_id=row.account_id,
-            user_id=row.user_id,
-            action="management_change",
-            resource_type="management",
-            resource_id=change["id"],
-            status="success",
-            details={
-                "via": "Preloop agent",
-                "operation_id": row.payload["operation_id"],
-                "agent_id": row.payload["agent_id"],
-                "conversation_id": row.payload["conversation_id"],
-                "change_id": f"{row.id}:{index}",
-                "request_id": str(row.request_id),
-                "decision_digest": row.digest,
-                "change": change,
-            },
-            commit=False,
-        )
+    for change in row.payload["changes"]:
+        event = action_receipt.record_change(db, row, change)
         receipts.append({"object_id": change["id"], "audit_id": str(event.id)})
     row.receipts = receipts
     row.status = "committed"
