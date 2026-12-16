@@ -19,7 +19,7 @@ import { consoleSessionReady } from '../../../console-session';
 import type { NavLink } from '../../../components/console-navigation';
 import { mfaRequest } from '../../../services/mfa';
 import { ssoApi } from '../../../services/sso-api';
-import { listChatConnections } from '../../../services/chat-api';
+import { countLinkedChatConnections } from '../../../services/chat-api';
 import { isNewConsole } from '../../../utils/console-preferences';
 import type { ConsoleShell } from '../console-shell';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
@@ -256,7 +256,7 @@ export class SettingsSections implements ReactiveController {
       if (this.group === 'Integrations') {
         if (this.links.some((x) => x.label === 'Chat'))
           read('Chat', async () =>
-            (await listChatConnections()).connections.some((c) => c.linked)
+            (await countLinkedChatConnections()).matched > 0
               ? 'Linked'
               : 'Not linked'
           );

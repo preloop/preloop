@@ -19,6 +19,7 @@ from preloop.models.crud import (
     crud_user,
     provider_seat_quota,
     provider_subscription,
+    seat_directory,
     subscription_login_merge,
 )
 from preloop.models.db.session import get_db_session
@@ -195,63 +196,6 @@ def list_subscriptions(
     return _project(account, db)
 
 
-def _directory(
-    db: Session, account_id: UUID, search: str
-) -> tuple[int, list[UUID | dict[str, Any]]]:
-    """Filter the same ordered index for totals and pages, keeping seats intact."""
-    directory = provider_subscription.seat_directory(db, account_id)
-    known = {
-        (row["email"] or "").strip().lower()
-        for row in directory
-        if row["provider"] == "anthropic"
-    }
-    devices = [
-        row
-        for row in claude_org_seat.enrolled_seats(db, account_id)
-        if row["email"] not in known
-    ]
-    owners = {item["member_user_id"] for item in devices if item["member_user_id"]}
-    names = (
-        {
-            str(user.id): user.full_name or user.username
-            for user in crud_user.get_by_ids(
-                db, account_id=str(account_id), user_ids=owners
-            )
-        }
-        if owners
-        else {}
-    )
-    term = search.strip().casefold()
-    matches: list[UUID | dict[str, Any]] = []
-    for row in directory:
-        facts = [
-            row["provider"],
-            _PROVIDER_LABELS.get(row["provider"]),
-            row["email"],
-            row["plan_label"],
-            row["full_name"] or row["username"],
-        ]
-        if term in " ".join(filter(None, facts)).casefold():
-            matches.append(row["id"])
-    for item in sorted(devices, key=lambda d: str(d["device_id"])):
-        if (
-            term
-            in " ".join(
-                filter(
-                    None,
-                    [
-                        "Claude",
-                        item["connection_name"],
-                        item["email"],
-                        names.get(str(item["member_user_id"])),
-                    ],
-                )
-            ).casefold()
-        ):
-            matches.append(item)
-    return len(directory) + len(devices), matches
-
-
 @router.get("/seats/count")
 @require_permission("view_cost")
 def count_seats(
@@ -261,8 +205,7 @@ def count_seats(
     q: str = Query("", max_length=200),
 ) -> dict[str, int]:
     """Count seats, including enrolled devices without a gateway login."""
-    total, rows = _directory(db, account.id, q)
-    return {"matched": len(rows), "total": total}
+    return seat_directory.count(db, account.id, q, _PROVIDER_LABELS)
 
 
 @router.get("/seats")
@@ -274,16 +217,19 @@ def page_seats(
     q: str = Query("", max_length=200),
     offset: int = Query(0, ge=0),
     limit: int = Query(25, ge=1, le=50),
+    cursor: UUID | None = None,
 ) -> SubscriptionListResponse:
     """Load quota and login details for only the requested seats."""
-    _, rows = _directory(db, account.id, q)
-    page = rows[offset : offset + limit]
-    return _project(
-        account,
+    ids, devices = seat_directory.page(
         db,
-        seat_ids=[row for row in page if isinstance(row, UUID)],
-        org_seats=[row for row in page if isinstance(row, dict)],
+        account.id,
+        q,
+        _PROVIDER_LABELS,
+        offset=offset,
+        limit=limit,
+        cursor=cursor,
     )
+    return _project(account, db, seat_ids=ids, org_seats=devices)
 
 
 def _project(

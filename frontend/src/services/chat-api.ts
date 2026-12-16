@@ -1,5 +1,5 @@
 import { REST_API_PREFIX } from '../api-path';
-import { fetchWithAuth } from '../api';
+import { ApiError, fetchWithAuth } from '../api';
 
 export type ChatProvider = 'slack' | 'mattermost' | 'discord' | 'teams';
 
@@ -84,14 +84,20 @@ async function chatRequest<T>(
   });
   if (!response.ok) {
     const detail = await response.json().catch(() => null);
-    throw new Error(
+    throw new ApiError(
       typeof detail?.detail === 'string'
         ? detail.detail
-        : `Chat connection request failed (${response.status})`
+        : `Chat connection request failed (${response.status})`,
+      response.status
     );
   }
   return response.status === 204 ? (undefined as T) : response.json();
 }
+
+export const countLinkedChatConnections = () =>
+  chatRequest<{ matched: number; total: number }>(
+    '/connections?visibility=linked&count_only=true'
+  );
 
 export const listChatConnections = () =>
   chatRequest<{ connections: ChatConnection[]; can_manage: boolean }>(

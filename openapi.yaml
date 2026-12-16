@@ -5121,15 +5121,45 @@ paths:
           type: string
           format: uuid
           title: Connection Id
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^[0-9a-f]{64}$
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+            maximum: 200
+            minimum: 1
+          - type: 'null'
+          title: Limit
+      - name: count_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count Only
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/ClaudeOrgSeat'
+                anyOf:
+                - type: array
+                  items:
+                    $ref: '#/components/schemas/ClaudeOrgSeat'
+                - type: object
+                  additionalProperties:
+                    type: integer
                 title: Response List Claude Org Seats Api V1 Account Claude Org Connections  Connection
                   Id  Seats Get
         '422':
@@ -16051,6 +16081,15 @@ paths:
           minimum: 1
           default: 25
           title: Limit
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Cursor
       responses:
         '200':
           description: Successful Response
@@ -16221,25 +16260,70 @@ paths:
 
         operator can see why a legacy approval webhook is failing.'
       operationId: list_webhook_endpoints_api_v1_event_webhooks_endpoints_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+            maximum: 50
+            minimum: 1
+          - type: 'null'
+          title: Limit
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Cursor
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+          default: ''
+          title: Q
+      - name: count_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count Only
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
-                items:
-                  $ref: '#/components/schemas/WebhookEndpointRead'
-                type: array
+                anyOf:
+                - type: array
+                  items:
+                    $ref: '#/components/schemas/WebhookEndpointRead'
+                - type: object
+                  additionalProperties:
+                    type: integer
                 title: Response List Webhook Endpoints Api V1 Event Webhooks Endpoints
                   Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
         '401':
           description: Invalid or expired credential
         '403':
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
-      security:
-      - bearerAuth: []
       x-restricted-ci: subscription:read
     post:
       tags:
@@ -16247,12 +16331,14 @@ paths:
       summary: Create Webhook Endpoint
       description: Create an endpoint and return its signing secret, once.
       operationId: create_webhook_endpoint_api_v1_event_webhooks_endpoints_post
+      security:
+      - bearerAuth: []
       requestBody:
+        required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/WebhookEndpointCreate'
-        required: true
       responses:
         '201':
           description: Successful Response
@@ -16272,8 +16358,6 @@ paths:
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
-      security:
-      - bearerAuth: []
       x-restricted-ci: subscription:create
       x-restricted-ci-request-schema:
         additionalProperties: false
@@ -16635,15 +16719,35 @@ paths:
           minimum: 1
           default: 50
           title: Limit
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Cursor
+      - name: count_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count Only
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/WebhookDeliveryRead'
+                anyOf:
+                - type: array
+                  items:
+                    $ref: '#/components/schemas/WebhookDeliveryRead'
+                - type: object
+                  additionalProperties:
+                    type: integer
                 title: Response List Webhook Deliveries Api V1 Event Webhooks Deliveries
                   Get
         '422':
@@ -37127,44 +37231,100 @@ paths:
       tags:
       - Chat
       summary: List Connections
+      description: Read the scoped workspace directory or count the same filtered
+        set.
       operationId: list_connections_api_v1_chat_connections_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+            maximum: 50
+            minimum: 1
+          - type: 'null'
+          title: Limit
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+          default: ''
+          title: Q
+      - name: visibility
+        in: query
+        required: false
+        schema:
+          enum:
+          - all
+          - linked
+          - notifications
+          type: string
+          default: all
+          title: Visibility
+      - name: count_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count Only
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
-                additionalProperties: true
                 type: object
+                additionalProperties: true
                 title: Response List Connections Api V1 Chat Connections Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
         '401':
           description: Invalid or expired credential
         '403':
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
-      security:
-      - bearerAuth: []
       x-restricted-ci: deny
     post:
       tags:
       - Chat
       summary: Create Connection
       operationId: create_connection_api_v1_chat_connections_post
+      security:
+      - bearerAuth: []
       requestBody:
+        required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/ConnectionCreate'
-        required: true
       responses:
         '201':
           description: Successful Response
           content:
             application/json:
               schema:
-                additionalProperties: true
                 type: object
+                additionalProperties: true
                 title: Response Create Connection Api V1 Chat Connections Post
         '422':
           description: Validation Error
@@ -37178,8 +37338,6 @@ paths:
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
-      security:
-      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/chat/connections/{connection_id}:
     patch:
@@ -37515,6 +37673,31 @@ paths:
             format: uuid
           - type: 'null'
           title: Delivery Id
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: count_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count Only
       responses:
         '200':
           description: Successful Response
@@ -54331,6 +54514,11 @@ components:
         devices.
     ClaudeOrgSeat:
       properties:
+        id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Id
         identity_state:
           type: string
           enum:
@@ -54369,9 +54557,10 @@ components:
       - last_seen_at
       title: ClaudeOrgSeat
       description: "A Claude seat that has called the gateway through a connection.\n\
-        \nAttributes:\n    email: The seat's email as Claude reports it.\n    linked_user_id:\
-        \ The Preloop member with the same email, if any.\n    first_seen_at: First\
-        \ routed request.\n    last_seen_at: Latest routed request."
+        \nAttributes:\n    id: Connection-scoped continuation key on paged reads.\n\
+        \    email: The seat's email as Claude reports it.\n    linked_user_id: The\
+        \ Preloop member with the same email, if any.\n    first_seen_at: First routed\
+        \ request.\n    last_seen_at: Latest routed request."
     ClaudeOrgSeatsOnRevision:
       properties:
         current:

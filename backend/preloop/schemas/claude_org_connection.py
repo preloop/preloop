@@ -138,6 +138,7 @@ class ClaudeOrgSeat(BaseModel):
     """A Claude seat that has called the gateway through a connection.
 
     Attributes:
+        id: Connection-scoped continuation key on paged reads.
         email: The seat's email as Claude reports it.
         linked_user_id: The Preloop member with the same email, if any.
         first_seen_at: First routed request.
@@ -146,6 +147,7 @@ class ClaudeOrgSeat(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
+    id: str | None = None
     identity_state: Literal["claimed", "verified"] = "verified"
     has_claimed_devices: bool = False
     email: str | None

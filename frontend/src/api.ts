@@ -10599,7 +10599,10 @@ export async function getWebhookCatalogue(): Promise<WebhookCatalogue> {
     REST_API_PREFIX + '/event-webhooks/catalogue'
   );
   if (!response.ok) {
-    throw new Error('Failed to fetch the webhook catalogue');
+    throw new ApiError(
+      'Failed to fetch the webhook catalogue',
+      response.status
+    );
   }
   return response.json();
 }
@@ -10640,7 +10643,10 @@ export async function createWebhookEndpoint(params: {
   );
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    throw new Error(body?.detail ?? 'Failed to create the webhook endpoint');
+    throw new ApiError(
+      body?.detail ?? 'Failed to create the webhook endpoint',
+      response.status
+    );
   }
   return response.json();
 }
@@ -10665,7 +10671,10 @@ export async function updateWebhookEndpoint(
   );
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    throw new Error(body?.detail ?? 'Failed to update the webhook endpoint');
+    throw new ApiError(
+      body?.detail ?? 'Failed to update the webhook endpoint',
+      response.status
+    );
   }
   return response.json();
 }
@@ -10678,7 +10687,10 @@ export async function deleteWebhookEndpoint(endpointId: string): Promise<void> {
   );
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    throw new Error(body?.detail ?? 'Failed to delete the webhook endpoint');
+    throw new ApiError(
+      body?.detail ?? 'Failed to delete the webhook endpoint',
+      response.status
+    );
   }
 }
 
@@ -10692,7 +10704,10 @@ export async function sendWebhookTest(
   );
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    throw new Error(body?.detail ?? 'Failed to queue the test event');
+    throw new ApiError(
+      body?.detail ?? 'Failed to queue the test event',
+      response.status
+    );
   }
   return response.json();
 }
@@ -10732,7 +10747,10 @@ export async function replayWebhookEvent(
   );
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    throw new Error(body?.detail ?? 'Failed to replay the event');
+    throw new ApiError(
+      body?.detail ?? 'Failed to replay the event',
+      response.status
+    );
   }
   return response.json();
 }
