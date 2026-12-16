@@ -1,3 +1,4 @@
+import { directoryRoles } from '../services/directory-roles';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -6,7 +7,6 @@ import {
   assignTeamRole,
   assignUserRole,
   getFeatures,
-  getRoles,
   getTeamRoles,
   getUserRoles,
   removeTeamRole,
@@ -48,8 +48,8 @@ export function roleChange(
 }
 
 /** "Adds Admin. Removes Member (Executor)." or "No change yet." */
-export function changeSentence(change: RoleChange): string {
-  const names = (list: Role[]) => list.map(roleTitle).join(', ');
+export function changeSentence(change: RoleChange, title = roleTitle): string {
+  const names = (list: Role[]) => list.map(title).join(', ');
   const parts = [
     change.add.length ? `Adds ${names(change.add)}.` : '',
     change.remove.length ? `Removes ${names(change.remove)}.` : '',
@@ -125,6 +125,7 @@ export class RoleAssignDialog extends LitElement {
   /** Role controls exist on this edition; null while unknown. */
   @state() private enforced: boolean | null = null;
   private controller = new AbortController();
+  private repeatedTitles = new Set<string>();
   private catalogue: Promise<void> = Promise.resolve();
   private timer?: number;
   private release?: () => void;
@@ -159,11 +160,20 @@ export class RoleAssignDialog extends LitElement {
       !!this.session?.enabled &&
       !this.session.cache.disposed &&
       this.isConnected &&
+      (this.subject !== null ||
+        hasPermission(this.session.permissions, 'view_users')) &&
       hasPermission(
         this.session.permissions,
         this.subject?.kind === 'team' ? 'manage_teams' : 'assign_roles'
       )
     );
+  }
+
+  protected async firstUpdated(): Promise<void> {
+    // An initially open Shoelace dialog skips its initial focus event.
+    const dialog = this.renderRoot.querySelector('sl-dialog')!;
+    await dialog.updateComplete;
+    if (this.isConnected && !this.session?.cache.disposed) await dialog.show();
   }
 
   private close(): void {
@@ -178,8 +188,15 @@ export class RoleAssignDialog extends LitElement {
       if (!this.allowed) return;
       this.enforced = features.features?.rbac === true;
       if (!this.enforced) return;
-      const { roles } = await getRoles();
+      const { roles } = await directoryRoles();
       if (!this.allowed) return;
+      const seen = new Set<string>();
+      this.repeatedTitles.clear();
+      for (const role of roles) {
+        const title = roleTitle(role);
+        if (seen.has(title)) this.repeatedTitles.add(title);
+        seen.add(title);
+      }
       this.roles = roles;
       if (!roles.length) this.loadError = 'No roles are available.';
     } catch {
@@ -222,13 +239,13 @@ export class RoleAssignDialog extends LitElement {
     this.candidates = [];
     this.searched = false;
     this.error = '';
-    if (!q) return;
+    if (!q || !this.allowed || this.subject) return;
     try {
       const page = await accessRead<{ items: Candidate[] }>(
-        '/people?state=active&limit=8&q=' + encodeURIComponent(q),
+        '/people?part=page&state=active&limit=8&q=' + encodeURIComponent(q),
         signal
       );
-      if (signal.aborted) return;
+      if (signal.aborted || !this.allowed) return;
       this.candidates = page.items.filter((item) => item.kind === 'member');
       this.searched = true;
     } catch {
@@ -236,6 +253,19 @@ export class RoleAssignDialog extends LitElement {
         this.error = 'Could not find members. Try a different search.';
     }
   }
+
+  /** Use the same unambiguous title in the picker, preview and save errors. */
+  private titleFor = (role: Role): string => {
+    const title = roleTitle(role);
+    if (!this.repeatedTitles.has(title)) return title;
+    const origin =
+      role.is_system_role === true
+        ? 'Built in'
+        : role.is_system_role === false
+          ? 'Custom'
+          : 'Unknown';
+    return title + ' (' + origin + ')';
+  };
 
   private toggle = (id: string, checked: boolean): void => {
     this.done = '';
@@ -274,7 +304,7 @@ export class RoleAssignDialog extends LitElement {
         try {
           await apply(subject.id, role.id);
         } catch (error) {
-          failed.push(`${roleTitle(role)}: ${message(error)}`);
+          failed.push(`${this.titleFor(role)}: ${message(error)}`);
         }
       }
     }
@@ -354,12 +384,13 @@ export class RoleAssignDialog extends LitElement {
                       : nothing
                   }
                   ${renderRoles(this.roles, {
+                    title: this.titleFor,
                     ids: this.selected,
                     disabled: this.saving,
                     toggle: this.toggle,
                   })}
                   <p class="change" role="status" aria-live="polite">
-                    ${changeSentence(change)}
+                    ${changeSentence(change, this.titleFor)}
                   </p>
                   ${
                     this.confirming
@@ -370,7 +401,6 @@ export class RoleAssignDialog extends LitElement {
                       : nothing
                   }`;
     return html`<sl-dialog
-      open
       label=${title}
       @sl-initial-focus=${(e: Event) => {
         e.preventDefault();

@@ -205,7 +205,7 @@ def _personal(
 ) -> dict[str, Any]:
     """Project the same effective role as People and only this member's assignments."""
     direct, inherited = identity_directory.role_context(db, membership_id=user.id)
-    names = people_directory.role_names(
+    names = people_directory.role_identities(
         db, user.account_id, {role["id"] for role in direct + inherited}
     )
     details = people_directory.member_details(db, user.account_id, [user.id])
@@ -413,7 +413,7 @@ def find_people(
     roles = identity_directory.role_contexts(db, membership_ids=ids)
     details = people_directory.member_details(db, user.account_id, ids)
     controls = multiuser.access_control() is not None
-    permitted = people_directory.role_names(
+    permitted = people_directory.role_identities(
         db,
         user.account_id,
         {r["id"] for direct, inherited in roles.values() for r in direct + inherited},

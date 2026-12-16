@@ -112,6 +112,35 @@ describe('role-assign-dialog', () => {
     invalidateApiCaches();
   });
 
+  it('distinguishes same-name roles in the choices and save preview', async () => {
+    session(['assign_roles']);
+    const custom = {
+      ...roles[0],
+      id: 'custom',
+      is_system_role: false,
+      permissions: [],
+    };
+    sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/features'))
+        return Response.json({ features: { rbac: true } });
+      if (url.includes('/users/')) return Response.json([roles[0]]);
+      return Response.json({ roles: [roles[0], custom], total: 2 });
+    });
+    const el = await fixture<RoleAssignDialog>(
+      html`<role-assign-dialog
+        .subject=${{ kind: 'user', id: 'u1', name: 'Member' }}
+      ></role-assign-dialog>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('sl-checkbox'));
+    expect(box(el, 'Admin (Built in)').checked).to.be.true;
+    const choice = box(el, 'Admin (Custom)');
+    choice.checked = true;
+    choice.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    expect(text(el)).to.contain('Adds Admin (Custom).');
+  });
+
   it('states the change before it applies', () => {
     const change = roleChange(roles, ['r2'], ['r1']);
     expect(change.add.map((r) => r.id)).to.deep.equal(['r1']);
@@ -274,8 +303,19 @@ describe('role-assign-dialog', () => {
     expect(button(el, 'Save roles')).to.equal(undefined);
   });
 
-  it('finds a member first when opened from Roles', async () => {
+  it('does not open a member search without directory visibility', async () => {
     session(['assign_roles']);
+    const calls = server();
+    const el = await fixture<RoleAssignDialog>(
+      html`<role-assign-dialog></role-assign-dialog>`
+    );
+    expect(text(el)).to.contain('You cannot assign roles here.');
+    expect(el.shadowRoot!.querySelector('input[type=search]')).to.equal(null);
+    expect(calls).to.deep.equal([]);
+  });
+
+  it('finds a member first when opened from Roles', async () => {
+    session(['assign_roles', 'view_users']);
     const calls = server();
     (window.fetch as sinon.SinonStub).callsFake(async (input) => {
       const url = String(input);
