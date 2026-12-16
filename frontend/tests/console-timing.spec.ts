@@ -13,6 +13,7 @@ import { writeFile } from 'node:fs/promises';
 import { arch, cpus, totalmem } from 'node:os';
 import {
   assess,
+  readSize,
   observe,
   presentation,
   type Destination,
@@ -383,15 +384,10 @@ function listRead(api: RegExp, response: Response): string | undefined {
   )
     return 'count';
   if (!api.test(resource)) return;
-  const limit = url.searchParams.get('limit');
-  if (resource === 'flows' && limit === '0') {
-    // The separate authorized total has no rows. A total on a data page
-    // alone does not satisfy the independent count requirement.
-    return /^\d+$/.test(response.headers()['x-total-count'] ?? '')
-      ? 'count'
-      : undefined;
-  }
-  return limit ?? url.searchParams.get('page_size') ?? 'unbounded';
+  const size = readSize(resource, url, response.headers()['x-total-count']);
+  // A zero-row response with a missing total is neither a page nor a count.
+  if (/^flows(\/summary)?$/.test(resource) && size === '0') return;
+  return size;
 }
 
 async function measure(
@@ -535,6 +531,7 @@ test('probe separates row reads from independent counts for the same list', asyn
     await fetch('/api/v1/flows/summary?limit=1');
     await fetch('/api/v1/flows/summary?limit=50');
     await fetch('/api/v1/tools/count');
+    await fetch('/api/v1/flows/summary?search=example&limit=0');
     for (const data of [{ limit: 50 }, { count_only: true }]) {
       await fetch('/api/v1/sessions/query', {
         method: 'POST',
@@ -543,7 +540,7 @@ test('probe separates row reads from independent counts for the same list', asyn
       });
     }
   });
-  expect(flowReads).toEqual(['1', '50']);
+  expect(flowReads).toEqual(['1', '50', 'count']);
   expect(sessionReads).toEqual(['50', 'count']);
 });
 
