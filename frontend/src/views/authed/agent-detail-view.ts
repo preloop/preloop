@@ -3321,10 +3321,19 @@ export class AgentDetailView extends LitElement {
   private async openNoteComposer(): Promise<void> {
     this.activeTab = 'notes';
     this.rememberTab('notes');
+    const agentId = this.agentId;
     await this.updateComplete;
+    // The person may have left Notes or opened another agent meanwhile.
+    const current = () =>
+      this.isConnected &&
+      this.agentId === agentId &&
+      this.activeTab === 'notes';
+    if (!current()) return;
     const tab = this.renderRoot.querySelector<AgentNotesTab>('agent-notes-tab');
-    await tab?.updateComplete;
-    tab?.focusComposer();
+    if (!tab) return;
+    await tab.updateComplete;
+    if (!current()) return;
+    await tab.focusComposer();
   }
 
   private renderNotesTab() {
