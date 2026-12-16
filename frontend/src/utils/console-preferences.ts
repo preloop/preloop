@@ -3,6 +3,7 @@ import {
   ApiError,
   getFeatures,
   getUserProfile,
+  hasConsoleIdentity,
   getAccountDetails,
   isTokenRefresh,
   type UserProfile,
@@ -156,6 +157,7 @@ function reset(): void {
 
 interface ConsoleFrame {
   profile: UserProfile | null;
+  profileDenied: boolean;
   features: FeaturesResponse | null;
   accountName: string;
   memberships?: Membership[] | null;
@@ -176,11 +178,16 @@ async function readFrame(): Promise<ConsoleFrame> {
   const account = signedIn
     ? getAccountDetails({ passive: true }).catch(() => null)
     : null;
-  const [profile, features] = await Promise.all([
-    getUserProfile().catch(() => null),
+  let profileDenied = false;
+  const [user, features] = await Promise.all([
+    getUserProfile().catch((error: unknown) => {
+      profileDenied = error instanceof ApiError && error.status === 403;
+      return null;
+    }),
     getFeatures().catch(() => null),
     setConsoleFramesAvailable(true),
   ]);
+  const profile = user?.enroll_only || hasConsoleIdentity(user) ? user : null;
   // A membership label can differ from the organization name. Warm the
   // optional control and pass its single authorized read into the first render.
   let memberships: Membership[] | null | undefined;
@@ -201,8 +208,8 @@ async function readFrame(): Promise<ConsoleFrame> {
         ? rows
         : null;
   }
-  const details = memberships ? null : await account;
-  if (!signal.aborted && isNewConsole()) initialMask = mask;
+  const details = !profile || memberships ? null : await account;
+  if (!signal.aborted && profile && isNewConsole()) initialMask = mask;
   const memberName = memberships?.find(
     (row) => row.account_id === profile?.account_id
   )?.account_name;
@@ -214,6 +221,7 @@ async function readFrame(): Promise<ConsoleFrame> {
       : undefined;
   return {
     profile,
+    profileDenied,
     features,
     memberships,
     accountName: memberName || name || 'Account',
@@ -226,6 +234,11 @@ let prepared: ConsoleFrame | undefined;
 /** Let the shell publish the router's resolved scope before children connect. */
 export function preparedConsoleFrame(): ConsoleFrame | undefined {
   return stale ? undefined : prepared;
+}
+
+/** A deliberate retry replaces the failed boot without changing the saved frame. */
+export function invalidateConsoleFrame(): void {
+  boot = prepared = initialMask = undefined;
 }
 
 /** Resolve once per identity. Discard a superseded read even if fetch ignored abort. */

@@ -796,7 +796,9 @@ export class LitApp extends LitElement {
               localStorage.getItem('accessToken') ? '/console' : '/login'
             );
           }
-          if (frame.profile?.enroll_only)
+          // Keep the requested URL until the shell can verify membership.
+          if (!frame.profile) return;
+          if (frame.profile.enroll_only)
             return commands.redirect('/enroll-sign-in');
           if (!isNewConsole()) {
             const fallback = classicConsoleTarget(
