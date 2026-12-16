@@ -12,6 +12,7 @@ import {
   resetConsolePreferencesForTest,
   setNewConsoleForTest,
 } from '../../utils/console-preferences';
+import { pageTitle } from '../../utils/page-title';
 import { executionCaseSentence } from '../../utils/execution-subject';
 import type { RunCase } from '../../work-case-api';
 
@@ -126,6 +127,7 @@ describe('executionCaseSentence', () => {
 });
 
 describe('FlowExecutionView in the new console', () => {
+  const originalTitle = document.title;
   let fetchStub: sinon.SinonStub;
   let stubs: sinon.SinonStub[] = [];
   let retries = 0;
@@ -195,6 +197,7 @@ describe('FlowExecutionView in the new console', () => {
   });
 
   afterEach(() => {
+    document.title = originalTitle;
     setConsoleSession(null);
     fetchStub?.restore();
     invalidateApiCaches();
@@ -519,7 +522,9 @@ describe('FlowExecutionView in the new console', () => {
 
   it('keeps the run when the case read fails', async () => {
     stubFetch(execution(), 500);
+    document.title = 'Previous page';
     const { frame } = await mount();
+    expect(document.title).to.equal(pageTitle('Run case'));
     expect(frame.error).to.equal('Could not load run evidence.');
     expect(frame.heading).to.include('PR reviewer');
   });

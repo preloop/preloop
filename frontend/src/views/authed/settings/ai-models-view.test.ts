@@ -1113,6 +1113,7 @@ describe('AIModelsView attention dismissals', () => {
   let subscribeStub: sinon.SinonStub;
   let dismissalsResponse: any[];
   let dismissalsSupported: boolean;
+  let overviewGate: Promise<void> | undefined;
   let dismissalWrites: { url: string; method: string; body: any }[];
   let overviewRequests: string[];
   let fallbackRefused = false;
@@ -1179,6 +1180,7 @@ describe('AIModelsView attention dismissals', () => {
     localStorage.removeItem('preloop.models.view_mode');
     localStorage.setItem('accessToken', 'test-access-token');
     dismissalsResponse = [];
+    overviewGate = undefined;
     dismissalsSupported = true;
     dismissalWrites = [];
     overviewRequests = [];
@@ -1263,6 +1265,7 @@ describe('AIModelsView attention dismissals', () => {
 
         if (url.startsWith('/api/v1/ai-models/overview')) {
           overviewRequests.push(url);
+          if (overviewGate) await overviewGate;
           return json({
             period_start: '2026-08-15T00:00:00Z',
             period_end: '2026-09-14T23:59:59Z',
@@ -1291,13 +1294,19 @@ describe('AIModelsView attention dismissals', () => {
     localStorage.clear();
   });
 
-  const mount = async (): Promise<AIModelsView> => {
-    const element = (await fixture(
+  const mount = async (
+    onCatalogue?: (view: AIModelsView) => void
+  ): Promise<AIModelsView> => {
+    const element = await fixture<AIModelsView>(
       html`<ai-models-view></ai-models-view>`
-    )) as AIModelsView;
+    );
+    if (onCatalogue) {
+      await waitUntil(() => element.modelTable.rows.length > 0);
+      onCatalogue(element);
+    }
     await waitUntil(
-      () => !(element as any).isLoading,
-      'AI models view did not finish loading'
+      () => !element['isLoading'] && !element['refreshing'],
+      'Model catalogue, usage and dismissals did not finish loading'
     );
     await element.updateComplete;
     return element;
@@ -1332,7 +1341,14 @@ describe('AIModelsView attention dismissals', () => {
       },
     ];
 
-    const element = await mount();
+    let release!: () => void;
+    overviewGate = new Promise((resolve) => (release = resolve));
+    const element = await mount((view) => {
+      // The catalogue can finish before the usage facts needed by the badge.
+      expect(view.modelTable.rows).to.have.length(1);
+      expect(healthBadge(view)).to.be.null;
+      release();
+    });
 
     expect((element as any).modelsNeedingAttentionCount).to.equal(0);
     const badge = healthBadge(element);

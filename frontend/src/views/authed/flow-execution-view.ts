@@ -2,6 +2,7 @@ import { pressConsoleLink } from '../../console-transition';
 import { runtimeSessionPathRedirect } from '../../utils/runtime-session-route';
 import { openSessionWindow, sessionHref } from '../../utils/session-window';
 import { currentConsoleSession } from '../../console-session';
+import { pageTitle } from '../../utils/page-title';
 import { isNewConsole } from '../../utils/console-preferences';
 import '../../components/work-case';
 import type { CaseStep, CaseTab, ChipTone } from '../../components/work-case';
@@ -1773,6 +1774,7 @@ export class FlowExecutionView extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
+    if (isNewConsole()) document.title = pageTitle('Run case');
     this.resolveAccess();
     // A deep link wins over the remembered tab, so a shared "?tab=logs" URL
     // opens on logs for whoever receives it.
