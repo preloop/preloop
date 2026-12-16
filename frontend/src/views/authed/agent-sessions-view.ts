@@ -26,6 +26,7 @@ import {
 } from '../../agent-sessions-api';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { parseUTCDate } from '../../utils/date';
+import { pageTitle } from '../../utils/page-title';
 import { offlineReasonText } from '../../utils/talk-control';
 import { talkRoutePath } from '../../utils/talk-window';
 
@@ -131,6 +132,12 @@ export class AgentSessionsView extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     void this.load();
+  }
+
+  protected override updated(): void {
+    // The classic heading doesn't use view-header, including after a switch.
+    if (this.isConnected && !isNewConsole())
+      document.title = pageTitle('Resume conversations');
   }
 
   private async load(cursor: string | null = null): Promise<void> {

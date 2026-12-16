@@ -20,7 +20,11 @@ import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '../../components/logo-component';
 import '../../components/global-notice';
-import { PENDING_APPROVALS_EVENT } from '../../components/console-header';
+import {
+  PENDING_APPROVALS_EVENT,
+  openPersonHelp,
+  personHelpLinks,
+} from '../../components/console-header';
 import '../../components/approval-bypass-banner';
 import '../../components/kill-switch-banner';
 import '../../components/usage-nudge-banner';
@@ -72,6 +76,8 @@ import '../../components/console-navigation';
 import {
   actionResults,
   addActionsFor,
+  canStartSession,
+  SESSION_LIST,
   pageResults,
   nameSearch,
   portableSwitchUrl,
@@ -199,6 +205,7 @@ export class ConsoleShell extends LitElement {
 
   @state()
   private features: FeaturesResponse['features'] = {};
+  private serverVersion = '';
 
   @state()
   private _featuresLoaded = false;
@@ -953,6 +960,7 @@ export class ConsoleShell extends LitElement {
     if (changed) this.replaceChildren();
     this._applyProfile(profile);
     this.features = features?.features ?? {};
+    this.serverVersion = features?.server_version ?? '';
     this._accountName = accountName;
     this._memberships = data.memberships;
     this._startPlanChoiceCheck(profile);
@@ -1399,7 +1407,7 @@ export class ConsoleShell extends LitElement {
 
   @state() private _navigationAnnouncement = '';
   private _lastNavigationPath = window.location.pathname;
-  private _findTarget?: string;
+  private _findTarget?: { href: string; scope: string };
   private _pendingFocusPath: string | null = null;
   private _initialListFocus = false;
 
@@ -1502,9 +1510,27 @@ export class ConsoleShell extends LitElement {
     this._historyTraversal = false;
     // On phones the Find trigger is in the bottom bar. Match the committed
     // target even if the same reader was reused and only sessionId changed.
+    const target = this._findTarget;
     const fromFind =
-      this._findTarget === path + location.search + location.hash;
+      target?.href === path + location.search + location.hash &&
+      target.scope === this._scope;
     this._findTarget = undefined;
+    if (
+      fromFind &&
+      target.href === SESSION_LIST &&
+      this.firstElementChild?.localName === 'runtime-sessions-view'
+    ) {
+      const reader = this
+        .firstElementChild as import('./runtime-sessions-view').RuntimeSessionsView;
+      const current = () =>
+        this._newFrame &&
+        target.scope === this._scope &&
+        reader.isConnected &&
+        this.firstElementChild === reader &&
+        location.pathname + location.search + location.hash === target.href &&
+        canStartSession(this._navAccess());
+      if (current()) void reader.openNewSession(current);
+    }
     if (
       fromFind &&
       this._newFrame &&
@@ -2465,6 +2491,35 @@ export class ConsoleShell extends LitElement {
     const tree = navigationTree(access);
     const foot = navigationFoot(access);
     const actions = addActionsFor(access, tree, foot);
+    const choices = actionResults(actions);
+    if (canStartSession(access)) {
+      choices.push({
+        kind: 'action',
+        id: 'session.create',
+        label: 'New session',
+        detail: 'Opens the session dialog',
+        icon: 'terminal',
+        href: SESSION_LIST,
+      });
+    }
+    for (const [label, value] of personHelpLinks(
+      this.serverVersion,
+      access.feature('cloud_support')
+    )) {
+      const support = value === 'cloud-support';
+      choices.push({
+        kind: 'action',
+        id: 'help.' + label,
+        label,
+        aliases: ['Help'],
+        detail: support ? 'Help · Opens support' : 'Help · Opens in a new tab',
+        available: support
+          ? () => !!document.querySelector('support-assistant')
+          : undefined,
+        icon: 'question-circle',
+        open: () => openPersonHelp(value),
+      });
+    }
     return html`<button
         class="frame-menu"
         slot="nav-toggle"
@@ -2478,10 +2533,10 @@ export class ConsoleShell extends LitElement {
       <console-find-dialog
         slot="find"
         @find-open=${(event: CustomEvent<string>) => {
-          this._findTarget = event.detail;
+          this._findTarget = { href: event.detail, scope: this._scope };
         }}
         .pages=${pageResults(tree, foot, access)}
-        .actions=${actionResults(actions)}
+        .actions=${choices}
         .search=${nameSearch(access)}
         .warm=${this._warmLink}
         .scope=${this._scope}

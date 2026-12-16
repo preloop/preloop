@@ -974,6 +974,97 @@ describe('launchers in the console shell', () => {
   const findIn = (el: HTMLElement) =>
     el.shadowRoot!.querySelector('console-find-dialog');
 
+  it('finds only configured Help choices and opens a link without routing', async () => {
+    (window as any).BRAND_CONFIG.docs_url = 'https://example.com/docs';
+    const el = await mount(true);
+    const find = findIn(el)!;
+    await find.open();
+    const input = find.shadowRoot!.querySelector('input')!;
+    input.value = 'help';
+    input.dispatchEvent(new Event('input'));
+    await find.updateComplete;
+    const choices = find.shadowRoot!.querySelectorAll('[role=option]');
+    expect(choices).to.have.length(1);
+    expect(choices[0].textContent).to.contain('Documentation');
+    const open = sinon.stub(window, 'open');
+    const go = sinon.stub(Router, 'go');
+    try {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      expect(
+        open.calledOnceWithExactly(
+          'https://example.com/docs',
+          '_blank',
+          'noopener'
+        )
+      ).to.be.true;
+      expect(go.called).to.be.false;
+      expect(find.isOpen).to.be.false;
+    } finally {
+      go.restore();
+      open.restore();
+    }
+  });
+
+  it('keeps Help out of Find when the person menu has no destinations', async () => {
+    const find = findIn(await mount(true))!;
+    expect(findGroups('help', find.pages, find.actions)).to.be.empty;
+  });
+
+  it('only offers support with its feature and mounted assistant', async () => {
+    fetchStub.withArgs(sinon.match(/\/features$/)).callsFake(
+      async () =>
+        new Response(
+          JSON.stringify({
+            features: { policies_console: true, cloud_support: true },
+          })
+        )
+    );
+    const find = findIn(await mount(true))!;
+    const results = () => findGroups('help', find.pages, find.actions);
+    expect(results()).to.be.empty;
+    const assistant = document.createElement('support-assistant');
+    document.body.append(assistant);
+    try {
+      expect(results()[0]?.results[0]?.label).to.equal('Ask Preloop support');
+    } finally {
+      assistant.remove();
+    }
+    expect(results()).to.be.empty;
+  });
+
+  it('requires session read, runner read and execution, and drops a stale choice', async () => {
+    const el = await mount(true);
+    const find = findIn(el)!;
+    const allowed = ['view_runtime_sessions', 'view_flows', 'execute_flows'];
+    const matches = () => findGroups('new session', find.pages, find.actions);
+    expect(matches()[0]?.results[0]?.label).to.equal('New session');
+    await find.open();
+    const input = find.shadowRoot!.querySelector('input')!;
+    input.value = 'new session';
+    input.dispatchEvent(new Event('input'));
+    await find.updateComplete;
+    const stale = find.shadowRoot!.querySelector<HTMLElement>('[role=option]')!;
+    const go = sinon.stub(Router, 'go');
+    try {
+      for (const omitted of allowed) {
+        (el as any)._applyProfile({
+          id: 'u1',
+          account_id: 'acc1',
+          permissions: allowed.filter((p) => p !== omitted),
+        });
+        await (el as any).updateComplete;
+        await find.updateComplete;
+        expect(matches(), omitted).to.be.empty;
+        expect(input.value).to.equal('');
+      }
+      stale.click();
+      expect(go.called).to.be.false;
+    } finally {
+      go.restore();
+      find.close();
+    }
+  });
+
   it('opens Find with Cmd/Ctrl+K', async () => {
     const el = await mount(true);
     await waitUntil(() => findIn(el));

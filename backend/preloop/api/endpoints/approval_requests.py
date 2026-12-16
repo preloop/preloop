@@ -855,7 +855,8 @@ def list_approval_requests(
 
     Args:
         response: Carries the ``X-Total-Count`` header.
-        status: Filter by status (pending, approved, declined, etc.)
+        status: A request status or "decided" for final outcomes and the
+            caller's votes on requests still pending for other approvers.
         execution_id: Filter by execution ID
         runtime_session_id: Filter by a validated runtime session ID
             (agent conversation)
@@ -904,6 +905,8 @@ def list_approval_requests(
         filters["inbox_user"] = current_user
     if awaiting_me:
         filters["not_voted_by"] = current_user.id
+    if status == "decided":
+        filters["decided_for"] = current_user.id
     rows = crud_approval_request.get_multi_by_account(
         db, skip=skip, limit=limit, **filters
     )
