@@ -101,7 +101,8 @@ def response(
     flow = crud_flow.get(
         db, id=row.flow_id, account_id=row.account_id, include_builtin=True
     )
-    if flow and flow.builtin_agent and user:
+    result.builtin_agent = flow is not None and flow.builtin_agent is True
+    if result.builtin_agent and user:
         result.can_write = (
             result.can_write
             and agent.eligibility(db, user)["available"]
@@ -296,6 +297,7 @@ def list_conversations(
         item = ConversationResponse.model_validate(row)
         item.can_write = row.owner_user_id == current_user.id
         item.flow_name = flow.name
+        item.builtin_agent = flow.builtin_agent is True
         if flow.builtin_agent:
             item.can_write = (
                 item.can_write

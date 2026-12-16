@@ -274,9 +274,10 @@ def ci_directory(
     flow = models.Flow
     if not user_holds_permission(db, actor, "view_flows"):
         return page
+    fields: tuple[Any, ...] = (flow.id, flow.name, flow.runner_pool, flow.account_id)
     flows = db.scalars(
         select(flow)
-        .options(load_only(flow.id, flow.name, flow.runner_pool, flow.account_id))
+        .options(load_only(*fields))
         .where(
             flow.account_id == actor.account_id,
             flow.id.in_([r["flow_id"] for r in rows.values()]),
@@ -755,7 +756,9 @@ def agents(
                     select(c.agent_kind, func.count())
                     .where(*filters)
                     .group_by(c.agent_kind)
-                ).all()
+                )
+                .tuples()
+                .all()
             )
         return page
     page_rows = page["items"]

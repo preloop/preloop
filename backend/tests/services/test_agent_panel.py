@@ -125,6 +125,7 @@ async def test_events_carry_turns_receipts_and_no_model_text(panel: Fixture) -> 
         json={"message": "Thanks", "request_id": str(uuid4()), "input_source": "voice"},
     )
     assert send.status_code == 200, send.text
+    assert send.json()["builtin_agent"] is True
     first = _events(panel, row)
     assert first.status_code == 200, first.text
     assert first.headers["cache-control"] == "private, no-store"
@@ -633,7 +634,8 @@ async def test_invite_samples_use_no_other_history_and_bind_inventory(
 
     history = Mock(wraps=access_samples.recent_calls)
     monkeypatch.setattr(access_samples, "recent_calls", history)
-    before = datetime.now(UTC)
+    client_history = Mock(wraps=access_samples.recent_client_calls)
+    monkeypatch.setattr(access_samples, "recent_client_calls", client_history)
     for index in range(5):
         server = crud_mcp_server.create(
             panel.db,
@@ -662,9 +664,8 @@ async def test_invite_samples_use_no_other_history_and_bind_inventory(
     path, card = await _held_invite(panel)
     samples = card["preview"]["samples"]
     assert len(samples) == 5 and all(s["reason"] != "recent" for s in samples)
-    _, account, principals, since = history.call_args.args
-    assert account == panel.user.account_id and principals == []
-    assert before <= since + timedelta(days=30) <= datetime.now(UTC)
+    history.assert_not_called()
+    client_history.assert_not_called()
     crud_mcp_tool.replace_inventory(
         panel.db, server_id=UUID(samples[0]["tool_id"].split("/")[0]), tools=[]
     )

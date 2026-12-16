@@ -1,5 +1,5 @@
 import { REST_API_PREFIX } from '../api-path';
-import { fetchWithAuth } from '../api';
+import { ApiError, fetchWithAuth } from '../api';
 import type { FlowGatewayEvent } from '../types';
 import { formatElapsedCompact } from './duration';
 
@@ -11,6 +11,7 @@ export interface FlowConversation {
   state: 'starting' | 'working' | 'waiting' | 'stopped' | 'ended' | 'failed';
   notice: string;
   can_write: boolean;
+  builtin_agent?: boolean;
   flow_name?: string;
   origin?: string;
   turns: number;
@@ -42,10 +43,11 @@ export async function conversationRequest<T>(
   );
   if (!result.ok) {
     const error = await result.json().catch(() => ({}));
-    throw new Error(
+    throw new ApiError(
       typeof error.detail === 'string'
         ? error.detail
-        : 'The conversation request failed. Try again.'
+        : 'The conversation request failed. Try again.',
+      result.status
     );
   }
   return result.json();

@@ -102,6 +102,7 @@ def review(
     hold: models.AgentHold,
     bridge: ManagementBridge,
     proof: str,
+    request: Request,
 ) -> dict[str, Any]:
     """Reauthorize the exact held operation and summarize its proposed access.
 
@@ -147,9 +148,9 @@ def review(
                     "invitee": draft.invitee.model_dump(mode="json")
                     if draft.invitee
                     else None,
-                    "samples": access.samples(draft, user, db).model_dump(mode="json")[
-                        "samples"
-                    ],
+                    "samples": access.samples(draft, request, user, db).model_dump(
+                        mode="json"
+                    )["samples"],
                 }
             else:
                 can_approve = False

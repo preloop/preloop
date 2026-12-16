@@ -65,6 +65,11 @@ catalogue with the forms available in the current navigation. The server supplie
 titles, phrases and permitted aliases. The console owns the links. Selecting a
 form opens its page and the domain handler checks permission again on save.
 
+A member without directory access can open personal sign-in from Home, Add
+or Find. The form reads the member's own connections and available tool sets.
+Opening it creates no credential. When the management form is available, the
+catalogue shows a single Connect action.
+
 Find sends name searches in the body of `POST /api/v1/console/search`.
 The invitation form keeps any draft address in memory until the form closes.
 Find sends session searches in the body of `POST /api/v1/sessions/query` and
@@ -226,6 +231,13 @@ reader, frozen turn selection and model. Apply rebuilds the proposed settings
 and tool access samples under current permissions before accepting the review.
 Verification separately requires one-use consent to send the selected recorded
 request again. Playback of recorded events makes no model calls.
+
+A hosted conversation opens in Live. The server identifies built-in agent
+threads after checking the member and account. Only these threads can mount
+the enabled agent panel's activity and dictation controls. Session windows
+exchange revision hints and reread the authorized thread. Held calls, reviewed
+examples and Undo receipts come from the server. Dictation fills a draft
+that the person can edit before sending.
 
 ### Console surfaces (`src/styles/console-surfaces.css`, `console-styles.css`)
 

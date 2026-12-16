@@ -2479,6 +2479,25 @@ export class FlowView extends LitElement {
   private renderConsolePage() {
     if (this.loadError) return this.renderConsoleProblem();
     const loading = !this.flowReady;
+    const requested = new URLSearchParams(this._routeSearch).get('revision');
+    if (
+      !loading &&
+      requested !== null &&
+      requested !== String(this.flow.revision)
+    ) {
+      return html`<div class="flow-page" role="status">
+        <h1>${this.flow.name}</h1>
+        <p>
+          ${/^[0-9]{1,16}$/.test(requested) ? 'Revision ' + requested : 'This revision'}
+          is unavailable. Return to the proposal for the recorded changes and
+          decision.
+        </p>
+        <a href=${'/console/flows/' + encodeURIComponent(this.flowId!)}
+          >Open current flow</a
+        >
+        <a href="/console/flows/proposals">Proposals</a>
+      </div>`;
+    }
     const tab = this.consoleTab;
     return html`
       ${this.renderFlowDialogs()}

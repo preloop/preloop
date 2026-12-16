@@ -1121,3 +1121,27 @@ describe('launchers in the console shell', () => {
     expect(old.shadowRoot!.querySelector('console-add-menu')).to.equal(null);
   });
 });
+
+it('keeps one personal sign-in when management actions or the Tools route are absent', () => {
+  const catalogue = {
+    actions: ['agent.connect', 'connection.signin'].map((id) => ({
+      id,
+      title: 'Connect an agent',
+      phrases: [],
+      aliases: [],
+      addable: true,
+    })),
+  } as unknown as import('../services/action-catalogue').ActionCatalogue;
+  const admin = launchers(access()).actions;
+  expect(catalogueActions(admin, catalogue).map((a) => a.id)).to.deep.equal([
+    'agent.connect',
+  ]);
+  expect(catalogueActions([], catalogue).map((a) => a.href)).to.deep.equal([
+    '/console?dialog=connect',
+  ]);
+  catalogue.actions.shift();
+  expect(catalogueActions(admin, catalogue).map((a) => a.id)).to.deep.equal([
+    'connection.signin',
+  ]);
+  expect(catalogueActions([], undefined)).to.be.empty;
+});

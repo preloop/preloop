@@ -64641,6 +64641,10 @@ components:
           type: boolean
           title: Can Write
           default: false
+        builtin_agent:
+          type: boolean
+          title: Builtin Agent
+          default: false
         flow_name:
           type: string
           title: Flow Name

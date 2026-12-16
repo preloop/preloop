@@ -32,12 +32,16 @@ def visible_ids(db: Session, user: models.User, *, governed: bool = False) -> An
         predicates.append(flow.created_by_user_id == owner)
     if account_hooks.get_authorizer() is not None:
         ids: list[UUID] = []
+        fields: tuple[Any, ...] = (
+            flow.id,
+            flow.account_id,
+            flow.created_by_user_id,
+            flow.name,
+        )
         resources = db.scalars(
             select(flow)
             .where(*predicates)
-            .options(
-                load_only(flow.id, flow.account_id, flow.created_by_user_id, flow.name)
-            )
+            .options(load_only(*fields))
             .execution_options(yield_per=250)
         )
         for batch in resources.partitions():

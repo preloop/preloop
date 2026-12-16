@@ -218,7 +218,11 @@ export class MemberHome extends LitElement {
     const rail = personal
       ? ({
           outcome: 'approve',
-          steps: personal.steps,
+          steps: personal.steps.map((step) =>
+            step.key === 'connect' && step.state === 'todo'
+              ? { ...step, href: '/console?dialog=connect' }
+              : step
+          ),
           progress: personal.progress,
         } as OutcomeRail)
       : undefined;

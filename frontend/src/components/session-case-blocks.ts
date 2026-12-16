@@ -44,7 +44,7 @@ function plural(count: number, one: string, many: string): string {
   return count.toLocaleString() + ' ' + (count === 1 ? one : many);
 }
 
-/** "Jane Doe · Claude Code · Agent sign-in", or what is missing. */
+/** "Example member · Claude Code · Agent sign-in", or what is missing. */
 export function askedByText(data: SessionCase['asked_by']): string {
   if (data.missing) return 'Not recorded for this session.';
   const parts: string[] = [];

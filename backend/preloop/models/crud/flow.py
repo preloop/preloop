@@ -695,9 +695,14 @@ class CRUDFlow(CRUDBase[models.Flow]):
 
     def catalogue_presets(self, db: Session, *, account_id: UUID) -> list[models.Flow]:
         """Load global and account preset labels for authorization and search."""
+        fields: tuple[Any, ...] = (
+            self.model.id,
+            self.model.account_id,
+            self.model.name,
+        )
         return (
             db.query(self.model)
-            .options(load_only(self.model.id, self.model.account_id, self.model.name))
+            .options(load_only(*fields))
             .filter(
                 self.model.is_preset.is_(True),
                 self.model.builtin_agent.is_(False),

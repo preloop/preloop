@@ -187,7 +187,7 @@ class ReviewFilter:
 
 def _reviews(
     db: Session, user: models.User
-) -> Select[models.FlowChangeProposal, Any, Any]:
+) -> Select[tuple[models.FlowChangeProposal, Any, Any]]:
     """Restrict both the source and the destination before slicing the queue."""
     row = models.FlowChangeProposal
     flow = models.Flow
@@ -282,7 +282,7 @@ def target_page(
     row = models.FlowChangeProposal
     flow = models.Flow
     name = func.lower(flow.name)
-    query: Select[Any, Any, Any, Any] = (
+    query = (
         _reviews(db, user)
         .where(*filters.predicates())
         .with_only_columns(

@@ -191,6 +191,7 @@ describe('console navigation tree', () => {
 
   it('marks the same owner for both path sets', () => {
     const pairs: Array<[string, string, string]> = [
+      ['/console', '/console/map', 'home'],
       ['/console/policies', '/console/rules', 'rules'],
       ['/console/ai-models/m-1', '/console/models/m-1', 'models'],
       ['/console/settings/users', '/console/people', 'people'],
@@ -1934,6 +1935,7 @@ describe('console frame in the shell', () => {
     fetchStub.withArgs(sinon.match(/auth\/users\/me$/)).callsFake(async () =>
       json({
         id: 'member-1',
+        person_id: 'person-1',
         account_id: 'account-1',
         permissions: ['view_agents'],
       })

@@ -1213,7 +1213,12 @@ export class ConsoleShell extends LitElement {
         this._deniedPermissionForPath(target.pathname)
       )
         return;
-      if (id === 'flow.create' || id === 'rule.create' || id === 'role.assign')
+      if (
+        id === 'flow.create' ||
+        id === 'rule.create' ||
+        id === 'role.assign' ||
+        id === 'connection.signin'
+      )
         return;
       // Controllers on freshly connected views share the profile read.
       const host = this.firstElementChild as FormHost | null;

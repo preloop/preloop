@@ -57,6 +57,7 @@ class ConversationResponse(BaseModel):
     state: Literal["starting", "working", "waiting", "stopped", "ended", "failed"]
     notice: str
     can_write: bool = False
+    builtin_agent: bool = False
     flow_name: str = "Flow conversation"
     origin: str = "console"
     turns: int

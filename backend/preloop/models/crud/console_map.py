@@ -346,7 +346,9 @@ def _server_facts(
             select(t.mcp_server_id, func.count())
             .where(t.mcp_server_id.in_(ids))
             .group_by(t.mcp_server_id)
-        ).all()
+        )
+        .tuples()
+        .all()
     )
     rules = dict(
         db.execute(
@@ -354,7 +356,9 @@ def _server_facts(
             .join(r, r.tool_configuration_id == c.id)
             .where(c.mcp_server_id.in_(ids), r.account_id == account_id)
             .group_by(c.mcp_server_id)
-        ).all()
+        )
+        .tuples()
+        .all()
     )
     return {i: (int(tools.get(i, 0)), int(rules.get(i, 0))) for i in ids}
 

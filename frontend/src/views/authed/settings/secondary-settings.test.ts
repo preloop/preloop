@@ -477,6 +477,8 @@ describe('Secondary Settings lists', () => {
     status = 403;
     click(root, 'sl-button', 'Retry');
     await tick();
+    expect(cache.disposed).to.be.false;
+    expect(windowRoot(root)).not.to.exist;
     expect(root.querySelector('#new-name')).not.to.exist;
     status = 200;
     click(root, 'sl-button', 'Retry');

@@ -196,7 +196,7 @@ def read_agent_hold(
     response.headers["Cache-Control"] = "private, no-store"
     hold, can_audit = pending(db, current_user, request_id)
     review = agent_review.review(
-        db, current_user, hold, agent_review.bridge_for(request), proof
+        db, current_user, hold, agent_review.bridge_for(request), proof, request
     )
     return dict(
         **review,
@@ -229,7 +229,7 @@ def preview_agent_hold(
     if not hmac.compare_digest(hold.digest, body.digest):
         raise HTTPException(409, agent_review.CHANGED)
     review = agent_review.review(
-        db, current_user, hold, agent_review.bridge_for(request), proof
+        db, current_user, hold, agent_review.bridge_for(request), proof, request
     )
     draft = review["preview"]
     if not draft:
@@ -246,7 +246,7 @@ def preview_agent_hold(
         )
     except ValueError as exc:
         raise HTTPException(422, "Check the example arguments.") from exc
-    return effective_access.preview(payload, current_user, db)
+    return effective_access.preview(payload, request, current_user, db)
 
 
 @router.post("/holds/{request_id}")
@@ -271,7 +271,7 @@ def decide_agent_hold(
 
     def verify(session: Session, actor: models.User, row: models.AgentHold) -> None:
         """Check the same decision again under the handler's mutation lock."""
-        current = agent_review.review(session, actor, row, bridge, proof)
+        current = agent_review.review(session, actor, row, bridge, proof, request)
         if not current["can_decide"]:
             raise HTTPException(403, "You are not a decider for this request.")
         if current["revision"] != body.revision or (

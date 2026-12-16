@@ -1005,7 +1005,10 @@ describe('session-case-view', () => {
     const el = await fixture<SessionCaseView>(
       html`<session-case-view></session-case-view>`
     );
-    await waitUntil(() => (frame(el)?.heading ?? '') !== '', 'no case');
+    await waitUntil(
+      () => !!frame(el)?.heading || !!frame(el)?.noAccess,
+      'no case'
+    );
     return el;
   };
 
@@ -1015,8 +1018,18 @@ describe('session-case-view', () => {
     const posts: Array<Record<string, unknown>> = [];
     let fail = true;
     extra = (url, init) => {
+      if (url.pathname === '/api/v1/features')
+        return json({ features: { preloop_agent: true } });
+      if (url.pathname === `/api/v1/agent/conversations/${CONV}/events`)
+        return json({
+          conversation_id: CONV,
+          revision: 'one',
+          holds: [],
+          messages: [],
+          changes: [],
+        });
       if (url.pathname === `/api/v1/flow-conversations/${CONV}`)
-        return json(thread());
+        return json({ ...thread(), builtin_agent: true });
       if (url.pathname === `/api/v1/flow-conversations/${CONV}/messages`) {
         posts.push(JSON.parse(String(init?.body)));
         if (fail) {
@@ -1046,6 +1059,20 @@ describe('session-case-view', () => {
       expect(transcript.conversationId).to.equal(CONV);
       expect(transcript.sessionId).to.equal('');
       // The agent panel's activity mounts on the canonical thread identity.
+      await waitUntil(() => shadow(el, 'preloop-agent-activity'));
+      await customElements.whenDefined('preloop-agent-activity');
+      expect(
+        (
+          shadow(el, 'preloop-agent-activity') as HTMLElement & {
+            person: string;
+          }
+        ).person
+      ).to.equal('operator');
+      expect(shadow(el, 'agent-dictation')).to.exist;
+      expect(
+        (shadow(el, 'talk-composer') as HTMLElement & { dictate: unknown })
+          .dictate
+      ).to.be.a('function');
       expect(
         shadow(el, 'preloop-agent-activity')!.getAttribute('conversation-id')
       ).to.equal(CONV);
@@ -1075,9 +1102,62 @@ describe('session-case-view', () => {
         .getCalls()
         .map((call) => new URL(String(call.args[0]), location.origin).pathname);
       expect(paths.some((path) => path.includes('/control'))).to.equal(false);
+      expect(paths.some((path) => path.endsWith('/events'))).to.be.true;
+      cache.dispose();
+      await el.updateComplete;
+      expect(
+        shadow(el, 'talk-composer,agent-dictation,preloop-agent-activity')
+      ).to.equal(null);
+      expect(document.title).not.to.contain('Check refund retries');
     } finally {
       render.restore();
     }
+  });
+
+  for (const builtin of [false, true]) {
+    it(
+      'keeps agent controls off for ordinary or disabled threads (built-in=' +
+        builtin +
+        ')',
+      async () => {
+        summary = () => json(hostedRow());
+        let eventReads = 0;
+        extra = (url) => {
+          if (url.pathname === '/api/v1/features')
+            return json({ features: { preloop_agent: !builtin } });
+          if (url.pathname.endsWith('/events')) eventReads++;
+          return url.pathname === `/api/v1/flow-conversations/${CONV}`
+            ? json({ ...thread(), builtin_agent: builtin })
+            : null;
+        };
+        const el = await mountAt(THREAD, [
+          'view_runtime_sessions',
+          'execute_flows',
+        ]);
+        await waitUntil(() => frame(el)!.facts.includes('1 of 10 turns'));
+        expect(shadow(el, 'talk-composer')).to.exist;
+        expect(shadow(el, 'preloop-agent-activity,agent-dictation')).to.equal(
+          null
+        );
+        expect(eventReads).to.equal(0);
+      }
+    );
+  }
+
+  it('clears a hosted case on a revoked thread read', async () => {
+    summary = () => json(hostedRow());
+    extra = (url) =>
+      url.pathname === `/api/v1/flow-conversations/${CONV}`
+        ? json({}, 403)
+        : null;
+    const el = await mountAt(THREAD, [
+      'view_runtime_sessions',
+      'execute_flows',
+    ]);
+    await waitUntil(() => !!frame(el)?.noAccess);
+    expect(
+      shadow(el, 'session-live-transcript,talk-composer,preloop-agent-activity')
+    ).to.equal(null);
   });
 
   it('explains a read-only hosted thread instead of a composer', async () => {
@@ -1111,7 +1191,7 @@ describe('session-case-view', () => {
             kind: 'session',
             id: ID,
             asked_by: {
-              person: 'Jane Doe',
+              person: 'Example member',
               person_hidden: false,
               connection: 'Claude Code',
               sign_in: 'Agent sign-in',
@@ -1169,7 +1249,7 @@ describe('session-case-view', () => {
     const blocks = shadow(el, 'session-case-blocks')!;
     expect(blocks.getAttribute('slot')).to.equal('case-blocks');
     await waitUntil(() =>
-      (blocks.shadowRoot?.textContent ?? '').includes('Jane Doe')
+      (blocks.shadowRoot?.textContent ?? '').includes('Example member')
     );
     const body = blocks.shadowRoot!.textContent!.replace(/\s+/g, ' ');
     for (const title of [
@@ -1180,7 +1260,7 @@ describe('session-case-view', () => {
       'Record',
     ])
       expect(body).to.contain(title);
-    expect(body).to.contain('Jane Doe · Claude Code · Agent sign-in');
+    expect(body).to.contain('Example member · Claude Code · Agent sign-in');
     expect(body).to.contain('2 held calls · 1 approved · 1 waiting');
     expect(body).to.contain('Est. 0.2500 USD · 2 model requests');
     expect(body).to.contain('lower bound');

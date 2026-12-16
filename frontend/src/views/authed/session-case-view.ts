@@ -301,6 +301,7 @@ export class SessionCaseView extends LitElement {
   @state() private noAccess = false;
   @state() private agent: ManagedAgentSummary | null = null;
   @state() private optimize = false;
+  @state() private agentEnabled = false;
   private readonly analysis = new CaseOptimization(this, (id) =>
     this.inspectTurn(id)
   );
@@ -353,6 +354,7 @@ export class SessionCaseView extends LitElement {
   private caseFor = '';
   /** The thread alias of a bound session, so its hints reach this copy. */
   private aliasSync: SessionSync | null = null;
+  private forgetScope?: () => void;
 
   private get composer(): Composer | null {
     return this.renderRoot.querySelector('talk-composer') as Composer | null;
@@ -519,6 +521,7 @@ export class SessionCaseView extends LitElement {
     this.caseFailed = false;
     this.caseFor = '';
     this.thread = null;
+    this.agentEnabled = false;
     this.threadError = '';
     this.ending = false;
     this.threadRequestId = null;
@@ -526,6 +529,8 @@ export class SessionCaseView extends LitElement {
   }
 
   private stopReads(): void {
+    this.forgetScope?.();
+    this.forgetScope = undefined;
     this.analysis.reset();
     this.inspecting = false;
     this.generation++;
@@ -551,6 +556,11 @@ export class SessionCaseView extends LitElement {
       return;
     }
     this.sync?.close();
+    this.forgetScope?.();
+    this.forgetScope = session.cache.onDispose(() => {
+      this.loseAccess();
+      document.title = pageTitle('Console');
+    });
     this.sync = new SessionSync(
       session.cache.scope.account,
       this.sessionId,
@@ -564,12 +574,15 @@ export class SessionCaseView extends LitElement {
     void getFeatures()
       .then((features) => {
         if (generation !== this.generation) return;
+        if (session.cache.disposed) return;
+        this.agentEnabled = features.features?.preloop_agent === true;
         this.optimize = features.features?.session_optimization === true;
         if (!this.optimize && this.query.mode === 'optimize')
           this.selectMode('live');
       })
       .catch(() => {
         if (generation === this.generation) {
+          this.agentEnabled = false;
           this.optimize = false;
           if (this.query.mode === 'optimize') this.selectMode('live');
         }
@@ -852,6 +865,7 @@ export class SessionCaseView extends LitElement {
     this.agent = null;
     this.caseData = null;
     this.thread = null;
+    this.agentEnabled = false;
     this.noAccess = true;
     this.loading = false;
     document.title = pageTitle(NO_ACCESS);
@@ -1116,23 +1130,47 @@ export class SessionCaseView extends LitElement {
     Router.go(sessionCaseHref(id, { mode: 'live', popup: this.query.window }));
   };
 
+  private dictateThread = async (): Promise<string | null> => {
+    const generation = this.generation;
+    const { AgentDictation } = await import('../../components/agent-dictation');
+    const dialog =
+      this.renderRoot.querySelector<InstanceType<typeof AgentDictation>>(
+        'agent-dictation'
+      );
+    if (!dialog || generation !== this.generation || this.reason) return null;
+    const words = await dialog.open();
+    return generation === this.generation && !this.reason ? words : null;
+  };
+
   /** Hosted Live: the thread's turns, its composer and the agent's activity. */
   private renderHosted(row: SessionRow): unknown {
     const reason = this.reason;
     const thread = this.thread;
-    const account = currentConsoleSession()?.cache.scope.account ?? '';
-    const permissions = currentConsoleSession()?.permissions ?? null;
+    const session = currentConsoleSession();
+    const scope = session?.cache.scope;
+    const builtin =
+      session?.enabled &&
+      this.agentEnabled &&
+      thread?.builtin_agent === true &&
+      thread.id === row.conversation_id;
+    if (builtin) void import('../../components/preloop-agent-panel');
     return html`<session-live-transcript
         .conversationId=${row.conversation_id!}
         .turnId=${this.query.turn}
         .agentName=${row.agent_name || thread?.flow_name || 'Agent'}
       ></session-live-transcript>
-      <preloop-agent-activity
-        data-testid="hosted-activity"
-        conversation-id=${row.conversation_id!}
-        account=${account}
-        ?can-audit=${hasPermission(permissions, 'view_audit_logs')}
-      ></preloop-agent-activity>
+      ${
+        builtin && scope
+          ? html`<preloop-agent-activity
+                data-testid="hosted-activity"
+                conversation-id=${row.conversation_id!}
+                account=${scope.account}
+                person=${scope.effectivePerson}
+                ?can-audit=${hasPermission(session.permissions, 'view_audit_logs')}
+              ></preloop-agent-activity>
+              ${!reason ? html`<agent-dictation scope=${JSON.stringify([scope, thread.id])}></agent-dictation>` : nothing}`
+          : nothing
+      }
       ${
         reason
           ? html`<p
@@ -1147,6 +1185,7 @@ export class SessionCaseView extends LitElement {
               <talk-composer
                 docked
                 .sendMessage=${this.sendToThread}
+                .dictate=${builtin ? this.dictateThread : null}
                 .transportDisabled=${!!thread && !conversationCanSend(thread)}
                 .transportPlaceholder=${thread ? conversationPlaceholder(thread) : ''}
                 .transportLabel=${thread?.flow_name || row.agent_name || 'the agent'}
@@ -1299,6 +1338,7 @@ export class SessionCaseView extends LitElement {
   render(): unknown {
     const row = this.row;
     return html`<work-case
+        role=${this.noAccess ? 'alert' : nothing}
         kind="session"
         crumb="Sessions"
         crumbHref="/console/sessions"

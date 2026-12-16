@@ -16,6 +16,7 @@ import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 import '../../../components/view-header.ts';
 import consoleStyles from '../../../styles/console-styles.css?inline';
 import { confirmDialog } from '../../../components/confirm-dialog';
+import { PermissionError } from '../../../permissions';
 import { isCapabilityOff } from '../../../capabilities';
 import {
   createSubaccount,
@@ -196,15 +197,22 @@ export class SubaccountsView extends LitElement {
       // hit while rechecking access, with all actions disabled until verified.
       const read = this.cache?.read(
         { resource: 'subaccounts', range: accountId },
-        async () =>
-          (await listSubaccounts(accountId)).map(({ id, name, tags }) => ({
-            id,
-            name,
-            tags,
-          }))
+        async () => {
+          try {
+            const rows = await listSubaccounts(accountId);
+            return rows.map(({ id, name, tags }) => ({ id, name, tags }));
+          } catch (error) {
+            // Hierarchy can require direct membership even when the console
+            // session is still valid. Evict this list and let the person retry.
+            if (error instanceof PermissionError) return null;
+            throw error;
+          }
+        }
       );
-      if (read?.hit) this.subaccounts = read.hit.value;
+      if (read?.hit) this.subaccounts = read.hit.value ?? [];
       const rows = await (read?.refresh ?? listSubaccounts(accountId));
+      if (rows === null)
+        throw new PermissionError('Sub-account access denied.');
       if (generation === this.generation) this.subaccounts = rows;
     } catch (error) {
       if (generation !== this.generation) return;
@@ -213,6 +221,8 @@ export class SubaccountsView extends LitElement {
         this.off = true;
       } else {
         this.subaccounts = [];
+        this.adding = false;
+        this.editingId = null;
         this.failed = true;
         this.error = isNewConsole()
           ? 'Could not load sub-accounts. Check your access and try again.'
