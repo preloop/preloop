@@ -224,14 +224,22 @@ export class InboxNotice extends LitElement {
     const e = this.evidence;
     return html`<p>
         ${
-          e.stopped
-            ? 'Requests in this scope are stopped until the period ends or the limit changes.'
-            : 'Requests still run. They stop at the limit.'
+          e.test
+            ? 'Test only. No spend changed.'
+            : e.refused
+              ? 'The projected call was refused.'
+              : e.stopped
+                ? 'Requests in this scope are stopped until the period ends or the limit changes.'
+                : e.hard_limit_usd == null
+                  ? 'This budget only warns.'
+                  : 'New priced calls above the limit are refused.'
         }
       </p>
       ${this.facts([
         ['Scope', String(e.scope ?? '')],
         ['Spent this period (est.)', usd(e.spent_usd)],
+        ['Projected spend', usd(e.projected)],
+        ['Reset', when(e.reset)],
         ['Warning at', usd(e.soft_limit_usd)],
         ['Stop at', usd(e.hard_limit_usd)],
         ['Period', String(e.period ?? '')],
@@ -258,7 +266,7 @@ export class InboxNotice extends LitElement {
     const back = encodeURIComponent('/console/spend?group=model');
     const target = e.ai_model_id
       ? `/console/models/${encodeURIComponent(String(e.ai_model_id))}?pricing=edit&back=${back}`
-      : `/console/models?search=${model}&back=${back}`;
+      : `/console/models?q=${model}&back=${back}`;
     const requests = Number(e.requests ?? 0);
     return html`<p>
         ${requests.toLocaleString()}

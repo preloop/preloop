@@ -21,7 +21,7 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Query, Session
 
 from preloop.models import models
-from preloop.models.crud import spend_groups
+from preloop.models.crud import budget_notice, spend_groups
 from preloop.models.crud.approval_request import crud_approval_request
 from preloop.models.crud.attention_dismissal import crud_attention_dismissal
 from preloop.models.crud.console_inbox_notices import (
@@ -31,9 +31,8 @@ from preloop.models.crud.console_inbox_notices import (
 )
 from preloop.models.crud.budget import (
     budget_crossing,
-    crud_budget_spend,
     get_period_start,
-    spend_bucket_for_policy,
+    get_period_end,
 )
 from preloop.models.crud.discovered_extension import crud_discovered_extension
 from preloop.models.models.budget import BudgetPeriod
@@ -826,73 +825,117 @@ def _limit_entries(
     """Budgets past their soft warning or hard stop in the current period."""
     if not access.view_cost:
         return []
-    policies = (
-        db.query(models.BudgetPolicy)
-        .filter(models.BudgetPolicy.account_id == user.account_id)
-        .filter(
-            or_(
-                models.BudgetPolicy.hard_limit_usd.is_not(None),
-                models.BudgetPolicy.soft_limit_usd.is_not(None),
-            )
-        )
-        .order_by(models.BudgetPolicy.id)
-        .limit(GROUP_LIMIT + 1)
-        .all()
+    # Project actual threshold states in SQL. A refused attempt can be well
+    # below the warning in recorded spend and is visible only to its recipients.
+    notice = models.BudgetNotice
+    p = models.BudgetPolicy
+    mine = select(notice.policy_id).where(
+        notice.account_id == user.account_id,
+        notice.user_id == user.id,
+        or_(
+            notice.period_start.is_(None),
+            notice.period_start >= get_period_start(now, BudgetPeriod.yearly),
+        ),
     )
-    policies = list(bounded(policies, GROUP_LIMIT, coverage))
+    query = budget_notice.policy_query(db, user.account_id, now)
+    state = query.column_descriptions[3]["expr"]
+    rows = list(
+        bounded(
+            query.filter(or_(state.in_(["Warning", "At limit"]), p.id.in_(mine)))
+            .order_by(p.id)
+            .limit(GROUP_LIMIT + 1)
+            .all(),
+            GROUP_LIMIT,
+            coverage,
+        )
+    )
+    notices = budget_notice.current(
+        db,
+        account_id=user.account_id,
+        policies=[r[0] for r in rows],
+        now=now,
+        user_id=user.id,
+    )
     entries = []
-    buckets = []
-    for policy in policies:
-        subject_type, subject_id, alias = spend_bucket_for_policy(policy)
-        period_kind = BudgetPeriod(policy.period)
-        buckets.append(
-            (
-                subject_type,
-                subject_id,
-                alias or None,
-                period_kind,
-                get_period_start(now, period_kind),
+    for policy, scope, spent, status, _ in rows:
+        kind = BudgetPeriod(policy.period)
+        start = get_period_start(now, kind)
+        period = kind.value
+        personal = notices.get(policy.id, [])
+        actual = status in ("Warning", "At limit")
+        for receipt in personal:
+            if not receipt.kind.startswith("test:"):
+                continue
+            entries.append(
+                InboxEntry(
+                    id=f"limit-test:{receipt.id}",
+                    kind="limits",
+                    priority=PRIORITY["limits"],
+                    deadline=None,
+                    requested=_aware(receipt.created_at) or now,
+                    revision=str(receipt.id),
+                    eligible=True,
+                    title="Test budget warning",
+                    detail=f"{scope} · test only",
+                    evidence={
+                        "test": True,
+                        "scope": scope,
+                        "policy_id": str(policy.id),
+                        "spent_usd": spent,
+                        "period": period,
+                    },
+                    fingerprint=str(receipt.id),
+                )
             )
-        )
-    spend = {}
-    for offset in range(0, len(buckets), 200):
-        spend.update(
-            crud_budget_spend.get_spend_multi(
-                db, account_id=user.account_id, buckets=buckets[offset : offset + 200]
-            )
-        )
-    for policy, bucket in zip(policies, buckets, strict=True):
-        start = bucket[-1]
-        spent = spend.get(bucket, 0.0)
-        crossing = budget_crossing(policy, spent, start)
-        if crossing is None:
+        crossings = [r for r in personal if r.kind in ("refusal", "warning")]
+        if not actual and not crossings:
             continue
-        revision, amount = crossing
-        hard, soft = policy.hard_limit_usd, policy.soft_limit_usd
-        over_hard = revision.startswith("hard:")
-        period = getattr(policy.period, "value", str(policy.period))
-        scope = policy.model_alias or policy.subject_type
-        state_word = "reached its stop" if over_hard else "passed its warning"
+        hard = status == "At limit"
+        crossing = next(
+            (r for r in crossings if r.kind == "refusal"), next(iter(crossings), None)
+        )
+        refused = bool(crossing and crossing.refused)
+        state_word = (
+            "refused a priced call"
+            if refused
+            else "reached its limit"
+            if hard
+            else "reached its warning"
+            if actual
+            else "has a projected warning"
+        )
+        event = budget_crossing(policy, spent, start)
+        if crossing and (not event or (refused and not hard)):
+            level = "hard" if crossing.kind == "refusal" else "soft"
+            revision = f"{level}:{start}:{crossing.threshold}"
+        elif event:
+            revision = event[0]
+        else:
+            continue
         entries.append(
             InboxEntry(
                 id=f"limit:{policy.id}",
                 kind="limits",
-                priority=PRIORITY["limits_hard" if over_hard else "limits"],
+                priority=PRIORITY["limits_hard" if hard or refused else "limits"],
                 deadline=None,
-                requested=_aware(start) or now,
+                requested=(_aware(crossing.created_at) if crossing else _aware(start))
+                or now,
                 revision=revision,
                 eligible=True,
-                title=f"The {period} {scope} budget {state_word}",
-                detail=f"${spent:,.2f} est. of ${amount:,.2f}",
+                title=f"The {period.replace('_', ' ')} {scope} budget {state_word}",
+                detail=f"${spent:,.2f} est. this period",
                 evidence={
                     "policy_id": str(policy.id),
                     "scope": scope,
                     "subject_type": policy.subject_type,
                     "period": period,
                     "spent_usd": spent,
-                    "soft_limit_usd": soft,
-                    "hard_limit_usd": hard,
-                    "stopped": over_hard,
+                    "soft_limit_usd": policy.soft_limit_usd,
+                    "hard_limit_usd": policy.hard_limit_usd,
+                    "stopped": hard,
+                    "refused": refused,
+                    "projected": crossing.projected if crossing else None,
+                    "reset": _iso(get_period_end(now, kind)),
                     "can_edit": access.manage_budgets,
                 },
                 fingerprint=revision,

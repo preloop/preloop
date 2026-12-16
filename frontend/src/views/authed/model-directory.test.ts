@@ -193,10 +193,34 @@ describe('Scoped model directory and budgets', () => {
               preview_token: 'preview',
             })
           : json({}, 409);
-      if (path.endsWith('/budget/directory'))
-        return json({ total: 0, matched: 0, items: [], next_cursor: null });
-      if (path.endsWith('/budget/policies'))
-        return json({ ...data, id: 'budget', current_spend_usd: 0 });
+      const budget = {
+        id: 'budget',
+        name: 'Account',
+        subject_type: 'account',
+        scope: 'account',
+        period: 'monthly',
+        hard_limit_usd: 200,
+        soft_limit_usd: 160,
+        current_spend_usd: 0,
+        state: 'Active',
+        receipts: [],
+        gaps: [],
+      };
+      if (path.endsWith('/budget/page'))
+        return json({
+          items: params.has('policy') ? [budget] : [],
+          nextCursor: null,
+        });
+      if (path.endsWith('/budget/count')) return json({ matched: 0, total: 0 });
+      if (path.endsWith('/budget/review'))
+        return json({
+          token: 'review',
+          saved: data.token ? budget : null,
+          current: 0,
+          recipients: 0,
+          other_limits: 0,
+          sample_refused: false,
+        });
       if (path.endsWith('/agents')) return json({ items: [] });
       if (path.includes('dismissal')) return json([]);
       return json({});
@@ -394,35 +418,49 @@ describe('Scoped model directory and budgets', () => {
   });
   it('recomputes percentage after Back, reviews the stop and verifies the returned budget', async () => {
     at('/console/spend/budgets?dialog=set');
-    const el = await fixture<LitElement>(
-      html`<budget-policy-editor></budget-policy-editor>`
+    const host = await fixture<LitElement>(
+      html`<budget-policy-editor .page=${true}></budget-policy-editor>`
     );
-    await waitUntil(() => content(el).includes('Step 1'));
-    button(el, 'Next').click();
-    await waitUntil(() => content(el).includes('Step 2'));
-    field(el, '[label="Warning unit"]', 'percent');
+    const el = host.shadowRoot!.querySelector<LitElement>('budgets-view')!;
+    const limit = (amount: string) => {
+      const field =
+        el.shadowRoot!.querySelector<HTMLInputElement>('input[type=number]')!;
+      field.value = amount;
+      field.dispatchEvent(new Event('input'));
+    };
+    await waitUntil(() =>
+      el.shadowRoot!.querySelector('[aria-label="Warning unit"]')
+    );
+    const unit = el.shadowRoot!.querySelector<HTMLSelectElement>(
+      '[aria-label="Warning unit"]'
+    )!;
+    unit.value = 'percent';
+    unit.dispatchEvent(new Event('change'));
+    limit('0');
     await el.updateComplete;
-    field(el, '[label="Warning (%)"]', '80');
-    field(el, '[label="Hard limit (USD)"]', '0');
     button(el, 'Review').click();
     await el.updateComplete;
     expect(content(el)).to.include('positive hard limit');
-    field(el, '[label="Hard limit (USD)"]', '100');
+    limit('100');
     button(el, 'Review').click();
-    await el.updateComplete;
+    await waitUntil(() => content(el).includes('What this allows'));
     expect(content(el)).to.include('$80');
     button(el, 'Back').click();
     await el.updateComplete;
-    field(el, '[label="Hard limit (USD)"]', '200');
+    limit('200');
     button(el, 'Review').click();
-    await el.updateComplete;
+    await waitUntil(() => content(el).includes('What this allows'));
     expect(content(el)).to.include('$160');
-    expect(writes.length).to.equal(0);
-    button(el, 'Save budget').click();
-    await waitUntil(() => content(el).includes('Budget saved'));
-    expect(writes[0].data).to.include({
+    expect(
+      writes.every((w) => w.path.endsWith('/budget/review') && !w.data.token)
+    ).to.be.true;
+    button(el, 'Set a budget').click();
+    await waitUntil(() => content(el).includes('Budget saved and verified.'));
+    expect(writes.filter((w) => w.data.token)).to.have.length(1);
+    expect(writes.at(-1)!.data).to.include({
       soft_limit_usd: 160,
       hard_limit_usd: 200,
+      token: 'review',
     });
     expect(content(el)).to.include('No confirmed crossing');
   });
@@ -430,10 +468,14 @@ describe('Scoped model directory and budgets', () => {
     session(['view_cost']);
     at('/console/spend/budgets?policy=budget&dialog=set');
     const el = await fixture(
-      html`<budget-policy-editor></budget-policy-editor>`
+      html`<budget-policy-editor .page=${true}></budget-policy-editor>`
     );
-    await waitUntil(() => paths.some((p) => p.includes('policy_id=budget')));
-    expect(content(el)).to.include('You cannot save');
+    await waitUntil(() => paths.some((p) => p.includes('policy=budget')));
+    const nested = el.shadowRoot!.querySelector('budgets-view')!;
+    await waitUntil(() => content(nested).includes('Delivery'));
+    expect(content(nested)).to.include('You cannot save');
+    expect(content(nested)).not.to.include('Edit budget');
+    expect(writes).to.be.empty;
     expect(el.shadowRoot!.querySelector('[data-console-form]')).to.be.null;
   });
 });

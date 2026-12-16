@@ -74,6 +74,25 @@ describe('inbox-notice', () => {
     }
   });
 
+  it('distinguishes a refused projection from recorded spend and a test', async () => {
+    const refused = await mount(
+      row('limits', {
+        refused: true,
+        projected: 12,
+        spent_usd: 2,
+        hard_limit_usd: 10,
+      })
+    );
+    expect(refused.shadowRoot!.textContent).to.include(
+      'projected call was refused'
+    );
+    expect(refused.shadowRoot!.textContent).to.include('$12');
+    const test = await mount(row('limits', { test: true }));
+    expect(test.shadowRoot!.textContent).to.include(
+      'Test only. No spend changed.'
+    );
+  });
+
   it('names the source of core and registered rows', () => {
     expect(noticeSource(row('failures', { flow_id: 'f' }))).to.equal('flow');
     expect(noticeSource(row('limits', { price_gap: true }))).to.equal(

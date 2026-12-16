@@ -1770,3 +1770,13 @@
   read_worker_spawn_api_v1_runtime_sessions_workers_spawns__spawn_id__get
 - R GET /api/v1/agents/{agent_id}/control/receipts/{client_request_id}
   get_control_receipt_api_v1_agents__agent_id__control_receipts__client_request_id__get
+- P POST /api/v1/budget/policies/{policy_id}/delivery
+  send_budget_test_api_v1_budget_policies__policy_id__delivery_post
+- R GET /api/v1/budget/count
+  count_budgets_api_v1_budget_count_get
+- R GET /api/v1/budget/page
+  page_budgets_api_v1_budget_page_get
+- R GET /api/v1/budget/subjects
+  list_subjects_api_v1_budget_subjects_get
+- P POST /api/v1/budget/review
+  review_budget_api_v1_budget_review_post

@@ -783,6 +783,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         end: datetime,
         only_unpriced: bool = True,
         batch_size: int = 500,
+        lock: bool = False,
     ):
         """Yield gateway usage rows in a window, keyset-paginated by id.
 
@@ -797,6 +798,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 cost (legacy $0 writes), plus explicit false pricing
                 availability metadata, so those anomalies heal too.
             batch_size: Rows fetched per query.
+            lock: Hold candidate rows until reviewed corrections commit.
 
         Yields:
             ApiUsage rows ordered by id.
@@ -809,6 +811,8 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 ApiUsage.timestamp >= start,
                 ApiUsage.timestamp < end,
             )
+            if lock:
+                query = query.populate_existing().with_for_update()
             if only_unpriced:
                 query = query.filter(
                     or_(
