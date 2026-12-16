@@ -16,7 +16,12 @@ describe('ConsoleReadCache', () => {
   beforeEach(() => {
     cache = new ConsoleReadCache(scope, 2);
   });
-  afterEach(() => cache.dispose());
+  afterEach(() => {
+    cache.dispose();
+    sinon.restore();
+    localStorage.removeItem('accessToken');
+    localStorage.removeItem('refreshToken');
+  });
 
   it('coalesces reads, returns the previous value synchronously and retains its age on failure', async () => {
     const load = sinon.stub().resolves('first');
@@ -180,7 +185,6 @@ describe('ConsoleReadCache', () => {
     expect(
       fetchStub.args.some(([url]) => String(url).endsWith('/auth/refresh'))
     ).to.equal(true);
-    localStorage.clear();
   });
 
   it('still aborts pending reads on an explicit invalidation', async () => {
