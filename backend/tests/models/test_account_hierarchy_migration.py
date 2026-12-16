@@ -55,7 +55,9 @@ def _load(name: str):
 def _downgrade_all(connection) -> None:
     # Reconstruct only the historical snapshot inside this rollback-only test
     # transaction. Production identity migrations intentionally refuse downgrade.
-    # Later inventory evidence references person and is outside this snapshot.
+    # Later console preferences and inventory evidence also reference person.
+    connection.execute(text("DROP TABLE IF EXISTS console_account_preference"))
+    connection.execute(text("DROP TABLE IF EXISTS console_preference"))
     connection.execute(text("DROP TABLE IF EXISTS mcp_inventory_finding"))
     connection.execute(text("DROP TABLE IF EXISTS person_auth_identity"))
     connection.execute(text("DROP TABLE IF EXISTS person_password_credential"))
