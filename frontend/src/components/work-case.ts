@@ -98,6 +98,11 @@ export class WorkCase extends LitElement {
    */
   @property({ type: Boolean, reflect: true }) compact = false;
   @state() private medium = false;
+  /** The heading is longer than two lines and is currently cut. */
+  @state() private titleClamped = false;
+  /** The person asked to see the whole heading. */
+  @state() private titleOpen = false;
+  private titleObserver?: ResizeObserver;
 
   private query?: MediaQueryList;
   private readonly onMedia = (event: MediaQueryListEvent | MediaQueryList) => {
@@ -138,6 +143,45 @@ export class WorkCase extends LitElement {
       }
       h1:focus {
         outline: none;
+      }
+      /*
+       * A session's title can be its whole first message. Two lines keep
+       * the tabs on the first screen; the heading text stays whole for
+       * assistive technology and "Show full title" reveals it on screen.
+       */
+      h1 .title-text {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        line-clamp: 2;
+        overflow: hidden;
+      }
+      h1.open .title-text {
+        display: block;
+        -webkit-line-clamp: unset;
+        line-clamp: none;
+        overflow: visible;
+      }
+      .title-toggle {
+        background: none;
+        border: none;
+        padding: 0;
+        margin: 0 0 6px;
+        min-height: 24px;
+        color: var(--console-link-color);
+        font: inherit;
+        font-size: var(--console-text-meta);
+        cursor: pointer;
+      }
+      .title-toggle:focus-visible {
+        outline: 2px solid var(--sl-color-primary-600);
+        outline-offset: 2px;
+        border-radius: 2px;
+      }
+      @media (pointer: coarse) {
+        .title-toggle {
+          min-height: 44px;
+        }
       }
       .facts {
         display: flex;
@@ -386,7 +430,37 @@ export class WorkCase extends LitElement {
 
   disconnectedCallback(): void {
     this.query?.removeEventListener?.('change', this.onMedia);
+    this.titleObserver?.disconnect();
+    this.titleObserver = undefined;
     super.disconnectedCallback();
+  }
+
+  protected willUpdate(changed: Map<string, unknown>): void {
+    if (changed.has('heading')) this.titleOpen = false;
+  }
+
+  protected updated(changed: Map<string, unknown>): void {
+    const text = this.renderRoot.querySelector<HTMLElement>('.title-text');
+    if (text && typeof ResizeObserver !== 'undefined' && !this.titleObserver) {
+      this.titleObserver = new ResizeObserver(() => this.measureTitle());
+      this.titleObserver.observe(text);
+    }
+    if (changed.has('heading') || changed.has('compact'))
+      requestAnimationFrame(() => this.measureTitle());
+  }
+
+  /** Whether the two-line clamp hides part of the heading right now. */
+  private measureTitle(): void {
+    const text = this.renderRoot.querySelector<HTMLElement>('.title-text');
+    if (!text || this.titleOpen) return;
+    const clamped = text.scrollHeight > text.clientHeight + 1;
+    if (clamped !== this.titleClamped) this.titleClamped = clamped;
+  }
+
+  private toggleTitle(): void {
+    this.titleOpen = !this.titleOpen;
+    if (!this.titleOpen)
+      void this.updateComplete.then(() => this.measureTitle());
   }
 
   /** Move focus to the case title (after navigation or a decision). */
@@ -562,9 +636,35 @@ export class WorkCase extends LitElement {
       ${crumb}
       <header>
         <div>
-          <h1 tabindex="-1">
-            ${this.heading || html`${this.kind === 'run' ? 'Run' : this.kind === 'approval' ? 'Approval' : 'Session'} ${this.stroke()}`}
+          <h1
+            tabindex="-1"
+            id="case-title"
+            class=${this.titleOpen ? 'open' : ''}
+            title=${this.heading && this.titleClamped && !this.titleOpen ? this.heading : nothing}
+          >
+            ${
+              this.heading
+                ? html`<span class="title-text" data-testid="case-title-text"
+                    >${this.heading}</span
+                  >`
+                : html`${this.kind === 'run' ? 'Run' : this.kind === 'approval' ? 'Approval' : 'Session'}
+                  ${this.stroke()}`
+            }
           </h1>
+          ${
+            this.heading && (this.titleClamped || this.titleOpen)
+              ? html`<button
+                  type="button"
+                  class="title-toggle"
+                  aria-controls="case-title"
+                  aria-expanded=${this.titleOpen ? 'true' : 'false'}
+                  data-testid="case-title-toggle"
+                  @click=${this.toggleTitle}
+                >
+                  ${this.titleOpen ? 'Show less' : 'Show full title'}
+                </button>`
+              : nothing
+          }
           <div
             class="facts"
             ?data-skeleton-facts=${this.loading}

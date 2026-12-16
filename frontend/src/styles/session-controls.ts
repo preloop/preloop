@@ -54,7 +54,8 @@ export const sessionControls = css`
     background: var(--console-hover-tint);
     color: inherit;
   }
-  button:disabled {
+  button:disabled,
+  button[aria-disabled='true'] {
     cursor: default;
     color: var(--console-meta-color);
   }
@@ -73,7 +74,8 @@ export const sessionControls = css`
     background: var(--console-action-hover);
     color: var(--sl-color-neutral-0);
   }
-  .primary:disabled {
+  .primary:disabled,
+  .primary[aria-disabled='true'] {
     opacity: 0.6;
   }
   sl-icon {
