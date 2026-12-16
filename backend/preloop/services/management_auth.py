@@ -4,7 +4,7 @@ import asyncio
 import re
 from collections.abc import Callable, Mapping
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 from uuid import UUID
 
@@ -62,6 +62,15 @@ class Admission:
     available_tools: frozenset[str] | None = None
     batch: dict[str, Any] | None = None
     turn: int | None = None
+    runtime_key_id: UUID | None = None
+
+    def runtime_id(self, caller: UserContext) -> str:
+        """Serialize only the row ID verified for this caller and live attempt."""
+        if not isinstance(self.runtime_key_id, UUID) or (
+            str(self.runtime_key_id) != caller.api_key_id
+        ):
+            raise ToolError("Invalid runtime credential proof.")
+        return str(self.runtime_key_id)
 
     def enabled(self, caller: UserContext, name: str) -> bool:
         """Require affirmative rollout, identity, scope and tool-set evidence."""
@@ -97,15 +106,25 @@ class Admission:
         }
 
 
-def verify_owner(db: Session, caller: UserContext, grant: Admission) -> None:
-    """Reject missing, stale or substituted hosted identities before dispatch."""
+def parse_runtime_key_id(value: object) -> UUID:
+    """Require the canonical UUID string used by authenticated key metadata."""
+    if not isinstance(value, str) or not re.fullmatch(
+        r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", value
+    ):
+        raise ToolError("Invalid runtime credential proof.")
+    return UUID(value)
+
+
+def verify_owner(db: Session, caller: UserContext, grant: Admission) -> UUID | None:
+    """Return the live key row ID for a verified hosted identity."""
     if not (
-        caller.flow_id
+        caller.builtin_agent
+        or caller.flow_id
         or caller.flow_execution_id
         or grant.attempt_id
         or caller.runtime_principal_type == "flow_execution"
     ):
-        return
+        return None
     if not (caller.flow_id and caller.flow_execution_id and grant.attempt_id):
         raise ToolError("Missing owner or runtime proof.")
     thread = flow_conversation.get(db, grant.conversation_id, grant.account_id)
@@ -131,16 +150,12 @@ def verify_owner(db: Session, caller: UserContext, grant: Admission) -> None:
         or run.status != "RUNNING"
     ):
         raise ToolError("The runtime attempt is no longer active.")
-    if not caller.api_key_id:
-        raise ToolError("Missing runtime credential proof.")
-    try:
-        key_id = UUID(caller.api_key_id)
-    except ValueError:
-        raise ToolError("Invalid runtime credential proof.") from None
+    key_id = parse_runtime_key_id(caller.api_key_id)
     key = crud_api_key.get(db, id=key_id, account_id=caller.account_id)
     context = key.context_data if key else None
     if (
         not key
+        or key.id != key_id
         or not key.is_valid()
         or key.requires_machine_authorization
         or key.user_id != grant.user_id
@@ -153,6 +168,7 @@ def verify_owner(db: Session, caller: UserContext, grant: Admission) -> None:
         or context.get("runtime_attempt_id") != str(grant.attempt_id)
     ):
         raise ToolError("The runtime credential is no longer authorized.")
+    return key.id
 
 
 class ManagementHTTP:
@@ -206,10 +222,10 @@ class ManagementHTTP:
             key: fn for key, fn in self.handlers.items() if fn not in human
         }
 
-    def allowed(
+    def authorize(
         self, db: Session, caller: UserContext, grant: Admission, manifest: Manifest
-    ) -> frozenset[str]:
-        """Check the authenticated person and actual endpoint permissions before search."""
+    ) -> tuple[Admission, frozenset[str]]:
+        """Bind the verified runtime ID and current endpoint permissions together."""
         if grant.session.count(".") != 2:
             raise ToolError("Missing application session proof.")
         try:
@@ -227,7 +243,7 @@ class ManagementHTTP:
             or tools_halted(db, grant.account_id)
         ):
             raise ToolError("The owner or account is unavailable.")
-        verify_owner(db, caller, grant)
+        runtime_key_id = verify_owner(db, caller, grant)
         ctx = AuthorizationContext(account_id=user.account_id, db=db, user=user)
         decisions: dict[str, bool] = {}
         result = set()
@@ -245,7 +261,7 @@ class ManagementHTTP:
                 )
             if decisions[permission]:
                 result.add(key)
-        return frozenset(result)
+        return replace(grant, runtime_key_id=runtime_key_id), frozenset(result)
 
     async def dispatch(
         self,
