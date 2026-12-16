@@ -423,6 +423,128 @@ describe('ToolsView (approvals + conditions)', () => {
     });
   }
 
+  it('counts tools on the new page tabs and points to the moved tabs', async () => {
+    const previous = location.href;
+    history.replaceState({}, '', '/console/tools');
+    setNewConsoleForTest(true);
+    try {
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(() => !el['loading']);
+      await el.updateComplete;
+      const header = el.shadowRoot!.querySelector('view-header') as any;
+      expect(Object.keys(header.tabCounts)).to.deep.equal([
+        'Servers',
+        'Native tools',
+      ]);
+      expect(header.tabCounts.Servers).to.equal(el['_mcpTools']().length);
+      const hrefs = [
+        ...el.shadowRoot!.querySelectorAll('.moved-pointers a'),
+      ].map((a) => a.getAttribute('href'));
+      expect(hrefs).to.deep.equal([
+        '/console/agents/connections',
+        '/console/rules/approval-workflows',
+      ]);
+    } finally {
+      resetConsolePreferencesForTest();
+      history.replaceState({}, '', previous);
+    }
+    const old = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !old['loading']);
+    const oldHeader = old.shadowRoot!.querySelector('view-header') as any;
+    expect(oldHeader.tabCounts).to.deep.equal({});
+    expect(old.shadowRoot!.querySelector('.moved-pointers')).to.equal(null);
+  });
+
+  it('gives Connections its own sentence, one primary and the rest under More', async () => {
+    const previous = location.href;
+    history.replaceState({}, '', '/console/agents/connections');
+    setNewConsoleForTest(true);
+    try {
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(() => !el['loading']);
+      await el.updateComplete;
+      const root = el.shadowRoot!;
+      const text = root.querySelector('.moved-pointers')!.textContent!;
+      expect(text).to.contain('See how apps reach the gateway');
+      expect(text).not.to.contain('Tools your agents can call');
+      const actions = root.querySelector('[data-connections-actions]')!;
+      const primaries = [
+        ...root.querySelectorAll('sl-button[variant="primary"]'),
+      ].filter((button) => !button.closest('[hidden]'));
+      expect(primaries.map((b) => b.textContent!.trim())).to.deep.equal([
+        'Connect an agent',
+      ]);
+      const items = [...actions.querySelectorAll('sl-menu-item')].map((item) =>
+        item.textContent!.trim()
+      );
+      expect(items).to.include.members([
+        'Set up MCP',
+        'Import configuration',
+        'Export configuration',
+      ]);
+      // Today's server toolbar stays in the DOM, hidden, for Tools.
+      expect(
+        root.querySelector('[data-mcp-setup]')!.closest('[hidden]')
+      ).to.not.equal(null);
+      (primaries[0] as HTMLElement).click();
+      expect(el['showSetupDialog']).to.equal(true);
+      el['showSetupDialog'] = false;
+      const menu = actions.querySelector('sl-menu')!;
+      const opened = sinon.stub(el as any, '_openMcpSetup').resolves();
+      menu.dispatchEvent(
+        new CustomEvent('sl-select', {
+          detail: { item: { value: 'setup' } },
+        })
+      );
+      expect(opened.calledOnce).to.equal(true);
+      opened.restore();
+    } finally {
+      resetConsolePreferencesForTest();
+      history.replaceState({}, '', previous);
+    }
+    // Switch off: the clients tab keeps today's header and toolbar.
+    history.replaceState({}, '', '/console/tools?tab=clients');
+    try {
+      const old = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(() => !old['loading']);
+      const root = old.shadowRoot!;
+      expect(root.querySelector('[data-connections-actions]')).to.equal(null);
+      expect(
+        root.querySelector('[data-mcp-setup]')!.closest('[hidden]')
+      ).to.equal(null);
+      const header = root.querySelector('view-header') as any;
+      expect(header.description).to.contain('Tools your agents can call');
+    } finally {
+      history.replaceState({}, '', previous);
+    }
+  });
+
+  it('opens Tools, not a remembered Connections tab, once the new frame is decided', async () => {
+    const previous = location.href;
+    history.replaceState({}, '', '/console/tools');
+    localStorage.setItem('preloop.tools.tab', 'clients');
+    resetConsolePreferencesForTest();
+    try {
+      // A full load: the view connects before the frame is known.
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(() => !el['loading']);
+      expect(el['activeTab']).to.equal('clients');
+      setNewConsoleForTest(true);
+      await el.updateComplete;
+      expect(el['activeTab']).to.equal('mcp');
+      expect(location.pathname).to.equal('/console/tools');
+      expect(new URLSearchParams(location.search).get('tab')).to.not.equal(
+        'clients'
+      );
+      const header = el.shadowRoot!.querySelector('view-header') as any;
+      expect(Object.keys(header.tabCounts)).to.include('Servers');
+    } finally {
+      localStorage.removeItem('preloop.tools.tab');
+      resetConsolePreferencesForTest();
+      history.replaceState({}, '', previous);
+    }
+  });
+
   it('opens the workflow editor from an approval readiness fix link', async () => {
     const previous = location.href;
     history.replaceState({}, '', '/console/tools?tab=mcp&edit_workflow=new');

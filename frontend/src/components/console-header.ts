@@ -403,9 +403,18 @@ export class ConsoleHeader extends LitElement {
         width: calc(100vw - var(--sl-spacing-medium));
       }
     }
+    /* Today's frame keeps its own sizes; only the new frame's person menu
+       gets 44 px targets and the frame's 14 px type. */
+    :host([new-frame]) .person-menu {
+      --sl-font-size-medium: 14px;
+      font-size: 14px;
+    }
     @media (max-width: 767px), (pointer: coarse) {
-      sl-dropdown:has(console-frame-switch:not([hidden])) .user-menu-trigger,
-      sl-menu:has(> console-frame-switch:not([hidden]))
+      :host([new-frame])
+        sl-dropdown:has(console-frame-switch:not([hidden]))
+        .user-menu-trigger,
+      :host([new-frame])
+        sl-menu:has(> console-frame-switch:not([hidden]))
         sl-menu-item::part(base) {
         min-width: 44px;
         min-height: 44px;
@@ -1948,7 +1957,7 @@ export class ConsoleHeader extends LitElement {
               slot="trigger"
               class="user-menu-trigger"
               type="button"
-              aria-label="User Menu"
+              aria-label=${this.newFrame ? 'Person menu' : 'User Menu'}
             >
               <user-avatar
                 .image=${this._user?.avatar_url || ''}
@@ -1957,7 +1966,7 @@ export class ConsoleHeader extends LitElement {
                 .size=${this.newFrame ? 28 : 32}
               ></user-avatar>
             </button>
-            <sl-menu>
+            <sl-menu class="person-menu">
               <div class="theme-switcher-container">
                 <theme-switcher></theme-switcher>
               </div>
