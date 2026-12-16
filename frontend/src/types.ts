@@ -3008,6 +3008,10 @@ export interface ApprovalRuleContext {
     user_id?: string;
     connection_id?: string;
   };
+  sql_inspection?: {
+    complete: boolean;
+    statements: { kind: string; relations: string[] }[];
+  };
   code_inspection?: {
     complete: boolean;
     requests: { method: string; path: string; resolved: boolean }[];

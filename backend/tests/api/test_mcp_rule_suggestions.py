@@ -1014,3 +1014,64 @@ examples:
     assert not result["rules"]
     assert not result["dropped"]
     assert not result["checks"]
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_sql_presets(
+    client: TestClient, db_session: Session, test_user: Any, strict: bool
+) -> None:
+    """Save both presets on a prefixed server and evaluate the actual route."""
+    schema = {
+        "type": "object",
+        "required": ["query"],
+        "properties": {"query": {"type": "string"}},
+    }
+    server = _server(
+        db_session,
+        test_user,
+        model=False,
+        tools=[
+            {"name": name, "description": name, "input_schema": schema}
+            for name in ("execute_sql", "search")
+        ],
+    )
+    server.tool_prefix = "demo"
+    db_session.commit()
+    with patch(ASK, side_effect=AssertionError("unexpected model call")):
+        presets = _suggest(client, server)["code_presets"]
+    assert len(presets) == 2
+    assert presets[0]["name"] == "Read-only queries run, anything else needs approval"
+    preset = presets[int(strict)]
+    assert preset["tool"] == "demo_execute_sql"
+    custom = "require_approval" if strict else "allow"
+    assert [c["matches"][0]["action"] for c in preset["checks"]] == [
+        "allow",
+        custom,
+        "require_approval",
+        "require_approval",
+    ]
+    saved = client.post(
+        f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save",
+        json={"rules": preset["rules"]},
+    )
+    assert saved.status_code == 200, saved.text
+    for sql, action in [
+        ("TABLE inventory", "allow"),
+        ("SELECT report()", custom),
+        ("DELETE FROM inventory", "require_approval"),
+        ("???", "require_approval"),
+    ]:
+        decision = evaluate_policy(
+            db_session,
+            tool_name="demo_execute_sql",
+            tool_args={"query": sql},
+            account_id=test_user.account_id,
+            tool_source="mcp",
+            mcp_server_id=server.id,
+            upstream_name="execute_sql",
+            record=False,
+            extra_bindings={"sql": {"writes": False, "read_only": True}},
+        )
+        assert decision.action == action
+        if action == "require_approval":
+            assert decision.rule_context["sql_profile"] == {"argument": "query"}

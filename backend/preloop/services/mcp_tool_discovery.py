@@ -27,11 +27,13 @@ from preloop.services.mcp_tool_collisions import (
 logger = logging.getLogger(__name__)
 
 
-def takes_free_form_code(name: str, schema: Any) -> bool:
+def takes_free_form_code(name: str, schema: Any, sql_setting: Any = None) -> bool:
     """Identify MCP executors with a single free-form program argument."""
     from preloop.services.code_call_profiles import code_argument
 
-    if code_argument(name, schema):
+    from preloop.services.sql_inspection import sql_profile
+
+    if code_argument(name, schema) or sql_profile(name, schema, sql_setting):
         return True
     if name not in {"exec", "execute"} or not isinstance(schema, dict):
         return False
