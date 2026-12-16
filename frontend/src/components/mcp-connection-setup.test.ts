@@ -224,6 +224,26 @@ describe('MCP connection setup', () => {
     expect(copy(el)).to.be.null;
   });
 
+  it('can retry without waiting for the abandoned callback to expire', async () => {
+    const el = await mount(
+      user,
+      {
+        ...server,
+        status: 'error',
+        connection_state: 'connecting',
+        last_error: 'Sign-in not completed. Dynamic registration (DCR).',
+      },
+      []
+    );
+    expect(content(el)).to.contain(
+      'Sign-in not completed. Dynamic registration (DCR).'
+    );
+    const retry = sinon.spy();
+    el.addEventListener('setup-connect-server', retry);
+    button(el, 'Retry')!.click();
+    expect(retry.firstCall.args[0].detail).to.equal(server.id);
+  });
+
   it('keeps a failed provider sign-in on the saved service', async () => {
     const el = await mount(user, {
       ...server,

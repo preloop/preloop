@@ -10,6 +10,7 @@ import { pendingDecision, type InboxRow } from '../console-inbox-item';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../styles/reduced-motion';
 import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
+import type { Inspection } from '../utils/argument-language';
 import './approval-request-content';
 import './question-answer-panel';
 import type { QuestionAnswerDetail } from './question-answer-panel';
@@ -29,6 +30,7 @@ export interface ApprovalEvidence {
   server?: string | null;
   arguments: Record<string, unknown>;
   reasoning?: string | null;
+  inspection?: Inspection;
   rule?: string | null;
   compared?: unknown;
   workflow?: string | null;
@@ -507,7 +509,7 @@ export class InboxDecision extends LitElement {
           ? JSON.stringify(evidence.compared)
           : '';
     const facts = visibleApprovalArguments(evidence.arguments);
-    const args = inlineArguments(facts);
+    const args = evidence.inspection ? null : inlineArguments(facts);
     return html`<dl>
       <div class="fact">
         <dt>Asked by</dt>
@@ -521,12 +523,22 @@ export class InboxDecision extends LitElement {
           ${evidence.tool}${evidence.server ? ` · ${evidence.server}` : ''}
         </dd>
       </div>
+      ${
+        evidence.reasoning
+          ? html`<div class="fact wide">
+              <dt>Reason given</dt>
+              <dd>${evidence.reasoning}</dd>
+            </div>`
+          : nothing
+      }
       <div class=${args && args.length <= 60 ? 'fact' : 'fact wide'}>
         <dt>Arguments</dt>
         <dd>
           ${
             args ??
             html`<approval-request-content
+              outline
+              .inspection=${evidence.inspection}
               .args=${facts}
             ></approval-request-content>`
           }
@@ -539,14 +551,6 @@ export class InboxDecision extends LitElement {
               <dd>
                 ${evidence.rule ?? evidence.workflow}${compared ? ` ${compared}` : ''}
               </dd>
-            </div>`
-          : nothing
-      }
-      ${
-        evidence.reasoning
-          ? html`<div class="fact wide">
-              <dt>Reason given</dt>
-              <dd>${evidence.reasoning}</dd>
             </div>`
           : nothing
       }

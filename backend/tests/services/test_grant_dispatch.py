@@ -258,6 +258,39 @@ async def test_central_hard_denial_before_policy_approval_or_upstream(
 
 
 @pytest.mark.asyncio
+async def test_optional_reason_uses_the_same_owner_as_dispatch(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An omitted optional reason must not trigger a second route lookup."""
+    mcp, _, policy, _, _, _ = runtime
+    row = server()
+    resolve = MagicMock(side_effect=[row, None])
+    monkeypatch.setattr(gateway, "_resolve_proxied_tool_server", resolve)
+    config = SimpleNamespace(
+        tool_name="first_read",
+        tool_source="mcp",
+        mcp_server_id=row.id,
+        upstream_name="read",
+        managed_agent_id=None,
+        justification_mode="optional",
+    )
+    monkeypatch.setattr(
+        gateway.crud_tool_configuration,
+        "get_multi_by_account",
+        MagicMock(return_value=[config]),
+    )
+    monkeypatch.setattr(
+        gateway.grant_introspector,
+        "evaluate",
+        AsyncMock(return_value=GrantResult(deepcopy(BINDING))),
+    )
+    policy.return_value = ("deny", None, None)
+    await mcp.call_tool("first_read", {})
+    resolve.assert_called_once()
+    assert policy.await_args.kwargs["server_name"] == row.name
+
+
+@pytest.mark.asyncio
 async def test_policy_and_approval_share_exact_prefix_owner_and_token_snapshot(
     runtime: Runtime, monkeypatch: pytest.MonkeyPatch
 ) -> None:

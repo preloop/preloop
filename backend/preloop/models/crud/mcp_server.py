@@ -84,7 +84,11 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
         commit: bool = True,
     ) -> models.MCPServer:
         """Serialize configuration replacement with callbacks and refresh results."""
-        from .upstream_mcp_oauth import crud_upstream_mcp_oauth, public_auth_config
+        from .upstream_mcp_oauth import (
+            clear_sign_in_error,
+            crud_upstream_mcp_oauth,
+            public_auth_config,
+        )
         from preloop.models.schemas.mcp_server import (
             introspection_auth_error,
             merge_auth_config,
@@ -197,6 +201,8 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
             server.grant_revision = uuid4()
         if changed:
             crud_upstream_mcp_oauth.invalidate(db, server.id)
+            if old_type == "oauth":
+                clear_sign_in_error(server)
         if server.auth_type == "oauth":
             next_config = next_config or {}
             # Consent/client changes require a new grant; name/prefix edits and

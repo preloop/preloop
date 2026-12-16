@@ -2547,13 +2547,10 @@ export class ToolsView extends LitElement {
   private async _saveGovernanceDefaults(
     patch: Partial<AccountGovernanceDefaults>
   ): Promise<boolean> {
-    const next: AccountGovernanceDefaults = {
-      ...(this.governanceDefaults || {}),
-      ...patch,
-    };
+    // Send only the edited native setting. Another form owns the MCP default.
     this.savingGovernanceDefaults = true;
     try {
-      const response = await updateAccountGovernanceDefaults(next);
+      const response = await updateAccountGovernanceDefaults(patch);
       this.governanceDefaults = response.defaults;
       this.governanceSaveError = null;
       return true;

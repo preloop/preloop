@@ -66,6 +66,7 @@ class InventoryTool:
     input_schema: Dict[str, Any]
     annotations: Optional[Dict[str, Any]] = None
     inspection_setting: str | None = None
+    sql_setting: Any = None
 
 
 @dataclass

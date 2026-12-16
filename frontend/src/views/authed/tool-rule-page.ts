@@ -75,6 +75,13 @@ import '../../components/approval-workflow-dialog';
 import '../../components/code-rule-presets';
 import '../../components/policy-simulator';
 import '../../components/rule-call-preview';
+import '../../components/approval-intent-setting';
+import '../../components/approval-code';
+import { requestOutline } from '../../components/approval-request-content';
+import {
+  argumentInspection,
+  argumentLanguage,
+} from '../../utils/argument-language';
 import { ruleWords } from '../../components/tool-rule-ladder';
 import { transitionRules } from '../../utils/rule-motion';
 import {
@@ -534,6 +541,7 @@ export class ToolRulePage extends LitElement {
         this.pinned = {
           arguments: withoutApprovalMetadata(request.tool_args),
           event_id: 'approval',
+          inspection: argumentInspection(context),
         };
         draft.workflow = request.approval_workflow_id || draft.workflow;
       }
@@ -846,7 +854,7 @@ export class ToolRulePage extends LitElement {
         !this.scoped &&
         !['every', 'call'].includes(d.mode)
       )
-        return 'Use a code inspection preset or choose Every call.';
+        return 'Use an inspection preset or choose Every call.';
       try {
         if ((this.expression?.length || 0) > 10000)
           return 'Shorten the expression to 10,000 characters.';
@@ -1528,6 +1536,10 @@ export class ToolRulePage extends LitElement {
         ? d.matches[field]
         : undefined;
     const literal = JSON.stringify(value);
+    const language =
+      typeof value === 'string'
+        ? argumentLanguage(value, field, this.call?.inspection)
+        : 'text';
     return html`<div class="argument">
       <input
         type="checkbox"
@@ -1538,13 +1550,18 @@ export class ToolRulePage extends LitElement {
       <div>
         <b>${field}</b>
         ${
-          long
-            ? html`<details>
-                <summary>${shortValue(literal, 96)} Full value</summary>
-                <pre tabindex="0">
+          language !== 'text'
+            ? html`<approval-code
+                .source=${value}
+                .language=${language}
+              ></approval-code>`
+            : long
+              ? html`<details>
+                  <summary>${shortValue(literal, 96)} Full value</summary>
+                  <pre tabindex="0">
 ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
-              </details>`
-            : html`<pre>${literal}</pre>`
+                </details>`
+              : html`<pre>${literal}</pre>`
         }
         ${
           long && selected && typeof value === 'string'
@@ -1615,7 +1632,8 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
       >
       ${
         this.call
-          ? html`<p>Choose arguments to match. Long values start unchecked.</p>
+          ? html`${requestOutline(this.call.inspection)}
+              <p>Choose arguments to match. Long values start unchecked.</p>
               ${Object.entries(this.call.arguments).map(([field, value]) => this.renderArgument(field, value))}`
           : nothing
       }`;
@@ -1662,11 +1680,11 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
                 !this.editing &&
                 !this.scoped &&
                 this.tools.length === 1
-                  ? html`<h3>Code inspection presets</h3>
+                  ? html`<h3>Inspection presets</h3>
                       <code-rule-presets
                         .serverId=${code.source_id}
                         .toolName=${code.name}
-                        @code-rules-added=${() => this.finish('Code rules added.')}
+                        @code-rules-added=${() => this.finish('Inspection rules added.')}
                       ></code-rule-presets>`
                   : nothing
               }`
@@ -1826,6 +1844,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
                 </select></label
               >
               ${facts ? html`<p class="help">${facts.people} · ${facts.channel} · ${facts.limit}</p>` : nothing}
+              ${!this.model ? html`<approval-intent-setting></approval-intent-setting>` : nothing}
               <button class="link" @click=${this.openWorkflow}>
                 Create workflow
               </button>

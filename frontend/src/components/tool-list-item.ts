@@ -57,7 +57,7 @@ export class ToolListItem extends LitElement {
    * rows: 2.5 s with it, 0.16 s without).
    */
   @state() private _menuMounted = false;
-  @state() private _justificationMode: string = 'disabled';
+  @state() private _justificationMode: string = 'inherit';
 
   static styles = [
     consoleDialogStyles,
@@ -551,7 +551,7 @@ export class ToolListItem extends LitElement {
 
   private _openJustificationDialog() {
     if (this.readOnly || this.mode === 'scoped') return;
-    this._justificationMode = this.tool.justification_mode || 'disabled';
+    this._justificationMode = this.tool.justification_mode || 'inherit';
     this._showJustificationDialog = true;
   }
 
@@ -570,14 +570,14 @@ export class ToolListItem extends LitElement {
           tool_source: this.tool.source || 'builtin',
           is_enabled: this.tool.is_enabled !== false,
           justification_mode:
-            this._justificationMode === 'disabled'
+            this._justificationMode === 'inherit'
               ? null
               : this._justificationMode,
         });
       } else {
         await updateToolConfiguration(configId, {
           justification_mode:
-            this._justificationMode === 'disabled'
+            this._justificationMode === 'inherit'
               ? null
               : this._justificationMode,
         });
@@ -941,7 +941,8 @@ export class ToolListItem extends LitElement {
             this._justificationMode = (e.target as any).value;
           }}
         >
-          <sl-radio value="disabled">Disabled</sl-radio>
+          <sl-radio value="inherit">Use account default</sl-radio>
+          <sl-radio value="off">Off</sl-radio>
           <sl-radio value="optional">Optional</sl-radio>
           <sl-radio value="required">Required</sl-radio>
         </sl-radio-group>

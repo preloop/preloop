@@ -17,6 +17,13 @@ import { ruleActionLabel } from '../utils/rule-actions';
 
 export function ruleWords(expression: string | null): string {
   if (!expression || expression === 'true') return 'If called';
+  if (expression === 'sql.writes')
+    return 'If the query writes or cannot be inspected';
+  if (expression === 'sql.read_only') return 'If the query only reads';
+  if (expression === '!sql.strict_read_only')
+    return 'If the query may write or calls an unverified function';
+  if (expression === 'sql.strict_read_only')
+    return 'If the query only reads and uses known-pure functions';
   if (expression === 'code.writes')
     return 'If the code writes or cannot be inspected';
   if (expression === 'code.read_only') return 'If the code only reads';

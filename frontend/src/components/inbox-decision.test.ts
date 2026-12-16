@@ -122,6 +122,31 @@ describe('inbox-decision', () => {
     resetInboxCountForTest();
   });
 
+  it('leads with intent and keeps inspection results even for short arguments', async () => {
+    const el = await mount(
+      row({
+        tool: 'execute_sql',
+        reasoning: 'Check the number of orders.',
+        arguments: { query: 'SELECT count(*) FROM orders' },
+        inspection: {
+          language: 'sql',
+          argument: 'query',
+          complete: true,
+          statements: [{ kind: 'SELECT', relations: ['orders'] }],
+        },
+      })
+    );
+    const labels = [...el.shadowRoot!.querySelectorAll('dt')].map(
+      (e) => e.textContent
+    );
+    expect(labels.indexOf('Reason given')).to.be.lessThan(
+      labels.indexOf('Arguments')
+    );
+    const reader = el.shadowRoot!.querySelector('approval-request-content');
+    expect(reader?.shadowRoot?.textContent).to.contain('SELECT orders');
+    expect(posts).to.be.empty;
+  });
+
   it('shows who, tool, complete arguments, rule and the consequence before acting', async () => {
     const long = 'z'.repeat(3000);
     const el = await mount(

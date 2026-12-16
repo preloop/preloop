@@ -24,7 +24,7 @@ export class CodeRulePresets extends LitElement {
   static styles = css`
     section {
       padding: var(--sl-spacing-small) 0;
-      border-top: 1px solid var(--sl-color-neutral-200);
+      border-top: 1px solid var(--console-hairline);
     }
     p {
       margin: 0 0 var(--sl-spacing-small);
@@ -50,7 +50,7 @@ export class CodeRulePresets extends LitElement {
     li,
     details,
     p {
-      font-size: var(--sl-font-size-small);
+      font-size: var(--console-text-meta);
     }
     [role='alert'] {
       color: var(--sl-color-danger-600);
@@ -128,6 +128,21 @@ export class CodeRulePresets extends LitElement {
                 >Add</sl-button
               >
             </header>
+            ${
+              preset.rules.some((rule) => rule.expression === 'sql.read_only')
+                ? html`<p>
+                    By default, reads can call user-defined functions. Known
+                    side effects need approval.
+                  </p>`
+                : preset.rules.some(
+                      (rule) => rule.expression === 'sql.strict_read_only'
+                    )
+                  ? html`<p>
+                      Reads also need approval for any function outside the
+                      known-pure list.
+                    </p>`
+                  : nothing
+            }
             <ul>
               ${preset.rules.map((r) => html`<li><code>${r.expression}</code> ${outcomes[r.action]}</li>`)}
             </ul>

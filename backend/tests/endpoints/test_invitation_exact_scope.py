@@ -156,6 +156,7 @@ def _accept(db: Session, mail: MagicMock, username: str = "jane") -> dict[str, A
 def _invitation(db: Session, invitation_id: str) -> models.UserInvitation:
     """Read an invitation afresh."""
     row = crud_user_invitation.get(db, id=UUID(invitation_id))
+    assert row is not None
     db.refresh(row)
     return row
 
@@ -463,8 +464,7 @@ def test_resend_and_cancel_refuse_finished_invitations(
     assert response.status_code == 409
     assert response.json()["detail"]["accepted_user_id"] == result["user_id"]
     # Neither refusal changed the invitation or its member.
-    invitation = crud_user_invitation.get(db_session, id=UUID(data["id"]))
-    db_session.refresh(invitation)
+    invitation = _invitation(db_session, data["id"])
     assert invitation.status == models.UserInvitationStatus.ACCEPTED
     assert str(invitation.accepted_by) == result["user_id"]
 

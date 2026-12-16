@@ -6,6 +6,7 @@ import concurrent.futures
 import logging
 import os
 import secrets
+from html import escape
 from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import urlencode
 from uuid import UUID
@@ -31,6 +32,7 @@ from preloop.models.crud import crud_account, crud_mcp_server, tool_inventory, t
 from preloop.models.db.session import get_db_session
 from preloop.models import models
 from preloop.models.crud.upstream_mcp_oauth import (
+    INCOMPLETE_SIGN_IN,
     crud_upstream_mcp_oauth,
     OAuthContextError,
     digest,
@@ -46,6 +48,7 @@ from preloop.services.upstream_mcp_oauth import (
     authorization_url,
     request_tokens,
 )
+from preloop.utils.secret_scrubbing import scrub_secrets
 
 from preloop.models.schemas.mcp_server import (
     MCPServerCreate,
@@ -1028,6 +1031,21 @@ def _server_response(
         if states is not None
         else crud_upstream_mcp_oauth.state(db, server)
     )
+    # Older abandoned first attempts have no saved registration. Avoid
+    # mislabelling a refresh failure on a previously registered client.
+    if (
+        response.status == "active"
+        and not response.last_error
+        and (
+            response.connection_state == "connecting"
+            or (
+                response.connection_state == "reconnect_required"
+                and not (server.auth_config or {}).get("client_id")
+            )
+        )
+    ):
+        response.status = "error"
+        response.last_error = f"{INCOMPLETE_SIGN_IN} Registration method unavailable."
     if server.auth_type == "oauth" and states is None:
         response.auth_config = crud_upstream_mcp_oauth.config_for_edit(db, server)
     try:
@@ -1512,13 +1530,17 @@ def mcp_oauth_client_metadata() -> dict[str, str | list[str]]:
     callback = _oauth_callback_uri()
     if not callback.startswith("https://"):
         raise HTTPException(404, "Client metadata requires an HTTPS console URL.")
+    site = callback.removesuffix("/api/v1/mcp-servers/oauth/callback")
     return {
         "client_id": client_metadata_url(callback),
         "client_name": "Preloop",
+        "client_uri": site,
+        "logo_uri": site + "/images/mcp-client.png",
         "redirect_uris": [callback],
         "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"],
         "token_endpoint_auth_method": "none",
+        "token_endpoint_auth_methods_supported": ["none"],
     }
 
 
@@ -1545,7 +1567,7 @@ async def mcp_server_oauth_authorize(
         ..., description="Short-lived authorize token from /oauth/authorize-token"
     ),
     db: Session = Depends(get_db_session),
-):
+) -> Response:
     """Initiate the MCP OAuth client flow for an external MCP server.
 
     This endpoint is on the public router because the browser navigates
@@ -1659,9 +1681,11 @@ async def mcp_server_oauth_authorize(
         config = await configure_client(
             snapshot.config, metadata, _oauth_callback_uri(), http
         )
+        stage = "authorization"
         state = secrets.token_urlsafe(32)
         nonce = secrets.token_urlsafe(32)
         verifier = secrets.token_urlsafe(64)
+        destination = authorization_url(config, state, verifier)
         await run_db_off_loop(
             lambda: crud_upstream_mcp_oauth.begin(
                 db,
@@ -1674,9 +1698,7 @@ async def mcp_server_oauth_authorize(
                 switch_shared=purpose == "switch_shared",
             )
         )
-        response = RedirectResponse(
-            authorization_url(config, state, verifier), status_code=302
-        )
+        response = RedirectResponse(destination, status_code=302)
         response.set_cookie(
             _oauth_cookie(state),
             nonce,
@@ -1690,9 +1712,22 @@ async def mcp_server_oauth_authorize(
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
     except (OAuthError, OAuthContextError) as error:
+        if isinstance(error, OAuthRedirectRejectedError):
+            stage = "callback_rejected"
+        if isinstance(error, OAuthError) and stage != "setup":
+            reason = {
+                "discovery": "Could not read the provider’s sign-in settings.",
+                "registration": "Client registration failed.",
+                "callback_rejected": "Dynamic registration (DCR) rejected the callback URL.",
+                "authorization": "Could not create the authorization request.",
+            }[stage]
+            try:
+                await run_db_off_loop(
+                    lambda: crud_upstream_mcp_oauth.setup_failed(db, snapshot, reason)
+                )
+            except OAuthContextError:
+                pass  # The server was deleted or replaced during discovery.
         if "text/html" in request.headers.get("accept", ""):
-            if isinstance(error, OAuthRedirectRejectedError):
-                stage = "callback_rejected"
             return RedirectResponse(
                 _oauth_failure_location(
                     server_id,
@@ -1723,7 +1758,7 @@ def _oauth_cookie(state: str) -> str:
     status_code=302,
     responses={
         400: {
-            "description": "Authorization expired or browser did not match",
+            "description": "Provider error, expired authorization or browser mismatch",
             "content": {"text/html": {}},
         }
     },
@@ -1733,6 +1768,7 @@ async def mcp_server_oauth_callback(
     state: str = Query(..., max_length=512),
     code: str | None = Query(None),
     error: str | None = Query(None, max_length=256),
+    error_description: str | None = Query(None),
     iss: str | None = Query(None, max_length=2048),
     db: Session = Depends(get_db_session),
 ) -> Response:
@@ -1799,10 +1835,36 @@ return to Tools and start sign-in again.</p>
     )
     if snapshot.connection_id is not None:
         location = f"/console/tools?connect={snapshot.server_id}&result={'connected' if success else 'failed'}"
-    response = RedirectResponse(
-        frontend + location,
-        status_code=302,
-    )
+    response: Response
+    if error is not None:
+        # Provider text belongs only to the browser that proved the binding.
+        # Keep it out of redirect URLs, shared diagnostics and application logs.
+        message = (
+            " ".join(f"{error} — {error_description[:2048]}".split())
+            if error_description
+            else error
+        )
+        for value in (state, code):
+            if value:
+                message = message.replace(value, "[redacted]")
+        detail = escape((scrub_secrets(message) or "Authorization failed")[:512])
+        response = HTMLResponse(
+            f"""<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<meta name="color-scheme" content="dark light"><title>Sign-in not completed</title>
+<main>
+<h1>Sign-in not completed</h1>
+<p>The provider returned this error</p>
+<blockquote><bdi>{detail}</bdi></blockquote>
+<p><a href="{escape(location)}">Back to Tools</a> to retry sign-in.</p>
+</main></html>""",
+            status_code=400,
+            headers={
+                "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+            },
+        )
+    else:
+        response = RedirectResponse(frontend + location, status_code=302)
     response.delete_cookie(_oauth_cookie(state), path="/api/v1/mcp-servers/oauth")
     response.headers["Cache-Control"] = "no-store"
     response.headers["Referrer-Policy"] = "no-referrer"

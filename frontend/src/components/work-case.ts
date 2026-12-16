@@ -597,7 +597,9 @@ export class WorkCase extends LitElement {
       ${this.empty ? html`<p class="notice" role="status">${this.empty}</p>` : nothing}
       <div class="grid">
         <div class="stack">
-          ${this.renderTabs()} ${timeline ? this.renderChain() : nothing}
+          ${this.renderTabs()}
+          ${this.kind === 'approval' ? html`<slot name="intent"></slot>` : nothing}
+          ${timeline ? this.renderChain() : nothing}
           ${
             this.kind === 'session'
               ? html`${

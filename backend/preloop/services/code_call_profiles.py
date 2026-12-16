@@ -5,13 +5,20 @@ from uuid import UUID
 from dataclasses import replace
 from functools import cache
 from importlib.resources import files
-from typing import Any
+from typing import Any, TypeAlias
 from urllib.parse import urlsplit
 
 import yaml
 from sqlalchemy.orm import Session
 
 from preloop.services.code_call_inspection import Profile
+from preloop.services.sql_inspection import (
+    SQL_ARGUMENTS,
+    SQL_TOOLS,
+    SqlProfile,
+    sql_binding,
+    sql_profile,
+)
 from preloop.utils.redaction import redact_agent_config, redact_dict
 
 logger = logging.getLogger(__name__)
@@ -92,8 +99,21 @@ def resolve_profile(
     return None
 
 
+InspectionProfile: TypeAlias = Profile | SqlProfile
+
+
+def inspection_root(profile: InspectionProfile) -> str:
+    """Return the reserved rule variable for a trusted route profile."""
+    return "sql" if isinstance(profile, SqlProfile) else "code"
+
+
+def empty_inspection(root: str) -> dict[str, Any]:
+    """Represent an unavailable reading without disclosing the argument."""
+    return {"complete": False, "statements" if root == "sql" else "requests": []}
+
+
 def visible_inspection(
-    binding: Any, original: Any, stored: Any
+    binding: Any, original: Any, stored: Any, profile: InspectionProfile | None = None
 ) -> dict[str, Any] | None:
     """Withhold derived data whenever storage or credential handling hides input."""
     from preloop.services.sensitive_data.reference import is_reference_record
@@ -102,13 +122,29 @@ def visible_inspection(
         return None
     if redact_agent_config(redact_dict(original)) != original:
         return None
-    return redact_agent_config(
-        {"complete": binding["complete"], "requests": binding["requests"]}
-    )
+    key = "statements" if "statements" in binding else "requests"
+    evidence = {"complete": binding["complete"], key: binding[key]}
+    if profile:
+        evidence["language"] = (
+            "sql" if isinstance(profile, SqlProfile) else profile.language
+        )
+        evidence["argument"] = profile.argument
+    result: dict[str, Any] = redact_agent_config(evidence)
+    return result
 
 
 def inspection_question(tool: str, reading: dict[str, Any]) -> str:
     """Describe the whole call in the decision bar and notification title."""
+    if "statements" in reading:
+        if not reading["complete"]:
+            return f"Allow {tool}? The SQL could not be fully read."
+        return (
+            f"Allow {tool}? "
+            + "; ".join(
+                " ".join([row["kind"], ", ".join(row["relations"])]).strip()
+                for row in reading["statements"]
+            )[:240]
+        )
     requests = reading["requests"]
     if not reading["complete"] or not requests:
         return f"Allow {tool}? The code could not be fully read."
@@ -119,33 +155,39 @@ def inspection_question(tool: str, reading: dict[str, Any]) -> str:
 
 def inspection_input(
     config: Any, server_id: UUID | None, name: str | None
-) -> tuple[UUID, str, str | None] | None:
+) -> tuple[UUID, str, dict[str, Any] | None] | None:
     """Identify a candidate route without a database read for other tools."""
     name = name or getattr(config, "upstream_name", None)
     server_id = server_id or getattr(config, "mcp_server_id", None)
-    if not server_id or name not in EXECUTOR_NAMES:
-        return None
     settings = getattr(config, "custom_config", None)
-    setting = settings.get("code_inspection") if isinstance(settings, dict) else None
-    return server_id, name, setting
+    if not isinstance(settings, dict):
+        settings = {}
+    if not server_id or not name:
+        return None
+    if name not in EXECUTOR_NAMES | SQL_TOOLS and "sql_inspection" not in settings:
+        return None
+    return server_id, name, settings
 
 
 def route_profile(
-    db: Session, account_id: UUID, route: tuple[UUID, str, str | None]
-) -> Profile | None:
+    db: Session, account_id: UUID, route: tuple[UUID, str, dict[str, Any] | None]
+) -> InspectionProfile | None:
     """Resolve the current server URL and schema through the owning account."""
     from preloop.models.crud.mcp_tool import inspection_route
 
-    server_id, name, setting = route
+    server_id, name, settings = route
+    settings = settings or {}
     identity = inspection_route(db, account_id, server_id, name)
     if not identity:
         return None
     url, schema = identity
-    return resolve_profile(url, name, schema, setting)
+    if name in SQL_TOOLS or "sql_inspection" in settings:
+        return sql_profile(name, schema, settings.get("sql_inspection"))
+    return resolve_profile(url, name, schema, settings.get("code_inspection"))
 
 
 def inspect_arguments(
-    profile: Profile | None, args: dict[str, Any]
+    profile: InspectionProfile | None, args: dict[str, Any]
 ) -> dict[str, Any] | None:
     """Keep the binding absent on an internal failure for action-specific matching."""
     from preloop.services.code_call_inspection import code_binding
@@ -153,7 +195,12 @@ def inspect_arguments(
     if profile is None:
         return None
     try:
-        return code_binding(args.get(profile.argument), profile)
+        if isinstance(profile, SqlProfile):
+            if (SQL_ARGUMENTS - {profile.argument}).intersection(args):
+                return sql_binding(None)
+            return sql_binding(args.get(profile.argument))
+        source = args.get(profile.argument)
+        return code_binding(source if isinstance(source, str) else "", profile)
     except Exception as exc:
         logger.warning("Code inspection failed (%s)", type(exc).__name__)
         return None

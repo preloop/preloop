@@ -12,6 +12,7 @@ import {
 import { styleMap } from 'lit/directives/style-map.js';
 import { repeat } from 'lit/directives/repeat.js';
 import './upstream-connections';
+import { incompleteSignIn } from '../utils/mcp-sign-in';
 import type { MCPServer } from './mcp-server-card';
 import type { Tool, ApprovalWorkflow } from './tool-card';
 import type { AccessRuleSummary } from './governance-rule-set-editor';
@@ -396,7 +397,11 @@ export class ToolsEditorComponent extends LitElement {
       align-items: center;
       gap: 0.3rem;
     }
+    .card-status {
+      overflow-wrap: anywhere;
+    }
     .card-status::before {
+      flex-shrink: 0;
       content: '';
       width: 0.4rem;
       height: 0.4rem;
@@ -1126,6 +1131,8 @@ export class ToolsEditorComponent extends LitElement {
   }
 
   private _connectionStatus(server: MCPServer): string {
+    const diagnostic = incompleteSignIn(server);
+    if (diagnostic) return diagnostic;
     const signInStates: Record<string, string> = {
       connected: 'Connected',
       reconnect_required: 'Reconnect required',
@@ -1195,7 +1202,7 @@ export class ToolsEditorComponent extends LitElement {
         ${server.created_at ? html` · ${formatAbsoluteTime(server.created_at)}` : nothing}
         ${server.tool_prefix ? html` · Tool prefix <code>${server.tool_prefix}_</code>` : nothing}
       </p>
-      ${server.status === 'error' ? html`<p class="problem">${server.last_error || 'Preloop could not reach this server. Check its address and authentication, then refresh its tools.'}</p>` : nothing}
+      ${server.status === 'error' && !incompleteSignIn(server) ? html`<p class="problem">${server.last_error || 'Preloop could not reach this server. Check its address and authentication, then refresh its tools.'}</p>` : nothing}
       ${
         readOnly
           ? nothing
@@ -1204,10 +1211,10 @@ export class ToolsEditorComponent extends LitElement {
                 oauth && server.status !== 'disabled'
                   ? html`<sl-button
                       size="small"
-                      ?disabled=${server.connection_state === 'connecting'}
+                      ?disabled=${server.connection_state === 'connecting' && !incompleteSignIn(server)}
                       @click=${() => this.dispatchEvent(new CustomEvent('connect-oauth', { detail: server.id }))}
                     >
-                      ${server.connection_state === 'disconnected' ? 'Sign in' : 'Reconnect'}</sl-button
+                      ${incompleteSignIn(server) ? 'Retry' : server.connection_state === 'disconnected' ? 'Sign in' : 'Reconnect'}</sl-button
                     >`
                   : nothing
               }
@@ -1274,10 +1281,10 @@ export class ToolsEditorComponent extends LitElement {
                       ? html`
                           <sl-menu-item
                             data-testid="oauth-connect"
-                            ?disabled=${server.connection_state === 'connecting'}
+                            ?disabled=${server.connection_state === 'connecting' && !incompleteSignIn(server)}
                             @click=${() => this.dispatchEvent(new CustomEvent('connect-oauth', { detail: server.id }))}
                           >
-                            ${server.connection_state === 'connecting' ? 'Connecting…' : ['reconnect_required', 'connected'].includes(server.connection_state || '') ? 'Reconnect' : 'Connect'}
+                            ${incompleteSignIn(server) ? 'Retry' : server.connection_state === 'connecting' ? 'Connecting…' : ['reconnect_required', 'connected'].includes(server.connection_state || '') ? 'Reconnect' : 'Connect'}
                           </sl-menu-item>
                           ${
                             server.connection_state &&
@@ -1574,6 +1581,18 @@ export class ToolsEditorComponent extends LitElement {
                 >`
               : nothing
           }
+          ${
+            server &&
+            incompleteSignIn(server) &&
+            !readOnly &&
+            this.mode === 'global'
+              ? html`<sl-button
+                  size="small"
+                  @click=${() => this.dispatchEvent(new CustomEvent('connect-oauth', { detail: server.id }))}
+                  >Retry</sl-button
+                >`
+              : nothing
+          }
           ${readOnly ? html`<span>Shared server · read-only</span>` : nothing}
           ${origin && group.type !== 'builtin' ? html`<span class="origin">${origin}</span>` : nothing}
           <span data-testid="group-count"
@@ -1723,7 +1742,7 @@ export class ToolsEditorComponent extends LitElement {
                     role="status"
                     variant=${server.connection_state === 'connected' ? 'success' : server.connection_state === 'reconnect_required' ? 'warning' : 'neutral'}
                   >
-                    ${({ disconnected: 'Disconnected', connecting: 'Connecting', connected: 'Connected', reconnect_required: 'Reconnect required' } as Record<string, string>)[server.connection_state || 'disconnected']}
+                    ${incompleteSignIn(server) || ({ disconnected: 'Disconnected', connecting: 'Connecting', connected: 'Connected', reconnect_required: 'Reconnect required' } as Record<string, string>)[server.connection_state || 'disconnected']}
                   </sl-badge>`
                 : ''
             }

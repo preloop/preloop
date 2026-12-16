@@ -270,6 +270,29 @@ def test_complete_arguments_and_consequence_facts(
     assert evidence["agent"] == "Example agent"
 
 
+@pytest.mark.parametrize("hidden", [None, "reference_only", "tool_args_redacted"])
+@pytest.mark.parametrize("key", ["sql_inspection", "code_inspection"])
+def test_inspection_follows_argument_visibility(
+    db_session: Session, test_user: models.User, hidden: str | None, key: str
+) -> None:
+    """The Inbox may outline only the arguments visible to the reviewer."""
+    reading = {
+        "complete": True,
+        "statements" if key == "sql_inspection" else "requests": [],
+    }
+    context: dict[str, Any] = {key: reading}
+    if hidden:
+        context[hidden] = True
+    request(
+        db_session, test_user, workflow(db_session, test_user), rule_context=context
+    )
+    evidence = page(db_session, test_user)[0]["evidence"]
+    if hidden:
+        assert "inspection" not in evidence
+    else:
+        assert evidence["inspection"] == reading
+
+
 def test_search_and_bad_cursor(db_session: Session, test_user: models.User) -> None:
     """Search narrows rows and counts alike; a foreign cursor is refused."""
     flow = workflow(db_session, test_user)

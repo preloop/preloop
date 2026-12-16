@@ -459,9 +459,12 @@ def _approval_entry(
     """Project one request with complete arguments for the decision view."""
     votes = [v for v in (row.responses or []) if isinstance(v, dict)]
     mine = next((v for v in votes if v.get("user_id") == str(user.id)), None)
-    from preloop.services.sensitive_data.reference import strip_sealed_original
+    from preloop.services.sensitive_data.reference import (
+        is_reference_record,
+        strip_sealed_original,
+    )
 
-    arguments, _ = strip_sealed_original(row.tool_args or {})
+    arguments, sealed = strip_sealed_original(row.tool_args or {})
     asked = approval_question_context(row.tool_name, arguments)
     question = bool(row.item_kind) or row.tool_name == "ask_user"
     kind = "questions" if question else "approvals"
@@ -522,6 +525,18 @@ def _approval_entry(
         "execution_id": row.execution_id,
         "own": own,
     }
+    inspection = rule_context.get("sql_inspection") or rule_context.get(
+        "code_inspection"
+    )
+    if (
+        isinstance(inspection, dict)
+        and arguments
+        and not sealed
+        and not is_reference_record(arguments)
+        and not rule_context.get("reference_only")
+        and not rule_context.get("tool_args_redacted")
+    ):
+        evidence["inspection"] = inspection
     eligible = (
         state == WAITING
         and not own

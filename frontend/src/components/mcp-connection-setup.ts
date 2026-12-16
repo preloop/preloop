@@ -20,6 +20,7 @@ import {
 import { auditHref } from '../utils/audit-link';
 import { MCP_SETUP_CLIENTS, mcpSignInSetup } from '../utils/ide-configs';
 import type { ToolWithRules } from './tools-editor-component';
+import { incompleteSignIn } from '../utils/mcp-sign-in';
 import type { MCPServer } from './mcp-server-card';
 import './upstream-connections';
 
@@ -245,6 +246,7 @@ export class McpConnectionSetup extends LitElement {
     const canManageDiscovery =
       writable &&
       (server.connection_mode !== 'per_member' || this.setStatus === 'ready');
+    const diagnostic = incompleteSignIn(server);
     const oauthPending =
       server?.auth_type === 'oauth' && server.connection_state !== 'connected';
     return html`
@@ -291,9 +293,10 @@ export class McpConnectionSetup extends LitElement {
                 : server.status === 'disabled'
                   ? 'Blocked: this service is disabled.'
                   : oauthPending
-                    ? server.connection_state === 'connecting'
-                      ? 'Provider sign-in in progress.'
-                      : 'Blocked: provider sign-in is required before discovery.'
+                    ? diagnostic ||
+                      (server.connection_state === 'connecting'
+                        ? 'Provider sign-in in progress.'
+                        : 'Blocked: provider sign-in is required before discovery.')
                     : server.status !== 'active'
                       ? 'Blocked: discovery could not connect to this service.'
                       : server.connection_mode === 'per_member'
@@ -321,12 +324,12 @@ export class McpConnectionSetup extends LitElement {
             canManageDiscovery &&
             server.status !== 'disabled' &&
             oauthPending &&
-            server.connection_state !== 'connecting' &&
+            (diagnostic || server.connection_state !== 'connecting') &&
             this.can('edit_mcp_servers')
               ? html`<sl-button
                   size="small"
                   @click=${() => this.send('setup-connect-server', server.id)}
-                  >Start discovery sign-in</sl-button
+                  >${diagnostic ? 'Retry' : 'Start discovery sign-in'}</sl-button
                 >`
               : nothing
           }
