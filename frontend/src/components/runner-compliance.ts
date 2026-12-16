@@ -1,4 +1,4 @@
-import { LitElement, html, css, nothing } from 'lit';
+import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 import { customElement, state } from 'lit/decorators.js';
 import { getFeatures, getUserProfile, hasPermission } from '../api';
@@ -8,6 +8,8 @@ import {
   type MemberCompliance,
   type RunnerCompliance,
 } from '../api/runner-policy';
+import '@shoelace-style/shoelace/dist/components/button/button.js';
+import { isNewConsole } from '../utils/console-preferences';
 import { formatLocalDateTime } from '../utils/date';
 
 @customElement('runner-compliance')
@@ -64,9 +66,73 @@ export class RunnerComplianceView extends LitElement {
       align-items: center;
       flex-wrap: wrap;
     }
+    /* The new console: a card like the rest of the page, secondary words in
+       the meta colour, hairline rows and console buttons. */
+    :host([modern]) section {
+      margin: var(--sl-spacing-large) 0 0;
+      padding: var(--sl-spacing-medium) var(--sl-spacing-large);
+      border: none;
+      border-radius: var(--sl-border-radius-large);
+      background: var(--console-surface);
+      box-shadow: var(--console-card-shadow);
+    }
+    :host([modern]) .head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: var(--sl-spacing-medium);
+      flex-wrap: wrap;
+    }
+    :host([modern]) p,
+    :host([modern]) small {
+      color: var(--console-help-color);
+      font-size: var(--console-text-meta);
+    }
+    :host([modern]) p {
+      margin: var(--sl-spacing-2x-small) 0 var(--sl-spacing-small);
+    }
+    :host([modern]) th,
+    :host([modern]) td {
+      padding: var(--sl-spacing-small) var(--sl-spacing-small);
+      border-bottom: 1px solid var(--console-hairline);
+      font-size: var(--console-text-body);
+    }
+    :host([modern]) thead th {
+      color: var(--console-meta-color);
+      font-size: var(--console-text-meta);
+      font-weight: 500;
+    }
+    :host([modern]) tbody th {
+      font-weight: 500;
+    }
+    :host([modern]) tbody tr:last-child > * {
+      border-bottom: none;
+    }
+    :host([modern]) .pagination {
+      gap: var(--sl-spacing-small);
+      justify-content: flex-end;
+      margin-top: var(--sl-spacing-small);
+      color: var(--console-meta-color);
+      font-size: var(--console-text-meta);
+    }
   `;
+  /** A button in the frame's own look: console buttons in the new frame. */
+  private button(
+    label: string,
+    disabled: boolean,
+    action: () => void
+  ): TemplateResult {
+    return this.hasAttribute('modern')
+      ? html`<sl-button size="small" ?disabled=${disabled} @click=${action}
+          >${label}</sl-button
+        >`
+      : html`<button type="button" ?disabled=${disabled} @click=${action}>
+          ${label}
+        </button>`;
+  }
   connectedCallback(): void {
     super.connectedCallback();
+    this.toggleAttribute('modern', isNewConsole());
     window.addEventListener('runner-policy-changed', this.refresh);
     void this.start();
   }
@@ -157,14 +223,16 @@ export class RunnerComplianceView extends LitElement {
   render() {
     if (!this.enabled) return nothing;
     return html`<section aria-label="Member runner compliance">
-      <h2>Member runner compliance</h2>
-      <p>
-        Compliance reflects runner heartbeats. Inventory freshness is shown
-        separately; unenrolled machines are not visible.
-      </p>
-      <button type="button" ?disabled=${this.loading} @click=${this.refresh}>
-        Refresh compliance
-      </button>
+      <div class="head">
+        <div>
+          <h2>Member runner compliance</h2>
+          <p>
+            Compliance reflects runner heartbeats. Inventory freshness is shown
+            separately; unenrolled machines are not visible.
+          </p>
+        </div>
+        ${this.button('Refresh compliance', this.loading, this.refresh)}
+      </div>
       ${this.loading ? html`<p role="status">Loading compliance…</p>` : nothing}
       ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
       ${
@@ -229,22 +297,20 @@ export class RunnerComplianceView extends LitElement {
               </div>
               ${!this.page.members.length ? html`<p>No members on this page.</p>` : nothing}
               <div class="pagination">
-                <button
-                  type="button"
-                  ?disabled=${this.loading || this.page.skip === 0}
-                  @click=${() => void this.load(Math.max(0, this.page!.skip - 100))}
-                >
-                  Previous members</button
-                ><span
+                ${this.button(
+                  'Previous members',
+                  this.loading || this.page.skip === 0,
+                  () => void this.load(Math.max(0, this.page!.skip - 100))
+                )}<span
                   >${this.page.skip + (this.page.members.length ? 1 : 0)}–${this.page.skip + this.page.members.length}
                   of ${this.page.total}</span
-                ><button
-                  type="button"
-                  ?disabled=${this.loading || this.page.skip + this.page.members.length >= this.page.total}
-                  @click=${() => void this.load(this.page!.skip + 100)}
-                >
-                  Next members
-                </button>
+                >${this.button(
+                  'Next members',
+                  this.loading ||
+                    this.page.skip + this.page.members.length >=
+                      this.page.total,
+                  () => void this.load(this.page!.skip + 100)
+                )}
               </div>`
           : nothing
       }
