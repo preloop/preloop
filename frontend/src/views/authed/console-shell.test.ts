@@ -128,6 +128,7 @@ describe('ConsoleShell', () => {
     const el = await fixture<ConsoleShell>(
       html`<console-shell></console-shell>`
     );
+    await waitUntil(() => el.shadowRoot!.querySelector('console-header'));
     el['_currentPath'] = '/console/';
     await el.updateComplete;
     const header = el.shadowRoot!.querySelector('console-header')!;
@@ -339,7 +340,7 @@ describe('ConsoleShell', () => {
     const el = (await fixture(
       html`<console-shell></console-shell>`
     )) as ConsoleShell;
-    await el.updateComplete;
+    await waitUntil(() => el.shadowRoot!.querySelector('kill-switch-banner'));
     const order = Array.from(
       el.shadowRoot!.querySelectorAll(
         'kill-switch-banner, approval-bypass-banner, usage-nudge-banner'
@@ -911,6 +912,7 @@ describe('ConsoleShell', () => {
       const el = (await fixture(
         html`<console-shell></console-shell>`
       )) as ConsoleShell;
+      await waitUntil(() => el.shadowRoot!.querySelector('.main-content'));
       (el as unknown as { _featuresLoaded: boolean })._featuresLoaded = false;
       (el as unknown as { _permissionsLoaded: boolean })._permissionsLoaded =
         false;
@@ -2186,6 +2188,7 @@ describe('ConsoleShell', () => {
       const el = (await fixture(
         html`<console-shell></console-shell>`
       )) as ConsoleShell;
+      await waitUntil(() => el.shadowRoot!.querySelector('.main-content'));
       (el as unknown as { _featuresLoaded: boolean })._featuresLoaded = false;
       el.requestUpdate();
       await el.updateComplete;

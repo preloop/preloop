@@ -1613,6 +1613,9 @@ describe('AttentionView', () => {
       setNewConsoleForTest(true);
       permissions = ['view_flows', 'view_approvals'];
       const el = await mount();
+      expect(
+        el.shadowRoot!.querySelectorAll('a[href="/console/inbox/approvals"]')
+      ).to.have.length(1);
       expect(link(el)?.getAttribute('href')).to.equal(
         '/console/inbox/approvals'
       );
