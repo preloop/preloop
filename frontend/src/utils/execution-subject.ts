@@ -257,3 +257,41 @@ export const executionSubjectCss = `
 export function isSafeSubjectUrl(url: string): boolean {
   return /^(https?:\/\/|\/(?!\/))/i.test(url.trim());
 }
+
+/**
+ * A subject already projected by the server (the grouped run reads send
+ * `subject` and `subject_url`). The same rule applies: only http(s) and
+ * console-relative URLs become links, external ones open in a new tab, and
+ * the click never reaches the row around it.
+ */
+export function renderSubjectLink(
+  subject: string | null | undefined,
+  url: string | null | undefined,
+  fallback = 'No subject'
+): TemplateResult {
+  const text = subject?.trim() || fallback;
+  if (!url || !isSafeSubjectUrl(url))
+    return html`<span
+      class="execution-subject${subject ? '' : ' is-fallback'}"
+      ><span class="execution-subject-text" title=${text}>${text}</span></span
+    >`;
+  const external = !url.trim().startsWith('/');
+  return html`<span class="execution-subject"
+    ><a
+      class="execution-subject-link"
+      href=${url}
+      target=${external ? '_blank' : '_self'}
+      rel=${external ? 'noopener noreferrer' : ''}
+      title=${text}
+      @click=${(event: Event) => event.stopPropagation()}
+      ><span class="execution-subject-text">${text}</span>${
+        external
+          ? html`<sl-icon
+              name="box-arrow-up-right"
+              label="Opens in a new tab"
+            ></sl-icon>`
+          : nothing
+      }</a
+    ></span
+  >`;
+}

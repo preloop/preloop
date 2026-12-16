@@ -298,6 +298,143 @@ def _parse_iso(value: Any) -> Optional[datetime]:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
+
+#: Raw statuses per outcome bucket of the grouped runs view. Anything not
+#: listed (PENDING, QUEUED, INITIALIZING, the parked states...) is waiting.
+RUN_OUTCOME_STATUSES: Dict[str, Tuple[str, ...]] = {
+    "running": ("RUNNING", "STARTING", "RESUMING"),
+    "succeeded": ("SUCCEEDED", "COMPLETED"),
+    "failed": ("FAILED", "TIMEOUT", "TIMED_OUT", "ERROR", "ABORTED"),
+    "cancelled": ("STOPPED", "CANCELLED", "CANCELED"),
+    "skipped": ("SKIPPED",),
+}
+#: Fixed display order of outcome groups.
+RUN_OUTCOME_ORDER = ("waiting", "running", "failed", "cancelled", "succeeded", "skipped")
+RUN_GROUP_DIMENSIONS = ("flow", "outcome", "cause")
+
+
+def run_outcome_expression() -> ColumnElement[str]:
+    """SQL outcome bucket of an execution's raw status."""
+    status = FlowExecution.status
+    return case(
+        *[(status.in_(values), literal(key)) for key, values in RUN_OUTCOME_STATUSES.items()],
+        else_=literal("waiting"),
+    )
+
+
+def run_cause_expression() -> ColumnElement[str]:
+    """SQL cause key: the category of a failed run, ``unknown`` or ``none``."""
+    return case(
+        (
+            FlowExecution.status.in_(RUN_OUTCOME_STATUSES["failed"]),
+            func.coalesce(FlowExecution.failure_category, literal("unknown")),
+        ),
+        else_=literal("none"),
+    )
+
+
+@dataclass(frozen=True)
+class RunGroupFilter:
+    """The shared filter and snapshot of every grouped runs read.
+
+    Attributes:
+        account_id: Only runs of this account's own flows.
+        as_of: Snapshot upper bound on ``start_time`` (naive UTC).
+        owner_user_id: Member scope: only runs of flows this user created.
+        visible_flow_ids: Per-row authorizer result, when one is installed.
+        search: Flow name or subject text, case-insensitive.
+        runner_id: Only runs held or recorded on this runner.
+        tracker_id: Only runs of flows triggered by this tracker.
+        outcomes: Outcome buckets to keep; empty keeps all.
+        include_skipped: Keep pre-check skips.
+        started_after: Inclusive lower bound on ``start_time``.
+        started_before: Exclusive upper bound on ``start_time``.
+    """
+
+    account_id: Any
+    as_of: datetime
+    owner_user_id: Any = None
+    visible_flow_ids: Optional[Tuple[Any, ...]] = None
+    search: Optional[str] = None
+    runner_id: Any = None
+    tracker_id: Optional[str] = None
+    outcomes: Tuple[str, ...] = ()
+    include_skipped: bool = True
+    started_after: Optional[datetime] = None
+    started_before: Optional[datetime] = None
+
+    def range_only(self) -> "RunGroupFilter":
+        """The same scope and time range without the other filters."""
+        return RunGroupFilter(
+            account_id=self.account_id,
+            as_of=self.as_of,
+            owner_user_id=self.owner_user_id,
+            visible_flow_ids=self.visible_flow_ids,
+            started_after=self.started_after,
+            started_before=self.started_before,
+        )
+
+
+def _run_group_key(by: str) -> ColumnElement[Any]:
+    """The SQL group key of one grouping dimension."""
+    if by == "flow":
+        return cast(FlowExecution.flow_id, String)
+    if by == "outcome":
+        return run_outcome_expression()
+    if by == "cause":
+        return run_cause_expression()
+    raise ValueError(f"Unknown run grouping {by!r}")
+
+
+def _run_filter_clauses(run_filter: RunGroupFilter) -> List[ColumnElement[bool]]:
+    """WHERE clauses for a grouped runs read; the caller joins ``Flow``."""
+    clauses: List[ColumnElement[bool]] = [
+        Flow.account_id == run_filter.account_id,
+        FlowExecution.start_time <= run_filter.as_of,
+    ]
+    if run_filter.owner_user_id is not None:
+        clauses.append(Flow.created_by_user_id == run_filter.owner_user_id)
+    if run_filter.visible_flow_ids is not None:
+        clauses.append(FlowExecution.flow_id.in_(run_filter.visible_flow_ids))
+    if run_filter.started_after is not None:
+        clauses.append(FlowExecution.start_time >= run_filter.started_after)
+    if run_filter.started_before is not None:
+        clauses.append(FlowExecution.start_time < run_filter.started_before)
+    if run_filter.outcomes:
+        clauses.append(run_outcome_expression().in_(run_filter.outcomes))
+    if not run_filter.include_skipped:
+        clauses.append(FlowExecution.status != "SKIPPED")
+    if run_filter.runner_id is not None:
+        clauses.append(FlowExecution.runner_id == run_filter.runner_id)
+    if run_filter.tracker_id:
+        clauses.append(Flow.trigger_event_source == str(run_filter.tracker_id))
+    if run_filter.search and run_filter.search.strip():
+        pattern = f"%{run_filter.search.strip()}%"
+        subject = FlowExecution.trigger_event_details[TRIGGER_SUBJECT_KEY]
+        clauses.append(
+            or_(Flow.name.ilike(pattern), subject["text"].astext.ilike(pattern))
+        )
+    return clauses
+
+
+@dataclass(frozen=True)
+class RunGroupRow:
+    """One aggregated run group."""
+
+    key: str
+    runs: int
+    failed: int
+    affected_flows: int
+    estimated_cost: float
+    priced_runs: int
+    latest_id: Optional[uuid.UUID]
+    latest_flow_id: Optional[uuid.UUID]
+    latest_flow_name: Optional[str]
+    latest_subject: Optional[str]
+    latest_subject_url: Optional[str]
+    latest_start_time: Optional[datetime]
+
+
 class CRUDFlowExecution(CRUDBase[FlowExecution]):
     """CRUD operations for FlowExecution model."""
 
@@ -6195,3 +6332,339 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 FlowExecution.status.in_(self.ACTIVE_ORCHESTRATOR_STATUSES)
             )
         return query.order_by(FlowExecution.start_time.asc()).all()
+
+    def run_groups(
+        self,
+        db: Session,
+        *,
+        run_filter: RunGroupFilter,
+        by: str,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> List[RunGroupRow]:
+        """One page of run groups, aggregated in SQL.
+
+        Counts, distinct flows, cost and the latest run of every group come
+        from one statement: a window picks each group's newest row and a
+        GROUP BY folds the rest, so no run is loaded into Python.
+
+        Args:
+            db: Database session.
+            run_filter: Scope, snapshot and filters.
+            by: ``flow``, ``outcome`` or ``cause``.
+            offset: Groups to skip (the decoded cursor).
+            limit: Groups to return.
+
+        Returns:
+            The page of groups in the dimension's display order.
+        """
+        key = _run_group_key(by).label("key")
+        outcome = run_outcome_expression()
+        subject = FlowExecution.trigger_event_details[TRIGGER_SUBJECT_KEY]
+        rank = (
+            func.row_number()
+            .over(
+                partition_by=_run_group_key(by),
+                order_by=(FlowExecution.start_time.desc(), FlowExecution.id.desc()),
+            )
+            .label("rank")
+        )
+        base = (
+            select(
+                key,
+                FlowExecution.id.label("id"),
+                FlowExecution.flow_id.label("flow_id"),
+                FlowExecution.start_time.label("start_time"),
+                FlowExecution.estimated_cost.label("cost"),
+                (outcome == literal("failed")).label("is_failed"),
+                Flow.name.label("flow_name"),
+                subject["text"].astext.label("subject"),
+                subject["url"].astext.label("subject_url"),
+                rank,
+            )
+            .select_from(FlowExecution)
+            .join(Flow, Flow.id == FlowExecution.flow_id)
+            .where(*_run_filter_clauses(run_filter))
+            .subquery("runs")
+        )
+        aggregate = (
+            select(
+                base.c.key,
+                func.count().label("runs"),
+                func.count().filter(base.c.is_failed).label("failed"),
+                func.count(func.distinct(base.c.flow_id)).label("affected_flows"),
+                func.coalesce(func.sum(base.c.cost), 0).label("cost"),
+                func.count().filter(base.c.cost > 0).label("priced_runs"),
+            )
+            .group_by(base.c.key)
+            .subquery("groups")
+        )
+        latest = select(base).where(base.c.rank == 1).subquery("latest")
+        statement = select(
+            aggregate,
+            latest.c.id,
+            latest.c.flow_id,
+            latest.c.flow_name,
+            latest.c.subject,
+            latest.c.subject_url,
+            latest.c.start_time,
+        ).join(latest, latest.c.key == aggregate.c.key)
+        if by == "outcome":
+            order = case(
+                *[
+                    (aggregate.c.key == value, index)
+                    for index, value in enumerate(RUN_OUTCOME_ORDER)
+                ],
+                else_=len(RUN_OUTCOME_ORDER),
+            )
+            statement = statement.order_by(order, aggregate.c.key)
+        elif by == "cause":
+            statement = statement.order_by(
+                aggregate.c.failed.desc(),
+                latest.c.start_time.desc(),
+                aggregate.c.key,
+            )
+        else:
+            statement = statement.order_by(latest.c.start_time.desc(), aggregate.c.key)
+        rows = db.execute(statement.offset(max(offset, 0)).limit(limit)).all()
+        return [
+            RunGroupRow(
+                key=str(row.key),
+                runs=int(row.runs),
+                failed=int(row.failed),
+                affected_flows=int(row.affected_flows),
+                estimated_cost=float(row.cost or 0),
+                priced_runs=int(row.priced_runs),
+                latest_id=row.id,
+                latest_flow_id=row.flow_id,
+                latest_flow_name=row.flow_name,
+                latest_subject=row.subject,
+                latest_subject_url=row.subject_url,
+                latest_start_time=row.start_time,
+            )
+            for row in rows
+        ]
+
+    def run_group_counts(
+        self, db: Session, *, run_filter: RunGroupFilter
+    ) -> Dict[str, int]:
+        """Matched runs and the number of groups per dimension, in one query.
+
+        Args:
+            db: Database session.
+            run_filter: Scope, snapshot and filters.
+
+        Returns:
+            ``matched``, ``flow``, ``outcome`` and ``cause``.
+        """
+        row = db.execute(
+            select(
+                func.count().label("matched"),
+                func.count(func.distinct(FlowExecution.flow_id)).label("flow"),
+                func.count(func.distinct(run_outcome_expression())).label("outcome"),
+                func.count(func.distinct(run_cause_expression())).label("cause"),
+            )
+            .select_from(FlowExecution)
+            .join(Flow, Flow.id == FlowExecution.flow_id)
+            .where(*_run_filter_clauses(run_filter))
+        ).one()
+        return {
+            "matched": int(row.matched),
+            "flow": int(row.flow),
+            "outcome": int(row.outcome),
+            "cause": int(row.cause),
+        }
+
+    def _group_member_query(
+        self, db: Session, *, run_filter: RunGroupFilter, by: str, key: str
+    ) -> Any:
+        """Runs of one group under the shared filter, joined to their flow."""
+        return (
+            db.query(FlowExecution)
+            .join(Flow, Flow.id == FlowExecution.flow_id)
+            .filter(*_run_filter_clauses(run_filter))
+            .filter(_run_group_key(by) == key)
+        )
+
+    def run_group_members(
+        self,
+        db: Session,
+        *,
+        run_filter: RunGroupFilter,
+        by: str,
+        key: str,
+        after: Optional[Tuple[datetime, uuid.UUID]] = None,
+        limit: int = 50,
+    ) -> List[FlowExecution]:
+        """One keyset page of a group's runs, newest first.
+
+        Args:
+            db: Database session.
+            run_filter: Scope, snapshot and filters.
+            by: Grouping dimension.
+            key: Group key.
+            after: ``(start_time, id)`` of the last row of the previous page.
+            limit: Rows to return.
+
+        Returns:
+            Executions with ``trigger_subject``/``trigger_subject_url``
+            projected and the flow name loaded.
+        """
+        subject = FlowExecution.trigger_event_details[TRIGGER_SUBJECT_KEY]
+        query = self._group_member_query(
+            db, run_filter=run_filter, by=by, key=key
+        ).options(
+            load_only(
+                FlowExecution.id,
+                FlowExecution.flow_id,
+                FlowExecution.status,
+                FlowExecution.failure_category,
+                FlowExecution.start_time,
+                FlowExecution.end_time,
+                FlowExecution.estimated_cost,
+                FlowExecution.runner_id,
+                FlowExecution.agent_session_reference,
+            ),
+            contains_eager(FlowExecution.flow).load_only(
+                Flow.id, Flow.name, Flow.account_id, Flow.retired_at
+            ),
+            with_expression(FlowExecution.trigger_subject, subject["text"].astext),
+            with_expression(FlowExecution.trigger_subject_url, subject["url"].astext),
+        )
+        if after is not None:
+            from sqlalchemy import tuple_
+
+            query = query.filter(
+                tuple_(FlowExecution.start_time, FlowExecution.id) < tuple_(*after)
+            )
+        return (
+            query.order_by(FlowExecution.start_time.desc(), FlowExecution.id.desc())
+            .limit(limit)
+            .all()
+        )
+
+    def count_run_group_members(
+        self, db: Session, *, run_filter: RunGroupFilter, by: str, key: str
+    ) -> int:
+        """How many runs one group holds under the shared filter."""
+        return int(
+            self._group_member_query(
+                db, run_filter=run_filter, by=by, key=key
+            )
+            .with_entities(func.count(FlowExecution.id))
+            .scalar()
+            or 0
+        )
+
+    def run_group_member_ids(
+        self,
+        db: Session,
+        *,
+        run_filter: RunGroupFilter,
+        by: Optional[str],
+        key: Optional[str],
+        limit: int,
+    ) -> List[uuid.UUID]:
+        """Ids of every run a scoped selection names, newest first, capped.
+
+        Args:
+            db: Database session.
+            run_filter: Scope, snapshot and filters.
+            by: Grouping dimension, or None for the whole filter.
+            key: Group key, or None for the whole filter.
+            limit: Most ids to return.
+
+        Returns:
+            Run ids.
+        """
+        query = (
+            db.query(FlowExecution.id)
+            .join(Flow, Flow.id == FlowExecution.flow_id)
+            .filter(*_run_filter_clauses(run_filter))
+        )
+        if by is not None and key is not None:
+            query = query.filter(_run_group_key(by) == key)
+        rows = (
+            query.order_by(FlowExecution.start_time.desc(), FlowExecution.id.desc())
+            .limit(limit)
+            .all()
+        )
+        return [row[0] for row in rows]
+
+    def selection_targets(
+        self, db: Session, *, account_id: Any, ids: List[Any], owner_user_id: Any
+    ) -> List[Any]:
+        """Runs among ``ids`` that the caller may see, with their flow name.
+
+        Args:
+            db: Database session.
+            account_id: Caller's account; runs of other accounts are dropped.
+            ids: Requested run ids.
+            owner_user_id: Member scope, or None.
+
+        Returns:
+            Rows of ``(id, status, flow_id, flow_name, subject)``.
+        """
+        if not ids:
+            return []
+        subject = FlowExecution.trigger_event_details[TRIGGER_SUBJECT_KEY]
+        query = (
+            db.query(
+                FlowExecution.id,
+                FlowExecution.status,
+                FlowExecution.flow_id,
+                Flow.name,
+                subject["text"].astext,
+            )
+            .join(Flow, Flow.id == FlowExecution.flow_id)
+            .filter(Flow.account_id == account_id, FlowExecution.id.in_(ids))
+        )
+        if owner_user_id is not None:
+            query = query.filter(Flow.created_by_user_id == owner_user_id)
+        return list(query.all())
+
+    def flow_run_summary(
+        self, db: Session, *, flow_ids: List[Any]
+    ) -> Dict[str, Dict[str, Any]]:
+        """Total runs and the newest run of each flow, in one statement.
+
+        Args:
+            db: Database session.
+            flow_ids: Flows to summarise.
+
+        Returns:
+            ``{flow_id: {"total_runs", "id", "status", "start_time"}}``;
+            flows that never ran are absent.
+        """
+        if not flow_ids:
+            return {}
+        ranked = (
+            select(
+                FlowExecution.flow_id,
+                FlowExecution.id,
+                FlowExecution.status,
+                FlowExecution.start_time,
+                func.count().over(partition_by=FlowExecution.flow_id).label("total"),
+                func.row_number()
+                .over(
+                    partition_by=FlowExecution.flow_id,
+                    order_by=(
+                        FlowExecution.start_time.desc(),
+                        FlowExecution.id.desc(),
+                    ),
+                )
+                .label("rank"),
+            )
+            .where(FlowExecution.flow_id.in_(flow_ids))
+            .subquery()
+        )
+        rows = db.execute(select(ranked).where(ranked.c.rank == 1)).all()
+        return {
+            str(row.flow_id): {
+                "total_runs": int(row.total),
+                "id": row.id,
+                "status": row.status,
+                "start_time": row.start_time,
+            }
+            for row in rows
+        }

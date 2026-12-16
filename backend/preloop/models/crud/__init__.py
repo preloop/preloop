@@ -189,6 +189,7 @@ from .forge_reconciliation import (
     crud_pull_request_refresh,
 )
 from .flow_runner import CRUDFlowRunner, crud_flow_runner
+from .work_selection import CRUDWorkSelection, crud_work_selection
 from .desktop import crud_desktop
 from .runner_remote_session import (
     CRUDRunnerRemoteSession,
@@ -464,6 +465,8 @@ __all__ = [
     "CRUDFlowExecutionLog",
     "CRUDFlowRunner",
     "crud_flow_runner",
+    "CRUDWorkSelection",
+    "crud_work_selection",
     "CRUDRunnerRemoteSession",
     "crud_desktop",
     "crud_runner_remote_session",

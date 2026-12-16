@@ -296,6 +296,10 @@ class RunnerResponse(BaseModel):
     presence: Optional[RunnerPresenceState] = None
     #: When the current presence state began.
     presence_since: Optional[datetime] = None
+    #: Scheduling revision; increases on pause, consent and capacity changes.
+    revision: int = 1
+    #: Set once retired: no new leases, reconnects refused after its work ends.
+    retired_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
 

@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    Index,
     DateTime,
     ForeignKey,
     Integer,
@@ -14,7 +15,9 @@ from sqlalchemy import (
     Text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy import event
+from sqlalchemy import inspect as sa_inspect
+from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
 
 from .base import Base
 
@@ -51,6 +54,7 @@ class FlowRunner(Base):
             "enrollment_source IN ('user', 'claude_org')",
             name="ck_flow_runner_enrollment_source",
         ),
+        Index("ix_flow_runner_account_retired", "account_id", "retired_at"),
     )
 
     flow_execution_consent: Mapped[str] = mapped_column(
@@ -157,9 +161,25 @@ class FlowRunner(Base):
     presence_since: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    #: Scheduling revision (work_39): starts at 1 and increases in the same
+    #: flush as any change to ``REVISIONED_RUNNER_COLUMNS``, so a bulk action
+    #: previewed against one setting can tell it changed before apply.
+    revision: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
+    )
+    #: Retired runners take no new leases; assigned work may finish, after
+    #: which the runner's reconnects are refused. History is kept.
+    retired_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    retired_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("user.id", ondelete="SET NULL", name="fk_flow_runner_retired_by"),
+        nullable=True,
+    )
 
     account = relationship("Account")
-    registered_by = relationship("User")
+    registered_by = relationship("User", foreign_keys=[registered_by_user_id])
     assignments = relationship(
         "FlowRunnerAssignment",
         back_populates="runner",
@@ -243,3 +263,41 @@ class FlowRunner(Base):
 
     def __repr__(self) -> str:
         return f"<FlowRunner {self.id} {self.name} {self.status}>"
+
+
+#: Settings whose change moves ``FlowRunner.revision``: what decides whether
+#: and how much work the runner is offered.
+REVISIONED_RUNNER_COLUMNS = frozenset(
+    {
+        "paused",
+        "accept_untagged",
+        "flow_execution_consent",
+        "concurrency",
+        "labels",
+        "retired_at",
+    }
+)
+
+
+@event.listens_for(Session, "before_flush")
+def _bump_runner_revision(session: Session, flush_context: Any, instances: Any) -> None:
+    """Increase a runner's revision in the flush that changes a scheduling setting.
+
+    Written as ``revision + 1`` so it is relative to the stored row.
+
+    Args:
+        session: The flushing session.
+        flush_context: SQLAlchemy flush context (unused).
+        instances: Explicitly flushed objects (unused).
+    """
+    for obj in session.dirty:
+        if not isinstance(obj, FlowRunner):
+            continue
+        state = sa_inspect(obj)
+        if state.attrs.revision.history.added:
+            continue
+        for key in REVISIONED_RUNNER_COLUMNS:
+            history = state.attrs[key].history
+            if history.added and list(history.added) != list(history.deleted or []):
+                obj.revision = FlowRunner.revision + 1  # type: ignore[assignment]
+                break

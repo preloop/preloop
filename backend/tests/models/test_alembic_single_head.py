@@ -889,4 +889,11 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         holds.revision,
         sessions.revision,
     }
-    assert script.get_heads() == [console_merge.revision]
+    # protects=grouped work reads, selections and retirement extend the chain
+    # linearly; fails_when=a work revision forks the graph or skips a parent;
+    # no_claim=revision graph only, PostgreSQL DDL is tested separately.
+    parent = console_merge.revision
+    for name in ("work_09", "work_36", "work_37", "work_39"):
+        assert script.get_revision(name).down_revision == parent
+        parent = name
+    assert script.get_heads() == [parent]
