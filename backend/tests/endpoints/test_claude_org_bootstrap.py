@@ -572,6 +572,44 @@ def test_one_machine_is_one_device_and_one_claude_code_after_bootstrap(
     assert leftover == 0
 
 
+def test_heartbeat_reconciles_a_linked_plugin_candidate(
+    real_client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    device_token: str,
+) -> None:
+    """A manual heartbeat can merge pre-existing CLI and plugin candidates."""
+    from preloop.models.crud import crud_api_key, discovery_review
+    from tests.test_discovery_rules import save
+
+    _, token = crud_api_key.create_runtime_key(
+        db_session,
+        name="Discovery reporter",
+        account_id=test_user.account_id,
+        user_id=test_user.id,
+        scopes=["report_discovery"],
+    )
+    path = "/api/v1/agents/discovery-reports"
+    heartbeat = {"workstation_fingerprint": FINGERPRINT}
+    agent = {"agent_kind": "claude_code", "config_path_hash": "c" * 64}
+    initial = real_client.post(
+        path, json={**heartbeat, "candidates": [agent]}, headers=_auth(token)
+    )
+    assert initial.status_code == 202
+    plugin = real_client.post(REPORT, json=_report([]), headers=_auth(device_token))
+    assert plugin.status_code == 200
+    _enrolled(real_client, device_token)
+    save(db_session, test_user, extension_kinds=["agent"], include_backlog=True)
+    before = discovery_review.active_keys(db_session, test_user.account_id)
+    assert len(before) == 2
+
+    response = real_client.post(path, json=heartbeat, headers=_auth(token))
+    assert response.status_code == 202
+    after = discovery_review.active_keys(db_session, test_user.account_id)
+    assert len(after) == 1
+    assert after < before
+
+
 def test_org_route_enrollment_names_agent_from_bootstrap_device(
     real_client: TestClient, db_session: Session, device_token: str
 ) -> None:
