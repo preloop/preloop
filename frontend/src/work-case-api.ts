@@ -219,3 +219,29 @@ export function retentionText(
     ? 'Retention not shown: the case record did not load'
     : 'Checking how long this record is kept…';
 }
+
+/**
+ * An estimated amount in its currency, the same way everywhere a case shows
+ * one: "$0.0042", "$12.50". Amounts under one unit keep four decimals so a
+ * small session is not shown as free.
+ *
+ * Args:
+ *   value: The estimated amount.
+ *   currency: ISO 4217 code; an unknown code falls back to "0.0042 XYZ".
+ *
+ * Returns:
+ *   The formatted amount.
+ */
+export function formatEstimate(value: number, currency = 'USD'): string {
+  const digits = value > 0 && value < 1 ? 4 : 2;
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: 'currency',
+      currency,
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    }).format(value);
+  } catch {
+    return value.toFixed(digits) + ' ' + currency;
+  }
+}

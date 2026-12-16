@@ -24,7 +24,7 @@ import {
   type SessionCaseView,
 } from './session-case-view';
 import './session-case-view';
-import { retentionText } from '../../work-case-api';
+import { formatEstimate, retentionText } from '../../work-case-api';
 import { NEW_SESSION_WAITING } from '../../components/session-new-dialog';
 
 const ID = '10420000-0000-4000-8000-000000000001';
@@ -688,6 +688,24 @@ describe('session-case-view', () => {
     expect(controllerLabel(row())).to.equal('Local session');
   });
 
+  it('puts the secondary buttons first and the primary last', async () => {
+    await setViewport({ width: 1440, height: 900 });
+    const el = await mount('?mode=replay');
+    await waitUntil(() => shadow(el, '[data-testid="case-play"]'));
+    const order = Array.from(
+      el.shadowRoot!.querySelector('.actions')!.children
+    ).map(
+      (node) =>
+        node.getAttribute('data-testid') ??
+        node.querySelector('[data-testid]')?.getAttribute('data-testid')
+    );
+    expect(order).to.deep.equal(['case-open-window', 'case-more', 'case-play']);
+    const link = shadow(el, '[data-testid="case-open-window"]')!;
+    // Drawn as a button beside its neighbours, still a real link.
+    expect(link.tagName).to.equal('A');
+    expect(getComputedStyle(link).borderTopStyle).to.equal('solid');
+  });
+
   it('reads long durations in days and leaves out an unknown controller', () => {
     const facts = sessionFacts(
       row({
@@ -1145,6 +1163,65 @@ describe('session-case-view', () => {
       expect(calls).not.to.include('generate');
     });
 
+    it('keeps the range line consistent with the range message', async () => {
+      scope = () => json({ ...data, result: null, result_id: null });
+      const el = await mount('?mode=optimize', null, true);
+      await waitUntil(() => shadow(el, '.fields input'));
+      const [from, through] = Array.from(
+        el.shadowRoot!.querySelectorAll<HTMLInputElement>('.range input')
+      );
+      const type = async (input: HTMLInputElement, value: string) => {
+        input.value = value;
+        input.dispatchEvent(new Event('input'));
+        await el.updateComplete;
+      };
+      const line = (): string =>
+        shadow(el, '.analysis .line [role=status]')!.textContent!.replace(
+          /\s+/g,
+          ' '
+        );
+      await type(through, '900');
+      // Past the end: no impossible "Turns 1 to 900 of 155".
+      expect(line()).to.contain('Range to fix · 155 turns in this session');
+      expect(line()).not.to.contain('to 900');
+      // The message sits with From and Through, not under Model.
+      expect(shadow(el, '.range [data-problem]')).to.exist;
+      await type(through, '2');
+      await type(from, '3');
+      expect(line()).not.to.contain('Turns 3 to 2');
+      expect(shadow(el, '.range [data-problem]')!.textContent).to.contain(
+        'From must not be after Through.'
+      );
+      await type(from, '1');
+      expect(line()).to.contain('Turns 1 to 2 of 155');
+      expect(shadow(el, '[data-problem]')).to.equal(null);
+    });
+
+    it('writes large turn numbers the same way in every line', async () => {
+      scope = () =>
+        json({
+          ...data,
+          total: 3393,
+          selection: { ...selection, first: 1, through: 3393 },
+          result: null,
+          result_id: null,
+        });
+      const el = await mount('?mode=optimize', null, true);
+      await waitUntil(() => shadow(el, '.range input'));
+      const big = (3393).toLocaleString();
+      expect(
+        shadow(el, '.analysis .line [role=status]')!.textContent
+      ).to.contain(`Turns 1 to ${big} of ${big}`);
+      const through =
+        el.shadowRoot!.querySelectorAll<HTMLInputElement>('.range input')[1]!;
+      through.value = '5000';
+      through.dispatchEvent(new Event('input'));
+      await el.updateComplete;
+      expect(shadow(el, '[data-problem]')!.textContent).to.contain(
+        `This session has ${big} turns; try 1 to ${big}.`
+      );
+    });
+
     it('states the size limit and offers a range that fits', async () => {
       scope = () =>
         json({
@@ -1543,7 +1620,15 @@ describe('session-case-view', () => {
       expect(body).to.contain(title);
     expect(body).to.contain('Example member · Claude Code · Agent sign-in');
     expect(body).to.contain('2 held calls · 1 approved · 1 waiting');
-    expect(body).to.contain('Est. 0.2500 USD · 2 model requests');
+    const price = 'Est. ' + formatEstimate(0.25, 'USD');
+    expect(body).to.contain(price + ' · 2 model requests');
+    // The header states the same figure as the Cost block, from the same
+    // read, even where the list row priced it differently.
+    await waitUntil(() => frame(el)!.facts.includes(price));
+    expect(frame(el)!.facts.join(' ')).not.to.contain('0.0123');
+    // Retention is stated once: in Record, not again under the body.
+    expect(shadow(frame(el)!, '[data-testid="record-line"]')).to.equal(null);
+    expect(body.match(/Kept 90 days/g)).to.have.length(1);
     expect(body).to.contain('lower bound');
     expect(body).to.contain('No audit events name this session yet.');
     expect(blocks.shadowRoot!.querySelector('a[href="/console/approvals/r1"]'))
