@@ -494,6 +494,11 @@ export class InboxView extends LitElement {
         border-radius: var(--sl-border-radius-large);
         padding: var(--sl-spacing-x-small) var(--sl-spacing-large);
       }
+      /* The reduced-motion rule supplies a tiny duration even to elements
+         with no authored transition. Spacer heights must settle in this layout. */
+      .list > div[aria-hidden='true'] {
+        transition-property: none;
+      }
       article + article {
         border-top: 1px solid var(--console-hairline);
       }

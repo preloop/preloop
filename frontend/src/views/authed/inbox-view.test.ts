@@ -914,6 +914,25 @@ describe('Inbox, the routed queue', () => {
     expect(second[0].searchParams.get('cursor')).to.equal('c1');
   });
 
+  it('applies virtual row height corrections without a transition', async () => {
+    pages = () =>
+      json({
+        items: Array.from({ length: 50 }, (_, i) => approval(i)),
+        next_cursor: null,
+      });
+    const view = await mount();
+    await ready(view);
+    await nextFrame();
+    const spacers = root(view).querySelectorAll<HTMLElement>(
+      '.list > div[aria-hidden="true"]'
+    );
+    expect(spacers.length).to.be.greaterThan(0);
+    for (const spacer of spacers) {
+      expect(spacer.offsetHeight).to.be.greaterThan(0);
+      expect(getComputedStyle(spacer).transitionProperty).to.equal('none');
+    }
+  });
+
   it('follows the shell scroll port even if it mounts after the list', async () => {
     pages = () =>
       json({
