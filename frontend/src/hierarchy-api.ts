@@ -19,6 +19,7 @@ import {
   invalidateApiCaches,
 } from './api';
 import { CapabilityOffError } from './capabilities';
+import { PermissionError } from './permissions';
 
 export class SsoRequiredError extends Error {
   constructor(
@@ -106,6 +107,7 @@ async function request<T>(
     ) {
       throw new EmailNotVerifiedError(message);
     }
+    if (response.status === 403) throw new PermissionError(message);
     throw new Error(message);
   }
   if (response.status === 204) return undefined as T;
