@@ -2,6 +2,7 @@
 import { fetchWithAuth } from './api';
 import { REST_API_PREFIX } from './api-path';
 import type { SessionSearchResponse, TerminalLocation } from './types';
+import type { CaseRecord } from './work-case-api';
 
 export type SessionState = 'live' | 'idle' | 'ended';
 export interface SessionViewFilters {
@@ -187,6 +188,63 @@ export function resolveSession(
     '/sessions/resolve?' + new URLSearchParams({ session_id: id }),
     signal
   );
+}
+
+/** The "In this case" blocks of a session or hosted thread. */
+export interface SessionCase {
+  kind: 'session';
+  id: string;
+  asked_by: {
+    person: string | null;
+    person_hidden: boolean;
+    connection: string | null;
+    sign_in: string | null;
+    missing: boolean;
+  };
+  rules: {
+    total: number;
+    pending: number;
+    approved: number;
+    declined: number;
+    other: number;
+    rows: Array<{
+      id: string;
+      tool_name: string;
+      server_name: string | null;
+      rule_name: string | null;
+      status: string;
+      requested_at: string | null;
+      href: string;
+    }>;
+    can_open: boolean;
+    href: string | null;
+  };
+  result: {
+    state: SessionState;
+    ended_at: string | null;
+    stop_reason: string | null;
+    summary: string | null;
+    run_status: string | null;
+    run_href: string | null;
+  };
+  cost: {
+    visible: boolean;
+    estimated_cost: number | null;
+    currency: string;
+    requests: number;
+    unpriced_requests: number;
+    metered: boolean;
+    spend_href: string | null;
+  };
+  record: CaseRecord;
+}
+
+/** Asked by, Rules evaluated, Result, Cost and Record for one session. */
+export function readSessionCase(
+  id: string,
+  signal?: AbortSignal
+): Promise<SessionCase> {
+  return request('/cases/session/' + encodeURIComponent(id), signal);
 }
 
 export type TurnPosition =

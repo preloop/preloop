@@ -620,6 +620,8 @@
   read_approval_case_api_v1_cases_approval__request_id__get
 - R GET /api/v1/cases/run/{execution_id}
   read_run_case_api_v1_cases_run__execution_id__get
+- R GET /api/v1/cases/session/{session_id}
+  read_session_case_api_v1_cases_session__session_id__get
 - R GET /api/v1/cases/{kind}/{case_id}/record
   read_case_record_api_v1_cases__kind___case_id__record_get
 - R GET /api/v1/chat/connections

@@ -207,6 +207,7 @@
   "GET /api/v1/budget/subjects": "deny",
   "GET /api/v1/cases/approval/{request_id}": "deny",
   "GET /api/v1/cases/run/{execution_id}": "deny",
+  "GET /api/v1/cases/session/{session_id}": "deny",
   "GET /api/v1/cases/{kind}/{case_id}/record": "deny",
   "GET /api/v1/chat/connections": "deny",
   "GET /api/v1/chat/connections/{connection_id}/deliveries": "deny",
