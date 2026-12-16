@@ -395,6 +395,62 @@ describe('Home in the new frame', () => {
     }
   });
 
+  it('keeps the header controls still when late controls arrive', async () => {
+    let finish!: (value: Response) => void;
+    const pending = new Promise<Response>((resolve) => (finish = resolve));
+    const fetch = window.fetch as sinon.SinonStub;
+    fetch.withArgs(sinon.match(/console\/outcomes$/)).returns(pending);
+    fetch
+      .withArgs(sinon.match(/console\/plan$/))
+      .callsFake(async () => (await pending, json(plan)));
+    const original = { width: innerWidth, height: innerHeight };
+    try {
+      await setViewport({ width: 820, height: 900 });
+      const view = await fixture<BriefingView>(
+        html`<briefing-view></briefing-view>`
+      );
+      const root = view.shadowRoot!;
+      await view.updateComplete;
+      expect(root.querySelector('a.start')).to.equal(null);
+      expect(root.querySelector('fleet-map-launcher')).to.equal(null);
+      // Places relative to the title, so a scroll of the page is no move.
+      const at = (selector: string) => {
+        const box = root.querySelector(selector)!.getBoundingClientRect();
+        const h1 = root.querySelector('h1')!.getBoundingClientRect();
+        return [box.left - h1.left, box.top - h1.top];
+      };
+      const block = at('.head-actions');
+      const range = at('select.range');
+      finish(json(outcomes()));
+      await waitUntil(() => root.querySelector('a.start'));
+      await waitUntil(() => root.querySelector('dashboard-view[steps-only]'));
+      root.querySelector('dashboard-view')!.dispatchEvent(
+        new CustomEvent('briefing-header', {
+          detail: { fleetMap: { userId: 'u-1', instanceAdmin: false } },
+        })
+      );
+      await view.updateComplete;
+      await root.querySelector<
+        HTMLElement & { updateComplete: Promise<unknown> }
+      >('fleet-map-launcher')!.updateComplete;
+      // Start something new and the map launcher fill space the block
+      // already had: neither the block nor the range moves.
+      expect(at('.head-actions')).to.deep.equal(block);
+      expect(at('select.range')).to.deep.equal(range);
+      const start = root.querySelector('a.start')!.getBoundingClientRect();
+      const launcher = root
+        .querySelector('fleet-map-launcher')!
+        .getBoundingClientRect();
+      // Still one row, flush right, launcher first as before.
+      expect(launcher.right).to.be.at.most(start.left);
+      expect(launcher.top).to.be.at.most(start.bottom);
+      expect(launcher.width).to.be.greaterThan(0);
+    } finally {
+      finish(json(outcomes()));
+      await setViewport(original);
+    }
+  });
+
   it('shows no single-tab row and ages the sections own stamp', async () => {
     const view = await mount();
     const root = view.shadowRoot!;

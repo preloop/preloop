@@ -372,6 +372,36 @@ describe('Needs you and the Inbox badge', () => {
       });
     });
 
+  for (const width of [358, 680, 1100])
+    it(`stacks a discovery placeholder's fact lines like one paragraph at ${width} px`, async () => {
+      const counts = { waiting: 1, by_kind: { discoveries: 1 } };
+      (window.fetch as sinon.SinonStub).callsFake(async () => json(counts));
+      await readInboxCounts({});
+      const page = Promise.withResolvers<Response>();
+      (window.fetch as sinon.SinonStub).callsFake((input) =>
+        String(input).includes('/inbox/count')
+          ? Promise.resolve(json(counts))
+          : page.promise
+      );
+      const el = fixtureSync<InboxNeedsYou>(
+        html`<inbox-needs-you
+          style=${`display:block;width:${width}px`}
+        ></inbox-needs-you>`
+      );
+      await el.updateComplete;
+      // The facts arrive as one wrapping line of text, with no space
+      // between its lines: the bars that stand for them leave none either.
+      const lines = [
+        ...el.shadowRoot!.querySelectorAll('article.discovery span.line'),
+      ]
+        .map((line) => line.getBoundingClientRect())
+        .filter((box) => box.height > 0);
+      expect(lines.length).to.be.at.least(2);
+      for (let i = 1; i < lines.length; i++)
+        expect(lines[i].top - lines[i - 1].bottom).to.be.closeTo(0, 0.01);
+      page.resolve(json({ items: [], next_cursor: null }));
+    });
+
   it('leaves no gap when the first count is zero and the page is pending', async () => {
     const count = Promise.withResolvers<Response>();
     const page = Promise.withResolvers<Response>();
