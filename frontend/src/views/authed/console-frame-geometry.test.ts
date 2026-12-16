@@ -1331,6 +1331,225 @@ describe('console frame in the shell', () => {
     });
   }
 
+  async function memberAccess(path: string): Promise<ConsoleShell> {
+    await import('./hierarchy/access-grants-view');
+    choice = true;
+    history.replaceState({}, '', path);
+    fetchStub
+      .withArgs(sinon.match(/\/features$/))
+      .callsFake(async () =>
+        json({ features: { user_management: true, account_hierarchy: true } })
+      );
+    fetchStub.withArgs(sinon.match(/auth\/users\/me$/)).callsFake(async () =>
+      json({
+        id: 'member-1',
+        account_id: 'account-1',
+        permissions: ['view_approvals'],
+      })
+    );
+    const shell = await fixture<ConsoleShell>(
+      html`<console-shell
+        ><access-grants-view></access-grants-view
+      ></console-shell>`
+    );
+    await waitUntil(() => currentConsoleSession()?.enabled);
+    await shell.updateComplete;
+    return shell;
+  }
+
+  for (const [path, message] of [
+    ['/console/people/access?status=mine', 'Waiting for an admin'],
+    ['/console/settings/access-grants?status=mine', 'Waiting for an admin'],
+    ['/console/people/access?ask=case', 'was refused'],
+    ['/console/settings/access-grants?request=approval:case', 'was refused'],
+  ] as const) {
+    it(`opens only the personal dialog at ${path}`, async () => {
+      fetchStub
+        .withArgs('/api/v1/access-requests/mine')
+        .callsFake(async () =>
+          json({ id: 'mine', case_id: 'case', state: 'pending' })
+        );
+      fetchStub
+        .withArgs('/api/v1/me/effective-access?case_id=case')
+        .callsFake(async () => json({ tool: 'Lookup', case_id: 'case' }));
+      const shell = await memberAccess(path);
+      const root = shell.firstElementChild!.shadowRoot!;
+      expect(
+        shell.shadowRoot!.querySelectorAll('permission-denied')
+      ).to.have.length(0);
+      await waitUntil(() =>
+        root
+          .querySelector('access-request-dialog')
+          ?.shadowRoot?.textContent?.includes(message)
+      );
+      expect(root.querySelectorAll('access-directory, form')).to.have.length(0);
+      expect(shell.canReadAccessGrants).to.be.false;
+      expect(nav(shell).tree.some((entry) => entry.id === 'people')).to.be
+        .false;
+      await setNewConsole(false);
+      await shell.updateComplete;
+      expect(shell.shadowRoot!.querySelector('permission-denied')).to.exist;
+      expect(root.querySelector('access-request-dialog')).not.to.exist;
+      expect(
+        fetchStub.calledWithMatch(
+          sinon.match(
+            /\/(access-directory|access-grants|subaccounts|preview|tool-sets)(\?|$)/
+          )
+        )
+      ).to.be.false;
+    });
+  }
+
+  it('keeps management links closed to a member without directory access', async () => {
+    const shell = await memberAccess(
+      '/console/people/access?request=review#subaccounts'
+    );
+    expect(shell.shadowRoot!.querySelector('permission-denied')).to.exist;
+    expect(
+      shell.firstElementChild!.shadowRoot!.querySelectorAll(
+        'access-directory, access-request-dialog'
+      )
+    ).to.have.length(0);
+    expect(
+      fetchStub.calledWithMatch(
+        sinon.match(
+          /\/(access-directory|access-grants|access-requests|subaccounts)\b/
+        )
+      )
+    ).to.be.false;
+  });
+
+  it('leaves a direct personal link on the access Inbox when the dialog closes', async () => {
+    const shell = await memberAccess('/console/people/access?status=mine');
+    const root = shell.firstElementChild!.shadowRoot!;
+    await waitUntil(() => root.querySelector('access-request-dialog'));
+    const render = sinon.stub(router, 'render').resolves();
+    try {
+      root
+        .querySelector('access-request-dialog')!
+        .dispatchEvent(new CustomEvent('access-close'));
+      const target = '/console/inbox?kind=access&state=decided';
+      expect(location.pathname + location.search).to.equal(target);
+      expect(render.calledWith(target, { history: 'replace' })).to.be.true;
+    } finally {
+      render.restore();
+    }
+  });
+
+  it('refreshes directory authority on a replacement session and ignores the prior reply', async () => {
+    await import('./hierarchy/access-grants-view');
+    choice = true;
+    history.replaceState(
+      {},
+      '',
+      '/console/people/access?q=sample&source=users'
+    );
+    let manage = true;
+    fetchStub
+      .withArgs(sinon.match(/\/features$/))
+      .callsFake(async () => json({ features: { user_management: true } }));
+    fetchStub.withArgs(sinon.match(/auth\/users\/me$/)).callsFake(async () =>
+      json({
+        id: 'member-1',
+        account_id: 'account-1',
+        permissions: manage ? ['view_users', 'manage_users'] : ['view_users'],
+      })
+    );
+    const page = (can_manage: boolean): Response =>
+      json({ can_manage, items: [], next_cursor: null });
+    let finish!: (value: Response) => void;
+    let firstSignal!: AbortSignal;
+    let restore!: (value: Response) => void;
+    let pages = 0;
+    let counts = 0;
+    fetchStub
+      .withArgs(sinon.match(/\/access-directory\?/))
+      .callsFake(async (url: string, init: RequestInit) => {
+        const params = new URL(url, location.origin).searchParams;
+        if (params.get('q') !== 'sample' || params.get('source') !== 'users')
+          return new Response(null, { status: 400 });
+        if (params.has('count')) {
+          counts++;
+          return json({ matched: 0, total: 0 });
+        }
+        if (++pages === 1) {
+          firstSignal = init.signal!;
+          return new Promise<Response>((resolve) => (finish = resolve));
+        }
+        if (manage)
+          return new Promise<Response>((resolve) => (restore = resolve));
+        return page(false);
+      });
+    const shell = await fixture<ConsoleShell>(
+      html`<console-shell
+        ><access-grants-view></access-grants-view
+      ></console-shell>`
+    );
+    await waitUntil(() => !!finish);
+    const directory = () =>
+      shell.firstElementChild!.shadowRoot!.querySelector('access-directory')
+        ?.shadowRoot;
+    const action = () =>
+      directory()
+        ?.querySelector('console-route-skeleton')
+        ?.shadowRoot?.querySelector('.primary');
+    const refresh = (): void => {
+      window.dispatchEvent(
+        new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
+      );
+    };
+    manage = false;
+    refresh();
+    await waitUntil(
+      () =>
+        firstSignal.aborted &&
+        directory()?.textContent?.includes('cannot give access')
+    );
+    finish(page(true));
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(action()).not.to.exist;
+    manage = true;
+    refresh();
+    await waitUntil(() => !!restore);
+    expect(action()).not.to.exist;
+    restore(page(true));
+    await waitUntil(() => action()?.textContent?.includes('Give access'));
+    expect(pages).to.equal(3);
+    expect(counts).to.equal(3);
+  });
+
+  it('keeps self-service Access without opening hierarchy grants', async () => {
+    await import('./hierarchy/access-grants-view');
+    choice = true;
+    history.replaceState({}, '', '/console/people/access');
+    fetchStub
+      .withArgs(sinon.match(/\/features$/))
+      .callsFake(async () =>
+        json({ features: { user_management: true, account_hierarchy: true } })
+      );
+    fetchStub.withArgs(sinon.match(/auth\/users\/me$/)).callsFake(async () =>
+      json({
+        id: 'member-1',
+        account_id: 'account-1',
+        permissions: ['view_users'],
+      })
+    );
+    const shell = await fixture<ConsoleShell>(
+      html`<console-shell
+        ><access-grants-view></access-grants-view
+      ></console-shell>`
+    );
+    await waitUntil(() => currentConsoleSession()?.enabled);
+    await shell.updateComplete;
+    await waitUntil(() =>
+      shell.firstElementChild?.shadowRoot?.querySelector('access-directory')
+    );
+    expect(shell.shadowRoot!.querySelector('permission-denied')).not.to.exist;
+    expect(
+      fetchStub.calledWithMatch(sinon.match(/\/(access-grants|subaccounts)$/))
+    ).to.be.false;
+  });
+
   it('retires the grants response when manage_users is revoked during the read', async () => {
     await import('./hierarchy/access-grants-view');
     choice = true;

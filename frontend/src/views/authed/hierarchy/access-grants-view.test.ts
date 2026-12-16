@@ -102,6 +102,78 @@ describe('access-grants-view', () => {
     expect(api.callsTo(GRANTS)).to.be.empty;
   });
 
+  for (const denied of [GRANTS, SUBS]) {
+    it(`withholds grant controls and the empty state when ${denied} is denied`, async () => {
+      newFrame();
+      api = mockApi({
+        capabilities: ['account_hierarchy'],
+        routes: [
+          ordinary,
+          { path: denied, status: 403, body: { detail: 'Permission denied' } },
+          ...baseRoutes([]),
+        ],
+      });
+      const el = await fixture<AccessGrantsView>(
+        html`<access-grants-view></access-grants-view>`
+      );
+      const root = el.shadowRoot!;
+      await waitUntil(() => root.querySelector('#subaccounts [role=alert]'));
+      expect(
+        root.querySelectorAll('form, .empty-state, console-windowed-list')
+      ).to.have.length(0);
+      expect(root.querySelector('[role=alert]')?.textContent).to.contain(
+        'direct access'
+      );
+      expect(root.querySelector('access-directory')).to.exist;
+      expect(api.callsTo('/api/v1/users')).to.be.empty;
+      expect(api.callsTo('/api/v1/teams')).to.be.empty;
+      expect(api.callsTo(GRANTS, 'POST')).to.be.empty;
+    });
+  }
+
+  it('offers a retry instead of an empty list until the grant read succeeds', async () => {
+    newFrame();
+    const read = { path: GRANTS, status: 503, body: { items: [] } };
+    api = mockApi({
+      capabilities: ['account_hierarchy'],
+      routes: [ordinary, read, ...baseRoutes([])],
+    });
+    const el = await fixture<AccessGrantsView>(
+      html`<access-grants-view></access-grants-view>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => root.querySelector('[role=alert]'));
+    expect(root.querySelectorAll('form, .empty-state')).to.have.length(0);
+    read.status = 200;
+    root.querySelector<HTMLElement>('#subaccounts sl-button')!.click();
+    await waitUntil(() => root.querySelector('.empty-state'));
+    expect(root.querySelector('form')).to.exist;
+    expect(root.querySelector('[role=alert]')).not.to.exist;
+    expect(api.callsTo(GRANTS)).to.have.length(2);
+  });
+
+  it('removes a previously loaded form if the grant review is denied', async () => {
+    newFrame();
+    const read = { path: GRANTS, status: 200, body: { items: [] } };
+    api = mockApi({
+      capabilities: ['account_hierarchy'],
+      routes: [ordinary, read, ...baseRoutes([])],
+    });
+    const el = await fixture<AccessGrantsView>(
+      html`<access-grants-view></access-grants-view>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => root.querySelector('form'));
+    Object.assign(el, { target: 'all', subjectKey: 'team:team-1' });
+    await el.updateComplete;
+    root.querySelector('form')!.requestSubmit();
+    read.status = 403;
+    await answerConfirmDialog(true);
+    await waitUntil(() => root.querySelector('[role=alert]'));
+    expect(root.querySelectorAll('form, .empty-state')).to.have.length(0);
+    expect(api.callsTo(GRANTS, 'POST')).to.be.empty;
+  });
+
   it('starts on selected accounts and reloads changed grants without writing', async () => {
     newFrame();
     let changed = false;

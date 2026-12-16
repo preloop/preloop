@@ -1,8 +1,23 @@
+import type { AccessDirectory } from '../access-directory';
+import '../access-directory';
+import '../../../components/access-request-dialog';
+import '../../../components/console-windowed-list';
+import { isNewConsole } from '../../../utils/console-preferences';
 import type { ConsoleShell } from '../console-shell';
+import {
+  consoleSessionReady,
+  currentConsoleSession,
+} from '../../../console-session';
+import { hasPermission, PermissionError } from '../../../permissions';
+import { router } from '../../../router';
+import { hasInAppHistory } from '../../../utils/in-app-history';
+import { getFeatures } from '../../../api';
+import { hasCapability } from '../../../capabilities';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { tableScrollStyles } from '../../../styles/table-scroll';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
-import { customElement, state } from 'lit/decorators.js';
+import { customElement, query, state } from 'lit/decorators.js';
+import { keyed } from 'lit/directives/keyed.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
@@ -73,6 +88,11 @@ export class AccessGrantsView extends LitElement {
         .error {
           color: var(--sl-color-danger-700);
         }
+        @media (max-width: 767px), (pointer: coarse) {
+          .retry {
+            --sl-input-height-small: 44px;
+          }
+        }
         .off-state,
         .hint {
           color: var(--console-meta-color, var(--sl-color-neutral-600));
@@ -103,6 +123,7 @@ export class AccessGrantsView extends LitElement {
   @state() private subaccounts: Subaccount[] = [];
   @state() private subjects: SubjectOption[] = [];
   @state() private loading = true;
+  @state() private readError = '';
   @state() private off = false;
   @state() private error = '';
   @state() private subjectKey = '';
@@ -110,15 +131,32 @@ export class AccessGrantsView extends LitElement {
   @state() private target: 'all' | 'selected' = 'all';
   @state() private selected = new Set<string>();
 
+  @state() private hierarchy = false;
+  @query('access-directory') private directory?: AccessDirectory;
+  private generation = 0;
+  private unbind?: () => void;
   private shell: ConsoleShell | null = null;
   private active = false;
   private generation = 0;
 
-  connectedCallback(): void {
-    super.connectedCallback();
-    this.shell = this.closest<ConsoleShell>('console-shell');
-    this.shell?.addEventListener('console-page-changed', this.syncAccess);
-    this.syncAccess();
+  private clearAccess = (): void => {
+    this.generation++;
+    this.unbind?.();
+    this.unbind = undefined;
+    this.activeScope = this.activeFrame = undefined;
+    this.hierarchy = this.off = false;
+    this.loading = true;
+    this.readError = this.error = this.accountId = this.subjectKey = '';
+    this.grants = [];
+    this.subjects = [];
+    this.subaccounts = [];
+    this.selected = new Set();
+    this.level = 'read';
+  };
+
+  onAfterEnter(): void {
+    this.directory?.route();
+    this.requestUpdate();
   }
 
   disconnectedCallback(): void {
@@ -129,19 +167,51 @@ export class AccessGrantsView extends LitElement {
   }
 
   private syncAccess = (): void => {
-    const allowed = this.shell?.canReadAccessGrants ?? true;
-    if (this.active === allowed) return;
-    if (!allowed) {
-      this.clearAccess();
+    if (!this.isConnected) return;
+    const current = currentConsoleSession();
+    const modern = isNewConsole();
+    const scope = current?.cache ?? this;
+    if (modern && (!this.shell || this.shell.canReadAccessDirectory))
+      this.directory?.syncSession();
+    if (
+      (this.shell && !this.shell.canReadAccessGrants) ||
+      (modern &&
+        (!current?.enabled ||
+          !hasPermission(current.permissions, 'manage_users')))
+    ) {
+      if (this.activeScope) this.clearAccess();
+      this.requestUpdate();
       return;
     }
-    this.active = true;
-    void this.load(++this.generation);
+    if (scope === this.activeScope && modern === this.activeFrame) return;
+    this.clearAccess();
+    this.requestUpdate();
+    this.activeScope = scope;
+    this.activeFrame = modern;
+    this.target = modern ? 'selected' : 'all';
+    this.unbind = current?.cache.onDispose(this.clearAccess);
+    if (!modern && location.pathname !== '/console/people/access') {
+      void this.load();
+      return;
+    }
+    const generation = this.generation;
+    void getFeatures()
+      .then((response) => {
+        if (generation !== this.generation) return;
+        if (!hasCapability(response.features, 'account_hierarchy')) {
+          this.off = true;
+          return;
+        }
+        this.hierarchy = true;
+        void this.load();
+      })
+      .catch(() => {
+        if (generation === this.generation) this.off = true;
+      });
   };
 
-  private clearAccess(): void {
-    this.active = false;
-    this.generation++;
+  private async load(): Promise<void> {
+    this.readError = this.error = '';
     this.loading = true;
     this.off = false;
     this.accountId = this.error = this.subjectKey = '';
@@ -179,12 +249,17 @@ export class AccessGrantsView extends LitElement {
     } catch (error) {
       if (!this.current(generation)) return;
       if (isCapabilityOff(error)) this.off = true;
-      else
-        this.error =
-          error instanceof Error ? error.message : 'Could not load grants';
+      else this.failedRead(error);
     } finally {
       if (this.current(generation)) this.loading = false;
     }
+  }
+
+  private failedRead(error: unknown): void {
+    this.readError =
+      error instanceof PermissionError
+        ? 'You cannot manage sub-account grants here. Ask an admin with direct access to this account.'
+        : 'Could not load sub-account grants.';
   }
 
   private async loadSubjects(): Promise<SubjectOption[]> {
@@ -342,9 +417,11 @@ export class AccessGrantsView extends LitElement {
     }
   };
 
-  private fail(error: unknown) {
+  private fail(error: unknown): void {
     if (isCapabilityOff(error)) {
       this.off = true;
+    } else if (error instanceof PermissionError) {
+      this.failedRead(error);
     } else if (isNotFound(error)) {
       this.error = 'That grant is not in this account.';
       const generation = this.generation;
@@ -395,8 +472,53 @@ export class AccessGrantsView extends LitElement {
     this.selected = next;
   }
 
-  render() {
-    if (!this.active && this.shell) return nothing;
+  private closePersonalRequest(): void {
+    if (!currentConsoleSession()?.enabled) return;
+    if (hasInAppHistory()) {
+      history.back();
+      return;
+    }
+    const target = '/console/inbox?kind=access&state=decided';
+    history.replaceState(history.state, '', target);
+    void router.render(target, { history: 'replace' });
+  }
+
+  render(): unknown {
+    if (isNewConsole()) {
+      const session = currentConsoleSession();
+      if (!session?.enabled) return nothing;
+      if (this.shell && !this.shell.canReadAccessDirectory) {
+        const launch = this.shell.personalRequest;
+        if (!launch) return nothing;
+        return keyed(
+          session.cache,
+          keyed(
+            location.search,
+            html`<access-request-dialog
+              .launch=${launch}
+              @access-close=${this.closePersonalRequest}
+            ></access-request-dialog>`
+          )
+        );
+      }
+      return html`<access-directory .hierarchy=${this.hierarchy && !this.off}>
+        ${
+          this.hierarchy && !this.off
+            ? html`<details
+                id="subaccounts"
+                ?open=${location.hash === '#subaccounts'}
+              >
+                <summary>Sub-account grants</summary>
+                ${this.grantsBody()}
+              </details>`
+            : nothing
+        }
+      </access-directory>`;
+    }
+    return this.grantsBody();
+  }
+
+  private grantsBody() {
     if (this.off) {
       // A bookmarked link on a server without the extension: say so rather
       // than leave a blank page, and raise no error toast.
@@ -411,15 +533,20 @@ export class AccessGrantsView extends LitElement {
         </p>
       `;
     }
+    const header = isNewConsole()
+      ? nothing
+      : html`<view-header
+          headerText="Access grants"
+          description="People and teams of this account who work inside subaccounts. Owners have admin everywhere; everyone else needs a grant."
+        ></view-header>`;
+    if (this.readError)
+      return html`${header}
+        <p class="error" role="alert">${this.readError}</p>
+        <sl-button class="retry" size="small" @click=${this.load}
+          >Retry</sl-button
+        >`;
     return html`
-      ${
-        isNewConsole()
-          ? nothing
-          : html`<view-header
-              headerText="Access grants"
-              description="People and teams of this account who work inside subaccounts. Owners have admin everywhere; everyone else needs a grant."
-            ></view-header>`
-      }
+      ${header}
       ${
         this.loading
           ? html`${isNewConsole() ? html`<p aria-busy="true">Checking grants…</p>` : html`<sl-spinner></sl-spinner>`}`

@@ -6,6 +6,7 @@ import { ConsolePager } from '../../console-paging';
 import {
   currentConsoleSession,
   consoleSessionReady,
+  type ConsoleSession,
 } from '../../console-session';
 import { enterConsolePage } from '../../console-transition';
 import { warmOnIntent } from '../../console-intent';
@@ -46,7 +47,7 @@ export class AccessDirectory extends LitElement {
   @state() private manager = false;
   @state() private denied = false;
   @state() private tick = 0;
-  private session = currentConsoleSession();
+  private session: ConsoleSession | null = null;
   private pager?: ConsolePager<Assignment>;
   private cleanup: (() => void)[] = [];
   private search = '';
@@ -79,36 +80,36 @@ export class AccessDirectory extends LitElement {
   ];
   connectedCallback(): void {
     super.connectedCallback();
-    void consoleSessionReady().then((session) => {
-      if (!this.isConnected) return;
-      this.session = session;
-      this.init();
-    });
+    void consoleSessionReady().then(this.syncSession);
   }
-  private init(): void {
+  /** A permission refresh can replace the cache without replacing the view. */
+  syncSession = (): void => {
+    const session = currentConsoleSession();
+    if (
+      !this.isConnected ||
+      !session?.enabled ||
+      this.session?.cache === session.cache
+    )
+      return;
+    this.session = session;
+    this.denied = false;
     const params = new URLSearchParams(location.search);
     this.search = params.get('q') || '';
     this.source = params.get('source') || '';
     this.sort = params.get('sort') || 'name';
-    if (!this.session?.enabled) return;
-    this.cleanup.push(
-      this.session.cache.onDispose(() => {
-        this.grant = null;
-        this.team = undefined;
-        this.denied = true;
-        this.manager = false;
-      })
-    );
+    this.cleanup.push(session.cache.onDispose(this.reset));
     this.route();
     this.start();
     void this.updateComplete.then(() => {
       const shell = this.renderRoot.querySelector<ConsoleRouteSkeleton>(
         'console-route-skeleton'
       );
-      if (shell && this.isConnected) this.cleanup.push(enterConsolePage(shell));
+      if (shell && this.session === session)
+        this.cleanup.push(enterConsolePage(shell));
     });
-  }
+  };
   route(): void {
+    if (!this.session?.enabled || this.session.cache.disposed) return;
     const params = new URLSearchParams(location.search);
     const q = params.get('q') || '',
       source = params.get('source') || '',
@@ -129,10 +130,20 @@ export class AccessDirectory extends LitElement {
             : undefined;
     } else this.grant = accessLaunch(location.search);
   }
-  disconnectedCallback(): void {
+  private reset = (): void => {
     clearTimeout(this.timer);
     this.pager?.disconnect();
+    this.pager = undefined;
     this.cleanup.splice(0).forEach((f) => f());
+    this.session = null;
+    this.trigger = undefined;
+    this.grant = null;
+    this.team = undefined;
+    this.denied = true;
+    this.manager = false;
+  };
+  disconnectedCallback(): void {
+    this.reset();
     super.disconnectedCallback();
   }
   private can(permission: string): boolean {

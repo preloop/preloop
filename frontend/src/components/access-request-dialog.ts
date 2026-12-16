@@ -3,6 +3,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import { ApiError } from '../api';
+import { personalAccessRequest } from '../access-request-route';
 import { currentConsoleSession } from '../console-session';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import consoleStyles from '../styles/console-styles.css?inline';
@@ -35,12 +36,9 @@ export interface AccessLaunch {
 
 export function accessLaunch(search: string): AccessLaunch | null {
   const params = new URLSearchParams(search);
+  const personal = personalAccessRequest(params);
+  if (personal) return personal;
   const request = params.get('request');
-  const ask =
-    params.get('ask') ||
-    (request?.startsWith('approval:') ? request.slice(9) : '');
-  if (ask) return { ask };
-  if (params.get('status')) return { status: params.get('status')! };
   if (request) return { request, decline: params.has('decline') };
   if (params.has('give') || params.get('dialog') === 'give') {
     const kind = params.get('kind');

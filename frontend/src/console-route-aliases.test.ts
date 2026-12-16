@@ -268,9 +268,45 @@ describe('console route aliases', () => {
     }
   });
 
-  it('withholds a disabled extension and serves it once reported', async () => {
-    await router.render('/console/people/access');
-    expect(leaf().localName).to.equal('not-found-view');
+  it('keeps only personal links on the old access path without hierarchy', async () => {
+    const path = '/console/settings/access-grants';
+    try {
+      setNewConsoleForTest(true);
+      for (const query of [
+        '?status=mine',
+        '?ask=refused',
+        '?request=approval:refused',
+      ]) {
+        await router.render(path + query + '#request');
+        expect(leaf().localName).to.equal('access-grants-view');
+        expect(router.location!.search).to.equal(query);
+        expect(router.location!.hash).to.equal('#request');
+      }
+      for (const query of [
+        '',
+        '?give=',
+        '?request=review',
+        '?ask=',
+        '?status=',
+      ]) {
+        await router.render(path + query);
+        expect(leaf().localName).to.equal('not-found-view');
+      }
+      setNewConsoleForTest(false);
+      await router.render(path + '?status=mine');
+      expect(leaf().localName).to.equal('not-found-view');
+    } finally {
+      resetConsolePreferencesForTest();
+    }
+  });
+
+  it('serves ordinary Access before the hierarchy extension is reported', async () => {
+    await router.render(
+      '/console/people/access?request=approval:example#request'
+    );
+    expect(leaf().localName).to.equal('access-grants-view');
+    expect(router.location!.search).to.equal('?request=approval:example');
+    expect(router.location!.hash).to.equal('#request');
     await router.render('/console/devices');
     // Like the old path: the console home without the fleet capability.
     expect(router.location!.pathname).to.equal('/console');
