@@ -28,9 +28,8 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import (
-    crud_approval_workflow,
     crud_managed_agent,
-    crud_mcp_server,
+    agent_access,
     crud_mcp_tool,
     crud_user,
     oauth_mcp_connection,
@@ -61,6 +60,18 @@ class IssuedKey:
 
     id: UUID
     tool_set_id: UUID | None
+
+
+@dataclass(frozen=True)
+class AgentOverlay:
+    """Verified ephemeral agent identity and additional endpoint ceiling."""
+
+    owner_id: UUID
+    name: str
+    new: bool = False
+    endpoint_id: UUID | None = None
+    service_servers: frozenset[UUID] = frozenset()
+    write_workflows: dict[tool_sets.Member, UUID] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -380,16 +391,9 @@ def _workflow_route(
     db: Session, account_id: UUID, workflow_id: Any
 ) -> dict[str, Any] | None:
     """Name the approval workflow a held call would be routed to."""
-    workflow = (
-        crud_approval_workflow.get(
-            db, id=UUID(str(workflow_id)), account_id=str(account_id)
-        )
-        if workflow_id
-        else crud_approval_workflow.get_default(db, account_id=str(account_id))
+    return agent_access.workflow_label(
+        db, account_id, UUID(str(workflow_id)) if workflow_id else None
     )
-    if workflow is None:
-        return {"workflow_id": None, "workflow_name": None}
-    return {"workflow_id": str(workflow.id), "workflow_name": workflow.name}
 
 
 def _credential_stage(
@@ -486,6 +490,7 @@ def preview_access(
     invitee: Invitee | None = None,
     draft_scope: DraftScope | None = None,
     issued_key: IssuedKey | None = None,
+    agent_overlay: AgentOverlay | None = None,
     flow: FlowSubject | None = None,
     preview_scoped: list[dict[str, Any]] | None = None,
     preview_rules: tuple[models.ToolConfiguration, list[models.ToolAccessRule]]
@@ -494,6 +499,7 @@ def preview_access(
     """Explain the decision a live call would get, without side effects.
 
     Args:
+        agent_overlay: Server-validated agent, owner, service and endpoint choices.
         preview_scoped: Proposed rules for this agent only.
         preview_rules: Validated ordered rules on this exact route.
         db: Database session. Nothing is added, flushed or committed.
@@ -534,7 +540,20 @@ def preview_access(
     user_id: UUID | None
     agent_id: UUID | None
     bound: UUID | None
-    if subject_kind == "flow":
+    if agent_overlay and subject_kind != "agent":
+        raise ValueError("An agent overlay requires an agent")
+    if agent_overlay and agent_overlay.new:
+        user_id, agent_id, bound = agent_overlay.owner_id, None, None
+        caller = _Caller(
+            str(account_id),
+            None,
+            managed_agent_id=subject_id,
+            runtime_principal_type="managed_agent",
+            runtime_principal_id=subject_id,
+            runtime_principal_name=agent_overlay.name,
+        )
+        membership = Stage("membership", "Agent", "pass", "Proposed active agent")
+    elif subject_kind == "flow":
         if (
             not flow
             or flow.owner.account_id != account_id
@@ -566,9 +585,15 @@ def preview_access(
         caller, membership, user_id, agent_id, bound = _resolve_subject(
             db, account_id, subject_kind, subject_id
         )
+    if agent_overlay:
+        user_id = agent_overlay.owner_id
+        # The owner contributes limits, never a human identity to policy checks.
+        caller.user_id = None
     if issued_key:
         bound = issued_key.tool_set_id
         caller.api_key_id = str(issued_key.id)
+        if subject_kind == "agent":
+            caller.user_id = None
     if (
         proposal is not None
         and not private_copy
@@ -585,9 +610,12 @@ def preview_access(
         exposed = tool_name
         stages.append(Stage("tool", "Tool", "pass", "Built-in tool"))
     else:
-        server = crud_mcp_server.get(db, id=server_id, account_id=str(account_id))
-        if server is None:
-            raise PreviewNotFoundError("Tool not found")
+        try:
+            server, introspection, configured = agent_access.server_metadata(
+                db, account_id, server_id
+            )
+        except LookupError:
+            raise PreviewNotFoundError("Tool not found") from None
         exposed = exposed_tool_name(server.tool_prefix, tool_name)
         if server.status != "active":
             stages.append(
@@ -616,7 +644,32 @@ def preview_access(
         if subject_kind == "flow":
             raise ValueError("A flow has its own tool list")
         sources = _assign(sources, subject_kind, proposal)
+    if agent_overlay and agent_overlay.endpoint_id:
+        endpoint_id = agent_overlay.endpoint_id
+        if bound is not None and endpoint_id != bound:
+            stages.append(
+                Stage("endpoint", "Endpoint", "block", "Key bound to another endpoint")
+            )
+        sources.append(tool_sets.AssignmentSource("client", "Endpoint", endpoint_id))
+    for assignment_source in sources:
+        private = agent_access.private_owner(
+            db, account_id, assignment_source.tool_set_id
+        )
+        if private and (
+            private != agent_id or assignment_source.source in {"member", "team"}
+        ):
+            stages.append(
+                Stage("tool_set", "Tool set", "block", "Private agent selection")
+            )
+            break
     surface = _surface(db, account_id, sources, proposal)
+    if agent_id and subject_kind == "agent":
+        limit = tool_sets.agent_limit(db, account_id, agent_id, owner_id=user_id)
+        if limit:
+            caller.user_id = None
+            if surface:
+                limit = replace(limit, inherited=(*limit.inherited, surface))
+            surface = limit
     names = tool_sets.set_names(db, account_id, {s.tool_set_id for s in sources})
     if proposal is not None:
         names[proposal.tool_set_id] = proposal.name
@@ -752,20 +805,42 @@ def preview_access(
                 Stage("halt", "Emergency stop", "block", "Tool calls are stopped")
             )
     if server is not None:
-        stage, upstream = _credential_stage(db, server, caller)
+        if agent_overlay and server.id in agent_overlay.service_servers:
+            stage = Stage(
+                "credential",
+                "Service sign-in",
+                "unknown",
+                "Service sign-in required at creation",
+            )
+            upstream = {
+                "mode": "service",
+                "auth_type": server.auth_type,
+                "pending": True,
+            }
+        else:
+            stage, upstream = _credential_stage(db, server, caller)
+            if agent_id and upstream["mode"] in {"member", "owner"}:
+                assignment = next(
+                    (
+                        item
+                        for item in agent_access.bindings(db, account_id, agent_id)
+                        if item["server_id"] == server.id
+                    ),
+                    None,
+                )
+                if assignment and assignment["mode"] == "owner":
+                    upstream["mode"] = "owner"
+                    if assignment["user_id"] != user_id:
+                        stage = Stage(
+                            "credential",
+                            "Owner sign-in",
+                            "block",
+                            "Reassign the new owner's connection",
+                        )
         if (draft or issued_key) and upstream.get("missing") == "own_sign_in":
             stage = Stage("credential", "Sign-in", "unknown", "Provider sign-in needed")
         elif (draft or issued_key) and upstream["mode"] == "shared":
-            field = {
-                "bearer": "token",
-                "api_key": "api_key",
-                "oauth": "access_token",
-            }.get(server.auth_type)
-            if (
-                not field
-                or not isinstance(server.auth_config, dict)
-                or not server.auth_config.get(field)
-            ):
+            if not configured:
                 stage = Stage(
                     "credential",
                     "Sign-in",
@@ -774,9 +849,7 @@ def preview_access(
                 )
         stages.append(stage)
         credential["upstream"] = upstream
-        if isinstance(server.auth_config, dict) and server.auth_config.get(
-            "introspection"
-        ):
+        if introspection:
             stages.append(
                 Stage(
                     "introspection",
@@ -891,7 +964,7 @@ def preview_access(
     signin, if_signed_in = _signin(
         stages, server, credential.get("upstream", {}).get("missing") == "own_sign_in"
     )
-    if draft or issued_key:
+    if (draft or issued_key) and not (agent_overlay and agent_overlay.new):
         if_signed_in = None
     route = None
     if (
@@ -902,11 +975,19 @@ def preview_access(
         workflow_id = (
             approval_workflow if decision.action == "require_approval" else None
         )
+        if decision.action == "allow" and set_action == "require_approval":
+            workflows = (
+                agent_overlay.write_workflows
+                if agent_overlay and agent_overlay.new
+                else (surface.write_workflows if surface else {})
+            )
+            workflow_id = workflows.get((server_id, tool_name))
         route = _workflow_route(db, account_id, workflow_id)
     return Preview(
         outcome=outcome,
         scope="proposed"
-        if preview_rules is not None
+        if agent_overlay is not None
+        or preview_rules is not None
         or preview_scoped is not None
         or applied
         or draft

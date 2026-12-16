@@ -1,7 +1,7 @@
 """One scoped, keyset-paged relation for Sessions, Find and saved views."""
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -618,6 +618,27 @@ def agent_sessions(scope: ReaderScope, agent_id: UUID, snapshot: datetime) -> An
     return query.subquery()
 
 
+def agent_range_cost(
+    db: Session, scope: ReaderScope, agent_id: UUID, since: datetime, until: datetime
+) -> float | None:
+    """Sum only visible receipts and leave missing or partial prices unknown."""
+    if not scope.costs:
+        return None
+    visible = agent_sessions(scope, agent_id, datetime.now(UTC))
+    receipts = _metered(scope).c
+    row = db.execute(
+        select(
+            func.sum(receipts.estimated_cost),
+            func.count().filter(receipts.estimated_cost.is_(None)),
+        ).where(
+            receipts.target.in_(select(visible.c.target)),
+            receipts.timestamp >= since,
+            receipts.timestamp < until,
+        )
+    ).one()
+    return float(row[0]) if row[0] is not None and not row[1] else None
+
+
 def collection(
     db: Session,
     scope: ReaderScope,
@@ -698,7 +719,7 @@ def collection(
 
 
 def page_facts(
-    db: Session, scope: ReaderScope, rows: list[Any]
+    db: Session, scope: ReaderScope, rows: list[Any], *, include_opening: bool = True
 ) -> dict[str, dict[str, Any]]:
     """Load facts only for visible page ids, in a fixed number of queries."""
     runtime_ids = [row.runtime_id for row in rows if row.runtime_id]
@@ -754,7 +775,7 @@ def page_facts(
     for key, model, requests, cost in db.execute(latest):
         facts[key].update(model=model, requests=requests, cost=cost)
     untitled = [row.runtime_id for row in rows if row.runtime_id and not row.title]
-    if untitled:
+    if untitled and include_opening:
         opening = (
             select(Document.runtime_session_id, func.left(Document.content, 120))
             .where(

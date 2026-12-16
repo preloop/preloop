@@ -6864,6 +6864,372 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/account/agents/with-access/preview:
+    post:
+      tags:
+      - Account
+      summary: Preview Agent Access
+      description: Compare strict reads with the proposed agent without issuing or
+        invoking.
+      operationId: preview_agent_access_api_v1_account_agents_with_access_preview_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentAccessPreview'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentAccessReview'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/account/agents/with-access:
+    post:
+      tags:
+      - Account
+      summary: Create Agent With Access
+      description: Commit one private agent, selection, service assignments and bound
+        key.
+      operationId: create_agent_with_access_api_v1_account_agents_with_access_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentAccessCreate'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentAccessIssuance'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/account/agents/with-access/{operation_id}:
+    get:
+      tags:
+      - Account
+      summary: Agent Access Receipt
+      description: Recover a lost response by operation id, without recovering a secret.
+      operationId: agent_access_receipt_api_v1_account_agents_with_access__operation_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: operation_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Operation Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentAccessReceipt'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    delete:
+      tags:
+      - Account
+      summary: Cancel Agent Access
+      description: Cancel even before issuance. A late cancellation cannot revoke
+        a replacement.
+      operationId: cancel_agent_access_api_v1_account_agents_with_access__operation_id__delete
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: operation_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Operation Id
+      - name: credential_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Credential Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentAccessReceipt'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/account/agents/with-access/{operation_id}/replace:
+    post:
+      tags:
+      - Account
+      summary: Replace Pending Key
+      description: Revoke the pending credential before issuing its replacement atomically.
+      operationId: replace_pending_key_api_v1_account_agents_with_access__operation_id__replace_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: operation_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Operation Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentAccessReplace'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentAccessIssuance'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agents/{agent_id}/access:
+    get:
+      tags:
+      - Account
+      summary: Read Agent Access
+      description: Return saved limits, sign-in state and all configured model aliases.
+      operationId: read_agent_access_api_v1_agents__agent_id__access_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Agent Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentSavedAccess'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agents/{agent_id}/access/preview:
+    post:
+      tags:
+      - Account
+      summary: Preview Saved Agent
+      description: Preview a transfer, active key and endpoint together, without side
+        effects.
+      operationId: preview_saved_agent_api_v1_agents__agent_id__access_preview_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Agent Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SavedAgentPreview'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentProjectedAccess'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agents/{agent_id}/activity/sessions:
+    get:
+      tags:
+      - Account
+      summary: Agent Sessions
+      description: Page five visible sessions and independently check the newest Live
+        target.
+      operationId: agent_sessions_api_v1_agents__agent_id__activity_sessions_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Agent Id
+      - name: start_date
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Start Date
+      - name: end_date
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: End Date
+      - name: state
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - live
+            - idle
+            - ended
+            type: string
+          - type: 'null'
+          title: State
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      - name: count_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count Only
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - $ref: '#/components/schemas/AgentSessionPage'
+                - $ref: '#/components/schemas/AgentSessionCount'
+                title: Response Agent Sessions Api V1 Agents  Agent Id  Activity Sessions
+                  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/account/details:
     get:
       tags:
@@ -8294,9 +8660,11 @@ paths:
         \ Range start; 30 days before ``end_date`` when omitted.\n    end_date: Range\
         \ end; now when omitted.\n    limit: Cases per page.\n    cursor: ``next_cursor``\
         \ of the previous page.\n    case_status: Keep only cases in this state.\n\
-        \nReturns:\n    The facts and a page of cases. Cases name an approver only\
-        \ when the\n    caller may read other people's work.\n\nRaises:\n    HTTPException:\
-        \ 404 for an agent the caller cannot see."
+        \    request: Verified console operator context.\n    credential_id: Filter\
+        \ cases by this agent credential.\n    count_only: Include totals without\
+        \ loading a case page.\n\nReturns:\n    The facts and a page of cases. Cases\
+        \ name an approver only when the\n    caller may read other people's work.\n\
+        \nRaises:\n    HTTPException: 404 for an agent the caller cannot see."
       operationId: read_agent_activity_api_v1_agents__agent_id__activity_get
       security:
       - bearerAuth: []
@@ -8342,6 +8710,22 @@ paths:
           - type: string
           - type: 'null'
           title: Cursor
+      - name: credential_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Credential Id
+      - name: count_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count Only
       - name: case_status
         in: query
         required: false
@@ -53586,10 +53970,390 @@ components:
       title: AgentAccessAsk
       description: Ask about the current member's own refusal without sharing the
         draft.
+    AgentAccessComparison:
+      properties:
+        tool_id:
+          type: string
+          title: Tool Id
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+        before:
+          $ref: '#/components/schemas/PreviewView'
+        preview:
+          $ref: '#/components/schemas/PreviewView'
+      type: object
+      required:
+      - tool_id
+      - before
+      - preview
+      title: AgentAccessComparison
+      description: Two authorization projections for one public tool identity.
+    AgentAccessCreate:
+      properties:
+        operation_id:
+          type: string
+          format: uuid
+          title: Operation Id
+        display_name:
+          type: string
+          maxLength: 100
+          minLength: 1
+          title: Display Name
+        owner_user_id:
+          type: string
+          format: uuid
+          title: Owner User Id
+        expires_in_days:
+          type: integer
+          maximum: 365.0
+          minimum: 1.0
+          title: Expires In Days
+          default: 30
+        reads:
+          items:
+            type: string
+          type: array
+          maxItems: 50
+          minItems: 1
+          title: Reads
+        writes:
+          items:
+            type: string
+          type: array
+          maxItems: 50
+          title: Writes
+        workflow_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Workflow Id
+        revision:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          title: Revision
+        services:
+          items:
+            $ref: '#/components/schemas/AgentServiceSignIn'
+          type: array
+          maxItems: 100
+          title: Services
+      additionalProperties: false
+      type: object
+      required:
+      - operation_id
+      - display_name
+      - owner_user_id
+      - reads
+      - revision
+      title: AgentAccessCreate
+      description: Only confirmation accepts service secrets.
+    AgentAccessDestination:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          type: string
+          title: Name
+        reviewers:
+          type: string
+          title: Reviewers
+        channel:
+          type: string
+          title: Channel
+        timeout:
+          type: integer
+          title: Timeout
+        unanswered:
+          type: string
+          title: Unanswered
+        required:
+          type: integer
+          title: Required
+        ready:
+          type: boolean
+          title: Ready
+      type: object
+      required:
+      - id
+      - name
+      - reviewers
+      - channel
+      - timeout
+      - unanswered
+      - required
+      - ready
+      title: AgentAccessDestination
+      description: Only public routing facts belong in a preview.
+    AgentAccessIssuance:
+      properties:
+        operation_id:
+          type: string
+          format: uuid
+          title: Operation Id
+        state:
+          type: string
+          enum:
+          - waiting
+          - verified
+          - revoked
+          - expired
+          - cancelled
+          - changed
+          title: State
+        agent_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Agent Id
+        credential_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Credential Id
+        api_key_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Api Key Id
+        tool_set_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Set Id
+        expires_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Expires At
+        endpoint:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Endpoint
+        revision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Revision
+        first_use:
+          anyOf:
+          - $ref: '#/components/schemas/AgentFirstUse'
+          - type: 'null'
+        token:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Token
+      type: object
+      required:
+      - operation_id
+      - state
+      title: AgentAccessIssuance
+      description: Only a successful first commit has a token field.
+    AgentAccessPreview:
+      properties:
+        operation_id:
+          type: string
+          format: uuid
+          title: Operation Id
+        display_name:
+          type: string
+          maxLength: 100
+          minLength: 1
+          title: Display Name
+        owner_user_id:
+          type: string
+          format: uuid
+          title: Owner User Id
+        expires_in_days:
+          type: integer
+          maximum: 365.0
+          minimum: 1.0
+          title: Expires In Days
+          default: 30
+        reads:
+          items:
+            type: string
+          type: array
+          maxItems: 50
+          minItems: 1
+          title: Reads
+        writes:
+          items:
+            type: string
+          type: array
+          maxItems: 50
+          title: Writes
+        workflow_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Workflow Id
+        call:
+          anyOf:
+          - $ref: '#/components/schemas/DraftCall'
+          - type: 'null'
+      additionalProperties: false
+      type: object
+      required:
+      - operation_id
+      - display_name
+      - owner_user_id
+      - reads
+      title: AgentAccessPreview
+      description: Optional custom example with a reviewed schema.
+    AgentAccessReceipt:
+      properties:
+        operation_id:
+          type: string
+          format: uuid
+          title: Operation Id
+        state:
+          type: string
+          enum:
+          - waiting
+          - verified
+          - revoked
+          - expired
+          - cancelled
+          - changed
+          title: State
+        agent_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Agent Id
+        credential_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Credential Id
+        api_key_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Api Key Id
+        tool_set_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Set Id
+        expires_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Expires At
+        endpoint:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Endpoint
+        revision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Revision
+        first_use:
+          anyOf:
+          - $ref: '#/components/schemas/AgentFirstUse'
+          - type: 'null'
+      type: object
+      required:
+      - operation_id
+      - state
+      title: AgentAccessReceipt
+      description: Durable, safe-to-refetch state. The endpoint is always a relative
+        path.
+    AgentAccessReplace:
+      properties:
+        credential_id:
+          type: string
+          format: uuid
+          title: Credential Id
+        revision:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          title: Revision
+      additionalProperties: false
+      type: object
+      required:
+      - credential_id
+      - revision
+      title: AgentAccessReplace
+      description: Compare and swap the reviewed pending credential, exactly once.
+    AgentAccessReview:
+      properties:
+        revision:
+          type: string
+          title: Revision
+        can_create:
+          type: boolean
+          title: Can Create
+        read_only:
+          type: boolean
+          title: Read Only
+        selection_name:
+          type: string
+          title: Selection Name
+        providers:
+          items:
+            $ref: '#/components/schemas/AgentProviderPlan'
+          type: array
+          title: Providers
+        service_server_ids:
+          items:
+            type: string
+            format: uuid
+          type: array
+          title: Service Server Ids
+        workflow:
+          anyOf:
+          - $ref: '#/components/schemas/AgentAccessDestination'
+          - type: 'null'
+        samples:
+          items:
+            $ref: '#/components/schemas/AgentAccessComparison'
+          type: array
+          title: Samples
+      type: object
+      required:
+      - revision
+      - can_create
+      - read_only
+      - selection_name
+      - providers
+      - service_server_ids
+      - workflow
+      - samples
+      title: AgentAccessReview
+      description: Confirmation is always bound to the reviewed providers, routes
+        and owner.
     AgentActivityResponse:
       properties:
         totals:
           $ref: '#/components/schemas/AgentRangeTotals'
+        case_count:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Case Count
         cases:
           items:
             $ref: '#/components/schemas/AgentRecentCase'
@@ -54245,6 +55009,44 @@ components:
       - transcript
       title: AgentControlVoiceTranscriptRequest
       description: Mobile-friendly request for routing a spoken prompt transcript.
+    AgentCredentialBinding:
+      properties:
+        credential_id:
+          type: string
+          format: uuid
+          title: Credential Id
+        api_key_id:
+          type: string
+          format: uuid
+          title: Api Key Id
+        name:
+          type: string
+          title: Name
+        tool_set_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Set Id
+        expires_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Expires At
+        can_call:
+          type: boolean
+          title: Can Call
+      type: object
+      required:
+      - credential_id
+      - api_key_id
+      - name
+      - tool_set_id
+      - expires_at
+      - can_call
+      title: AgentCredentialBinding
+      description: No plaintext, hash or prefix belongs to the access projection.
     AgentDecision:
       properties:
         digest:
@@ -54438,6 +55240,26 @@ components:
       title: AgentDeploymentSSH
       description: An explicit SSH destination and its independently verified host
         key.
+    AgentFirstUse:
+      properties:
+        case_id:
+          type: string
+          format: uuid
+          title: Case Id
+        tool_name:
+          type: string
+          title: Tool Name
+        at:
+          type: string
+          format: date-time
+          title: At
+      type: object
+      required:
+      - case_id
+      - tool_name
+      - at
+      title: AgentFirstUse
+      description: No arguments, results or provider details leave the gateway record.
     AgentInventory:
       properties:
         items:
@@ -54757,6 +55579,163 @@ components:
         bounded: the object travels into approval ``tool_args`` and onto the
 
         session timeline, and this is untrusted network input.'
+    AgentProjectedAccess:
+      properties:
+        agent_id:
+          type: string
+          format: uuid
+          title: Agent Id
+        owner_user_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Owner User Id
+        connections:
+          items:
+            $ref: '#/components/schemas/AgentProviderBinding'
+          type: array
+          title: Connections
+        credentials:
+          items:
+            $ref: '#/components/schemas/AgentCredentialBinding'
+          type: array
+          title: Credentials
+        assignments:
+          items:
+            $ref: '#/components/schemas/AgentSetBinding'
+          type: array
+          title: Assignments
+        revision:
+          type: string
+          title: Revision
+        allowed_models:
+          items:
+            type: string
+          type: array
+          title: Allowed Models
+        native_tool_approvals:
+          type: string
+          title: Native Tool Approvals
+        inherits_native_mode:
+          type: boolean
+          title: Inherits Native Mode
+        samples:
+          items:
+            $ref: '#/components/schemas/AgentAccessComparison'
+          type: array
+          title: Samples
+      type: object
+      required:
+      - agent_id
+      - owner_user_id
+      - connections
+      - credentials
+      - assignments
+      - revision
+      - allowed_models
+      - native_tool_approvals
+      - inherits_native_mode
+      - samples
+      title: AgentProjectedAccess
+      description: Proposed assignments plus the outcomes of each selected call.
+    AgentProviderBinding:
+      properties:
+        server_id:
+          type: string
+          format: uuid
+          title: Server Id
+        server_name:
+          type: string
+          title: Server Name
+        assignment_id:
+          type: string
+          format: uuid
+          title: Assignment Id
+        mode:
+          type: string
+          title: Mode
+        user_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: User Id
+        effective_user_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Effective User Id
+        consented_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Consented At
+        consent_required:
+          type: boolean
+          title: Consent Required
+        available:
+          type: boolean
+          title: Available
+        provider_identity:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Provider Identity
+        last_used_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Used At
+        revision:
+          type: string
+          title: Revision
+      type: object
+      required:
+      - server_id
+      - server_name
+      - assignment_id
+      - mode
+      - user_id
+      - effective_user_id
+      - consented_at
+      - consent_required
+      - available
+      - provider_identity
+      - last_used_at
+      - revision
+      title: AgentProviderBinding
+      description: Show an effective identity only for an available grant.
+    AgentProviderPlan:
+      properties:
+        server_id:
+          type: string
+          format: uuid
+          title: Server Id
+        server_name:
+          type: string
+          title: Server Name
+        mode:
+          type: string
+          enum:
+          - service
+          - shared
+          - none
+          title: Mode
+        auth_type:
+          type: string
+          title: Auth Type
+      type: object
+      required:
+      - server_id
+      - server_name
+      - mode
+      - auth_type
+      title: AgentProviderPlan
+      description: One sign-in requirement, including servers outside the five samples.
     AgentRangeTotals:
       properties:
         sessions:
@@ -54779,6 +55758,11 @@ components:
           - type: integer
           - type: 'null'
           title: Denied
+        estimated_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Estimated Cost
         last_seen:
           anyOf:
           - type: string
@@ -54803,6 +55787,12 @@ components:
           const: approval
           title: Kind
           default: approval
+        api_key_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Api Key Id
         tool_name:
           type: string
           title: Tool Name
@@ -54880,6 +55870,90 @@ components:
       - held
       title: AgentRuleUpdate
       description: Only a signed-in person may narrow the additional consent set.
+    AgentSavedAccess:
+      properties:
+        agent_id:
+          type: string
+          format: uuid
+          title: Agent Id
+        owner_user_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Owner User Id
+        connections:
+          items:
+            $ref: '#/components/schemas/AgentProviderBinding'
+          type: array
+          title: Connections
+        credentials:
+          items:
+            $ref: '#/components/schemas/AgentCredentialBinding'
+          type: array
+          title: Credentials
+        assignments:
+          items:
+            $ref: '#/components/schemas/AgentSetBinding'
+          type: array
+          title: Assignments
+        revision:
+          type: string
+          title: Revision
+        allowed_models:
+          items:
+            type: string
+          type: array
+          title: Allowed Models
+        native_tool_approvals:
+          type: string
+          title: Native Tool Approvals
+        inherits_native_mode:
+          type: boolean
+          title: Inherits Native Mode
+      type: object
+      required:
+      - agent_id
+      - owner_user_id
+      - connections
+      - credentials
+      - assignments
+      - revision
+      - allowed_models
+      - native_tool_approvals
+      - inherits_native_mode
+      title: AgentSavedAccess
+      description: The granted access displayed beside the saved configuration.
+    AgentServiceSignIn:
+      properties:
+        server_id:
+          type: string
+          format: uuid
+          title: Server Id
+        token:
+          type: string
+          maxLength: 8192
+          minLength: 1
+          format: password
+          title: Token
+          writeOnly: true
+      additionalProperties: false
+      type: object
+      required:
+      - server_id
+      - token
+      title: AgentServiceSignIn
+      description: Write-only credential for one exact selected service.
+    AgentSessionCount:
+      properties:
+        total:
+          type: integer
+          title: Total
+      type: object
+      required:
+      - total
+      title: AgentSessionCount
+      description: Independent filtered total.
     AgentSessionEventRequest:
       properties:
         session_id:
@@ -55064,6 +56138,39 @@ components:
       - items
       title: AgentSessionListResponse
       description: A page of agent sessions, live first, then by last activity.
+    AgentSessionPage:
+      properties:
+        total:
+          type: integer
+          title: Total
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+        snapshot:
+          type: string
+          format: date-time
+          title: Snapshot
+        newest_target:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Newest Target
+        items:
+          items:
+            $ref: '#/components/schemas/AgentSessionSummary'
+          type: array
+          title: Items
+      type: object
+      required:
+      - total
+      - next_cursor
+      - snapshot
+      - newest_target
+      - items
+      title: AgentSessionPage
+      description: Activity filters do not change the independent control target.
     AgentSessionStartRequest:
       properties:
         session_id:
@@ -55186,6 +56293,180 @@ components:
       - created
       title: AgentSessionStartResponse
       description: The runtime session the hook's harness session maps to.
+    AgentSessionSummary:
+      properties:
+        id:
+          type: string
+          title: Id
+        runtime_session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Runtime Session Id
+        conversation_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Conversation Id
+        execution_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Execution Id
+        flow_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Flow Id
+        title:
+          type: string
+          title: Title
+        display_title:
+          type: string
+          title: Display Title
+        terminal_location:
+          anyOf:
+          - $ref: '#/components/schemas/TabLabel'
+          - type: 'null'
+        source:
+          type: string
+          title: Source
+        agent_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Agent Id
+        agent_kind:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Agent Kind
+        agent_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Agent Name
+        model:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model
+        state:
+          type: string
+          enum:
+          - live
+          - idle
+          - ended
+          title: State
+        started_at:
+          type: string
+          format: date-time
+          title: Started At
+        last_activity_at:
+          type: string
+          format: date-time
+          title: Last Activity At
+        last_exchange_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Exchange At
+        duration_seconds:
+          type: integer
+          title: Duration Seconds
+        turn_count:
+          type: integer
+          title: Turn Count
+        request_count:
+          type: integer
+          title: Request Count
+        estimated_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Estimated Cost
+        can_continue:
+          type: boolean
+          title: Can Continue
+        control:
+          $ref: '#/components/schemas/SessionControl'
+        match_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Match Id
+        excerpt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Excerpt
+        tool_calls:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Tool Calls
+        tool_names:
+          items:
+            type: string
+          type: array
+          title: Tool Names
+        distinct_tools:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Distinct Tools
+      type: object
+      required:
+      - id
+      - title
+      - display_title
+      - source
+      - state
+      - started_at
+      - last_activity_at
+      - duration_seconds
+      - turn_count
+      - request_count
+      - can_continue
+      - control
+      - tool_calls
+      - tool_names
+      - distinct_tools
+      title: AgentSessionSummary
+      description: A visible session with a bounded list of tool names.
+    AgentSetBinding:
+      properties:
+        source:
+          type: string
+          title: Source
+        label:
+          type: string
+          title: Label
+        tool_set_id:
+          type: string
+          format: uuid
+          title: Tool Set Id
+        name:
+          type: string
+          title: Name
+        inherited:
+          type: boolean
+          title: Inherited
+      type: object
+      required:
+      - source
+      - label
+      - tool_set_id
+      - name
+      - inherited
+      title: AgentSetBinding
+      description: A direct or inherited ceiling.
     AgentSettingsUpdate:
       properties:
         revision:
@@ -84705,6 +85986,12 @@ components:
       description: Historical tool activity grouped by MCP server and tool name.
     ManagedAgentUpdateRequest:
       properties:
+        access_revision:
+          anyOf:
+          - type: string
+            pattern: ^[a-f0-9]{64}$
+          - type: 'null'
+          title: Access Revision
         offboard_flows:
           anyOf:
           - $ref: '#/components/schemas/OffboardFlowChoice'
@@ -98535,6 +99822,54 @@ components:
       - results
       title: SaveSuggestedRulesResponse
       description: What each saved rule did.
+    SavedAgentPreview:
+      properties:
+        revision:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          title: Revision
+        owner_user_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Owner User Id
+        credential_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Credential Id
+        key_tool_set_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Key Tool Set Id
+        endpoint_tool_set_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Endpoint Tool Set Id
+        tool_ids:
+          items:
+            type: string
+            maxLength: 600
+            minLength: 3
+          type: array
+          maxItems: 5
+          title: Tool Ids
+        call:
+          anyOf:
+          - $ref: '#/components/schemas/DraftCall'
+          - type: 'null'
+      additionalProperties: false
+      type: object
+      required:
+      - revision
+      title: SavedAgentPreview
+      description: Additional limits only. An issued credential cannot shed its binding.
     SavedRule:
       properties:
         tool:
