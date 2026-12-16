@@ -2359,12 +2359,22 @@ def read_agent_activity(
     since = start_date or until - timedelta(days=30)
     if since.tzinfo is None:
         since = since.replace(tzinfo=UTC)
+    agent_row = crud_managed_agent.get_for_account(
+        db, account_id=account_id, agent_id=agent_id
+    )
+    if agent_row is None:
+        raise HTTPException(404, "Managed agent not found")
+    ownership = crud_managed_agent.session_ownership(
+        db, account_id=account_id, agent=agent_row
+    )
+    owned = ownership.sessions_by_principal.get(
+        (agent_row.session_source_type, agent_row.session_source_id), []
+    )
     facts = agent_activity.range_facts(
         db,
         account_id=account.id,
         agent_id=agent_uuid,
-        principal_type=summary["session_source_type"],
-        principal_id=summary["session_source_id"],
+        session_ids=owned,
         since=since,
         until=until,
     )

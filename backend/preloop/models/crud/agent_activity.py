@@ -13,7 +13,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, load_only
@@ -67,8 +67,7 @@ def range_facts(
     *,
     account_id: Any,
     agent_id: Any,
-    principal_type: str,
-    principal_id: str,
+    session_ids: Sequence[Any],
     since: datetime,
     until: datetime,
 ) -> AgentRangeFacts:
@@ -78,8 +77,9 @@ def range_facts(
         db: Database session.
         account_id: The caller's account; every row is filtered by it.
         agent_id: The managed agent id (``ApprovalRequest.managed_agent_id``).
-        principal_type: The agent's session principal type.
-        principal_id: The agent's session principal id.
+        session_ids: The runtime sessions this agent owns, as resolved by
+            ``crud_managed_agent.session_ownership`` (the same sessions its
+            usage aggregate counts).
         since: Range start (inclusive).
         until: Range end (inclusive).
 
@@ -106,8 +106,7 @@ def range_facts(
         .where(
             activity.account_id == account_id,
             activity.activity_type == "tool_call",
-            session.runtime_principal_type == principal_type,
-            session.runtime_principal_id == str(principal_id),
+            session.id.in_(list(session_ids)),
             activity.timestamp.between(since, until),
         )
     ).one()
@@ -130,8 +129,7 @@ def range_facts(
             func.max(func.coalesce(session.last_activity_at, session.started_at))
         ).where(
             session.account_id == account_id,
-            session.runtime_principal_type == principal_type,
-            session.runtime_principal_id == str(principal_id),
+            session.id.in_(list(session_ids)),
             func.coalesce(session.last_activity_at, session.started_at).between(
                 _naive(since), _naive(until)
             ),

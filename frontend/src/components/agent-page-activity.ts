@@ -379,7 +379,7 @@ export class AgentPageActivity extends LitElement {
             data-return-key="all-sessions"
             @click=${() =>
               rememberAgentPageReturn(this.agentId, 'all-sessions')}
-            >All sessions${page ? html` (${page.total})` : nothing}</a
+            >All sessions</a
           >
         </div>
       </header>

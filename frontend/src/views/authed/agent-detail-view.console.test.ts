@@ -426,6 +426,20 @@ describe('AgentDetailView in the new console', () => {
     expect($$(el, '.ap-primary').length).to.equal(0);
   });
 
+  it('keeps Talk for an offline agent so Live can explain', async () => {
+    world.newest = [
+      sessionRow('s-1', {
+        control: {
+          ...(sessionRow('s-1').control as Json),
+          delivery: 'blocked',
+          offline_reason: 'offline',
+        },
+      }),
+    ];
+    const el = await mount();
+    await waitUntil(() => $(el, '[data-testid="agent-talk"]'));
+  });
+
   it('shows no Talk for a shared read-only agent', async () => {
     world.agent = agent({
       is_shared: true,
@@ -435,9 +449,12 @@ describe('AgentDetailView in the new console', () => {
     const el = await mount();
     await waitUntil(() => $(el, '[data-testid="agent-talk-window"]'));
     expect($(el, '[data-testid="agent-talk"]')).to.equal(null);
-    expect($(el, '[data-testid="agent-header-facts"]')!.textContent).to.contain(
-      'read only'
-    );
+    expect(
+      $(el, '[data-testid="agent-header-facts"]')!.textContent!.replace(
+        /\s+/g,
+        ' '
+      )
+    ).to.contain('read only');
   });
 
   it('opens and reuses session windows, falls back to a tab, and leaves phones to the link', async () => {
