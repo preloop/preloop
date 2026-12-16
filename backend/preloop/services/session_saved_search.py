@@ -33,6 +33,7 @@ from sqlalchemy.orm import Session
 from preloop.models.crud import crud_api_key, crud_flow, crud_session_saved_search
 from preloop.models.models.session_saved_search import (
     FILTER_SCHEMA_VERSION,
+    VIEW_SCHEMA_VERSION,
     VISIBILITY_ACCOUNT,
     SessionSavedSearch,
 )
@@ -47,6 +48,7 @@ from preloop.schemas.session_saved_search import (
     SessionSavedSearchRunResponse,
     SessionSavedSearchUnresolvedFilter,
 )
+from preloop.schemas.session_reader import SessionViewFilters
 from preloop.schemas.session_search import (
     SessionSearchFilters,
     SessionSearchRequest,
@@ -64,7 +66,9 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-def filters_payload(filters: SessionSearchFilters) -> Dict[str, Any]:
+def filters_payload(
+    filters: SessionSearchFilters | SessionViewFilters,
+) -> Dict[str, Any]:
     """Serialise a validated filter object for storage.
 
     ``exclude_none`` keeps the stored payload to the filters the caller
@@ -214,7 +218,12 @@ def to_read(
     ``owned_by_caller`` is derived here, but the account and visibility bound
     that decided whether this row could be loaded at all was applied in SQL.
     """
-    filters, _ = restore_filters(saved.filters)
+    if saved.filters_version == VIEW_SCHEMA_VERSION:
+        filters: SessionViewFilters | SessionSearchFilters = (
+            SessionViewFilters.model_validate(saved.filters)
+        )
+    else:
+        filters, _ = restore_filters(saved.filters)
     return SessionSavedSearchRead(
         id=saved.id,
         name=saved.name,
@@ -232,7 +241,8 @@ def to_read(
         last_run_at=saved.last_run_at,
         run_count=saved.run_count or 0,
         ranking_changed=saved.ranking_identity != ranking_identity(),
-        filter_schema_changed=saved.filters_version != FILTER_SCHEMA_VERSION,
+        filter_schema_changed=saved.filters_version
+        not in (FILTER_SCHEMA_VERSION, VIEW_SCHEMA_VERSION),
     )
 
 

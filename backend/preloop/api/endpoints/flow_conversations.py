@@ -28,6 +28,8 @@ from preloop.schemas.flow_conversation import (
     ConversationMessage,
     RuntimeTurnUpdate,
 )
+from preloop.schemas.session_reader import TurnWindow
+from preloop.services import session_reader
 from preloop.services.flow_conversations import (
     admission_notice,
     budget_notice,
@@ -439,3 +441,43 @@ def runtime_update(
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     return {"stop": row.end_requested}
+
+
+@router.get("/flow-conversations/{conversation_id}/turns")
+@require_permission("view_runtime_sessions")
+def conversation_turns(
+    conversation_id: UUID,
+    limit: int = Query(50, ge=1, le=50),
+    before: int | None = Query(None, ge=1),
+    after: int | None = Query(None, ge=0),
+    around: int | None = Query(None, ge=1),
+    changed_since: int | None = Query(None, ge=0),
+    count_only: bool = False,
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> TurnWindow:
+    """Read the tail or seek by turn without replaying a whole conversation."""
+    if sum(value is not None for value in (before, after, around, changed_since)) > 1:
+        raise HTTPException(422, "Choose one turn position")
+    scope = session_reader.reader_scope(db, current_user)
+    summary = session_reader.resolve(
+        db, current_user, f"thread-{conversation_id}", scope=scope
+    )
+    row = crud.get(db, conversation_id, current_user.account_id)
+    if not row:
+        raise HTTPException(404, "Conversation not found")
+    try:
+        page = crud.turn_window(
+            db,
+            row,
+            limit=limit,
+            before=before,
+            after=after,
+            around=around,
+            changed_since=changed_since,
+            count_only=count_only,
+            costs=scope.costs,
+        )
+    except LookupError as exc:
+        raise HTTPException(404, "Turn not found") from exc
+    return TurnWindow.model_validate({**page, "control": summary.control})

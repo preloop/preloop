@@ -1,0 +1,242 @@
+/** Opt-in Sessions reads. Import this client from the new console only. */
+import { fetchWithAuth } from './api';
+import { REST_API_PREFIX } from './api-path';
+import type { SessionSearchResponse, TerminalLocation } from './types';
+
+export type SessionState = 'live' | 'idle' | 'ended';
+export interface SessionViewFilters {
+  version: 2;
+  agent_id?: string | null;
+  agent_kind?: string | null;
+  state?: SessionState | null;
+  source?: string | null;
+  workspace_id?: string | null;
+  has_artifacts?: string | null;
+  can_continue?: boolean;
+  start_date?: string | null;
+  end_date?: string | null;
+  relative_minutes?: number | null;
+  sort?: 'live' | 'last_activity' | 'started' | 'cost' | 'requests';
+}
+
+export interface SessionControl {
+  version: string;
+  delivery: 'send' | 'queue' | 'blocked';
+  mode: string | null;
+  turn_state: string | null;
+  controller: 'you' | 'other' | 'local' | 'unknown';
+  can_release: boolean;
+  queued_prompts: number;
+  owner: boolean;
+  offline_reason: string | null;
+  remaining_turns: number | null;
+  idle_deadline: string | null;
+}
+
+export interface SessionRow {
+  id: string;
+  runtime_session_id: string | null;
+  conversation_id: string | null;
+  execution_id: string | null;
+  flow_id: string | null;
+  title: string;
+  display_title: string;
+  terminal_location: Pick<TerminalLocation, 'multiplexer' | 'tab_label'> | null;
+  source: string;
+  state: SessionState;
+  agent_id: string | null;
+  agent_kind: string | null;
+  agent_name: string | null;
+  model: string | null;
+  started_at: string;
+  last_activity_at: string;
+  last_exchange_at: string | null;
+  duration_seconds: number;
+  turn_count: number;
+  request_count: number;
+  estimated_cost: number | null;
+  can_continue: boolean;
+  control: SessionControl;
+  match_id: string | null;
+  excerpt: string | null;
+}
+
+export interface SessionQuery {
+  query?: string;
+  filters?: SessionViewFilters;
+  cursor?: string | null;
+  count_only?: boolean;
+  include_snippet_text?: boolean;
+}
+
+export interface SessionPage {
+  items: SessionRow[];
+  total: number;
+  next_cursor: string | null;
+  snapshot: string;
+  coverage: 'indexed' | 'names_only' | null;
+}
+
+export interface ReaderTurn {
+  id: string;
+  timestamp: string;
+  prompt: string | null;
+  answer: string | null;
+  status: string | null;
+  turn: number | null;
+  execution_id: string | null;
+  model: string | null;
+  total_tokens: number | null;
+  estimated_cost: number | null;
+  tools: Array<{
+    id: string;
+    name: string | null;
+    decision: 'allowed' | 'held' | 'denied' | 'unknown';
+  }>;
+  tool_count: number;
+  truncated: boolean;
+}
+
+export interface TurnWindow {
+  items: ReaderTurn[];
+  total: number;
+  watermark: number;
+  latest_seq: number;
+  next_before: string | null;
+  next_after: string | null;
+  control: SessionControl;
+  reset: boolean;
+}
+
+export interface SessionViewDefinition {
+  name: string;
+  query: string;
+  filters: SessionViewFilters;
+  visibility?: 'private' | 'account';
+}
+
+export interface SavedSessionView extends Omit<
+  SessionViewDefinition,
+  'filters'
+> {
+  id: string;
+  owned_by_caller: boolean;
+  visibility: 'private' | 'account';
+  filters: SessionViewFilters | Record<string, unknown>;
+  mode: 'keyword' | 'hybrid' | 'semantic';
+}
+
+export class SessionReadError extends Error {
+  constructor(public readonly status: number) {
+    super('Session request failed (' + status + ')');
+  }
+}
+
+async function request<T>(
+  path: string,
+  signal?: AbortSignal,
+  method = 'GET',
+  body?: unknown
+): Promise<T> {
+  const response = await fetchWithAuth(REST_API_PREFIX + path, {
+    method,
+    signal,
+    cache: 'no-store',
+    ...(body === undefined
+      ? {}
+      : {
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        }),
+  });
+  if (!response.ok) throw new SessionReadError(response.status);
+  return response.status === 204 ? (undefined as T) : response.json();
+}
+
+/** Search text stays in the POST body, including for filter-only counts. */
+export function querySessions(
+  query: SessionQuery = {},
+  signal?: AbortSignal
+): Promise<SessionPage> {
+  return request('/sessions/query', signal, 'POST', { ...query, limit: 50 });
+}
+
+export function resolveSession(
+  id: string,
+  signal?: AbortSignal
+): Promise<SessionRow> {
+  return request(
+    '/sessions/resolve?' + new URLSearchParams({ session_id: id }),
+    signal
+  );
+}
+
+export type TurnPosition =
+  | { before: string }
+  | { after: string }
+  | { around: string }
+  | { changed_since: number }
+  | { count_only: true };
+export type TurnTarget =
+  { conversation_id: string } | { runtime_session_id: string };
+
+export function readSessionTurns(
+  target: TurnTarget,
+  position?: TurnPosition,
+  signal?: AbortSignal
+): Promise<TurnWindow> {
+  const path =
+    'conversation_id' in target && target.conversation_id
+      ? '/flow-conversations/' + encodeURIComponent(target.conversation_id)
+      : 'runtime_session_id' in target && target.runtime_session_id
+        ? '/runtime-sessions/' + encodeURIComponent(target.runtime_session_id)
+        : null;
+  if (!path) throw new Error('Missing turn target');
+  const params = new URLSearchParams({ limit: '50' });
+  for (const [key, value] of Object.entries(position ?? {}))
+    params.set(key, String(value));
+  return request(path + '/turns?' + params, signal);
+}
+
+const saved = '/runtime-sessions/search/saved';
+const viewPath = (id: string): string => saved + '/' + encodeURIComponent(id);
+
+export const sessionViews = {
+  list(
+    offset = 0,
+    signal?: AbortSignal
+  ): Promise<{ items: SavedSessionView[]; total: number }> {
+    return request(saved + '?limit=50&offset=' + offset, signal);
+  },
+  get(id: string, signal?: AbortSignal): Promise<SavedSessionView> {
+    return request(viewPath(id), signal);
+  },
+  create(view: SessionViewDefinition): Promise<SavedSessionView> {
+    return request(saved, undefined, 'POST', {
+      visibility: 'private',
+      ...view,
+    });
+  },
+  update(
+    id: string,
+    changes: Partial<SessionViewDefinition>
+  ): Promise<SavedSessionView> {
+    return request(viewPath(id), undefined, 'PATCH', changes);
+  },
+  remove(id: string): Promise<void> {
+    return request(viewPath(id), undefined, 'DELETE');
+  },
+  run(
+    id: string,
+    cursor?: string,
+    signal?: AbortSignal
+  ): Promise<{
+    saved_search: SavedSessionView;
+    search: SessionPage | SessionSearchResponse;
+  }> {
+    return request(viewPath(id) + '/run', signal, 'POST', {
+      cursor,
+      limit: 50,
+    });
+  },
+};

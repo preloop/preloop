@@ -193,8 +193,14 @@ class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
             SessionSavedSearch.filters_version == FILTER_SCHEMA_VERSION,
             SessionSavedSearch.owner_user_id == user_id,
         )
-        return db.scalar(
-            statement.with_for_update().execution_options(populate_existing=True)
+        # Serialize partial edits so two changes cannot jointly remove both
+        # the query and the last meaningful filter.
+        return (
+            db.execute(
+                statement.with_for_update().execution_options(populate_existing=True)
+            )
+            .scalars()
+            .one_or_none()
         )
 
     def list_visible(

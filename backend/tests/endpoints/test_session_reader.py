@@ -1,0 +1,559 @@
+"""Scoped session pages, typed aliases and bounded change reads."""
+
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from preloop.models import models
+from preloop.models.crud import crud_runtime_session
+from sqlalchemy import String, case, cast, func, insert, literal, select
+from sqlalchemy.orm import Session
+
+from tests.endpoints.test_agent_control_persistence import _setup_controllable_agent
+from tests.endpoints.test_agent_sessions import _session
+from tests.endpoints.test_session_saved_search_api import (
+    SAVED_URL,
+    _act_as,
+    _colleague,
+    _indexed_session,
+)
+from tests.services import test_flow_conversations
+
+thread = test_flow_conversations.thread
+
+QUERY = "/api/v1/sessions/query"
+RESOLVE = "/api/v1/sessions/resolve"
+
+
+def test_live_first_snapshot_and_control(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Scope and admit rows before counting, even on a one-row page."""
+    agent, _ = _setup_controllable_agent(
+        client, db_session, test_user, session_source_id="example-reader"
+    )
+    active = crud_runtime_session.get(db_session, agent.runtime_session_id)
+    assert active is not None
+    active.last_activity_at = datetime.now(UTC)
+    active.title = "Check retries"
+    active.terminal_location = {
+        "multiplexer": "herdr",
+        "tab_label": " api\x1f-fixes ",
+        "terminal_title": "private",
+        "tab_id": "hidden",
+    }
+    _session(db_session, test_user, ago=timedelta(days=2))
+    db_session.commit()
+    response = client.post(QUERY, json={"limit": 1})
+    assert response.status_code == 200, response.text
+    page = response.json()
+    assert page["total"] == 2
+    assert page["items"][0]["display_title"] == "api-fixes · Check retries"
+    assert "private" not in response.text and "hidden" not in response.text
+    _session(db_session, test_user)
+    second = client.post(QUERY, json={"cursor": page["next_cursor"]}).json()
+    assert second["total"] == 2 and second["items"][0]["state"] == "idle"
+    filters = {"can_continue": True}
+    admitted = client.post(QUERY, json={"filters": filters}).json()
+    assert admitted["total"] == 1
+    assert admitted["items"][0]["control"]["delivery"] == "queue"
+    agent.lifecycle_state = "disabled"
+    db_session.commit()
+    assert client.post(QUERY, json={"filters": filters}).json()["total"] == 0
+
+
+def test_filter_only_view(client: TestClient) -> None:
+    """A blank question needs a meaningful, versioned definition."""
+    data = {"name": "Live", "query": ""}
+    for invalid in ({}, {"version": 2}, {"version": 2, "sort": "cost"}):
+        assert (
+            client.post(SAVED_URL, json={**data, "filters": invalid}).status_code == 422
+        )
+    filters = {"version": 2, "state": "live", "relative_minutes": 60}
+    response = client.post(SAVED_URL, json={**data, "filters": filters})
+    assert response.status_code == 201, response.text
+    saved = response.json()
+    url = f"{SAVED_URL}/{saved['id']}"
+    assert saved["visibility"] == "private"
+    assert client.patch(url, json={"filters": {}}).status_code == 422
+    page = client.post(f"{url}/run", json={}).json()
+    assert page["search"]["total"] == 0
+    assert page["saved_search"]["filters"]["relative_minutes"] == 60
+
+
+def test_hosted_alias_and_delta(
+    client: TestClient, db_session: Session, thread: models.FlowConversation
+) -> None:
+    """Binding replaces one canonical id and preserves old typed links."""
+    from preloop.models.crud import crud_api_usage, flow_conversation
+
+    crud_api_usage.log_gateway_request(
+        db_session,
+        endpoint="/example",
+        method="POST",
+        status_code=200,
+        duration=0.1,
+        account_id=str(thread.account_id),
+        user_id=str(thread.owner_user_id),
+        flow_id=str(thread.flow_id),
+        flow_execution_id=str(thread.execution_id),
+        model_alias="example",
+        provider_name="example",
+        total_tokens=10,
+        estimated_cost=0.01,
+        cost_source="catalog",
+    )
+    alias = f"thread-{thread.id}"
+    row = client.get(RESOLVE, params={"session_id": alias}).json()
+    assert row["id"] == alias and not row["can_continue"]
+    assert row["model"] == "example" and row["request_count"] == 1
+    url = f"/api/v1/flow-conversations/{thread.id}/turns"
+    window = client.get(url).json()
+    assert len(window["items"]) == 1
+    assert window["items"][0]["total_tokens"] == 10
+    assert window["items"][0]["estimated_cost"] == 0.01
+    flow_conversation.runtime_turn(
+        db_session, thread, turn=1, answer="Part", finished=False, error=False
+    )
+    delta = client.get(url, params={"changed_since": window["watermark"]}).json()
+    assert delta["items"][0]["answer"] == "Part"
+    assert not client.get(url, params={"changed_since": delta["watermark"]}).json()[
+        "items"
+    ]
+    flow_conversation.runtime_turn(
+        db_session, thread, turn=1, answer="Done", finished=True, error=False
+    )
+    runtime = crud_runtime_session.upsert_by_source(
+        db_session,
+        account_id=thread.account_id,
+        session_source_type="flow_execution",
+        session_source_id=str(thread.execution_id),
+        started_at=datetime.now(UTC),
+    )
+    db_session.commit()
+    assert client.get(RESOLVE, params={"session_id": alias}).json()["id"] == str(
+        runtime.id
+    )
+    page = client.post(QUERY, json={}).json()
+    assert page["total"] == 1 and page["items"][0]["can_continue"]
+
+
+def test_turn_window(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A late tool receipt changes its turn without shifting older boundaries."""
+    runtime = _session(db_session, test_user, prompt=None)
+    now = datetime.now(UTC)
+    prompts = [
+        models.RuntimeSessionActivity(
+            account_id=test_user.account_id,
+            runtime_session_id=runtime.id,
+            activity_type="user_prompt",
+            timestamp=now + timedelta(seconds=i),
+            metadata_={"request_body": "private" * 10000},
+        )
+        for i in range(5)
+    ]
+    db_session.add_all(prompts)
+    db_session.commit()
+    url = f"/api/v1/runtime-sessions/{runtime.id}/turns"
+    result = client.get(url, params={"limit": 2})
+    assert result.status_code == 200, result.text
+    assert "private" not in result.text and len(result.content) < 8000
+    page = result.json()
+    assert page["total"] == 5
+    assert [turn["id"] for turn in page["items"]] == [str(p.id) for p in prompts[-2:]]
+    receipt = models.RuntimeSessionActivity(
+        account_id=test_user.account_id,
+        runtime_session_id=runtime.id,
+        timestamp=now + timedelta(seconds=1.5),
+        activity_type="tool_call",
+        tool_name="read",
+        status="refused",
+        summary="private",
+    )
+    db_session.add(receipt)
+    db_session.commit()
+    changed = client.get(url, params={"changed_since": page["watermark"]}).json()
+    assert [item["id"] for item in changed["items"]] == [str(prompts[1].id)]
+    assert changed["items"][0]["tools"][0]["decision"] == "denied"
+    assert "private" not in str(changed)
+    older = client.get(url, params={"before": page["next_before"]}).json()
+    assert len(older["items"]) == 3
+    assert client.get(url, params={"around": str(uuid4())}).status_code == 404
+    assert client.get(url, params={"after": "bad", "before": "bad"}).status_code == 422
+
+
+def test_scale_and_stable_ties(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Page fifty rows at a time through a synthetic account with tied dates."""
+    now = datetime.now(UTC)
+    seed = func.generate_series(1, 20418).column_valued("seed")
+    db_session.execute(
+        insert(models.RuntimeSession).from_select(
+            [
+                "id",
+                "account_id",
+                "session_source_type",
+                "session_source_id",
+                "started_at",
+                "ended_at",
+            ],
+            select(
+                func.gen_random_uuid(),
+                literal(test_user.account_id),
+                literal("custom"),
+                cast(seed, String),
+                literal(now),
+                case((seed > 61, now)),
+            ),
+        )
+    )
+    db_session.flush()
+    page = client.post(QUERY, json={}).json()
+    assert page["total"] == 20418 and len(page["items"]) == 50
+    assert {row["state"] for row in page["items"]} == {"live"}
+    ids = {row["id"] for row in page["items"]}
+    next_page = client.post(QUERY, json={"cursor": page["next_cursor"]}).json()
+    assert [row["state"] for row in next_page["items"]] == ["live"] * 11 + [
+        "ended"
+    ] * 39
+    assert ids.isdisjoint(row["id"] for row in next_page["items"])
+    ids.update(row["id"] for row in next_page["items"])
+    for _ in range(3, 51):
+        next_page = client.post(QUERY, json={"cursor": next_page["next_cursor"]}).json()
+        ids.update(row["id"] for row in next_page["items"])
+    assert len(ids) == 2500 and next_page["total"] == 20418
+    wrong = {"cursor": page["next_cursor"], "filters": {"state": "ended"}}
+    assert client.post(QUERY, json=wrong).status_code == 422
+    count = client.post(
+        QUERY, json={"count_only": True, "filters": {"state": "ended"}}
+    ).json()
+    assert count["items"] == [] and count["total"] == 20418 - 61
+
+
+def test_search_saved_view_reruns_as_viewer(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A shared question cannot disclose a removed session or a private excerpt."""
+    runtime = _indexed_session(db_session, test_user.account_id, "visible amber")
+    colleague = _colleague(db_session, test_user.account_id)
+    view = {
+        "query": "amber",
+        "name": "Example",
+        "filters": {"version": 2},
+        "visibility": "account",
+    }
+    response = client.post(SAVED_URL, json=view)
+    assert response.status_code == 201, response.text
+    url = f"{SAVED_URL}/{response.json()['id']}/run"
+    first = client.post(url, json={})
+    assert first.status_code == 200, first.text
+    assert first.json()["search"]["items"][0]["excerpt"] == "visible amber"
+    _act_as(app, colleague)
+    monkeypatch.setattr(
+        "preloop.services.session_reader.own_work_user_id", lambda db, user: user.id
+    )
+    assert client.post(url, json={}).json()["search"]["total"] == 0
+    assert client.post(QUERY, json={"query": "amber"}).json()["items"] == []
+    assert client.get(RESOLVE, params={"session_id": runtime.id}).status_code == 404
+    assert client.get(f"/api/v1/runtime-sessions/{runtime.id}/turns").status_code == 404
+    monkeypatch.undo()
+    db_session.delete(runtime)
+    db_session.commit()
+    assert client.post(url, json={}).json()["search"]["total"] == 0
+
+
+def test_thread_cap_idle_and_multiple_runs(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    thread: models.FlowConversation,
+    app: FastAPI,
+) -> None:
+    """The original id survives resume. Ownership and the current gate still apply."""
+    from preloop.models.crud import crud_flow_execution, flow_conversation
+    from preloop.models.schemas.flow_execution import FlowExecutionCreate
+
+    def admitted() -> int:
+        return int(
+            client.post(QUERY, json={"filters": {"can_continue": True}}).json()["total"]
+        )
+
+    def bind() -> str:
+        runtime = crud_runtime_session.upsert_by_source(
+            db_session,
+            account_id=test_user.account_id,
+            session_source_type="flow_execution",
+            session_source_id=str(thread.execution_id),
+            started_at=datetime.now(UTC),
+        )
+        db_session.commit()
+        return str(runtime.id)
+
+    first = bind()
+    flow_conversation.runtime_turn(
+        db_session, thread, turn=1, answer="Ready", finished=True, error=False
+    )
+    assert admitted() == 1
+    thread.idle_deadline = datetime.now(UTC) - timedelta(seconds=30)
+    db_session.commit()
+    assert admitted() == 0
+    flow_conversation.admit(
+        db_session, thread, text="Again", request_id=uuid4(), starting=True
+    )
+    run = crud_flow_execution.create(
+        db_session,
+        FlowExecutionCreate.model_validate(
+            {"flow_id": thread.flow_id, "status": "RUNNING"}
+        ),
+    )
+    flow_conversation.bind_execution(db_session, thread, UUID(str(run.id)))
+    second = bind()
+    assert first != second
+    assert client.get(RESOLVE, params={"session_id": second}).json()["id"] == first
+    flow_conversation.runtime_turn(
+        db_session, thread, turn=2, answer="Done", finished=True, error=False
+    )
+    assert admitted() == 1
+    thread.max_turns = 2
+    db_session.commit()
+    assert admitted() == 0
+    thread.max_turns = 4
+    db_session.commit()
+    _act_as(app, _colleague(db_session, test_user.account_id))
+    assert admitted() == 0
+    result = client.post(QUERY, json={}).json()
+    assert result["total"] == 1 and result["items"][0]["turn_count"] == 2
+    url = f"/api/v1/flow-conversations/{thread.id}/turns"
+    tail = client.get(url, params={"limit": 1}).json()
+    assert tail["items"][0]["turn"] == 2
+    assert tail["control"]["delivery"] == "blocked"
+    assert (
+        client.get(url, params={"before": tail["next_before"]}).json()["items"][0][
+            "turn"
+        ]
+        == 1
+    )
+
+
+def test_model_metering_focus_and_deleted_anchor(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Group requests into one turn, mask previews and authorize costs separately."""
+    runtime = _session(db_session, test_user, prompt=None)
+    now = datetime.now(UTC)
+
+    def event(
+        kind: str, index: int, **metadata: object
+    ) -> models.RuntimeSessionActivity:
+        return models.RuntimeSessionActivity(
+            account_id=test_user.account_id,
+            runtime_session_id=runtime.id,
+            activity_type=kind,
+            timestamp=now + timedelta(seconds=index),
+            metadata_=metadata,
+        )
+
+    prompt = event("user_prompt", 0)
+    prompt.summary = "password=example-value"
+    usage = str(uuid4())
+    rows = [
+        prompt,
+        event(
+            "model_gateway_call",
+            1,
+            model_alias="model-a",
+            total_tokens=123,
+            estimated_cost=1,
+        ),
+        event(
+            "model_gateway_call",
+            2,
+            model_alias="model-b",
+            api_usage_id=usage,
+            total_tokens=4,
+            estimated_cost=2,
+        ),
+        event("user_prompt", 3),
+    ]
+    db_session.add_all(rows)
+    db_session.commit()
+    url = f"/api/v1/runtime-sessions/{runtime.id}/turns"
+    response = client.get(url, params={"around": usage, "limit": 1})
+    assert response.status_code == 200, response.text
+    assert "example-value" not in response.text
+    page = response.json()
+    assert page["total"] == 2 and page["next_after"] == str(prompt.id)
+    turn = page["items"][0]
+    assert (
+        turn["model"] == "model-b"
+        and turn["total_tokens"] == 127
+        and turn["estimated_cost"] == 3
+    )
+    assert client.get(url, params={"after": page["next_after"]}).json()["items"][0][
+        "id"
+    ] == str(rows[-1].id)
+    monkeypatch.setattr(
+        "preloop.services.session_reader.user_holds_permission", lambda *args: False
+    )
+    assert client.get(url).json()["items"][0]["estimated_cost"] is None
+    db_session.delete(prompt)
+    db_session.commit()
+    assert client.get(url, params={"after": page["next_after"]}).status_code == 404
+
+
+def test_control_receipts_and_revoked_owner_scope(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only acknowledged control releases or claims change the observed holder."""
+    from preloop.models.crud import crud_agent_control_command
+
+    agent, _ = _setup_controllable_agent(
+        client, db_session, test_user, session_source_id="example-control"
+    )
+    agent.owner_user_id = test_user.id
+    agent.control_last_heartbeat_at = datetime.now(UTC)
+    agent.control_session_mode = "remote"
+    db_session.commit()
+    target = str(agent.runtime_session_id)
+
+    def state() -> dict[str, object]:
+        return dict(
+            client.get(RESOLVE, params={"session_id": target}).json()["control"]
+        )
+
+    def command(name: str) -> str:
+        identifier = str(uuid4())
+        crud_agent_control_command.create_command(
+            db_session,
+            account_id=test_user.account_id,
+            managed_agent_id=agent.id,
+            runtime_session_id=agent.runtime_session_id,
+            command_id=identifier,
+            envelope={"name": name, "payload": {"target_session_id": target}},
+            created_by_user_id=test_user.id,
+        )
+        return identifier
+
+    claim = command("request_takeover")
+    before = state()
+    assert before["delivery"] == "send" and not before["can_release"]
+    crud_agent_control_command.mark_acked(
+        db_session,
+        account_id=test_user.account_id,
+        command_id=claim,
+        acked_at=datetime.now(UTC),
+    )
+    held = state()
+    assert held["controller"] == "you" and held["can_release"]
+    assert before["version"] != held["version"]
+    release = command("release")
+    assert state()["can_release"]
+    crud_agent_control_command.mark_acked(
+        db_session,
+        account_id=test_user.account_id,
+        command_id=release,
+        acked_at=datetime.now(UTC),
+    )
+    assert not state()["can_release"]
+    command("send_message")
+    assert state()["queued_prompts"] == 1
+    monkeypatch.setattr(
+        "preloop.services.session_reader.own_work_user_id", lambda db, user: user.id
+    )
+    assert client.post(QUERY, json={}).json()["total"] == 1
+    agent.owner_user_id = None
+    db_session.commit()
+    assert client.post(QUERY, json={}).json()["total"] == 0
+    assert client.get(RESOLVE, params={"session_id": target}).status_code == 404
+
+
+def test_private_view_share_permission_and_name_collision(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refused share or conflicting rename keeps the author's original view."""
+    _act_as(app, _colleague(db_session, test_user.account_id))
+    monkeypatch.setattr(
+        "preloop.api.endpoints.session_saved_searches.user_holds_permission",
+        lambda *args: False,
+    )
+    payload = {
+        "name": "Active",
+        "query": "",
+        "filters": {"version": 2, "state": "live"},
+    }
+    created = client.post(SAVED_URL, json=payload).json()
+    url = f"{SAVED_URL}/{created['id']}"
+    assert client.patch(url, json={"visibility": "account"}).status_code == 403
+    assert client.post(SAVED_URL, json={**payload, "name": "Other"}).status_code == 201
+    assert client.patch(url, json={"name": "Other"}).status_code == 409
+    unchanged = client.get(url).json()
+    assert unchanged["visibility"] == "private" and unchanged["name"] == "Active"
+
+
+def test_list_metering_and_safe_label_changes(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Project model calls separately from prompt counts and respect cost visibility."""
+    runtime = _session(db_session, test_user)
+    runtime.title = "Example"
+    runtime.started_at = datetime.now(UTC) - timedelta(seconds=30)
+    for index in range(2):
+        db_session.add(
+            models.ApiUsage(
+                account_id=test_user.account_id,
+                runtime_session_id=runtime.id,
+                endpoint="/example",
+                method="POST",
+                status_code=200,
+                duration=0.1,
+                action_type="model_gateway",
+                estimated_cost=0.5,
+                model_alias=f"model-{index}",
+                timestamp=datetime.now(UTC) + timedelta(seconds=index),
+            )
+        )
+    db_session.commit()
+    for location, expected in [
+        ({"multiplexer": "herdr", "tab_label": "First"}, "First · Example"),
+        ({"multiplexer": "herdr", "tab_label": "New"}, "New · Example"),
+        ({"multiplexer": "herdr", "tab_label": "  "}, "Example"),
+        ({"multiplexer": "herdr", "tab_label": {"private": 1}}, "Example"),
+        ({"multiplexer": "other", "tab_label": "New"}, "Example"),
+        (None, "Example"),
+    ]:
+        runtime.terminal_location = location
+        db_session.commit()
+        response = client.post(QUERY, json={"filters": {"sort": "cost"}})
+        assert response.status_code == 200, response.text
+        row = response.json()["items"][0]
+        assert row["display_title"] == expected
+        assert row["model"] == "model-1" and row["estimated_cost"] == 1
+        assert row["turn_count"] == 1 and row["request_count"] == 2
+        assert row["duration_seconds"] >= 30
+    monkeypatch.setattr(
+        "preloop.services.session_reader.user_holds_permission", lambda *args: False
+    )
+    assert client.post(QUERY, json={"filters": {"sort": "cost"}}).status_code == 403
+    assert client.post(QUERY, json={}).json()["items"][0]["estimated_cost"] is None

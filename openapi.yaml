@@ -25618,6 +25618,95 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/flow-conversations/{conversation_id}/turns:
+    get:
+      tags:
+      - Flow conversations
+      summary: Conversation Turns
+      description: Read the tail or seek by turn without replaying a whole conversation.
+      operationId: conversation_turns_api_v1_flow_conversations__conversation_id__turns_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: conversation_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Conversation Id
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: before
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+            minimum: 1
+          - type: 'null'
+          title: Before
+      - name: after
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+          title: After
+      - name: around
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+            minimum: 1
+          - type: 'null'
+          title: Around
+      - name: changed_since
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+          title: Changed Since
+      - name: count_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count Only
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TurnWindow'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/flows/{flow_id}/review-grant:
     get:
       tags:
@@ -32559,6 +32648,98 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/runtime-sessions/{runtime_session_id}/turns:
+    get:
+      tags:
+      - Agent Control
+      summary: Runtime Turns
+      description: Load bounded durable turns and a replay position for live progress.
+      operationId: runtime_turns_api_v1_runtime_sessions__runtime_session_id__turns_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: runtime_session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Runtime Session Id
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: before
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 255
+          - type: 'null'
+          title: Before
+      - name: after
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 255
+          - type: 'null'
+          title: After
+      - name: around
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 255
+          - type: 'null'
+          title: Around
+      - name: changed_since
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+          title: Changed Since
+      - name: count_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count Only
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TurnWindow'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/desktop/endpoints:
     get:
       tags:
@@ -35153,6 +35334,80 @@ paths:
           description: Credential verification unavailable
       security:
       - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/sessions/query:
+    post:
+      tags:
+      - Runtime Sessions
+      summary: Query Sessions
+      description: Page or count the current reader's sessions, keeping words out
+        of URLs.
+      operationId: query_sessions_api_v1_sessions_query_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SessionQuery'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/sessions/resolve:
+    get:
+      tags:
+      - Runtime Sessions
+      summary: Resolve Session
+      description: Resolve an exact session or its permanent thread alias in viewer
+        scope.
+      operationId: resolve_session_api_v1_sessions_resolve_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: session_id
+        in: query
+        required: true
+        schema:
+          type: string
+          maxLength: 64
+          title: Session Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionRow'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
       x-restricted-ci: deny
   /api/v1/runtime-sessions/{runtime_session_id}/browser-steps:
     post:
@@ -73981,6 +74236,93 @@ components:
       - expires_in_seconds
       title: QRCodeResponse
       description: Schema for QR code registration response.
+    QueryFilters:
+      properties:
+        version:
+          type: integer
+          const: 2
+          title: Version
+          default: 2
+        state:
+          anyOf:
+          - type: string
+            enum:
+            - live
+            - idle
+            - ended
+          - type: 'null'
+          title: State
+        can_continue:
+          type: boolean
+          title: Can Continue
+          default: false
+        agent_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Agent Id
+        agent_kind:
+          anyOf:
+          - type: string
+            maxLength: 64
+            minLength: 1
+          - type: 'null'
+          title: Agent Kind
+        source:
+          anyOf:
+          - type: string
+            maxLength: 64
+            minLength: 1
+          - type: 'null'
+          title: Source
+        workspace_id:
+          anyOf:
+          - type: string
+            maxLength: 256
+            minLength: 1
+          - type: 'null'
+          title: Workspace Id
+        has_artifacts:
+          anyOf:
+          - type: string
+            maxLength: 64
+            minLength: 1
+          - type: 'null'
+          title: Has Artifacts
+        start_date:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Start Date
+        end_date:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: End Date
+        relative_minutes:
+          anyOf:
+          - type: integer
+            maximum: 5256000.0
+            minimum: 1.0
+          - type: 'null'
+          title: Relative Minutes
+        sort:
+          type: string
+          enum:
+          - live
+          - started
+          - last_activity
+          - cost
+          - requests
+          title: Sort
+          default: live
+      additionalProperties: false
+      type: object
+      title: QueryFilters
+      description: Unsaved requests use the current version by default.
     QueuedPrompt:
       properties:
         command_id:
@@ -80343,6 +80685,71 @@ components:
       - evicted_count_30d
       title: SessionArtifactUsageResponse
       description: Account session-artifact usage against the storage budget.
+    SessionControl:
+      properties:
+        version:
+          type: string
+          title: Version
+        delivery:
+          type: string
+          enum:
+          - send
+          - queue
+          - blocked
+          title: Delivery
+        mode:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Mode
+        turn_state:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Turn State
+        controller:
+          type: string
+          enum:
+          - you
+          - other
+          - local
+          - unknown
+          title: Controller
+          default: unknown
+        can_release:
+          type: boolean
+          title: Can Release
+          default: false
+        offline_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Offline Reason
+        queued_prompts:
+          type: integer
+          title: Queued Prompts
+          default: 0
+        remaining_turns:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Remaining Turns
+        idle_deadline:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Idle Deadline
+        owner:
+          type: boolean
+          title: Owner
+          default: false
+      type: object
+      required:
+      - version
+      - delivery
+      title: SessionControl
+      description: Current admission and observed controller, scoped to this reader.
     SessionEmbeddingCorpus:
       properties:
         vectors:
@@ -80730,6 +81137,40 @@ components:
       required:
       - full_name
       title: SessionOptionRepository
+    SessionPage:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/SessionRow'
+          type: array
+          title: Items
+        total:
+          type: integer
+          title: Total
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+        snapshot:
+          type: string
+          format: date-time
+          title: Snapshot
+        coverage:
+          anyOf:
+          - type: string
+            enum:
+            - indexed
+            - names_only
+          - type: 'null'
+          title: Coverage
+      type: object
+      required:
+      - items
+      - total
+      - snapshot
+      title: SessionPage
+      description: A stable page and independent size of the visible filtered collection.
     SessionProgressReplayResponse:
       properties:
         runtime_session_id:
@@ -80756,6 +81197,168 @@ components:
       - reset
       title: SessionProgressReplayResponse
       description: '``session_progress`` events after a client''s last seen ``seq``.'
+    SessionQuery:
+      properties:
+        query:
+          type: string
+          maxLength: 512
+          title: Query
+          default: ''
+        filters:
+          $ref: '#/components/schemas/QueryFilters'
+        limit:
+          type: integer
+          maximum: 50.0
+          minimum: 1.0
+          title: Limit
+          default: 50
+        cursor:
+          anyOf:
+          - type: string
+            maxLength: 2048
+          - type: 'null'
+          title: Cursor
+        count_only:
+          type: boolean
+          title: Count Only
+          default: false
+        include_snippet_text:
+          type: boolean
+          title: Include Snippet Text
+          default: true
+      additionalProperties: false
+      type: object
+      title: SessionQuery
+      description: One combined name and transcript search, or an unfiltered collection.
+    SessionRow:
+      properties:
+        id:
+          type: string
+          title: Id
+        runtime_session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Runtime Session Id
+        conversation_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Conversation Id
+        execution_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Execution Id
+        flow_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Flow Id
+        title:
+          type: string
+          title: Title
+        display_title:
+          type: string
+          title: Display Title
+        terminal_location:
+          anyOf:
+          - $ref: '#/components/schemas/TabLabel'
+          - type: 'null'
+        source:
+          type: string
+          title: Source
+        agent_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Agent Id
+        agent_kind:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Agent Kind
+        agent_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Agent Name
+        model:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model
+        state:
+          type: string
+          enum:
+          - live
+          - idle
+          - ended
+          title: State
+        started_at:
+          type: string
+          format: date-time
+          title: Started At
+        last_activity_at:
+          type: string
+          format: date-time
+          title: Last Activity At
+        last_exchange_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Exchange At
+        duration_seconds:
+          type: integer
+          title: Duration Seconds
+        turn_count:
+          type: integer
+          title: Turn Count
+        request_count:
+          type: integer
+          title: Request Count
+        estimated_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Estimated Cost
+        can_continue:
+          type: boolean
+          title: Can Continue
+        control:
+          $ref: '#/components/schemas/SessionControl'
+        match_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Match Id
+        excerpt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Excerpt
+      type: object
+      required:
+      - id
+      - title
+      - display_title
+      - source
+      - state
+      - started_at
+      - last_activity_at
+      - duration_seconds
+      - turn_count
+      - request_count
+      - can_continue
+      - control
+      title: SessionRow
+      description: One canonical interaction, including optional hosted routing.
     SessionSavedSearchCreate:
       properties:
         name:
@@ -80768,7 +81371,6 @@ components:
         query:
           type: string
           maxLength: 512
-          minLength: 1
           title: Query
           description: Search text, parsed exactly as the search endpoint parses it.
         mode:
@@ -80783,7 +81385,10 @@ components:
             cannot serve the mode answers with the degraded block rather than an error.'
           default: keyword
         filters:
-          $ref: '#/components/schemas/SessionSearchFilters'
+          anyOf:
+          - $ref: '#/components/schemas/SessionViewFilters'
+          - $ref: '#/components/schemas/SessionSearchFilters'
+          title: Filters
           description: Filters, validated here and stored as the validated object,
             so an unrunnable search cannot be saved.
         max_snippets_per_session:
@@ -80859,7 +81464,10 @@ components:
           - hybrid
           title: Mode
         filters:
-          $ref: '#/components/schemas/SessionSearchFilters'
+          anyOf:
+          - $ref: '#/components/schemas/SessionViewFilters'
+          - $ref: '#/components/schemas/SessionSearchFilters'
+          title: Filters
         max_snippets_per_session:
           type: integer
           title: Max Snippets Per Session
@@ -80954,6 +81562,12 @@ components:
           title: Offset
           description: Sessions to skip.
           default: 0
+        cursor:
+          anyOf:
+          - type: string
+            maxLength: 2048
+          - type: 'null'
+          title: Cursor
       additionalProperties: false
       type: object
       title: SessionSavedSearchRunRequest
@@ -80977,7 +81591,10 @@ components:
             block.
           default: false
         search:
-          $ref: '#/components/schemas/SessionSearchResponse'
+          anyOf:
+          - $ref: '#/components/schemas/SessionSearchResponse'
+          - $ref: '#/components/schemas/SessionPage'
+          title: Search
           description: The ranked page, exactly as the search endpoint would have
             answered the same question, degraded block included.
       type: object
@@ -81030,7 +81647,6 @@ components:
           anyOf:
           - type: string
             maxLength: 512
-            minLength: 1
           - type: 'null'
           title: Query
         mode:
@@ -81044,8 +81660,10 @@ components:
           title: Mode
         filters:
           anyOf:
+          - $ref: '#/components/schemas/SessionViewFilters'
           - $ref: '#/components/schemas/SessionSearchFilters'
           - type: 'null'
+          title: Filters
         max_snippets_per_session:
           anyOf:
           - type: integer
@@ -81696,6 +82314,94 @@ components:
         ``chunk_index`` names the piece of it, so a console or a CLI can open the
 
         session at that turn rather than at the top.'
+    SessionViewFilters:
+      properties:
+        version:
+          type: integer
+          const: 2
+          title: Version
+        state:
+          anyOf:
+          - type: string
+            enum:
+            - live
+            - idle
+            - ended
+          - type: 'null'
+          title: State
+        can_continue:
+          type: boolean
+          title: Can Continue
+          default: false
+        agent_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Agent Id
+        agent_kind:
+          anyOf:
+          - type: string
+            maxLength: 64
+            minLength: 1
+          - type: 'null'
+          title: Agent Kind
+        source:
+          anyOf:
+          - type: string
+            maxLength: 64
+            minLength: 1
+          - type: 'null'
+          title: Source
+        workspace_id:
+          anyOf:
+          - type: string
+            maxLength: 256
+            minLength: 1
+          - type: 'null'
+          title: Workspace Id
+        has_artifacts:
+          anyOf:
+          - type: string
+            maxLength: 64
+            minLength: 1
+          - type: 'null'
+          title: Has Artifacts
+        start_date:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Start Date
+        end_date:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: End Date
+        relative_minutes:
+          anyOf:
+          - type: integer
+            maximum: 5256000.0
+            minimum: 1.0
+          - type: 'null'
+          title: Relative Minutes
+        sort:
+          type: string
+          enum:
+          - live
+          - started
+          - last_activity
+          - cost
+          - requests
+          title: Sort
+          default: live
+      additionalProperties: false
+      type: object
+      required:
+      - version
+      title: SessionViewFilters
+      description: Portable criteria. A saved view never includes a cursor or selection.
     SetInput:
       properties:
         name:
@@ -84166,6 +84872,22 @@ components:
       type: object
       title: SupportedReleaseUpdate
       description: Partial inventory update. Identity keys are immutable.
+    TabLabel:
+      properties:
+        multiplexer:
+          type: string
+          const: herdr
+          title: Multiplexer
+          default: herdr
+        tab_label:
+          type: string
+          title: Tab Label
+      type: object
+      required:
+      - tab_label
+      title: TabLabel
+      description: Only the authorized part of a terminal location needed for the
+        title.
     TeamCreate:
       properties:
         name:
@@ -85331,6 +86053,32 @@ components:
       - masking_by_rule
       title: ToolEvidenceSummary
       description: Counts of stored tool evidence. No values, paths or text.
+    ToolMarker:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+        decision:
+          type: string
+          enum:
+          - allowed
+          - held
+          - denied
+          - unknown
+          title: Decision
+      type: object
+      required:
+      - id
+      - name
+      - decision
+      title: ToolMarker
+      description: Bounded decision evidence, without inputs or outputs.
     ToolRuleIndexRow:
       properties:
         shadowed:
@@ -86217,6 +86965,117 @@ components:
       - id
       title: TreeNode
       description: A runtime session or an unclaimed process invocation.
+    Turn:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        timestamp:
+          type: string
+          format: date-time
+          title: Timestamp
+        prompt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Prompt
+        answer:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Answer
+        model:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model
+        total_tokens:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Total Tokens
+        estimated_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Estimated Cost
+        tools:
+          items:
+            $ref: '#/components/schemas/ToolMarker'
+          type: array
+          title: Tools
+        tool_count:
+          type: integer
+          title: Tool Count
+          default: 0
+        status:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Status
+        turn:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Turn
+        execution_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Execution Id
+        truncated:
+          type: boolean
+          title: Truncated
+          default: false
+      type: object
+      required:
+      - id
+      - timestamp
+      title: Turn
+      description: One turn with bounded speaker previews and event markers.
+    TurnWindow:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/Turn'
+          type: array
+          title: Items
+        total:
+          type: integer
+          title: Total
+        next_before:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Before
+        next_after:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next After
+        watermark:
+          type: integer
+          title: Watermark
+        latest_seq:
+          type: integer
+          title: Latest Seq
+          default: 0
+        control:
+          $ref: '#/components/schemas/SessionControl'
+        reset:
+          type: boolean
+          title: Reset
+          default: false
+      type: object
+      required:
+      - items
+      - total
+      - watermark
+      - control
+      title: TurnWindow
+      description: Chronological turns, plus the independent live and control positions.
     URLSource:
       properties:
         source:
