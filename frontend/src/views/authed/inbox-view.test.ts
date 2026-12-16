@@ -135,6 +135,28 @@ describe('Inbox, the routed queue', () => {
     resetConsolePreferencesForTest();
   });
 
+  it('scopes a standalone Inbox to a fresh Web Crypto identity', async () => {
+    const uuid = sinon.stub(crypto, 'randomUUID');
+    uuid.onFirstCall().returns('00000000-0000-4000-8000-000000000001');
+    uuid.onSecondCall().returns('00000000-0000-4000-8000-000000000002');
+    const first = await mount();
+    const second = await mount();
+    expect(first['cache']!.scope.person).to.equal(
+      'inbox-00000000-0000-4000-8000-000000000001'
+    );
+    expect(second['cache']!.scope.person).to.equal(
+      'inbox-00000000-0000-4000-8000-000000000002'
+    );
+  });
+
+  it('requires secure bytes when randomUUID is unavailable', () => {
+    sinon.stub(crypto, 'randomUUID').value(undefined);
+    sinon.stub(crypto, 'getRandomValues').throws(new Error('No secure bytes'));
+    const view = document.createElement('inbox-view') as InboxView;
+    expect(() => view.connectedCallback()).to.throw('No secure bytes');
+    expect(view['cache']).to.equal(undefined);
+  });
+
   it('states the routed count and opens the first item without a click', async () => {
     const view = await mount();
     await ready(view);

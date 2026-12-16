@@ -71,6 +71,7 @@ import { unifiedWebSocketManager } from '../../services/unified-websocket-manage
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../../styles/reduced-motion';
 import { formatLocalDateTime, formatRelativeTime } from '../../utils/date';
+import { randomUuid } from '../../utils/random-uuid';
 
 /** Icons the mock uses per kind, from the product's icon set. */
 const KIND_ICON: Record<InboxKind, string> = {
@@ -549,7 +550,7 @@ export class InboxView extends LitElement {
       this.cache = session.cache;
     } else {
       // A private cache for this element only, never shared across people.
-      const local = `inbox-${Math.random().toString(36).slice(2)}`;
+      const local = `inbox-${randomUuid()}`;
       this.cache = new ConsoleReadCache({
         person: local,
         effectivePerson: local,

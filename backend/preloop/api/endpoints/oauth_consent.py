@@ -13,8 +13,8 @@ Routes:
 import html
 import logging
 import os
-import re
 from pathlib import Path
+from string import ascii_letters, ascii_lowercase, digits
 from urllib.parse import urlencode, urlparse
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response
@@ -50,6 +50,11 @@ _TEMPLATE_DIR = Path(__file__).resolve().parent.parent.parent / "templates"
 _CLI_CLIENT_ID = "cli"
 _CLI_MANUAL_REDIRECT_URI = "urn:ietf:wg:oauth:2.0:oob"
 _CLI_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+# OAuth authorization codes retain the exact registered URI in a VARCHAR(2048).
+_MAX_REDIRECT_LENGTH = 2048
+_SCHEME_CHARS = frozenset(ascii_lowercase + digits + "-")
+_PKCE_CHARS = frozenset(ascii_letters + digits + "_-")
+_CALLBACK_PATH_CHARS = _PKCE_CHARS | {"/"}
 
 
 def _jinja_env() -> Environment:
@@ -76,6 +81,8 @@ def _validate_client_and_redirect(client_id: str, redirect_uri: str) -> dict:
     """
     from preloop.models.crud.oauth_mcp_client import crud_oauth_mcp_client
 
+    if len(redirect_uri) > _MAX_REDIRECT_LENGTH:
+        return {"error": "Invalid redirect_uri", "client_name": ""}
     if client_id == _CLI_CLIENT_ID and redirect_uri == _CLI_MANUAL_REDIRECT_URI:
         return {"error": None, "client_name": "Preloop CLI"}
     try:
@@ -193,20 +200,30 @@ class OAuthConsentRequest(BaseModel):
 def _reviewed_destination(payload: OAuthConsentRequest) -> bool:
     """Limit native returns to registered RFC 8252 private-use paths with PKCE."""
     uri = payload.redirect_uri
+    if len(uri) > _MAX_REDIRECT_LENGTH:
+        return False
     if uri == _CLI_MANUAL_REDIRECT_URI:
         return payload.client_id == _CLI_CLIENT_ID
     parsed = urlparse(uri)
     if parsed.scheme in {"http", "https"}:
         return bool(parsed.hostname)
-    return bool(
+    # Check the original spelling. URL parsing normalizes scheme case and
+    # separates query and fragment text that a native callback must reject.
+    scheme, separator, path = uri.partition(":/")
+    if not separator or not path or path.startswith("/") or parsed.netloc:
+        return False
+    labels = scheme.split(".")
+    return (
         payload.client_id != _CLI_CLIENT_ID
-        and re.fullmatch(
-            r"[a-z][a-z0-9-]*(?:[.][a-z][a-z0-9-]*)+:/[A-Za-z0-9_/-]+", uri
+        and len(labels) >= 2
+        and all(
+            label and label[0] in ascii_lowercase and _SCHEME_CHARS.issuperset(label)
+            for label in labels
         )
-        and not parsed.netloc
-        and not uri.startswith(parsed.scheme + "://")
-        and re.fullmatch(r"[A-Za-z0-9_-]{43}", payload.code_challenge)
-        and payload.state
+        and _CALLBACK_PATH_CHARS.issuperset(path)
+        and len(payload.code_challenge) == 43
+        and _PKCE_CHARS.issuperset(payload.code_challenge)
+        and bool(payload.state)
     )
 
 
