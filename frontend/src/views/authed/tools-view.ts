@@ -608,6 +608,15 @@ export class ToolsView extends LitElement {
     consoleDialogStyles,
     unsafeCSS(consoleStyles),
     css`
+      @media (max-width: 767px), (pointer: coarse) {
+        connections-view [slot='more'] {
+          --sl-input-height-small: 44px;
+        }
+        connections-view [slot='more'] sl-menu-item::part(base) {
+          min-height: 44px;
+          align-items: center;
+        }
+      }
       sl-tab-group[page-tabs]::part(nav) {
         display: none;
       }

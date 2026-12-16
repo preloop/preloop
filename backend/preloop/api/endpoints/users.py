@@ -2,7 +2,7 @@
 
 import logging
 from datetime import datetime, timezone
-from typing import Annotated, Any, List, Optional
+from typing import Annotated, Any, List, Literal, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -328,6 +328,15 @@ def list_users(
     }
 
 
+class MemberSignIn(BaseModel):
+    """The same membership facts as Users, only for available profiles."""
+
+    user_source: str
+    oauth_provider: str | None
+    email_verified: bool | None
+    last_login: datetime | None
+
+
 class PersonRow(BaseModel):
     """One member or invitation on the People page.
 
@@ -347,6 +356,7 @@ class PersonRow(BaseModel):
     tool_set_id: str | None = None
     tool_set_name: str | None = None
     last_activity: datetime | None = None
+    sign_in: MemberSignIn | None = None
     expires_at: datetime | None = None
     invited_by: str | None = None
     accepted_user_id: str | None = None
@@ -359,6 +369,7 @@ class PeopleResponse(BaseModel):
     items: list[PersonRow]
     next_cursor: str | None
     counts: dict[str, int]
+    role_origins: dict[UUID, bool] | None = None
 
 
 def _member_rows(db: Session, account_id: UUID, ids: list[UUID]) -> dict[UUID, Any]:
@@ -367,13 +378,17 @@ def _member_rows(db: Session, account_id: UUID, ids: list[UUID]) -> dict[UUID, A
 
     users = {
         u.id: u
-        for u in (crud_user.get(db, id=i) for i in ids)
-        if u is not None and u.account_id == account_id
+        for u in crud_user.get_by_ids(db, account_id=str(account_id), user_ids=ids)
     }
     if not users:
         return {}
     profiles, roles = identity_directory.projections_for_memberships(
         db, membership_ids=list(users)
+    )
+    identities = people_directory.role_identities(
+        db,
+        account_id,
+        {r["id"] for direct, inherited in roles.values() for r in direct + inherited},
     )
     details = people_directory.member_details(db, account_id, list(users))
     names = tool_sets.set_names(
@@ -384,6 +399,7 @@ def _member_rows(db: Session, account_id: UUID, ids: list[UUID]) -> dict[UUID, A
     for member_id, user in users.items():
         profile = profiles[member_id]
         direct, inherited = roles[member_id]
+        visible = profile.identity_status != "quarantined"
         rows[member_id] = PersonRow(
             key=f"m:{member_id}",
             kind="member",
@@ -392,14 +408,28 @@ def _member_rows(db: Session, account_id: UUID, ids: list[UUID]) -> dict[UUID, A
             email=profile.email,
             state="active" if user.is_active else "inactive",
             role=people_directory.role_label(
-                [r["name"] for r in direct + inherited],
+                [
+                    identities[r["id"]]
+                    for r in direct + inherited
+                    if r["id"] in identities
+                ],
                 approver=details[member_id]["approver"],
                 role_controls=controls,
             ),
             teams=details[member_id]["teams"],
             tool_set_id=str(user.tool_set_id) if user.tool_set_id else None,
             tool_set_name=names.get(user.tool_set_id) if user.tool_set_id else None,
-            last_activity=user.last_login,
+            last_activity=user.last_login if visible else None,
+            sign_in=MemberSignIn(
+                user_source=user.user_source,
+                oauth_provider=user.oauth_provider
+                if user.user_source == "oauth"
+                else None,
+                email_verified=profile.email_verified if profile.email else None,
+                last_login=user.last_login,
+            )
+            if visible
+            else None,
         )
     return rows
 
@@ -421,7 +451,7 @@ def _invitation_rows(
         if set_id:
             set_ids.add(set_id)
     teams = people_directory.team_names(db, account_id, team_ids)
-    roles = people_directory.role_names(db, account_id, role_ids)
+    roles = people_directory.role_identities(db, account_id, role_ids)
     sets = tool_sets.set_names(db, account_id, set_ids)
     controls = multiuser.access_control() is not None
     rows: dict[UUID, Any] = {}
@@ -439,7 +469,11 @@ def _invitation_rows(
             email=row.email,
             state=state,
             role=people_directory.role_label(
-                [roles.get(r, "") for r in people_directory.parse_ids(row.role_ids)],
+                [
+                    roles[r]
+                    for r in people_directory.parse_ids(row.role_ids)
+                    if r in roles
+                ],
                 approver=workflow_id is not None,
                 role_controls=controls,
             ),
@@ -467,6 +501,8 @@ def list_people(
     team_id: UUID | None = None,
     tool_set_id: UUID | None = None,
     role: str | None = None,
+    role_origin: Annotated[list[UUID] | None, Query(max_length=50)] = None,
+    part: Literal["page", "count", "both"] = "both",
     descending: bool = False,
     cursor: str | None = None,
     limit: int = 50,
@@ -483,6 +519,9 @@ def list_people(
         team_id: Members of, or invitations planned for, this team.
         tool_set_id: Members assigned, or invitations planned with, this set.
         role: ``admin``, ``member`` or ``approver``.
+        role_origin: Check stored origins for IDs from the installed role
+            catalogue. Returns no members, permissions or additional IDs.
+        part: Page or count only. Defaults to both for existing readers.
         descending: List names in reverse alphabetical order.
         cursor: ``next_cursor`` of the previous page.
         limit: Page size, at most 200.
@@ -495,6 +534,17 @@ def list_people(
     """
     from preloop.models.crud import people_directory
 
+    controls = multiuser.access_control() is not None
+    if role_origin:
+        origins = None
+        if controls:
+            identities = people_directory.role_identities(
+                db, current_user.account_id, set(role_origin)
+            )
+            origins = {key: role.system for key, role in identities.items()}
+        return PeopleResponse(
+            items=[], next_cursor=None, counts={}, role_origins=origins
+        )
     states: list[str] = []
     for value in state or []:
         states.extend(
@@ -511,6 +561,7 @@ def list_people(
         team_id=team_id,
         tool_set_id=tool_set_id,
         role=role,  # type: ignore[arg-type]
+        role_controls=controls,
     )
     now = datetime.now(timezone.utc)
     try:
@@ -518,6 +569,7 @@ def list_people(
             db,
             account_id=current_user.account_id,
             flt=flt,
+            part=part,
             descending=descending,
             cursor=cursor,
             limit=limit,
@@ -525,6 +577,8 @@ def list_people(
         )
     except people_directory.CursorError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+    if part == "count":
+        return PeopleResponse(items=[], next_cursor=None, counts=page.counts)
     account_id = current_user.account_id
     members = _member_rows(
         db, account_id, [i for kind, i in page.keys if kind == "member"]

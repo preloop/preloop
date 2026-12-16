@@ -158,6 +158,32 @@ describe('invite-person', () => {
     localStorage.removeItem('accessToken');
   });
 
+  it('does not infer agent access from an admin name or missing permissions', async () => {
+    localStorage.setItem('accessToken', 'local');
+    stubApi();
+    const el = await openDialog();
+    await fillPerson(el, 'Admin');
+    expect(el.roleLimit).to.equal('This role cannot connect agents.');
+  });
+
+  it('never selects a custom namesake as the default role', () => {
+    const custom = { ...roles[1]!, id: 'custom', is_system_role: false };
+    const draft = {
+      email: 'member@example.com',
+      role: 'member' as const,
+      rolesEnforced: true,
+      teamIds: [],
+      toolSet: NO_TOOLS,
+      workflowId: '',
+    };
+    expect(
+      invitationBody({ ...draft, roles: [custom, ...roles] }).role_ids
+    ).to.deep.equal(['r-exec']);
+    expect(
+      invitationBody({ ...draft, roles: [custom] }).role_ids
+    ).to.deep.equal([]);
+  });
+
   it('builds the exact invitation body from labels', () => {
     expect(
       invitationBody({

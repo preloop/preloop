@@ -10,12 +10,10 @@ import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
-import { ApiError, fetchWithAuth } from '../../api';
+import { ApiError, fetchWithAuth, getFeatures } from '../../api';
 import { REST_API_PREFIX } from '../../api-path';
-import {
-  type ConsoleRouteShape,
-  type ConsoleRouteSkeleton,
-} from '../../components/console-route-skeleton';
+import { peopleShape } from './people-routes';
+import type { ConsoleRouteSkeleton } from '../../components/console-route-skeleton';
 import '../../components/console-route-skeleton';
 import { type ConsoleRow } from '../../components/console-windowed-list';
 import '../../components/console-windowed-list';
@@ -36,7 +34,11 @@ import { enterConsolePage } from '../../console-transition';
 import { hasPermission } from '../../permissions';
 import { pageTitle } from '../../utils/page-title';
 import consoleStyles from '../../styles/console-styles.css?inline';
-import { formatRelativeTime } from '../../utils/date';
+import {
+  formatRelativeTime,
+  formatLocalDateTime,
+  parseUTCDate,
+} from '../../utils/date';
 
 /** One member or invitation, projected for the list. No grants, no tokens. */
 export interface PersonRow {
@@ -52,6 +54,7 @@ export interface PersonRow {
   toolSet: string;
   team: string;
   when?: string;
+  signIn?: SignIn;
   acceptedUserId?: string;
 }
 
@@ -60,6 +63,45 @@ interface ApiRole {
   owner: boolean;
   extra: string[];
   enforced: boolean;
+}
+
+interface SignIn {
+  user_source: string;
+  oauth_provider?: string | null;
+  email_verified: boolean | null;
+  last_login: string | null;
+}
+
+const sourceLabels = new Map([
+  ['local', 'Password'],
+  ['password', 'Password'],
+  ['google', 'Google'],
+  ['github', 'GitHub'],
+  ['microsoft', 'Microsoft'],
+  ['saml', 'SSO'],
+  ['sso', 'SSO'],
+  ['ldap', 'LDAP'],
+  ['ad', 'Active Directory'],
+  ['oauth', 'OAuth'],
+  ['invitation', 'Invitation'],
+]);
+function sourceLabel(signIn: SignIn): string {
+  const source = signIn.user_source?.toLowerCase();
+  const key = (
+    source === 'oauth' ? signIn.oauth_provider?.toLowerCase() || source : source
+  )?.replace(/^oauth_/, '');
+  return key
+    ? (sourceLabels.get(key) ??
+        key.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()))
+    : 'Unknown';
+}
+
+function loginTime(date: string | null): unknown {
+  if (date === null) return 'Never';
+  if (!date || !Number.isFinite(parseUTCDate(date).getTime())) return 'Unknown';
+  return html`<time datetime=${date} title=${formatLocalDateTime(date)}
+    >${formatRelativeTime(date, new Date(), { maxRelativeDays: Number.POSITIVE_INFINITY })}</time
+  >`;
 }
 
 interface ApiPerson {
@@ -73,6 +115,7 @@ interface ApiPerson {
   teams: { id: string; name: string }[];
   tool_set_name: string | null;
   last_activity: string | null;
+  sign_in?: SignIn | null;
   expires_at: string | null;
   accepted_user_id: string | null;
 }
@@ -130,6 +173,7 @@ export function projectPerson(item: ApiPerson): PersonRow {
     toolSet:
       item.tool_set_name ?? (item.kind === 'invitation' ? 'Not set' : '—'),
     team: item.teams.map((t) => t.name).join(', ') || '—',
+    signIn: item.kind === 'member' ? (item.sign_in ?? undefined) : undefined,
     when:
       (item.kind === 'member' ? item.last_activity : item.expires_at) ??
       undefined,
@@ -170,70 +214,18 @@ export function peopleSource(query: PeopleQuery): CursorSource<PersonRow> {
   };
   return {
     async page(cursor, limit, signal) {
-      const page = await read(params(cursor, limit), signal);
+      const page = await read(params(cursor, limit) + '&part=page', signal);
       return {
         items: page.items.map(projectPerson),
         nextCursor: page.next_cursor,
       };
     },
     async count(signal) {
-      const { counts } = await read(params(null, 1), signal);
+      const { counts } = await read(params(null, 1) + '&part=count', signal);
       const matched = counts.members + counts.invitations;
       const total = counts.all_members + counts.open_invitations;
       return { matched, total: Math.max(total, matched) };
     },
-  };
-}
-
-export function peopleShape(
-  permissions: string[] | null,
-  pending = false
-): ConsoleRouteShape {
-  const tabs = [
-    { label: 'Members', href: '/console/people' },
-    { label: 'Teams', href: '/console/people/teams' },
-    { label: 'Roles', href: '/console/people/roles' },
-    { label: 'Access', href: '/console/people/access' },
-  ];
-  return {
-    heading: pending ? 'Pending invitations' : 'People',
-    current: 'Members',
-    state: pending
-      ? 'These people have yet to accept their invitations.'
-      : 'Manage members and invitations together.',
-    action: hasPermission(permissions, 'invite_users')
-      ? { label: 'Invite a person', href: '/console/people?dialog=invite' }
-      : undefined,
-    more: [
-      ...(hasPermission(permissions, 'manage_users')
-        ? [
-            {
-              label: 'Create a member account',
-              href: '/console/people?dialog=create',
-            },
-          ]
-        : []),
-      ...(pending
-        ? [{ label: 'All people', href: '/console/people' }]
-        : [
-            {
-              label: 'Pending invitations',
-              href: '/console/people/invitations',
-            },
-          ]),
-      { label: 'Invitation history', href: '/console/people?state=history' },
-      { label: 'Single sign-on', href: '/console/settings/account?tab=sso' },
-    ],
-    tabs,
-    filters: ['Search people', 'All states'],
-    columns: [
-      { label: 'Person' },
-      { label: 'State' },
-      { label: 'Role' },
-      { label: 'Tool set' },
-      { label: 'Team' },
-    ],
-    noun: 'people',
   };
 }
 
@@ -248,6 +240,7 @@ export class MembersView extends LitElement {
   @state() private session: ConsoleSession | null = null;
   @state() private query: PeopleQuery = { q: '', state: '' };
   @state() private inviting = false;
+  @state() private artifactGuide = false;
   @state() private creating = false;
   @state() private roleFor: RoleSubject | null = null;
   private returnFocus?: HTMLElement | null;
@@ -272,6 +265,28 @@ export class MembersView extends LitElement {
         display: inline-flex;
         align-items: center;
         gap: var(--sl-spacing-x-small);
+      }
+      console-route-skeleton,
+      console-windowed-list {
+        --console-columns: minmax(0, 1.5fr) minmax(7rem, 1fr) minmax(0, 1fr)
+          minmax(6rem, 1fr) minmax(6rem, 1fr) minmax(0, 1fr) minmax(0, 1fr) 4rem;
+      }
+      .artifact-policy {
+        margin-top: var(--sl-spacing-medium);
+        font-size: var(--console-text-body);
+        line-height: 1.5;
+      }
+      .artifact-policy summary,
+      .artifact-policy a {
+        cursor: pointer;
+        color: var(--console-link-color);
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        .artifact-policy summary,
+        .artifact-policy a {
+          min-height: 44px;
+          line-height: 44px;
+        }
       }
       .empty p {
         color: var(--console-help-color);
@@ -301,6 +316,15 @@ export class MembersView extends LitElement {
           this.pending ? 'Pending invitations' : 'People'
         );
       this.inviting = invite && this.canInvite;
+      if (this.allowed && hasPermission(session?.permissions, 'manage_users')) {
+        void getFeatures()
+          .then(({ features }) => {
+            if (this.isConnected && this.session === session && this.allowed)
+              this.artifactGuide =
+                features?.rbac === true && features.user_management === true;
+          })
+          .catch(() => {});
+      }
       this.creating =
         create &&
         this.allowed &&
@@ -310,6 +334,7 @@ export class MembersView extends LitElement {
           session.cache.onDispose(() => {
             clearTimeout(this.searchTimer);
             this.filtersOpen = false;
+            this.artifactGuide = false;
             this.clearInvite();
             this.requestUpdate();
           })
@@ -555,6 +580,19 @@ export class MembersView extends LitElement {
 
   private present(row: PersonRow): ConsoleRow {
     const [label, variant] = STATE_LABEL[row.state] ?? [row.state, 'neutral'];
+    const source = row.signIn && sourceLabel(row.signIn);
+    const last = row.signIn && loginTime(row.signIn.last_login);
+    const verified = row.signIn?.email_verified;
+    const verification =
+      verified === false
+        ? html`<sl-badge
+            class="chip"
+            pill
+            variant="warning"
+            title="This email address has not been confirmed"
+            >Unverified</sl-badge
+          >`
+        : nothing;
     return {
       id: row.id,
       name: row.name,
@@ -565,15 +603,20 @@ export class MembersView extends LitElement {
             ? `/console/people/${row.acceptedUserId}`
             : `/console/people/invitations?q=${encodeURIComponent(row.email)}`,
       warm: this.warm(row),
+      compactSummary: row.signIn
+        ? html` · ${source} · Last login ${last} ${verification}`
+        : nothing,
       facts: [
         html`<sl-badge class="chip" pill variant=${variant}
           >${label}</sl-badge
         >`,
         row.role,
+        row.signIn ? html`${source} ${verification}` : '—',
+        last ?? '—',
         row.toolSet,
         row.team,
       ],
-      actions: this.actions(row),
+      actions: html`${row.kind === 'member' && row.email ? html`<div>Email · ${row.email}${verified === true ? ' · Verified' : nothing}</div>` : nothing}${this.actions(row)}`,
     };
   }
 
@@ -617,11 +660,11 @@ export class MembersView extends LitElement {
     if (this.session && !this.session.enabled) return nothing;
     void this.tick;
     const permissions = this.session?.permissions ?? null;
-    const shape = peopleShape(permissions, this.pending);
+    const shape = peopleShape(this.session ? permissions : [], this.pending);
     if (this.session && !this.allowed)
       return html`<console-route-skeleton
         directory
-        .shape=${{ ...shape, action: undefined, filters: undefined, columns: undefined }}
+        .shape=${{ ...shape, action: undefined, more: undefined, filters: undefined, columns: undefined }}
         .busy=${false}
       >
         <p>
@@ -706,6 +749,23 @@ export class MembersView extends LitElement {
                   @load-more=${() => pager!.loadMore()}
                 ></console-windowed-list>`
               : nothing
+        }
+        ${
+          this.artifactGuide && hasPermission(permissions, 'manage_users')
+            ? html` <details class="artifact-policy">
+                <summary>Account artifact grants</summary>
+                Scoped readers can only read artifacts matching the allowed
+                kinds and labels within their existing access. Use the
+                access-control plugin to enable scoped reading and assign both
+                artifact kinds and exact label values.
+                <a
+                  href="https://docs.preloop.ai/guide/artifacts#optional-scoped-readers"
+                  target="_blank"
+                  rel="noopener"
+                  >Scoped reader requirements</a
+                >
+              </details>`
+            : nothing
         }
       </console-route-skeleton>
       <invite-person

@@ -4,6 +4,8 @@
  * transition) where the route declares one; every other route and every
  * public page keeps today's route-loading.
  */
+import { peopleShape, rolesShape } from './views/authed/people-routes';
+import { hasPermission } from './permissions';
 import { toolsRoute } from './components/tools-route';
 import { flowDetailRoute } from './views/authed/flow-detail-route';
 import { CHAIN_LABELS } from './case-labels';
@@ -228,8 +230,19 @@ function opted(slot: LoadingSlot): LoadingRenderer | null {
     );
   }
   const search = slot.search ?? '';
+  const people =
+    path === '/console/people' || path === '/console/people/invitations';
+  const directoryShape =
+    !session.cache.disposed && hasPermission(session.permissions, 'view_users')
+      ? people
+        ? peopleShape(session.permissions, path.endsWith('/invitations'))
+        : path === '/console/people/roles'
+          ? rolesShape([])
+          : undefined
+      : undefined;
   const shape =
-    legacy === '/console/tools'
+    directoryShape ??
+    (legacy === '/console/tools'
       ? toolsRoute(
           path,
           new URLSearchParams(search),
@@ -239,7 +252,7 @@ function opted(slot: LoadingSlot): LoadingRenderer | null {
       : /^\/console\/flows\/[^/]+$/.test(legacy) &&
           legacy !== '/console/flows/new'
         ? flowDetailRoute(path, search, session.permissions)
-        : undefined;
+        : undefined);
   if (shape) {
     const renderer = consoleLoadingRenderer(
       () => shape,

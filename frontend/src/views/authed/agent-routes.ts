@@ -16,7 +16,7 @@ export const agentsRoute = {
 } satisfies ConsoleRouteShape;
 export const connectionsRoute = {
   heading: 'Connections',
-  state: 'See how apps reach the gateway and whose provider sign-in they use.',
+  state: 'Check gateway access and provider sign-ins.',
   filters: ['Search connections', 'All types', 'Active', 'Last used'],
   columns: [
     { label: 'Connection', sort: 'name' },

@@ -1,3 +1,4 @@
+import { directoryRoles } from '../services/directory-roles';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -6,7 +7,6 @@ import {
   assignTeamRole,
   assignUserRole,
   getFeatures,
-  getRoles,
   getTeamRoles,
   getUserRoles,
   removeTeamRole,
@@ -48,8 +48,8 @@ export function roleChange(
 }
 
 /** "Adds Admin. Removes Member (Executor)." or "No change yet." */
-export function changeSentence(change: RoleChange): string {
-  const names = (list: Role[]) => list.map(roleTitle).join(', ');
+export function changeSentence(change: RoleChange, title = roleTitle): string {
+  const names = (list: Role[]) => list.map(title).join(', ');
   const parts = [
     change.add.length ? `Adds ${names(change.add)}.` : '',
     change.remove.length ? `Removes ${names(change.remove)}.` : '',
@@ -124,6 +124,7 @@ export class RoleAssignDialog extends LitElement {
   /** Role controls exist on this edition; null while unknown. */
   @state() private enforced: boolean | null = null;
   private controller = new AbortController();
+  private repeatedTitles = new Set<string>();
   private catalogue: Promise<void> = Promise.resolve();
   private timer?: number;
   private release?: () => void;
@@ -148,10 +149,24 @@ export class RoleAssignDialog extends LitElement {
 
   /** Same gates as the old pages: members need assign_roles, teams manage_teams. */
   private get allowed(): boolean {
-    return hasPermission(
-      this.session?.permissions,
-      this.subject?.kind === 'team' ? 'manage_teams' : 'assign_roles'
+    return (
+      !!this.session?.enabled &&
+      !this.session.cache.disposed &&
+      this.isConnected &&
+      (this.subject !== null ||
+        hasPermission(this.session.permissions, 'view_users')) &&
+      hasPermission(
+        this.session.permissions,
+        this.subject?.kind === 'team' ? 'manage_teams' : 'assign_roles'
+      )
     );
+  }
+
+  protected async firstUpdated(): Promise<void> {
+    // An initially open Shoelace dialog skips its initial focus event.
+    const dialog = this.renderRoot.querySelector('sl-dialog')!;
+    await dialog.updateComplete;
+    if (this.isConnected && !this.session?.cache.disposed) await dialog.show();
   }
 
   private close(): void {
@@ -164,7 +179,21 @@ export class RoleAssignDialog extends LitElement {
     this.enforced = features?.features?.rbac === true;
     if (!this.enforced) return;
     try {
-      this.roles = (await getRoles()).roles;
+      const features = await getFeatures();
+      if (!this.allowed) return;
+      this.enforced = features.features?.rbac === true;
+      if (!this.enforced) return;
+      const { roles } = await directoryRoles();
+      if (!this.allowed) return;
+      const seen = new Set<string>();
+      this.repeatedTitles.clear();
+      for (const role of roles) {
+        const title = roleTitle(role);
+        if (seen.has(title)) this.repeatedTitles.add(title);
+        seen.add(title);
+      }
+      this.roles = roles;
+      if (!roles.length) this.loadError = 'No roles are available.';
     } catch {
       this.error = 'Could not load the roles. Try again.';
     }
@@ -208,13 +237,13 @@ export class RoleAssignDialog extends LitElement {
     this.candidates = [];
     this.searched = false;
     this.error = '';
-    if (!q) return;
+    if (!q || !this.allowed || this.subject) return;
     try {
       const page = await accessRead<{ items: Candidate[] }>(
-        '/people?state=active&limit=8&q=' + encodeURIComponent(q),
+        '/people?part=page&state=active&limit=8&q=' + encodeURIComponent(q),
         signal
       );
-      if (signal.aborted) return;
+      if (signal.aborted || !this.allowed) return;
       this.candidates = page.items.filter((item) => item.kind === 'member');
       this.searched = true;
     } catch {
@@ -222,6 +251,19 @@ export class RoleAssignDialog extends LitElement {
         this.error = 'Could not find members. Try a different search.';
     }
   }
+
+  /** Use the same unambiguous title in the picker, preview and save errors. */
+  private titleFor = (role: Role): string => {
+    const title = roleTitle(role);
+    if (!this.repeatedTitles.has(title)) return title;
+    const origin =
+      role.is_system_role === true
+        ? 'Built in'
+        : role.is_system_role === false
+          ? 'Custom'
+          : 'Unknown';
+    return title + ' (' + origin + ')';
+  };
 
   private toggle = (id: string, checked: boolean): void => {
     this.done = '';
@@ -244,14 +286,20 @@ export class RoleAssignDialog extends LitElement {
     this.error = '';
     const failed: string[] = [];
     const team = subject.kind === 'team';
-    for (const role of change.add)
-      await (team ? assignTeamRole : assignUserRole)(subject.id, role.id).catch(
-        (e: unknown) => failed.push(`${roleTitle(role)}: ${message(e)}`)
-      );
-    for (const role of change.remove)
-      await (team ? removeTeamRole : removeUserRole)(subject.id, role.id).catch(
-        (e: unknown) => failed.push(`${roleTitle(role)}: ${message(e)}`)
-      );
+    for (const [roles, apply] of [
+      [change.add, team ? assignTeamRole : assignUserRole],
+      [change.remove, team ? removeTeamRole : removeUserRole],
+    ] as const) {
+      for (const role of roles) {
+        if (!this.allowed || this.subject !== subject) return;
+        try {
+          await apply(subject.id, role.id);
+        } catch (error) {
+          failed.push(`${this.titleFor(role)}: ${message(error)}`);
+        }
+      }
+    }
+    if (!this.allowed || this.subject !== subject) return;
     this.saving = false;
     this.confirming = false;
     accessChanged();
@@ -303,41 +351,46 @@ export class RoleAssignDialog extends LitElement {
       ? html`<p>
           You cannot assign roles here. An account admin can review your access.
         </p>`
-      : this.enforced === false
-        ? html`<p>
-            Roles are available in Preloop Cloud and Preloop Enterprise. On this
-            edition every member can manage people and rules.
-          </p>`
-        : !subject
-          ? this.renderPicker()
-          : this.loading || !this.roles.length
-            ? html`<p role="status">Loading roles…</p>`
-            : html`${
-                  subject.kind === 'team'
-                    ? html`<p class="meta">
-                        Every member of this team holds these roles in addition
-                        to their own.
-                      </p>`
-                    : nothing
-                }
-                ${renderRoles(this.roles, {
-                  ids: this.selected,
-                  disabled: this.saving,
-                  toggle: this.toggle,
-                })}
-                <p class="change" role="status" aria-live="polite">
-                  ${changeSentence(change)}
-                </p>
-                ${
-                  this.confirming
-                    ? html`<p class="meta">
-                        Removing a role takes effect on the next request. Save
-                        again to confirm.
-                      </p>`
-                    : nothing
-                }`;
+      : this.loadError
+        ? html`<p role="alert">${this.loadError}</p>
+            <sl-button size="small" @click=${this.loadRoles}
+              >Try again</sl-button
+            >`
+        : this.enforced === false
+          ? html`<p>
+              Roles are available in Preloop Cloud and Preloop Enterprise. On
+              this edition every member can manage people and rules.
+            </p>`
+          : !subject
+            ? this.renderPicker()
+            : this.loading || !this.roles.length
+              ? html`<p role="status">Loading roles…</p>`
+              : html`${
+                    subject.kind === 'team'
+                      ? html`<p class="meta">
+                          Every member of this team holds these roles in
+                          addition to their own.
+                        </p>`
+                      : nothing
+                  }
+                  ${renderRoles(this.roles, {
+                    title: this.titleFor,
+                    ids: this.selected,
+                    disabled: this.saving,
+                    toggle: this.toggle,
+                  })}
+                  <p class="change" role="status" aria-live="polite">
+                    ${changeSentence(change, this.titleFor)}
+                  </p>
+                  ${
+                    this.confirming
+                      ? html`<p class="meta">
+                          Removing a role takes effect on the next request. Save
+                          again to confirm.
+                        </p>`
+                      : nothing
+                  }`;
     return html`<sl-dialog
-      open
       label=${title}
       @sl-initial-focus=${(e: Event) => {
         e.preventDefault();

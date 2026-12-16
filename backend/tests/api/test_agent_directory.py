@@ -447,3 +447,30 @@ def test_inactive_app_binding_keeps_its_ceiling_and_scope(
     row = client.get(path + "&state=inactive").json()["items"][0]
     assert row["direct"] == "Limited"
     assert not row["own"]
+
+
+def test_directory_reuses_only_the_current_requests_agent_scope(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Key previews share the page's authorization, counts check it afresh."""
+    from unittest.mock import patch
+
+    from preloop.models.crud import agent_directory
+
+    inventory(db_session, test_user, size=6)
+    path = "/api/v1/agents/directory"
+    with patch.object(
+        agent_directory, "_agent_scope", wraps=agent_directory._agent_scope
+    ) as scope:
+        page = client.get(path, params={"kind": "codex"}).json()
+        assert len(page["items"]) == 3
+        assert sum(len(row["connections"]) for row in page["items"]) == 2
+        assert scope.call_count == 1
+        counts = client.get(
+            path, params={"kind": "codex", "count": True, "group": True}
+        ).json()
+        assert scope.call_count == 2
+        assert counts["groups"] == {"codex": 3}
+        assert counts["matched"] == 3 and counts["total"] == 8
+        assert counts["kinds"] == ["codex", "custom"]
+        assert counts["sources"] == ["cli", "discovery"]
