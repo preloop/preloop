@@ -9,7 +9,6 @@
 import { LitElement, css, html, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
-import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
 import { getTools, getUserProfile } from '../api';
@@ -120,6 +119,8 @@ export class AddAgent extends LitElement {
   /** Shown once. Cleared on close, on first use and on replacement. */
   @state() private token = '';
   @state() private showToken = false;
+  /** Which value was last copied, for the button's own feedback. */
+  @state() private copied: '' | 'endpoint' | 'key' = '';
   @state() private checkedAt = '';
   @state() private checkFailed = false;
 
@@ -244,7 +245,6 @@ export class AddAgent extends LitElement {
         color: var(--sl-color-warning-600);
         border-color: currentColor;
       }
-      sl-copy-button,
       .line sl-button {
         min-width: var(--target);
         min-height: var(--target);
@@ -256,6 +256,12 @@ export class AddAgent extends LitElement {
         justify-content: space-between;
         flex-wrap: wrap;
       }
+      .paths > *,
+      button.link {
+        display: inline-flex;
+        align-items: center;
+        min-height: var(--target);
+      }
       button.link {
         background: none;
         border: 0;
@@ -263,8 +269,9 @@ export class AddAgent extends LitElement {
         font: inherit;
         color: var(--console-action);
         cursor: pointer;
+      }
+      button.link:hover {
         text-decoration: underline;
-        min-height: var(--target);
       }
       footer .end {
         display: flex;
@@ -660,6 +667,20 @@ export class AddAgent extends LitElement {
 
   private done(): void {
     this.close();
+  }
+
+  /** Copy without echoing the value anywhere else. */
+  private async copy(value: string, what: 'endpoint' | 'key'): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(value);
+      if (this.live) this.copied = what;
+    } catch {
+      if (this.live)
+        this.error =
+          what === 'key'
+            ? 'Could not copy the key. Use Show and copy it by hand.'
+            : 'Could not copy the endpoint.';
+    }
   }
 
   private discardSecrets(): void {
@@ -1080,10 +1101,12 @@ export class AddAgent extends LitElement {
         url
           ? html`<div class="line">
               <span>Tool endpoint <code data-endpoint>${url}</code></span>
-              <sl-copy-button
-                .value=${url}
-                copy-label="Copy endpoint"
-              ></sl-copy-button>
+              <sl-button
+                size="small"
+                data-copy="endpoint"
+                @click=${() => this.copy(url, 'endpoint')}
+                >${this.copied === 'endpoint' ? 'Copied' : 'Copy endpoint'}</sl-button
+              >
             </div>`
           : nothing
       }
@@ -1102,10 +1125,12 @@ export class AddAgent extends LitElement {
                     @click=${() => (this.showToken = !this.showToken)}
                     >${this.showToken ? 'Hide' : 'Show'}</sl-button
                   >
-                  <sl-copy-button
-                    .value=${this.token}
-                    copy-label="Copy key"
-                  ></sl-copy-button>
+                  <sl-button
+                    size="small"
+                    data-copy="key"
+                    @click=${() => this.copy(this.token, 'key')}
+                    >${this.copied === 'key' ? 'Copied' : 'Copy key'}</sl-button
+                  >
                 </span>
               </div>
               <small
@@ -1258,24 +1283,26 @@ export class AddAgent extends LitElement {
       </div>
       <footer slot="footer">
         ${
-          verify && this.receipt?.state === 'waiting'
-            ? html`<sl-button
-                size="small"
-                data-revoke
-                ?disabled=${busy}
-                @click=${() => this.cancelSetup()}
-                >Revoke key and cancel</sl-button
-              >`
-            : html`<sl-button
-                size="small"
-                data-back
-                ?disabled=${busy || verify}
-                @click=${() =>
-                  this.step && this.phase === 'editing'
-                    ? this.back()
-                    : void this.cancelSetup()}
-                >${this.step && this.phase === 'editing' ? 'Back' : 'Cancel'}</sl-button
-              >`
+          verify && this.receipt?.state !== 'waiting'
+            ? html`<span></span>`
+            : verify
+              ? html`<sl-button
+                  size="small"
+                  data-revoke
+                  ?disabled=${busy}
+                  @click=${() => this.cancelSetup()}
+                  >Revoke key and cancel</sl-button
+                >`
+              : html`<sl-button
+                  size="small"
+                  data-back
+                  ?disabled=${busy || verify}
+                  @click=${() =>
+                    this.step && this.phase === 'editing'
+                      ? this.back()
+                      : void this.cancelSetup()}
+                  >${this.step && this.phase === 'editing' ? 'Back' : 'Cancel'}</sl-button
+                >`
         }
         <span class="end">
           <sl-button

@@ -342,10 +342,12 @@ describe('add-agent', () => {
     );
     expect($(el, '[data-endpoint]')!.textContent).not.to.contain(FAKE_KEY);
     expect($(el, '[data-key] code')!.textContent).not.to.contain(FAKE_KEY);
-    expect(
-      ($(el, '[data-key] sl-copy-button') as HTMLElement & { value: string })
-        .value
-    ).to.equal(FAKE_KEY);
+    const clip = sinon.stub(navigator.clipboard, 'writeText').resolves();
+    ($(el, '[data-copy="key"]') as HTMLElement).click();
+    await waitUntil(() => clip.calledOnce, 'copied');
+    expect(clip.firstCall.args[0]).to.equal(FAKE_KEY);
+    await el.updateComplete;
+    expect($(el, '[data-copy="key"]')!.textContent!.trim()).to.equal('Copied');
     for (let i = 0; i < localStorage.length; i++)
       expect(localStorage.getItem(localStorage.key(i)!)).not.to.contain(
         FAKE_KEY
@@ -516,10 +518,10 @@ describe('add-agent', () => {
       credential_id: CRED,
       revision: REVISION,
     });
-    expect(
-      ($(el, '[data-key] sl-copy-button') as HTMLElement & { value: string })
-        .value
-    ).to.equal(FAKE_KEY_2);
+    const clip = sinon.stub(navigator.clipboard, 'writeText').resolves();
+    ($(el, '[data-copy="key"]') as HTMLElement).click();
+    await waitUntil(() => clip.calledOnce, 'copied');
+    expect(clip.firstCall.args[0]).to.equal(FAKE_KEY_2);
   });
 
   it('stops a late creation when nothing can be confirmed', async () => {
