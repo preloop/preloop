@@ -18,7 +18,7 @@ class AgentSettings(Base):
         ForeignKey("account.id", ondelete="CASCADE"), unique=True
     )
     flow_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey("flow.id", ondelete="RESTRICT"), unique=True
+        ForeignKey("flow.id", deferrable=True, initially="IMMEDIATE"), unique=True
     )
     enabled: Mapped[bool] = mapped_column(default=False)
     daily_usd: Mapped[Decimal | None] = mapped_column(Numeric(18, 8))

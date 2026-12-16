@@ -28,6 +28,8 @@ from sqlalchemy.exc import IntegrityError, SAWarning
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud import crud_user_invitation
+from preloop.models.crud.base import CRUDBase
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +149,67 @@ def test_rows_that_outlive_the_account_defer_their_keys(db_session: Session) -> 
         "Make these keys DEFERRABLE INITIALLY IMMEDIATE (other statements "
         "still check them at once):\n" + "\n".join(sorted(offenders))
     )
+
+
+def test_protected_account_references_are_immediate_by_default() -> None:
+    """The ORM must permit deferral only when the transaction requests it."""
+    for column in (models.UserInvitation.tool_set_id, models.AgentSettings.flow_id):
+        (key,) = column.foreign_keys
+        assert key.ondelete in (None, "NO ACTION")
+        assert key.deferrable is True
+        assert key.initially == "IMMEDIATE"
+
+
+def test_pending_invitation_protects_its_tool_set(
+    db_session: Session, test_user: models.User
+) -> None:
+    """A standalone delete must fail even without the API's usage check."""
+    sets = CRUDBase(models.ToolSet)
+    tools = sets.create(
+        db_session,
+        obj_in={"account_id": test_user.account_id, "name": "Read", "slug": "read"},
+    )
+    crud_user_invitation.create(
+        db_session,
+        obj_in={
+            "account_id": test_user.account_id,
+            "invited_by": test_user.id,
+            "email": "invitee@example.com",
+            "tool_set_id": tools.id,
+        },
+    )
+    with pytest.raises(IntegrityError, match="fk_user_invitation_tool_set"):
+        with db_session.begin_nested():
+            sets.delete_where_in(db_session, column="id", values=[tools.id])
+
+
+def test_agent_settings_protect_the_bound_flow(
+    db_session: Session, test_user: models.User
+) -> None:
+    """A standalone delete must fail while the agent still names this flow."""
+    flows = CRUDBase(models.Flow)
+    flow = flows.create(
+        db_session,
+        obj_in={
+            "account_id": test_user.account_id,
+            "builtin_agent": True,
+            "name": "System flow",
+            "prompt_template": "Example",
+            "agent_config": {},
+        },
+    )
+    CRUDBase(models.AgentSettings).create(
+        db_session,
+        obj_in={
+            "account_id": test_user.account_id,
+            "flow_id": flow.id,
+            "tools": [],
+            "held": [],
+        },
+    )
+    with pytest.raises(IntegrityError, match="agent_settings_flow_id_fkey"):
+        with db_session.begin_nested():
+            flows.delete_where_in(db_session, column="id", values=[flow.id])
 
 
 # ---------------------------------------------------------------------------
