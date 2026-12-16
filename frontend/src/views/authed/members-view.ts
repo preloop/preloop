@@ -1,0 +1,622 @@
+import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
+import { customElement, state } from 'lit/decorators.js';
+import '@shoelace-style/shoelace/dist/components/badge/badge.js';
+import '@shoelace-style/shoelace/dist/components/button/button.js';
+import { ApiError, fetchWithAuth } from '../../api';
+import { REST_API_PREFIX } from '../../api-path';
+import {
+  type ConsoleRouteShape,
+  type ConsoleRouteSkeleton,
+} from '../../components/console-route-skeleton';
+import '../../components/console-route-skeleton';
+import { type ConsoleRow } from '../../components/console-windowed-list';
+import '../../components/console-windowed-list';
+import { confirmDialog, showToast } from '../../components/confirm-dialog';
+import '../../components/invite-person';
+import { warmOnIntent } from '../../console-intent';
+import { consoleRouteLoaders } from '../../components/console-route-loaders';
+import { ConsolePager, type CursorSource } from '../../console-paging';
+import type { ConsoleReadCache } from '../../console-read-cache';
+import {
+  consoleSessionReady,
+  type ConsoleSession,
+} from '../../console-session';
+import { enterConsolePage } from '../../console-transition';
+import { hasPermission } from '../../permissions';
+import consoleStyles from '../../styles/console-styles.css?inline';
+import { formatRelativeTime } from '../../utils/date';
+
+/** One member or invitation, projected for the list. No grants, no tokens. */
+export interface PersonRow {
+  id: string;
+  key: string;
+  kind: 'member' | 'invitation';
+  personId: string;
+  name: string;
+  email: string;
+  state: string;
+  role: string;
+  toolSet: string;
+  team: string;
+  when?: string;
+  acceptedUserId?: string;
+}
+
+interface ApiRole {
+  label: 'admin' | 'member' | 'approver';
+  owner: boolean;
+  extra: string[];
+  enforced: boolean;
+}
+
+interface ApiPerson {
+  key: string;
+  kind: 'member' | 'invitation';
+  id: string;
+  name: string | null;
+  email: string | null;
+  state: string;
+  role: ApiRole;
+  teams: { id: string; name: string }[];
+  tool_set_name: string | null;
+  last_activity: string | null;
+  expires_at: string | null;
+  accepted_user_id: string | null;
+}
+
+interface ApiPage {
+  items: ApiPerson[];
+  next_cursor: string | null;
+  counts: {
+    members: number;
+    invitations: number;
+    all_members: number;
+    open_invitations: number;
+  };
+}
+
+export const STATE_FILTERS = [
+  ['', 'All states'],
+  ['active', 'Active'],
+  ['pending', 'Pending'],
+  ['expired', 'Expired'],
+  ['inactive', 'Inactive'],
+  ['history', 'Invitation history'],
+] as const;
+
+const STATE_LABEL: Record<string, [string, 'success' | 'warning' | 'neutral']> =
+  {
+    active: ['Active', 'success'],
+    inactive: ['Inactive', 'neutral'],
+    pending: ['Pending', 'warning'],
+    expired: ['Expired', 'neutral'],
+    accepted: ['Accepted', 'neutral'],
+    cancelled: ['Cancelled', 'neutral'],
+  };
+
+/** "Admin · Owner", "Approver", "Member + tracker_manager". */
+export function roleText(role: ApiRole): string {
+  const base = { admin: 'Admin', member: 'Member', approver: 'Approver' }[
+    role.label
+  ];
+  const owner = role.owner ? `${base} · Owner` : base;
+  return role.extra.length ? `${owner} + ${role.extra.join(', ')}` : owner;
+}
+
+export function projectPerson(item: ApiPerson): PersonRow {
+  return {
+    id: item.key,
+    key: item.key,
+    kind: item.kind,
+    personId: item.id,
+    name: item.name || item.email || 'Unnamed',
+    email: item.email ?? '',
+    state: item.state,
+    role: roleText(item.role),
+    toolSet:
+      item.tool_set_name ?? (item.kind === 'invitation' ? 'Not set' : '—'),
+    team: item.teams.map((t) => t.name).join(', ') || '—',
+    when:
+      (item.kind === 'member' ? item.last_activity : item.expires_at) ??
+      undefined,
+    acceptedUserId: item.accepted_user_id ?? undefined,
+  };
+}
+
+export interface PeopleQuery {
+  q: string;
+  state: string;
+  role?: string;
+}
+
+/** The same filters for the page and the count; counts never follow loaded rows. */
+export function peopleSource(query: PeopleQuery): CursorSource<PersonRow> {
+  const params = (cursor: string | null, limit: number): string => {
+    const search = new URLSearchParams({ limit: String(limit) });
+    if (query.q) search.set('q', query.q);
+    if (query.state) search.set('state', query.state);
+    if (query.role) search.set('role', query.role);
+    if (cursor) search.set('cursor', cursor);
+    return search.toString();
+  };
+  const read = async (path: string, signal: AbortSignal): Promise<ApiPage> => {
+    const response = await fetchWithAuth(`${REST_API_PREFIX}/people?${path}`, {
+      signal,
+      passive: true,
+    });
+    if (!response.ok)
+      throw new ApiError('Could not load people.', response.status);
+    return response.json();
+  };
+  return {
+    async page(cursor, limit, signal) {
+      const page = await read(params(cursor, limit), signal);
+      return {
+        items: page.items.map(projectPerson),
+        nextCursor: page.next_cursor,
+      };
+    },
+    async count(signal) {
+      const { counts } = await read(params(null, 1), signal);
+      const matched = counts.members + counts.invitations;
+      const total = counts.all_members + counts.open_invitations;
+      return { matched, total: Math.max(total, matched) };
+    },
+  };
+}
+
+export function peopleShape(
+  permissions: string[] | null,
+  pending = false
+): ConsoleRouteShape {
+  const tabs = [
+    { label: 'Members', href: '/console/people' },
+    { label: 'Teams', href: '/console/people/teams' },
+    { label: 'Roles', href: '/console/people/roles' },
+    { label: 'Access', href: '/console/people/access' },
+  ];
+  return {
+    heading: pending ? 'Pending invitations' : 'People',
+    current: 'Members',
+    state: pending
+      ? 'These people have yet to accept their invitations.'
+      : 'Manage members and invitations together.',
+    action: hasPermission(permissions, 'invite_users')
+      ? { label: 'Invite a person', href: '/console/people?dialog=invite' }
+      : undefined,
+    more: [
+      { label: 'Single sign-on', href: '/console/settings/account?tab=sso' },
+      { label: 'Invitation history', href: '/console/people?state=history' },
+    ],
+    tabs,
+    filters: ['Search people', 'All states'],
+    columns: [
+      { label: 'Person' },
+      { label: 'State' },
+      { label: 'Role' },
+      { label: 'Tool set' },
+      { label: 'Team' },
+    ],
+    noun: 'people',
+  };
+}
+
+/**
+ * People: members and invitations in one list. A pending row shows planned
+ * access, never a live grant; Resend and Cancel apply only to outstanding
+ * invitations. Behind the new console switch; the old frame keeps
+ * user-management-view.
+ */
+@customElement('members-view')
+export class MembersView extends LitElement {
+  @state() private session: ConsoleSession | null = null;
+  @state() private query: PeopleQuery = { q: '', state: '' };
+  @state() private inviting = false;
+  @state() private message = '';
+  @state() private tick = 0;
+  private pager?: ConsolePager<PersonRow>;
+  private pending = false;
+  private cleanup: Array<() => void> = [];
+  private searchTimer?: number;
+
+  static styles = [
+    unsafeCSS(consoleStyles),
+    css`
+      :host {
+        display: block;
+      }
+      .filters {
+        display: flex;
+        gap: var(--sl-spacing-small);
+        align-items: center;
+        flex: 1 1 auto;
+      }
+      input[type='search'],
+      select {
+        font: inherit;
+        color: inherit;
+        background: var(--console-surface);
+        border: 1px solid var(--console-button-border);
+        border-radius: var(--sl-border-radius-medium);
+        min-height: var(--hit, 32px);
+        padding-inline: var(--sl-spacing-small);
+        box-sizing: border-box;
+      }
+      input[type='search'] {
+        width: 19rem;
+        max-width: 100%;
+      }
+      .person {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--sl-spacing-x-small);
+      }
+      .empty p {
+        color: var(--console-help-color);
+      }
+      @media (max-width: 767px) {
+        .filters {
+          flex-wrap: wrap;
+        }
+        input[type='search'],
+        select {
+          min-height: 44px;
+          flex: 1 1 10rem;
+          width: auto;
+          min-width: 0;
+        }
+      }
+    `,
+  ];
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    const params = new URLSearchParams(location.search);
+    this.pending = location.pathname.endsWith('/people/invitations');
+    this.query = {
+      q: params.get('q') ?? '',
+      state: params.get('state') ?? (this.pending ? 'pending' : ''),
+      role: params.get('role') ?? '',
+    };
+    this.inviting = params.get('dialog') === 'invite';
+    void consoleSessionReady().then((session) => {
+      if (!this.isConnected) return;
+      this.session = session;
+      this.start();
+    });
+  }
+
+  disconnectedCallback(): void {
+    for (const release of this.cleanup.splice(0)) release();
+    this.pager?.disconnect();
+    clearTimeout(this.searchTimer);
+    super.disconnectedCallback();
+  }
+
+  private get allowed(): boolean {
+    return Boolean(
+      this.session &&
+      !this.session.cache.disposed &&
+      hasPermission(this.session.permissions, 'view_users')
+    );
+  }
+
+  private start(): void {
+    this.pager?.disconnect();
+    if (!this.allowed || !this.session) return;
+    const cache: ConsoleReadCache = this.session.cache;
+    this.pager = new ConsolePager(
+      cache,
+      {
+        resource: 'people',
+        filters: {
+          q: this.query.q,
+          state: this.query.state,
+          role: this.query.role ?? '',
+        },
+        sort: 'name,key',
+      },
+      peopleSource(this.query),
+      () => this.tick++
+    );
+    void this.pager.refresh();
+    void this.updateComplete.then(() => {
+      const skeleton = this.renderRoot.querySelector<ConsoleRouteSkeleton>(
+        'console-route-skeleton'
+      );
+      if (skeleton) this.cleanup.push(enterConsolePage(skeleton));
+    });
+  }
+
+  private setQuery(next: Partial<PeopleQuery>): void {
+    this.query = { ...this.query, ...next };
+    const url = new URL(location.href);
+    for (const [key, value] of Object.entries(this.query)) {
+      if (value) url.searchParams.set(key, value);
+      else url.searchParams.delete(key);
+    }
+    history.replaceState(history.state, '', url);
+    this.start();
+  }
+
+  private openInvite(): void {
+    this.inviting = true;
+    const url = new URL(location.href);
+    url.searchParams.set('dialog', 'invite');
+    history.replaceState(history.state, '', url);
+  }
+
+  private closeInvite(): void {
+    this.inviting = false;
+    const url = new URL(location.href);
+    url.searchParams.delete('dialog');
+    history.replaceState(history.state, '', url);
+    this.renderRoot
+      .querySelector('console-route-skeleton')
+      ?.shadowRoot?.querySelector<HTMLElement>('.primary')
+      ?.focus();
+  }
+
+  private invalidate(): void {
+    this.session?.cache.invalidate('people', 'people.count');
+    void this.pager?.refresh();
+  }
+
+  private async invitationAction(
+    row: PersonRow,
+    action: 'resend' | 'cancel'
+  ): Promise<void> {
+    if (action === 'cancel') {
+      const ok = await confirmDialog({
+        title: 'Cancel invitation',
+        message: `Cancelling this invitation prevents ${row.email} from joining with this link.`,
+        confirmLabel: 'Cancel invitation',
+        cancelLabel: 'Keep invitation',
+        variant: 'danger',
+      });
+      if (!ok) return;
+    }
+    const response = await fetchWithAuth(
+      `${REST_API_PREFIX}/invitations/${row.personId}${action === 'resend' ? '/resend' : ''}`,
+      { method: action === 'resend' ? 'POST' : 'DELETE' }
+    ).catch(() => null);
+    const body = await response?.json().catch(() => ({}));
+    const detail = body?.detail;
+    const accepted =
+      response?.status === 409 && typeof detail === 'object'
+        ? detail?.accepted_user_id
+        : undefined;
+    if (accepted) {
+      showToast(`${row.email} has already joined.`, 'primary', {
+        label: 'Open person',
+        onClick: () => {
+          location.href = `/console/people/${accepted}`;
+        },
+      });
+    } else if (!response?.ok) {
+      showToast(
+        typeof detail === 'string'
+          ? detail
+          : (detail?.message ?? 'Could not update the invitation.'),
+        'warning',
+        {
+          label: 'Retry',
+          onClick: () => void this.invitationAction(row, action),
+        }
+      );
+    } else if (action === 'resend') {
+      showToast(
+        body?.email_sent === false
+          ? `Delivery to ${row.email} failed: ${body.email_error ?? 'unknown error'}.`
+          : `Invitation sent again to ${row.email}.`,
+        body?.email_sent === false ? 'warning' : 'success'
+      );
+    } else {
+      showToast(`Invitation for ${row.email} cancelled.`, 'success');
+    }
+    this.invalidate();
+  }
+
+  private warm(row: PersonRow): (() => void) | undefined {
+    if (row.kind !== 'member' || !this.session) return undefined;
+    return warmOnIntent({
+      cache: this.session.cache,
+      allowed: () => this.allowed,
+      load: consoleRouteLoaders['user-detail-view'],
+      query: { resource: 'person.summary', filters: { id: row.personId } },
+      summary: async (signal) => {
+        const response = await fetchWithAuth(
+          `${REST_API_PREFIX}/users/${row.personId}`,
+          { signal, passive: true }
+        );
+        if (!response.ok) throw new ApiError('', response.status);
+        const user = await response.json();
+        return { id: user.id, name: user.full_name ?? user.username };
+      },
+    });
+  }
+
+  /** Row actions; destructive last. Only outstanding invitations resend or cancel. */
+  private actions(row: PersonRow): unknown {
+    const invite = hasPermission(
+      this.session?.permissions ?? null,
+      'invite_users'
+    );
+    if (row.kind === 'member')
+      return html`<a href=${`/console/people/${row.personId}`}>Open person</a>
+        <a href=${`/console/people/${row.personId}?preview=1`}
+          >Change access</a
+        >`;
+    if (row.state === 'pending' && invite)
+      return html`<button
+          type="button"
+          @click=${() => this.invitationAction(row, 'resend')}
+        >
+          Resend
+        </button>
+        <button
+          type="button"
+          class="destructive"
+          @click=${() => this.invitationAction(row, 'cancel')}
+        >
+          Cancel invitation
+        </button>`;
+    if (row.state === 'expired' && invite)
+      return html`<button type="button" @click=${this.openInvite}>
+        Invite again
+      </button>`;
+    if (row.acceptedUserId)
+      return html`<a href=${`/console/people/${row.acceptedUserId}`}
+        >Open person</a
+      >`;
+    return nothing;
+  }
+
+  private present(row: PersonRow): ConsoleRow {
+    const [label, variant] = STATE_LABEL[row.state] ?? [row.state, 'neutral'];
+    return {
+      id: row.id,
+      name: row.name,
+      href:
+        row.kind === 'member'
+          ? `/console/people/${row.personId}`
+          : row.acceptedUserId
+            ? `/console/people/${row.acceptedUserId}`
+            : `/console/people/invitations?q=${encodeURIComponent(row.email)}`,
+      warm: this.warm(row),
+      facts: [
+        html`<sl-badge class="chip" pill variant=${variant}
+          >${label}</sl-badge
+        >`,
+        row.role,
+        row.toolSet,
+        row.team,
+      ],
+      actions: this.actions(row),
+    };
+  }
+
+  private renderFilters() {
+    return html`<div slot="filters" class="filters">
+      <input
+        type="search"
+        placeholder="Search people"
+        aria-label="Search people"
+        .value=${this.query.q}
+        @input=${(e: Event) => {
+          const q = (e.target as HTMLInputElement).value;
+          clearTimeout(this.searchTimer);
+          this.searchTimer = window.setTimeout(() => this.setQuery({ q }), 250);
+        }}
+      />
+      <select
+        aria-label="State"
+        .value=${this.query.state}
+        @change=${(e: Event) => this.setQuery({ state: (e.target as HTMLSelectElement).value })}
+      >
+        ${STATE_FILTERS.map(
+          ([value, label]) =>
+            html`<option value=${value} ?selected=${value === this.query.state}>
+              ${label}
+            </option>`
+        )}
+      </select>
+      ${
+        this.pending || this.query.q || this.query.state || this.query.role
+          ? html`<a href="/console/people">Clear filters</a>`
+          : nothing
+      }
+    </div>`;
+  }
+
+  render() {
+    void this.tick;
+    const permissions = this.session?.permissions ?? null;
+    const shape = peopleShape(permissions, this.pending);
+    if (this.session && !this.allowed)
+      return html`<console-route-skeleton
+        .shape=${{ ...shape, action: undefined, filters: undefined, columns: undefined }}
+        .busy=${false}
+      >
+        <p>
+          You cannot invite a person here. An account admin can review your
+          access.
+        </p>
+      </console-route-skeleton>`;
+    const pager = this.pager;
+    const ready = pager?.ready ?? false;
+    const filtered = Boolean(
+      this.query.q || this.query.role || (this.query.state && !this.pending)
+    );
+    const empty = ready && !pager!.rows.length;
+    const failed = pager?.pageFailed || pager?.countFailed;
+    const age = pager?.staleSince;
+    return html`<console-route-skeleton
+        .shape=${shape}
+        .busy=${!ready && !pager?.pageFailed}
+        .empty=${empty && !filtered}
+        .count=${pager?.count}
+        @click=${(e: Event) => {
+          const target = e.composedPath()[0] as HTMLElement;
+          if (
+            target.classList?.contains('primary') &&
+            target.closest('header')
+          ) {
+            e.preventDefault();
+            this.openInvite();
+          }
+        }}
+      >
+        ${this.renderFilters()}
+        ${
+          failed || this.message
+            ? html`<div slot="notice" role="alert">
+                ${this.message || (pager?.pageFailed ? 'Could not load people.' : 'Could not load the count.')}
+                ${age ? `Showing results saved ${formatRelativeTime(new Date(age).toISOString())}.` : nothing}
+                <sl-button size="small" @click=${() => pager?.retry()}
+                  >Retry</sl-button
+                >
+              </div>`
+            : nothing
+        }
+        ${
+          empty
+            ? html`<div class="empty">
+                <p>
+                  ${
+                    filtered
+                      ? 'No one matches these filters.'
+                      : this.pending
+                        ? 'Invite someone to see whether they have joined.'
+                        : 'Invite someone to work under the account’s rules.'
+                  }
+                </p>
+                ${filtered ? html`<a href="/console/people">Clear filters</a>` : nothing}
+              </div>`
+            : ready
+              ? html`<console-windowed-list
+                  label="People"
+                  .columns=${shape.columns}
+                  .count=${pager!.count}
+                  .rows=${pager!.rows}
+                  .present=${(row: PersonRow) => this.present(row)}
+                  .more=${pager!.hasMore}
+                  .fetching=${pager!.loading}
+                  @load-more=${() => pager!.loadMore()}
+                ></console-windowed-list>`
+              : nothing
+        }
+      </console-route-skeleton>
+      <invite-person
+        ?open=${this.inviting}
+        @invite-person-sent=${() => this.invalidate()}
+        @invite-person-closed=${this.closeInvite}
+      ></invite-person>`;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'members-view': MembersView;
+  }
+}

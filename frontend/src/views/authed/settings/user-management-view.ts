@@ -1,3 +1,5 @@
+import { isNewConsole } from '../../../utils/console-preferences';
+import '../members-view';
 import { consoleHref } from '../../../console-route-aliases';
 import '../../../components/preloop-invite-dialog';
 import './invitation-management-view';
@@ -817,31 +819,8 @@ export class UserManagementView extends LitElement {
   }
 
   render() {
-    const canInvite =
-      this.featureEnabled &&
-      this.editPermissions.allows('view_users') &&
-      this.editPermissions.allows('invite_users');
-    return html`
-      ${this.renderDirectory(canInvite)}
-      ${
-        canInvite || this.editPermissions.keepEditor
-          ? html`<preloop-invite-dialog
-              resume="users"
-              ?open=${this.inviting}
-              @close=${() => (this.inviting = false)}
-              @invitations-sent=${() =>
-                this.renderRoot
-                  .querySelector<InvitationManagementView>(
-                    'invitation-management-view'
-                  )
-                  ?.fetchInvitations()}
-            ></preloop-invite-dialog>`
-          : nothing
-      }
-    `;
-  }
-
-  private renderDirectory(canInvite: boolean) {
+    // The new console folds members and invitations into one People list.
+    if (isNewConsole()) return html`<members-view></members-view>`;
     if (this.isLoading) {
       return html`
         <div class="loading">

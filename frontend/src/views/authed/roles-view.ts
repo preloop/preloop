@@ -1,0 +1,305 @@
+import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
+import { customElement, state } from 'lit/decorators.js';
+import '@shoelace-style/shoelace/dist/components/badge/badge.js';
+import '@shoelace-style/shoelace/dist/components/button/button.js';
+import { getFeatures, getRoles } from '../../api';
+import {
+  type ConsoleRouteShape,
+  type ConsoleRouteSkeleton,
+} from '../../components/console-route-skeleton';
+import '../../components/console-route-skeleton';
+import { type ConsoleRow } from '../../components/console-windowed-list';
+import '../../components/console-windowed-list';
+import {
+  consoleSessionReady,
+  type ConsoleSession,
+} from '../../console-session';
+import { enterConsolePage } from '../../console-transition';
+import { hasPermission } from '../../permissions';
+import consoleStyles from '../../styles/console-styles.css?inline';
+import type { Role } from '../../types';
+
+export interface LabelRow {
+  id: 'admin' | 'member' | 'approver';
+  name: string;
+  meaning: string;
+  assignment: string;
+}
+
+/** The three labels. They are projections of real roles, never stored rows. */
+export const LABEL_ROWS: readonly LabelRow[] = [
+  {
+    id: 'admin',
+    name: 'Admin',
+    meaning: 'Manages people and rules. Billing depends on owner rights.',
+    assignment: 'Owner or admin',
+  },
+  {
+    id: 'member',
+    name: 'Member',
+    meaning:
+      'Uses assigned tools and sees their own activity. Cannot change rules.',
+    assignment: 'Assigned tools',
+  },
+  {
+    id: 'approver',
+    name: 'Approver',
+    meaning: 'A Member who also decides on held calls routed to them.',
+    assignment: 'Named workflow',
+  },
+];
+
+/** Roles the labels stand for; every other role is listed separately. */
+const LABELLED = new Set(['owner', 'admin', 'executor']);
+
+/** One sentence from a role's actual permissions. */
+export function permissionSentence(role: Role): string {
+  const names = (role.permissions ?? []).map((p) =>
+    typeof p === 'string' ? p : p.name
+  );
+  if (!names.length) return 'Grants no permissions.';
+  const manage = names.filter((n) =>
+    /^(manage|edit|create|delete|assign)_/.test(n)
+  );
+  const view = names.filter((n) => n.startsWith('view_'));
+  const parts: string[] = [];
+  if (manage.length)
+    parts.push(
+      `can change ${manage.length} kind${manage.length === 1 ? '' : 's'} of item`
+    );
+  if (view.length) parts.push(`can view ${view.length}`);
+  const rest = names.length - manage.length - view.length;
+  if (rest) parts.push(`${rest} other permission${rest === 1 ? '' : 's'}`);
+  return parts.join(', ').replace(/^./, (c) => c.toUpperCase()) + '.';
+}
+
+export function rolesShape(permissions: string[] | null): ConsoleRouteShape {
+  return {
+    heading: 'Roles',
+    state: 'Three defaults help explain who can do what.',
+    action: hasPermission(permissions, 'assign_roles')
+      ? { label: 'Assign role', href: '/console/people' }
+      : undefined,
+    tabs: [
+      { label: 'Members', href: '/console/people' },
+      { label: 'Teams', href: '/console/people/teams' },
+      { label: 'Roles', href: '/console/people/roles' },
+      { label: 'Access', href: '/console/people/access' },
+    ],
+    filters: ['Search roles'],
+    columns: [
+      { label: 'Role' },
+      { label: 'Scope' },
+      { label: 'Meaning' },
+      { label: 'Assignment' },
+    ],
+    noun: 'rows',
+  };
+}
+
+/**
+ * Roles: the three labels with their meaning and where approval duty comes
+ * from. Custom and other roles are listed separately with a sentence from
+ * their actual permissions; no label hides an extra grant.
+ */
+@customElement('roles-view')
+export class RolesView extends LitElement {
+  @state() private session: ConsoleSession | null = null;
+  @state() private loading = true;
+  @state() private error = '';
+  @state() private enforced = false;
+  @state() private others: Role[] = [];
+  @state() private search = '';
+  private cleanup: Array<() => void> = [];
+
+  static styles = [
+    unsafeCSS(consoleStyles),
+    css`
+      :host {
+        display: block;
+      }
+      input[type='search'] {
+        font: inherit;
+        color: inherit;
+        background: var(--console-surface);
+        border: 1px solid var(--console-button-border);
+        border-radius: var(--sl-border-radius-medium);
+        min-height: var(--hit, 32px);
+        padding-inline: var(--sl-spacing-small);
+        width: min(19rem, 100%);
+        box-sizing: border-box;
+      }
+      .card {
+        margin-top: var(--sl-spacing-medium);
+        background: var(--console-surface);
+        border: var(--console-card-border);
+        border-radius: var(--console-card-radius);
+      }
+      .card h2 {
+        margin: 0;
+        padding: var(--sl-spacing-small) var(--sl-spacing-medium);
+        font-size: var(--console-text-card-title);
+        border-bottom: 1px solid var(--console-hairline);
+      }
+      .card ul {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+      }
+      .card li,
+      .card p {
+        margin: 0;
+        padding: var(--sl-spacing-small) var(--sl-spacing-medium);
+      }
+      .meta {
+        display: block;
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+      }
+      @media (max-width: 767px) {
+        input[type='search'] {
+          min-height: 44px;
+          width: 100%;
+        }
+      }
+    `,
+  ];
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    void consoleSessionReady().then((session) => {
+      if (!this.isConnected) return;
+      this.session = session;
+      void this.load();
+      void this.updateComplete.then(() => {
+        const skeleton = this.renderRoot.querySelector<ConsoleRouteSkeleton>(
+          'console-route-skeleton'
+        );
+        if (skeleton) this.cleanup.push(enterConsolePage(skeleton));
+      });
+    });
+  }
+
+  disconnectedCallback(): void {
+    for (const release of this.cleanup.splice(0)) release();
+    super.disconnectedCallback();
+  }
+
+  async load(): Promise<void> {
+    this.loading = true;
+    this.error = '';
+    try {
+      const features = await getFeatures().catch(() => null);
+      this.enforced = features?.features?.rbac === true;
+      const roles = this.enforced ? (await getRoles()).roles : [];
+      this.others = roles.filter((r) => !LABELLED.has(r.name));
+    } catch {
+      this.error = 'Could not load roles.';
+    } finally {
+      this.loading = false;
+    }
+  }
+
+  private present(row: LabelRow): ConsoleRow {
+    return {
+      id: row.id,
+      name: row.name,
+      href: `/console/people?role=${row.id}`,
+      facts: [
+        html`<sl-badge class="chip" pill variant="neutral">Default</sl-badge>`,
+        row.meaning,
+        row.assignment,
+      ],
+    };
+  }
+
+  render() {
+    const permissions = this.session?.permissions ?? null;
+    const shape = rolesShape(permissions);
+    if (this.session && !hasPermission(permissions, 'view_users'))
+      return html`<console-route-skeleton
+        .shape=${{ ...shape, action: undefined, filters: undefined, columns: undefined }}
+        .busy=${false}
+        ><p>
+          You cannot assign roles here. An account admin can review your access.
+        </p>
+      </console-route-skeleton>`;
+    const q = this.search.toLowerCase();
+    const rows = LABEL_ROWS.filter(
+      (r) => !q || `${r.name} ${r.meaning}`.toLowerCase().includes(q)
+    );
+    const others = this.others.filter(
+      (r) => !q || r.name.toLowerCase().includes(q)
+    );
+    return html`<console-route-skeleton
+      .shape=${shape}
+      .busy=${this.loading}
+      .count=${{ matched: rows.length, total: LABEL_ROWS.length }}
+    >
+      <div slot="filters">
+        <input
+          type="search"
+          placeholder="Search roles"
+          aria-label="Search roles"
+          .value=${this.search}
+          @input=${(e: Event) => (this.search = (e.target as HTMLInputElement).value)}
+        />
+      </div>
+      ${
+        this.error
+          ? html`<div slot="notice" role="alert">
+              ${this.error}
+              <sl-button size="small" @click=${this.load}>Retry</sl-button>
+            </div>`
+          : !this.enforced && !this.loading
+            ? html`<p slot="notice">
+                This account has no role controls: every member can manage
+                people and rules. The labels explain intent; they do not limit
+                anyone.
+              </p>`
+            : nothing
+      }
+      ${
+        rows.length
+          ? html`<console-windowed-list
+              label="Roles"
+              .columns=${shape.columns}
+              .rows=${rows}
+              .present=${(row: LabelRow) => this.present(row)}
+            ></console-windowed-list>`
+          : html`<p>
+              No role matches. <a href="/console/people/roles">Clear filters</a>
+            </p>`
+      }
+      <section class="card" aria-labelledby="other-roles">
+        <h2 id="other-roles">Custom and other roles</h2>
+        ${
+          others.length
+            ? html`<ul>
+                ${others.map(
+                  (role) =>
+                    html`<li>
+                      ${role.name}
+                      <span class="meta"
+                        >${role.description || permissionSentence(role)}</span
+                      >
+                    </li>`
+                )}
+              </ul>`
+            : html`<p>
+                Other permissions are shown separately.
+                <span class="meta"
+                  >Open the assigned member to compare inherited rights.</span
+                >
+              </p>`
+        }
+      </section>
+    </console-route-skeleton>`;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'roles-view': RolesView;
+  }
+}

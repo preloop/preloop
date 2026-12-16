@@ -48,6 +48,8 @@ export const consoleRouteLoaders = {
   'user-management-view': () =>
     import('../views/authed/settings/user-management-view'),
   'user-detail-view': () => import('../views/authed/settings/user-detail-view'),
+  'members-view': () => import('../views/authed/members-view'),
+  'roles-view': () => import('../views/authed/roles-view'),
   'team-management-view': () =>
     import('../views/authed/settings/team-management-view'),
   'invitation-management-view': () =>

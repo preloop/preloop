@@ -16,6 +16,7 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from fastapi import HTTPException
+from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -125,6 +126,46 @@ def apply_invitation_roles(
     overlay = access_control()
     if overlay is not None and invitation.role_ids:
         overlay.apply_invitation_roles(db, user, invitation)
+
+
+class InvitationScopeUnavailable(RuntimeError):
+    """The reviewed invitation scope cannot be applied in one transaction."""
+
+
+def apply_exact_invitation_roles(
+    db: Session, user: models.User, invitation: models.UserInvitation
+) -> None:
+    """Grant reviewed invitation roles inside the caller's transaction.
+
+    Unlike :func:`apply_invitation_roles`, a missing overlay is an error when
+    the invitation names roles: granting the membership without them would
+    hand out a different scope than the one reviewed. The overlay may flush
+    but must not commit; a commit attempt aborts the acceptance.
+
+    Args:
+        db: Database session of the acceptance transaction.
+        user: Flushed membership created by the invitation.
+        invitation: Locked invitation carrying the role ids.
+
+    Raises:
+        InvitationScopeUnavailable: Roles are requested without an overlay,
+            or the overlay tried to commit.
+    """
+    if not invitation.role_ids:
+        return
+    overlay = access_control()
+    if overlay is None:
+        raise InvitationScopeUnavailable("Role overlay unavailable")
+
+    def refuse_commit(session: Session) -> None:
+        raise InvitationScopeUnavailable("Role overlay must not commit")
+
+    event.listen(db, "before_commit", refuse_commit)
+    try:
+        overlay.apply_invitation_roles(db, user, invitation)
+        db.flush()
+    finally:
+        event.remove(db, "before_commit", refuse_commit)
 
 
 def ensure_can_remove_member(
