@@ -1,4 +1,29 @@
 import { css } from 'lit';
+import { lastInputModality, trackInputModality } from './utils/input-modality';
+
+trackInputModality();
+
+/** Keep the screen reader announcement on a direct load or pointer visit.
+ * Restore the native focus style on blur, including for a reused heading. */
+export function focusConsoleHeading(heading: HTMLElement): void {
+  heading.tabIndex = -1;
+  heading.focus({ preventScroll: true });
+  if (
+    !heading.matches(':focus') ||
+    lastInputModality() === 'keyboard' ||
+    heading.style.outline === 'none'
+  )
+    return;
+  const outline = heading.style.outline;
+  heading.style.outline = 'none';
+  heading.addEventListener(
+    'blur',
+    () => {
+      heading.style.outline = outline;
+    },
+    { once: true }
+  );
+}
 
 const motion = '(prefers-reduced-motion: reduce)';
 const navigation = { duration: 180, easing: 'ease-out' };
@@ -70,10 +95,7 @@ export function navigateConsoleOutlet(
     const heading =
       (next.shadowRoot ?? next).querySelector<HTMLElement>('h1') ??
       (next.matches('h1') ? next : null);
-    if (heading) {
-      heading.tabIndex = -1;
-      heading.focus({ preventScroll: true });
-    }
+    if (heading) focusConsoleHeading(heading);
   }
 ): () => void {
   active.get(outlet)?.();

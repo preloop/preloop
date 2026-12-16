@@ -827,6 +827,22 @@ export class ConsoleShell extends LitElement {
 
     window.addEventListener('auth-change', this._identityChanged);
     await this._resolveIdentity();
+    // A cold list visit has no previous route to trigger the usual handoff.
+    // Leave deep links and session readers in charge of their own focus.
+    const params = new URLSearchParams(location.search);
+    if (
+      this._newFrame &&
+      this._profile &&
+      !this._windowMode &&
+      !location.hash &&
+      !params.has('sessionId') &&
+      !params.has('view') &&
+      ['/console/runs', '/console/sessions'].includes(location.pathname)
+    ) {
+      this._initialListFocus = true;
+      this._pendingFocusPath = location.pathname;
+      void this._focusNewView();
+    }
   }
 
   private _identityChanged = (event: Event): void => {
@@ -2738,6 +2754,8 @@ export class ConsoleShell extends LitElement {
                     ?new-frame=${this._newFrame}
                     .inboxScope=${this._newFrame && this._canAccess('/console/approvals') ? getConsolePreferences().scope : ''}
                     .inboxRevision=${this._newFrame ? this._scope : ''}
+                    .inboxAdvisories=${this._newFrame ? currentConsoleSession()?.advisories : undefined}
+                    .inboxDecisions=${this._newFrame ? currentConsoleSession()?.waiting : undefined}
                     .canViewRuns=${this._canAccess('/console/flows')}
                     .canDecide=${this._navAccess().can(['decide_approvals'])}
                     @inbox-count=${this._handleWaiting}

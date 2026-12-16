@@ -1,6 +1,7 @@
 import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
-import { sendKeys } from '@web/test-runner-commands';
+import { loadShoelaceTokens } from '../utils/test-shoelace-theme';
+import { resetInputModalityForTests } from '../utils/input-modality';
 import { Router } from '../router';
 import {
   consoleLoadingRenderer,
@@ -8,19 +9,33 @@ import {
 } from './console-route-skeleton';
 
 describe('ConsoleRouteSkeleton', () => {
-  it('moves focus to the title on a full load without drawing a ring', async () => {
-    const element = await fixture<ConsoleRouteSkeleton>(
-      html`<console-route-skeleton
-        .shape=${{ heading: 'Flows', state: 'Choose what runs and when.' }}
-      ></console-route-skeleton>`
-    );
-    // After a key press Chrome treats script focus as focus-visible, which
-    // is when the ring appeared on a full load.
-    await sendKeys({ press: 'Shift' });
-    element.focusHeading();
-    const heading = element.shadowRoot!.querySelector('h1')!;
-    expect(element.shadowRoot!.activeElement).to.equal(heading);
-    expect(getComputedStyle(heading).outlineStyle).to.equal('none');
+  it('focuses a cold or pointer title quietly and shows keyboard focus', async () => {
+    await loadShoelaceTokens();
+    resetInputModalityForTests();
+    try {
+      const el = await fixture<ConsoleRouteSkeleton>(
+        html`<console-route-skeleton
+          .shape=${{ heading: 'Runs' }}
+        ></console-route-skeleton>`
+      );
+      const title = el.shadowRoot!.querySelector('h1')!;
+      for (const input of ['cold', 'keyboard', 'pointer']) {
+        if (input === 'keyboard')
+          document.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Enter' })
+          );
+        if (input === 'pointer')
+          document.dispatchEvent(new PointerEvent('pointerdown'));
+        el.focusHeading();
+        expect(el.shadowRoot!.activeElement).to.equal(title);
+        expect(getComputedStyle(title).outlineStyle, input).to.equal(
+          input === 'keyboard' ? 'solid' : 'none'
+        );
+        title.blur();
+      }
+    } finally {
+      resetInputModalityForTests();
+    }
   });
 
   it('publishes the busy geometry immediately, survives two interrupted imports and retries the rejected chunk', async () => {

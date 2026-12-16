@@ -541,9 +541,6 @@ export class FlowsView extends LitElement {
           display: block;
         }
 
-        .paged::part(heading):focus {
-          outline: none;
-        }
         .flow-tools {
           flex: 1 1 36rem;
           min-width: 0;

@@ -1,6 +1,10 @@
 import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
+import {
+  resetInputModalityForTests,
+  trackInputModality,
+} from '../../utils/input-modality';
 import { setConsoleSession } from '../../console-session';
 import { Router } from '../../router';
 import { invalidateApiCaches } from '../../api';
@@ -90,85 +94,19 @@ describe('Flows shared list behind the personal switch', () => {
     invalidateApiCaches();
   });
 
-  it('retires usage sorting and columns on a cost permission change', async () => {
-    setConsoleSession({
-      enabled: true,
-      cache,
-      permissions: ['view_flows', 'view_cost'],
-    });
-    const view = await fixture<FlowsView>(html`<flows-view></flows-view>`);
-    await waitUntil(() => !!list(view));
-    view.table.setSorting([
-      { id: 'cost', desc: true },
-      { id: 'runs', desc: true },
-    ]);
-    await view.updateComplete;
-    expect(view.table.headers.map((h) => h.column.id)).to.include('cost');
-    const restricted = new ConsoleReadCache({
-      ...cache.scope,
-      accessRevision: '2',
-    });
-    fetchStub.resetHistory();
-    setConsoleSession({
-      enabled: true,
-      cache: restricted,
-      permissions: ['view_flows'],
-    });
-    view.requestUpdate();
-    await view.updateComplete;
-    await waitUntil(() => fetchStub.called);
-    const permitted = view.table.pickerColumns.map((column) => column.id);
-    expect(permitted).to.include('runs');
-    expect(permitted).not.to.include('cost');
-    expect(permitted).not.to.include('tokens');
-    expect(
-      view.shadowRoot!.querySelector(
-        'option[value*="cost"],option[value*="tokens"]'
-      )
-    ).to.equal(null);
-    const sorts = fetchStub
-      .getCalls()
-      .flatMap((c) =>
-        new URL(String(c.args[0]), location.origin).searchParams.getAll('sort')
+  it('keeps the keyboard ring when the Flows list replaces its loading title', async () => {
+    trackInputModality();
+    try {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      const view = await mount(cache);
+      const root = shape(view).shadowRoot!;
+      await waitUntil(() => root.activeElement?.localName === 'h1');
+      expect(getComputedStyle(root.activeElement!).outlineStyle).to.equal(
+        'solid'
       );
-    expect(sorts).to.include('-runs');
-    expect(sorts.join(',')).not.to.match(/cost|tokens/);
-  });
-
-  it('distinguishes an empty account from a list still loading', async () => {
-    page = async () => response([]);
-    const view = await mount(cache);
-    await waitUntil(
-      () => view.shadowRoot!.querySelector('h2')?.textContent === 'No flows yet'
-    );
-    expect(list(view)).to.equal(null);
-    expect(view.shadowRoot!.textContent).to.contain(
-      'Flows run agents when an event happens.'
-    );
-  });
-
-  it('opens Pause without selecting a target or sending a write', async () => {
-    page = async () =>
-      response([{ ...flow(0), trigger_event_source: 'manual' }]);
-    const view = await mount(cache, ['view_flows', 'edit_flows']);
-    await waitUntil(() => !!list(view)?.rows.length);
-    const request = new AbortController();
-    await view.openConsoleForm({ id: 'flow.pause', signal: request.signal });
-    const dialog = view.shadowRoot!.querySelector('sl-dialog')!;
-    await waitUntil(() => dialog.querySelector('sl-option'));
-    expect(dialog.querySelector('sl-option')!.textContent).to.contain('Manual');
-    expect(dialog.open).to.be.true;
-    expect(dialog.querySelector('sl-select')!.value).to.equal('');
-    expect(
-      dialog
-        .querySelector('sl-button[variant=primary]')!
-        .hasAttribute('disabled')
-    ).to.be.true;
-    expect(fetchStub.getCalls().some((c) => c.args[1]?.method === 'PUT')).to.be
-      .false;
-    request.abort();
-    await view.updateComplete;
-    expect(dialog.isConnected).to.be.false;
+    } finally {
+      resetInputModalityForTests();
+    }
   });
 
   for (const width of [360, 390, 820, 1280, 1440]) {

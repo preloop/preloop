@@ -41,7 +41,6 @@ from .api_usage import (
 )
 from .base import CRUDBase
 from .name_search import NameSearch
-from .session_supervision import _owned_sessions
 
 ApiUsage = models.ApiUsage
 Flow = models.Flow

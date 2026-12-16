@@ -2194,9 +2194,8 @@ def list_account_managed_agents(
     tags: Optional[str] = Query(None),
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0),
-) -> AccountManagedAgentListResponse:
+):
     """List enrolled agents. With name_only, rank exact display names first."""
-    require_agent_reader(db, current_user, account.id)
     parsed_tags = None
     if tags:
         import json
@@ -4685,7 +4684,6 @@ def search_account_runtime_session_identity(
     listed = RuntimeSessionExplorerService(db).list_account_sessions(
         account=account,
         query=query,
-        include_opening_prompts=_include_opening_prompts(db, current_user, query),
         sort="title_match" if name_only else "last_activity",
         session_source_type=session_source_type,
         status=status,

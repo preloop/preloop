@@ -14,6 +14,7 @@ from sqlalchemy.orm import Query, Session, joinedload, load_only
 from preloop.models import models, schemas
 from .base import CRUDBase
 from .flow_list import FlowListQuery
+from .name_search import NameSearch
 
 
 @dataclass(frozen=True)
@@ -638,7 +639,10 @@ class CRUDFlow(CRUDBase[models.Flow]):
                 query = query.filter(self.model.account_id == account_id)
 
         if name_query:
-            query = query.filter(self.model.name.icontains(name_query, autoescape=True))
+            name = NameSearch(self.model.name, name_query)
+            query = query.filter(name.matches)
+            if not catalogue:
+                query = query.order_by(name.exact_first)
         for key, value in filters.items():
             if hasattr(self.model, key):
                 query = query.filter(getattr(self.model, key) == value)
@@ -689,7 +693,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
         else:
             query = query.filter(self.model.account_id == account_id)
         if name_query:
-            query = query.filter(self.model.name.icontains(name_query, autoescape=True))
+            query = query.filter(NameSearch(self.model.name, name_query).matches)
         if catalogue:
             query = catalogue.apply(query, count=True)
         return int(query.scalar() or 0)
