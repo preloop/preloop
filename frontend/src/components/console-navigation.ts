@@ -181,7 +181,7 @@ const TREE: readonly EntrySpec[] = [
   {
     id: 'rules',
     label: 'Rules',
-    icon: 'shield-check',
+    icon: 'shield',
     section: 'May use',
     href: '/console/rules',
     allowed: (a) =>
@@ -191,7 +191,7 @@ const TREE: readonly EntrySpec[] = [
   {
     id: 'flows',
     label: 'Flows',
-    icon: 'diagram-3',
+    icon: 'diagram-2',
     section: 'Work',
     links: [
       { label: 'Flows', href: '/console/flows', allowed: perm('view_flows') },
@@ -225,7 +225,7 @@ const TREE: readonly EntrySpec[] = [
   {
     id: 'runs',
     label: 'Runs',
-    icon: 'play-circle',
+    icon: 'play',
     section: 'Work',
     href: '/console/runs',
     allowed: perm('view_flows'),
@@ -233,7 +233,7 @@ const TREE: readonly EntrySpec[] = [
   {
     id: 'sessions',
     label: 'Sessions',
-    icon: 'chat-left-text',
+    icon: 'chat-square',
     section: 'Work',
     links: [
       {
@@ -256,7 +256,7 @@ const TREE: readonly EntrySpec[] = [
   {
     id: 'audit',
     label: 'Audit log',
-    icon: 'journal-text',
+    icon: 'file-text',
     section: 'Record',
     links: [
       {
@@ -293,7 +293,7 @@ const TREE: readonly EntrySpec[] = [
   {
     id: 'reports',
     label: 'Reports',
-    icon: 'file-earmark-text',
+    icon: 'list-ul',
     section: 'Record',
     links: [
       {
@@ -321,7 +321,7 @@ const FOOT: readonly EntrySpec[] = [
   {
     id: 'invite',
     label: 'Invite people',
-    icon: 'person-plus',
+    icon: 'plus-lg',
     href: '/console/people/invitations',
     allowed: (a) =>
       (a.feature('user_management') || a.feature('team_management')) &&
@@ -330,7 +330,7 @@ const FOOT: readonly EntrySpec[] = [
   {
     id: 'settings',
     label: 'Settings',
-    icon: 'gear',
+    icon: 'sliders2-vertical',
     // Account when allowed, otherwise the person's own settings.
     target: (a) =>
       a.can(['manage_account', 'view_billing'])
@@ -410,7 +410,7 @@ const FOOT: readonly EntrySpec[] = [
   {
     id: 'emergency',
     label: 'Emergency stop',
-    icon: 'exclamation-octagon',
+    icon: 'stop-circle',
     href: '/console/emergency',
     allowed: perm('manage_kill_switch'),
   },
@@ -644,8 +644,8 @@ export class ConsoleNavigation extends LitElement {
       }
       .logo {
         display: block;
-        height: 30px;
-        margin: 4px 18px 12px;
+        height: 24px;
+        margin: 8px 20px 14px;
         flex: none;
       }
       .compact {
