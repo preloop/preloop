@@ -74,7 +74,7 @@ export class ConsoleRouteSkeleton extends LitElement {
                         >${filters?.map((label) => html`<span class="placeholder" aria-hidden="true">${label}</span>`)}</slot
                       >
                       ${tools?.map((link) => html`<a class="tool" href=${link.href}>${link.label}</a>`)}
-                      <span class="count" role="status"
+                      <span class="count" role="status" data-skeleton-count
                         >${
                           this.count && (this.count.total || !this.busy)
                             ? this.count.matched === this.count.total
@@ -84,7 +84,9 @@ export class ConsoleRouteSkeleton extends LitElement {
                               : this.count.matched.toLocaleString() +
                                 ' of ' +
                                 this.count.total.toLocaleString()
-                            : nothing
+                            : this.busy
+                              ? skeletonStroke()
+                              : nothing
                         }</span
                       >
                     </div>`

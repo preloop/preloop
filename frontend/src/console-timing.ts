@@ -148,7 +148,7 @@ export function observe({
     const scope = root.shadowRoot ?? root;
     const matches = Array.from(scope.querySelectorAll(selector));
     for (const child of scope.querySelectorAll(
-      'view-header,data-table,tools-editor-component,preloop-session-observer,session-list-panel,console-skeleton,tool-list-item'
+      'view-header,data-table,tools-editor-component,preloop-session-observer,session-list-panel,console-skeleton,tool-list-item,console-route-skeleton,console-windowed-list'
     )) {
       if (child.shadowRoot) matches.push(...find(child, selector));
     }
@@ -207,7 +207,7 @@ export function observe({
       mark('feedback');
     const leaf = shell!.querySelector(destination.leaf);
     const skeleton = shell!.shadowRoot?.querySelector(
-      'console-skeleton,[data-route-skeleton]'
+      'console-skeleton,console-route-skeleton,[data-route-skeleton]'
     );
     if (!leaf && !skeleton) return;
     if (
