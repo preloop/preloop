@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import List, Literal, Optional
 from uuid import UUID
 
@@ -362,6 +362,7 @@ class CostAnalyticsSummaryResponse(CostSections):
 class RepriceRequest(BaseModel):
     """Request body for re-pricing historical gateway usage."""
 
+    reviewed: bool = False
     start_date: datetime
     end_date: datetime
     only_unpriced: bool = True
@@ -378,6 +379,13 @@ class RepriceRequest(BaseModel):
     @model_validator(mode="after")
     def validate_window(self) -> "RepriceRequest":
         """Require a positive time window."""
+        if self.reviewed:
+            if not self.start_date.tzinfo or not self.end_date.tzinfo:
+                raise ValueError("Both dates require a UTC offset.")
+            self.start_date = self.start_date.astimezone(UTC)
+            self.end_date = self.end_date.astimezone(UTC)
+            if not self.dry_run and not self.preview_token:
+                raise ValueError("Review the change again.")
         if self.end_date <= self.start_date:
             raise ValueError("end_date must be after start_date")
         return self
@@ -393,6 +401,8 @@ class RepriceResponse(BaseModel):
     examined 0 rows" on large windows).
     """
 
+    account_label: str | None = None
+    source_changes: dict[str, int] | None = None
     submitted_async: bool = False
     provider_lookup: Optional[dict[str, int]] = None
     job_id: Optional[UUID] = None

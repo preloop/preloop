@@ -832,19 +832,24 @@ export class InboxView extends LitElement {
       const money = (value: unknown) =>
         typeof value === 'number' ? `$${value.toFixed(2)}` : '—';
       return html`<p class="facts">
-          ${evidence.scope} spent ${money(evidence.spent_usd)} est. this
-          ${evidence.period} period. Warning at
-          ${money(evidence.soft_limit_usd)}, stop at
-          ${money(evidence.hard_limit_usd)}.
-          ${evidence.stopped ? 'Requests in this scope are stopped.' : ''}
+          ${
+            evidence.test
+              ? 'Test only. No spend changed.'
+              : html` ${evidence.scope} · ${money(evidence.spent_usd)} est. this
+                period.
+                ${evidence.projected != null ? 'Projected ' + money(evidence.projected) + '.' : ''}
+                ${evidence.refused ? 'The call was refused.' : ''}
+                ${evidence.soft_limit_usd != null ? 'Warn at ' + money(evidence.soft_limit_usd) + '.' : ''}
+                ${evidence.hard_limit_usd != null ? 'Refuse priced calls above ' + money(evidence.hard_limit_usd) + '.' : ''}
+                ${evidence.reset ? 'Resets ' + new Date(String(evidence.reset)).toLocaleString() + '.' : 'No reset.'}`
+          }
         </p>
         <div class="advisory-actions">
-          <a href="/console/cost">Open Spend</a>
-          ${
-            evidence.can_edit
-              ? html`<a href="/console/settings/budgets">Edit limit</a>`
-              : nothing
-          }
+          <a href="/console/spend">Open Spend</a>
+          <a
+            href=${'/console/spend/budgets?policy=' + encodeURIComponent(String(evidence.policy_id))}
+            >Open budget</a
+          >
           ${this.renderDismiss(row)}
         </div>`;
     }

@@ -1,0 +1,220 @@
+import { fixture, html, expect, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+import { BudgetsView, warningSuggestion } from './budgets-view';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
+
+const budget = {
+  id: 'p1',
+  name: 'Account',
+  scope: 'account',
+  state: 'Warning',
+  period: 'monthly',
+  current_spend_usd: 9,
+  soft_limit_usd: 8,
+  hard_limit_usd: 10,
+  subject_type: 'account',
+  version: '1',
+  receipts: [],
+  gaps: [],
+};
+const json = (value: unknown, status = 200) =>
+  new Response(JSON.stringify(value), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+describe('Budget periods and delivery', () => {
+  let previous: string;
+  let failRead = false;
+  let fetchStub: sinon.SinonStub;
+  let requests: URL[];
+  let writes: Record<string, unknown>[];
+  let cache: ConsoleReadCache;
+  beforeEach(() => {
+    previous = location.href;
+    history.replaceState({}, '', '/console/spend/budgets');
+    localStorage.setItem('accessToken', 'test-access-token');
+    cache = new ConsoleReadCache({
+      person: 'self',
+      effectivePerson: 'self',
+      scope: 'scope',
+      accessRevision: '1',
+      account: 'account',
+    });
+    setConsoleSession({ enabled: true, permissions: null, cache });
+    requests = [];
+    writes = [];
+    fetchStub = sinon
+      .stub(window, 'fetch')
+      .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), location.origin);
+        requests.push(url);
+        if (url.pathname.endsWith('/auth/users/me'))
+          return json({ id: 'self', permissions: null });
+        if (url.pathname.endsWith('/configuration-capabilities'))
+          return json({ advanced_budget_administration: true });
+        if (
+          failRead &&
+          url.pathname.endsWith('/budget/page') &&
+          url.searchParams.get('policy')
+        ) {
+          failRead = false;
+          return json({ detail: 'Read failed' }, 503);
+        }
+        if (url.pathname.endsWith('/budget/page'))
+          return json({ items: [budget], nextCursor: null });
+        if (url.pathname.endsWith('/budget/count'))
+          return json({ matched: 1, total: 296 });
+        if (url.pathname.endsWith('/budget/review')) {
+          const body = JSON.parse(String(init?.body));
+          writes.push(body);
+          return json({
+            current: 9,
+            recipients: 1,
+            sample_refused: false,
+            other_limits: 0,
+            token: 'review',
+            saved: body.token ? budget : null,
+          });
+        }
+        return json([]);
+      });
+  });
+  afterEach(() => {
+    fetchStub.restore();
+    setConsoleSession(null);
+    history.replaceState({}, '', previous);
+  });
+  const mount = async (readOnly = false): Promise<BudgetsView> => {
+    const el = await fixture<BudgetsView>(
+      html`<budgets-view .readOnly=${readOnly}></budgets-view>`
+    );
+    await waitUntil(() => el.shadowRoot!.textContent!.includes('296 total'));
+    return el;
+  };
+  const input = (el: BudgetsView, amount: string): void => {
+    const field =
+      el.shadowRoot!.querySelector<HTMLInputElement>('input[type=number]')!;
+    field.value = amount;
+    field.dispatchEvent(new Event('input'));
+  };
+  const primary = (el: BudgetsView): HTMLElement =>
+    el.shadowRoot!.querySelector<HTMLElement>('sl-button[variant=primary]')!;
+  it('suggests editable dollars and never rounds up to the limit', () => {
+    expect(warningSuggestion('')).to.equal('');
+    expect(warningSuggestion('1500')).to.equal('1200');
+    expect(warningSuggestion('0.01')).to.equal('0.008');
+    expect(warningSuggestion('0')).to.equal('');
+  });
+  it('keeps pages and counts separate, restores the cached page and clears on revocation', async () => {
+    const el = await mount();
+    el.remove();
+    const next = await mount();
+    for (const kind of ['page', 'count'])
+      expect(
+        requests.filter((u) => u.pathname.endsWith('/budget/' + kind))
+      ).to.have.length(2);
+    cache.dispose();
+    await next.updateComplete;
+    expect(next.shadowRoot!.querySelector('console-windowed-list')).to.equal(
+      null
+    );
+    expect(next.shadowRoot!.textContent).to.contain('grant access');
+  });
+  it('honours managed agent launches and sends nothing before review', async () => {
+    history.replaceState(
+      {},
+      '',
+      '/console/spend/budgets?dialog=set&subject_type=managed_agent&subject_id=agent'
+    );
+    const el = await mount();
+    await waitUntil(() => !!el.shadowRoot!.querySelector('input[type=number]'));
+    input(el, '50');
+    await el.updateComplete;
+    expect(
+      el.shadowRoot!.querySelectorAll('input[type=number]')[1].value
+    ).to.equal('40');
+    expect(writes).to.have.length(0);
+    primary(el).click();
+    await waitUntil(() =>
+      el.shadowRoot!.textContent!.includes('What this allows')
+    );
+    expect(writes[0]).to.include({
+      subject_type: 'managed_agent',
+      subject_id: 'agent',
+      notify_on_soft: true,
+      notify_on_hard: true,
+      soft_limit_usd: 40,
+    });
+    expect(writes[0].notification_user_ids).to.deep.equal(['self']);
+    expect(writes[0].token).to.equal(undefined);
+    primary(el).click();
+    await waitUntil(() => writes.length === 2);
+    expect(writes[1].token).to.equal('review');
+  });
+  it('opens the exact budget with no writes or edit controls for a cost viewer', async () => {
+    history.replaceState({}, '', '/console/spend/budgets?policy=p1&dialog=set');
+    const el = await mount(true);
+    await waitUntil(() => !!el.shadowRoot!.querySelector('sl-dialog[open]'));
+    expect(requests.some((r) => r.searchParams.get('policy') === 'p1')).to.be
+      .true;
+    expect(el.shadowRoot!.textContent).to.contain('Delivery');
+    expect(el.shadowRoot!.textContent).not.to.contain('Edit budget');
+    expect(writes).to.be.empty;
+  });
+  it('retries the receipt read without repeating a confirmed save', async () => {
+    const el = await mount();
+    expect(el.shadowRoot!.querySelector('sl-dialog')).not.to.exist;
+    el.openEditor();
+    await el.updateComplete;
+    input(el, '50');
+    await el.updateComplete;
+    primary(el).click();
+    await waitUntil(() =>
+      el.shadowRoot!.textContent!.includes('What this allows')
+    );
+    failRead = true;
+    primary(el).click();
+    await waitUntil(
+      () => primary(el)?.textContent?.includes('Check again') ?? false
+    );
+    primary(el).click();
+    await waitUntil(() =>
+      el.shadowRoot!.textContent!.includes('Budget saved and verified.')
+    );
+    expect(writes.length).to.equal(2);
+  });
+
+  it('requires explicit warning opt-out and permits zero only when off', async () => {
+    const el = await mount();
+    el.openEditor();
+    await el.updateComplete;
+    input(el, '0');
+    await el.updateComplete;
+    primary(el).click();
+    await el.updateComplete;
+    expect(el.shadowRoot!.textContent).to.contain(
+      'above zero and below the limit'
+    );
+    el.shadowRoot!.querySelector<HTMLInputElement>(
+      'input[type=checkbox]'
+    )!.click();
+    await el.updateComplete;
+    input(el, '50');
+    await el.updateComplete;
+    primary(el).click();
+    await el.updateComplete;
+    expect(el.shadowRoot!.textContent).to.contain(
+      'Confirm you will get no advance warning'
+    );
+    input(el, '0');
+    await el.updateComplete;
+    primary(el).click();
+    await waitUntil(() => writes.length === 1);
+    expect(writes[0]).to.include({
+      hard_limit_usd: 0,
+      soft_limit_usd: null,
+      notify_on_soft: false,
+    });
+  });
+});

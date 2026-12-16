@@ -204,6 +204,15 @@ const journeys = (frame: Frame): Journey[] => {
     ...(modern
       ? [
           {
+            name: 'Budgets',
+            source: '/spend',
+            link: 'view-header .tabs a[href="/console/spend/budgets"]',
+            leaf: 'cost-view',
+            useful: 'tr.data .name a',
+            list: 'tr.data[data-id]',
+            api: /^budget(?:\/page)?$/,
+          },
+          {
             name: 'Records',
             source: '/audit',
             link: 'view-header .tabs a[href="/console/audit/records"]',

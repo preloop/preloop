@@ -16,6 +16,12 @@ import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { consoleDialogStyles } from '../../styles/console-dialog';
+import {
+  INBOX_CHANGED_EVENT,
+  refreshInboxCount,
+} from '../../console-inbox-item';
+import { repriceFacts, repriceStyles } from '../../components/reprice-usage';
+import { validFilterDate } from '../../utils/list-filter-url';
 import { currentConsoleSession } from '../../console-session';
 import { consoleHref } from '../../console-route-aliases';
 import { replaceListFilters } from '../../utils/list-filter-url';
@@ -195,6 +201,7 @@ export class SpendConsole extends LitElement {
   static styles = [
     unsafeCSS(consoleStyles),
     consoleDialogStyles,
+    repriceStyles,
     css`
       :host {
         display: block;
@@ -632,7 +639,35 @@ export class SpendConsole extends LitElement {
   @state() private repriceBusy = false;
   @state() private narrow = false;
 
+  private releaseScope?: () => void;
+  private reviewMounted = false;
+  private repriceMounted = false;
+  protected willUpdate(): void {
+    if (this.repriceOpen) this.repriceMounted = true;
+    if (this.reviewOpen) this.reviewMounted = true;
+  }
+
+  private reviewGeneration = 0;
   private reads = new AbortController();
+  private clearReview(): void {
+    ++this.reviewGeneration;
+    this.repricePreview = null;
+    this.repriceError = '';
+    this.repriceBusy = false;
+  }
+  protected updated(changed: Map<PropertyKey, unknown>): void {
+    if (changed.has('canManageBudgets') && this.repriceOpen) {
+      if (!this.canManageBudgets) {
+        this.clearReview();
+        this.repriceResult = null;
+      } else if (
+        !this.repriceBusy &&
+        !this.repricePreview &&
+        !this.repriceResult
+      )
+        void this.previewReprice();
+    }
+  }
   private searchTimer?: number;
   private media?: MediaQueryList;
   private onMedia = (): void => {
@@ -641,16 +676,29 @@ export class SpendConsole extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    this.releaseScope = currentConsoleSession()?.cache.onDispose(() => {
+      this.clearReview();
+      this.repriceResult = null;
+      this.repriceOpen = false;
+      this.reads.abort();
+      this.attention = { status: 'loading' };
+      this.series = { status: 'loading' };
+      this.groups = { status: 'loading' };
+      this.work = { status: 'loading' };
+      this.count = null;
+    });
     this.media = window.matchMedia?.('(max-width: 767px)');
     this.media?.addEventListener?.('change', this.onMedia);
     this.onMedia();
     this.loadAll();
     const params = new URLSearchParams(location.search);
     const since = params.get('reprice');
-    if (since && /^\d{4}-\d{2}-\d{2}$/.test(since)) this.openReprice(since);
+    if (since && validFilterDate(since)) this.openReprice(since);
   }
 
   disconnectedCallback(): void {
+    this.releaseScope?.();
+    this.clearReview();
     this.reads.abort();
     this.media?.removeEventListener?.('change', this.onMedia);
     window.clearTimeout(this.searchTimer);
@@ -709,8 +757,8 @@ export class SpendConsole extends LitElement {
         const status = error instanceof SpendReadError ? error.status : 0;
         set({
           status: 'error',
-          value: shown,
-          noAccess: status === 403,
+          value: [401, 403].includes(status) ? undefined : shown,
+          noAccess: [401, 403].includes(status),
           message:
             error instanceof Error ? error.message : 'Could not load Spend.',
         });
@@ -876,9 +924,9 @@ export class SpendConsole extends LitElement {
     return location.pathname + location.search + location.hash;
   }
 
-  private openReprice(since?: string): void {
+  openReprice(since?: string, through?: string): void {
     const series = this.series.value;
-    const today = new Date().toISOString().slice(0, 10);
+    const today = through ?? new Date().toISOString().slice(0, 10);
     const from = since ?? series?.window.start.slice(0, 10) ?? today;
     const limit = new Date(Date.parse(from + 'T00:00:00Z'));
     // Inclusive of both dates, so the default never exceeds the server cap.
@@ -930,37 +978,84 @@ export class SpendConsole extends LitElement {
       this.repriceError = `Pick at most ${REPRICE_MAX_DAYS} days, then apply the rest separately.`;
       return;
     }
+    if (!this.canManageBudgets || this.repriceBusy) return;
+    const generation = ++this.reviewGeneration;
+    const session = currentConsoleSession();
     this.repriceBusy = true;
     this.repriceError = '';
     try {
-      this.repricePreview = await repricePastUsage(this.repriceBody(true));
+      const result = await repricePastUsage(this.repriceBody(true));
+      if (
+        generation !== this.reviewGeneration ||
+        currentConsoleSession()?.cache !== session?.cache
+      )
+        return;
+      if (!result.dry_run || !result.preview_token)
+        throw Error('Could not verify yet. Check again.');
+      this.repricePreview = result;
     } catch (error) {
+      if (generation !== this.reviewGeneration) return;
       this.repriceError =
         error instanceof Error
           ? error.message
           : 'Could not load Apply to past usage.';
     } finally {
-      this.repriceBusy = false;
+      if (generation === this.reviewGeneration) this.repriceBusy = false;
     }
   }
 
   private async applyReprice(): Promise<void> {
+    if (
+      !this.repricePreview?.preview_token ||
+      this.repricePreview.rows_examined === 0 ||
+      this.repricePreview.rows_examined === this.repricePreview.rows_skipped
+    )
+      return;
+    if (!this.canManageBudgets || this.repriceBusy) return;
+    const generation = ++this.reviewGeneration;
+    const session = currentConsoleSession();
     this.repriceBusy = true;
     this.repriceError = '';
     try {
-      this.repriceResult = await repricePastUsage(this.repriceBody(false));
+      const result = await repricePastUsage(this.repriceBody(false));
+      if (
+        generation !== this.reviewGeneration ||
+        currentConsoleSession()?.cache !== session?.cache
+      )
+        return;
+      if (
+        result.dry_run ||
+        result.rows_updated == null ||
+        result.rows_examined == null ||
+        result.rows_skipped == null
+      )
+        throw Error('Could not verify yet. Check again.');
+      this.repriceResult = result;
       currentConsoleSession()?.cache.invalidate(
         'spend.series',
         'spend.groups',
         'spend.groups.count',
         'spend.attention',
-        'spend.work'
+        'spend.work',
+        'traffic.page',
+        'traffic.coverage',
+        'traffic.count',
+        'console.inbox',
+        'console.inbox.count',
+        'console.home.inbox',
+        'work.case',
+        'budgets'
       );
+      if (session) {
+        window.dispatchEvent(new CustomEvent(INBOX_CHANGED_EVENT));
+        void refreshInboxCount();
+      }
       replaceListFilters({ reprice: null, reprice_model: null });
       this.loadAll();
     } catch (error) {
+      if (generation !== this.reviewGeneration) return;
+      this.repricePreview = null;
       if (error instanceof SpendReadError && error.status === 409) {
-        this.repricePreview = null;
         this.repriceError = 'Review the change again.';
       } else {
         this.repriceError =
@@ -969,7 +1064,7 @@ export class SpendConsole extends LitElement {
             : 'Could not verify yet. Check again.';
       }
     } finally {
-      this.repriceBusy = false;
+      if (generation === this.reviewGeneration) this.repriceBusy = false;
     }
   }
 
@@ -1620,11 +1715,19 @@ export class SpendConsole extends LitElement {
     const model = new URLSearchParams(location.search).get('reprice_model');
     const days = this.repriceDays();
     const canEdit = this.canManageBudgets;
+    const data = result ?? preview;
+    const empty =
+      data &&
+      (data.rows_examined === 0 || data.rows_examined === data.rows_skipped);
     return html`<sl-dialog
       label="Apply to past usage"
       ?open=${this.repriceOpen}
+      @sl-request-close=${(e: Event) => {
+        if (this.repriceBusy && this.repricePreview) e.preventDefault();
+      }}
       @sl-after-hide=${(e: Event) => {
         if (e.target !== e.currentTarget) return;
+        this.clearReview();
         this.repriceOpen = false;
         replaceListFilters({ reprice: null, reprice_model: null });
       }}
@@ -1640,32 +1743,36 @@ export class SpendConsole extends LitElement {
             </p>`
           : nothing
       }
+      <p>
+        <strong>${data?.account_label ?? 'This account'} · All models</strong>
+      </p>
       <p class="meta">
-        This changes estimates across the account for these dates. Actual
-        charges and budget counters stay as they are.
-        ${model ? html`Saved rate: ${model}.` : nothing}
+        ${model ? html`Rate under review · ${model} · ${new URLSearchParams(location.search).get('reprice')} UTC<br />` : nothing}
+        Spend selection · ${this.selection.dimension}
+        ${this.selection.month ?? this.selection.range ?? 'budget period'}
+        ${this.selection.search}
       </p>
       <div class="fields">
         <label
-          >From
+          >From · UTC
           <input
             type="date"
             .value=${this.repriceFrom}
-            ?disabled=${!canEdit || Boolean(result)}
+            ?disabled=${!canEdit || Boolean(result) || Boolean(this.repriceBusy && preview)}
             @change=${(e: Event) => {
               this.repriceFrom = (e.target as HTMLInputElement).value;
-              this.repricePreview = null;
+              this.clearReview();
             }}
         /></label>
         <label
-          >Until
+          >Until · UTC
           <input
             type="date"
             .value=${this.repriceUntil}
-            ?disabled=${!canEdit || Boolean(result)}
+            ?disabled=${!canEdit || Boolean(result) || Boolean(this.repriceBusy && preview)}
             @change=${(e: Event) => {
               this.repriceUntil = (e.target as HTMLInputElement).value;
-              this.repricePreview = null;
+              this.clearReview();
             }}
         /></label>
         <label
@@ -1673,10 +1780,10 @@ export class SpendConsole extends LitElement {
           ><input
             type="checkbox"
             .checked=${this.repriceOnlyUnpriced}
-            ?disabled=${!canEdit || Boolean(result)}
+            ?disabled=${!canEdit || Boolean(result) || Boolean(this.repriceBusy && preview)}
             @change=${(e: Event) => {
               this.repriceOnlyUnpriced = (e.target as HTMLInputElement).checked;
-              this.repricePreview = null;
+              this.clearReview();
             }}
           />
           Only unpriced requests</label
@@ -1690,34 +1797,19 @@ export class SpendConsole extends LitElement {
             </p>`
           : nothing
       }
-      ${
-        preview || result
-          ? html`<dl class="facts" aria-label="Review">
-              <dt>Period</dt>
-              <dd>${this.repriceFrom} to ${this.repriceUntil}</dd>
-              <dt>Eligibility</dt>
-              <dd>
-                ${(result ?? preview)!.rows_examined?.toLocaleString() ?? '—'}
-                requests examined
-              </dd>
-              <dt>Before</dt>
-              <dd>${formatUsd((result ?? preview)!.cost_before ?? 0)}</dd>
-              <dt>After</dt>
-              <dd>${formatUsd((result ?? preview)!.cost_after ?? 0)}</dd>
-              <dt>Skipped</dt>
-              <dd>
-                ${(result ?? preview)!.rows_skipped?.toLocaleString() ?? '—'}
-                (provider, imported, reconciled and subscription rows stay as
-                they are)
-              </dd>
-            </dl>`
-          : nothing
-      }
+      ${data ? repriceFacts(data, this.repriceFrom, this.repriceUntil) : this.repriceBusy ? html`<p role="status">Reviewing estimates…</p>` : nothing}
+      <p class="consequence">
+        This changes estimates across the account for these dates. Actual
+        charges and budget counters stay as they are.
+      </p>
+      <p class="meta">
+        Provider, imported, reconciled and subscription rows are excluded.
+      </p>
       ${
         result
           ? html`<p role="status">
-              Applied. ${result.rows_updated?.toLocaleString() ?? 0} estimates
-              updated.
+              Applied. ${result.rows_updated?.toLocaleString() ?? 0}
+              ${result.rows_updated === 1 ? 'estimate' : 'estimates'} updated.
             </p>`
           : nothing
       }
@@ -1726,11 +1818,14 @@ export class SpendConsole extends LitElement {
           ? html`<p role="alert">${this.repriceError}</p>`
           : nothing
       }
-      <sl-button slot="footer" @click=${() => (this.repriceOpen = false)}
+      <sl-button
+        slot="footer"
+        ?disabled=${!!(this.repriceBusy && preview)}
+        @click=${() => (this.repriceOpen = false)}
         >${result ? 'Close' : 'Cancel'}</sl-button
       >
       ${
-        canEdit && !result
+        canEdit && !result && !empty
           ? preview
             ? html`<sl-button
                 slot="footer"
@@ -1752,7 +1847,7 @@ export class SpendConsole extends LitElement {
   }
 
   render() {
-    return html`${this.renderStrip()}${this.renderChart()}${this.renderTools()}${this.renderGroups()}${this.renderReview()}${this.renderReprice()}`;
+    return html`${this.renderStrip()}${this.renderChart()}${this.renderTools()}${this.renderGroups()}${this.reviewMounted ? this.renderReview() : nothing}${this.repriceMounted ? this.renderReprice() : nothing}`;
   }
 }
 

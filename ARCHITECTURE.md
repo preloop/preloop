@@ -148,3 +148,13 @@ OpenRouter model configurations can enforce provider routing preferences. Gatewa
 usage records include a content-free summary of effective upstream controls and
 the OpenRouter serving host when reported; see the
 [provider guide](docs/guide/providers/openrouter.md).
+
+**Gateway budgets.** The gateway checks projected spend against each applicable
+UTC period before admission. A warning includes equality. Only a projection
+above the hard limit stops a priced request. Configured recipients share one
+crossing per policy, period, threshold kind and destination. The Inbox reads
+those durable notices alongside recorded spend. API workers claim email and
+mobile deliveries with a lease and retry failed channels independently.
+Reviewed historical corrections bind a UTC window to its rate revision and
+usage rows. Applying a correction leaves provider charges and the gateway's
+spend counters unchanged.

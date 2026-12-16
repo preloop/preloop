@@ -145,6 +145,8 @@ export interface TrafficCoverage {
 }
 
 export interface RepricePreview {
+  account_label?: string;
+  source_changes?: Record<string, number>;
   rows_examined: number | null;
   rows_updated: number | null;
   rows_skipped: number | null;
@@ -195,7 +197,13 @@ export function getSpendSeries(
 ): Promise<SpendSeries> {
   const params = new URLSearchParams();
   selection(params, value);
-  return read('/cost/spend/series', params, signal);
+  return read<SpendSeries>('/cost/spend/series', params, signal).then(
+    (series) => {
+      if (!Array.isArray(series?.points) || !series.window)
+        throw new SpendReadError('Could not load Spend.', 502);
+      return series;
+    }
+  );
 }
 
 export interface GroupQuery extends SpendSelection {
@@ -216,7 +224,13 @@ export function getSpendGroups(
   if (query.sort && query.sort !== 'amount') params.set('sort', query.sort);
   params.set('limit', String(query.limit ?? 50));
   if (query.offset) params.set('offset', String(query.offset));
-  return read('/cost/spend/groups', params, signal);
+  return read<SpendGroups>('/cost/spend/groups', params, signal).then(
+    (group) => {
+      if (!Array.isArray(group?.groups))
+        throw new SpendReadError('Could not load Spend.', 502);
+      return group;
+    }
+  );
 }
 
 export async function countSpendGroups(
@@ -231,6 +245,8 @@ export async function countSpendGroups(
     params,
     signal
   );
+  if (!Number.isSafeInteger(body?.count) || body.count < 0)
+    throw new SpendReadError('Could not load the count.', 502);
   return body.count;
 }
 
@@ -285,7 +301,7 @@ export async function repricePastUsage(body: {
   const response = await fetchWithAuth(`${REST_API_PREFIX}/cost/reprice`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ ...body, reviewed: true }),
   });
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));

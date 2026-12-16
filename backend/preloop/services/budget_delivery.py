@@ -1,0 +1,141 @@
+"""Deliver budget notifications independently of gateway decisions."""
+
+import asyncio
+import logging
+import uuid
+from datetime import UTC, datetime
+
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
+
+from preloop.models import models
+from preloop.models.crud import budget_notice, notification_preferences
+from preloop.models.crud.budget import crud_budget_policy
+from preloop.models.crud.budget_configuration import validate_budget_subject
+from preloop.models.db.session import get_session_factory
+from preloop.services.policy_notice_delivery import send_push_to_owners
+from preloop.utils import email
+
+logger = logging.getLogger(__name__)
+
+
+def _deliver(db: Session, row: models.BudgetNotice) -> tuple[str, str]:
+    """Recheck active recipients and preferences, never repeat a sent channel."""
+    policy = crud_budget_policy.get(
+        db, id=row.policy_id, account_id=str(row.account_id)
+    )
+    mail, mobile = row.email, row.mobile
+    if (
+        not policy
+        or (row.kind == "warning" and not policy.notify_on_soft)
+        or (row.kind == "refusal" and not policy.notify_on_hard)
+        or row.recipient
+        not in budget_notice.recipients(db, row.account_id, vars(policy))
+    ):
+        return (
+            "sent" if mail == "sent" else "disabled",
+            "sent" if mobile == "sent" else "disabled",
+        )
+    user = None
+    address = row.recipient
+    if row.user_id:
+        user = validate_budget_subject(
+            db, account_id=row.account_id, subject_type="user", subject_id=row.user_id
+        )
+        address = user.email
+        prefs = notification_preferences.get_by_user(db, row.user_id)
+        if prefs and not prefs.enable_email and mail != "sent":
+            mail = "disabled"
+        if (
+            not (
+                prefs
+                and prefs.enable_mobile_push
+                and prefs.notify_when_needed
+                and prefs.mobile_device_tokens
+            )
+            and mobile != "sent"
+        ):
+            mobile = "disabled"
+    title = (
+        "Test budget warning" if row.kind.startswith("test:") else "Budget " + row.kind
+    )
+    message = f"{title}. Current spend ${row.spent:,.4f} est."
+    if row.projected is not None:
+        message += f" Projected spend ${row.projected:,.4f}."
+    if row.refused:
+        message += " The request was refused."
+    if row.advance_impossible:
+        message += " This call crossed both thresholds at once."
+    from preloop.config import settings
+
+    path = f"/console/spend/budgets?policy={row.policy_id}"
+    link = (settings.preloop_url or "").rstrip("/") + path
+    if mail in ("pending", "failed"):
+        try:
+            if email.email_is_configured():
+                mail = (
+                    "sent"
+                    if email.send_email(
+                        address,
+                        title,
+                        message + "\n" + link,
+                        timeout=10,
+                        headers={"Message-ID": f"<{row.id}@preloop.invalid>"},
+                    )
+                    else "failed"
+                )
+            else:
+                mail = "disabled"
+        except (email.EmailError, OSError):
+            mail = "failed"
+    if user and mobile in ("pending", "failed"):
+        try:
+            mobile = (
+                "sent"
+                if send_push_to_owners(
+                    db,
+                    [user],
+                    title=title,
+                    body=message,
+                    data={"type": "budget", "url": path},
+                )
+                else "failed"
+            )
+        except Exception:
+            logger.warning("Budget mobile delivery failed")
+            mobile = "failed"
+    return mail, mobile
+
+
+def drain(
+    db: Session,
+    *,
+    policy: models.BudgetPolicy | None = None,
+    crossing_id: uuid.UUID | None = None,
+    limit: int = 20,
+) -> None:
+    """Claim bounded work with a lease across replicas."""
+    for _ in range(limit):
+        row = budget_notice.claim(
+            db, now=datetime.now(UTC), policy=policy, crossing_id=crossing_id
+        )
+        if row is None:
+            return
+        mail, mobile = _deliver(db, row)
+        budget_notice.finish(db, row, mail, mobile)
+
+
+def _tick() -> None:
+    """Use a fresh worker session for every batch."""
+    with get_session_factory()() as db:
+        drain(db)
+
+
+async def deliver_notices() -> None:
+    """Recover pending and failed channels without another gateway request."""
+    while True:
+        try:
+            await asyncio.to_thread(_tick)
+        except (SQLAlchemyError, ValueError, OSError):
+            logger.warning("Budget delivery will retry")
+        await asyncio.sleep(10)

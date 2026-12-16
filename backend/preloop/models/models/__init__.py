@@ -225,6 +225,7 @@ from .oauth_mcp_token import (
     OAuthMCPAccessToken,
     OAuthMCPRefreshToken,
 )
+from .budget_notice import BudgetNotice
 from .budget import BudgetPolicy, BudgetSpendActivity, BudgetPeriod
 from .billing_operation import BillingOperation
 from .hosted_spend import HostedSpendAccount, HostedSpendMonth, HostedSpendReservation
@@ -531,6 +532,7 @@ __all__ = [
     "SessionSearchDocument",
     "ToolCostFlag",
     "ToolOutputFilter",
+    "BudgetNotice",
     "BudgetPolicy",
     "BudgetSpendActivity",
     "BudgetPeriod",

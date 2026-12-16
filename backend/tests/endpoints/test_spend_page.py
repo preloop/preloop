@@ -554,3 +554,26 @@ def test_run_cost_links_only_verified_review_in_account(
     db_session.flush()
     record.account_id = other.id
     assert unit()["pull_request_url"] is None
+
+
+def test_warning_uses_enforced_counter(
+    client: Any, db_session: Any, test_user: Any
+) -> None:
+    """A later estimate correction cannot move an existing gateway counter."""
+    from preloop.models.crud.budget import crud_budget_spend, get_period_start
+
+    _budget(db_session, test_user, hard=100.0, soft=8.0)
+    period = models.BudgetPeriod.monthly
+    crud_budget_spend.upsert_spend(
+        db_session,
+        test_user.account_id,
+        "account",
+        None,
+        None,
+        period,
+        get_period_start(NOW, period),
+        8,
+    )
+    body = client.get("/api/v1/cost/spend/attention").json()
+    assert body["budgets"][0]["spent_usd"] == 8
+    assert body["budgets"][0]["level"] == "warning"

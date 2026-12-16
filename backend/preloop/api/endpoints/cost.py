@@ -60,7 +60,11 @@ from preloop.services.model_gateway_usage import (
     ModelGatewayUsageService,
     normalize_usage_period,
 )
-from preloop.services.usage_repricing import reprice_gateway_usage
+from preloop.services.usage_repricing import (
+    PriceReview,
+    StaleReviewError,
+    reprice_gateway_usage,
+)
 from preloop.schemas.work_item_cost import WorkItemCostReport
 from preloop.schemas.spend import (
     SpendAttentionResponse,
@@ -908,7 +912,9 @@ def reprice_account_gateway_usage(
     ``imported``) and ``subscription`` rows are never touched.
     """
     ensure_permission_in_oss(db, current_user, "manage_budgets")
-    get_account_or_404(db, current_user)
+    account = get_account_or_404(db, current_user)
+    label = account.organization_name
+    actor = current_user.id
     window = reprice_in.end_date - reprice_in.start_date
     if window > timedelta(days=REPRICE_MAX_WINDOW_DAYS):
         raise HTTPException(
@@ -919,7 +925,7 @@ def reprice_account_gateway_usage(
             ),
         )
     repricing_account_id = current_user.account_id
-    token_args = {
+    token_args: dict[str, Any] = {
         "account_id": str(repricing_account_id),
         "start": reprice_in.start_date,
         "end": reprice_in.end_date,
@@ -927,25 +933,69 @@ def reprice_account_gateway_usage(
     }
     preview_token = work_cost.reprice_preview_token(db, **token_args)
     if (
-        not reprice_in.dry_run
+        not reprice_in.reviewed
+        and not reprice_in.dry_run
         and reprice_in.preview_token is not None
         and reprice_in.preview_token != preview_token
     ):
         raise HTTPException(status_code=409, detail="Review the change again.")
     # Authorization reads are complete. Release their transaction before the
     # catalog preflight performs provider I/O on detached credentials.
-    db.rollback()
-    result = reprice_gateway_usage(
-        db,
-        account_id=repricing_account_id,
-        start=reprice_in.start_date,
-        end=reprice_in.end_date,
-        only_unpriced=reprice_in.only_unpriced,
-        dry_run=reprice_in.dry_run,
-    )
+    review = None
+    if reprice_in.reviewed:
+        review = PriceReview(
+            db,
+            str(repricing_account_id),
+            actor,
+            preview_token,
+            reprice_in.preview_token,
+        )
+    else:
+        db.rollback()
+    try:
+        result = reprice_gateway_usage(
+            db,
+            account_id=repricing_account_id,
+            start=reprice_in.start_date,
+            end=reprice_in.end_date,
+            only_unpriced=reprice_in.only_unpriced,
+            dry_run=reprice_in.dry_run,
+            review=review,
+        )
+    except StaleReviewError as exc:
+        raise HTTPException(409, "Review the change again.") from exc
+    if review:
+        if not reprice_in.dry_run and preview_token != work_cost.reprice_preview_token(
+            db, **token_args
+        ):
+            db.rollback()
+            raise HTTPException(409, "Review the change again.")
+        preview_token = review.digest.hexdigest()
+        if not reprice_in.dry_run:
+            from preloop.models.crud import crud_audit_log
+
+            crud_audit_log.log_action(
+                db,
+                account_id=repricing_account_id,
+                user_id=actor,
+                action="price.reprice",
+                resource_type="api_usage",
+                status="success",
+                details={
+                    "from": reprice_in.start_date.isoformat(),
+                    "until": reprice_in.end_date.isoformat(),
+                    "only_unpriced": reprice_in.only_unpriced,
+                    "updated": result.rows_updated,
+                    "examined": result.rows_examined,
+                    "skipped": result.rows_skipped,
+                },
+                commit=False,
+            )
     if not reprice_in.dry_run:
         invalidate_cost_reads(db, str(repricing_account_id))
     return RepriceResponse(
+        account_label=label,
+        source_changes=review.changes if review else None,
         submitted_async=False,
         rows_examined=result.rows_examined,
         rows_updated=result.rows_updated,
