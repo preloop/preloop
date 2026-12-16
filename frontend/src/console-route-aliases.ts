@@ -94,6 +94,24 @@ export const CONSOLE_ROUTE_ALIASES: readonly ConsoleRouteAlias[] = [
     panel: 'files',
   },
   {
+    legacy: 'policies',
+    path: 'rules/tools-seen',
+    component: 'policies-view',
+    panel: 'tools-seen',
+  },
+  {
+    legacy: 'policies',
+    path: 'rules/access-rules',
+    component: 'policies-view',
+    panel: 'access-rules',
+  },
+  {
+    legacy: 'policies',
+    path: 'rules/governance',
+    component: 'policies-view',
+    panel: 'governance',
+  },
+  {
     legacy: 'cost/spend',
     path: 'spend/budgets',
     component: 'cost-view',

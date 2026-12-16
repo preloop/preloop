@@ -54,6 +54,7 @@ def test_registry_boundaries_and_stale_decision(
     assert client.get(REGISTRY, params={**args, "count": True}).json() == {
         "matched": 2,
         "total": 3,
+        "pending": 3,
     }
     page = client.get(REGISTRY, params={**args, "limit": 1}).json()
     entry = page["items"][0]
@@ -65,7 +66,10 @@ def test_registry_boundaries_and_stale_decision(
     payload = {"state": "approved", "expected_revision": entry["revision"]}
     assert client.post(path, json=payload).status_code == 200
     assert client.post(path, json={**payload, "state": "denied"}).status_code == 409
-    assert client.get(REGISTRY, params={**args, "count": True}).json()["matched"] == 1
+    counts = client.get(REGISTRY, params={**args, "count": True}).json()
+    assert counts == {"matched": 1, "total": 3, "pending": 2}
+    decided = client.get(REGISTRY, params={"state": "approved", "count": True})
+    assert decided.json() == {"matched": 1, "total": 3, "pending": 2}
 
 
 def test_review_binds_draft_and_current_revision(client: TestClient) -> None:

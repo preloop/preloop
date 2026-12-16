@@ -488,7 +488,7 @@ describe('console frame in the shell', () => {
     expect(menu.open).to.equal(true);
     const toolsSeen = menu.querySelector('a')!;
     expect(toolsSeen.getAttribute('href')).to.equal(
-      '/console/rules?tab=tools-seen'
+      '/console/rules/tools-seen'
     );
     toolsSeen.focus();
     toolsSeen.dispatchEvent(
