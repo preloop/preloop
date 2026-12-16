@@ -622,6 +622,16 @@
   submit_account_runtime_session_optimization_job_api_v1_billing_cost_runtime_sessions__runtime_session_id__optimizations_jobs_post
 - R GET /api/v1/billing/cost/runtime-sessions/{runtime_session_id}/optimizations/jobs/{job_id}
   get_account_runtime_session_optimization_job_api_v1_billing_cost_runtime_sessions__runtime_session_id__optimizations_jobs__job_id__get
+- P POST /api/v1/billing/cost/runtime-sessions/{runtime_session_id}/optimizations/confirm
+  confirm_selection_api_v1_billing_cost_runtime_sessions__runtime_session_id__optimizations_confirm_post
+- W POST /api/v1/billing/cost/runtime-sessions/{runtime_session_id}/optimizations/generate
+  generate_selection_api_v1_billing_cost_runtime_sessions__runtime_session_id__optimizations_generate_post
+- R POST /api/v1/billing/cost/runtime-sessions/{runtime_session_id}/optimizations/history
+  selection_history_api_v1_billing_cost_runtime_sessions__runtime_session_id__optimizations_history_post
+- R POST /api/v1/billing/cost/runtime-sessions/{runtime_session_id}/optimizations/preview
+  preview_selection_api_v1_billing_cost_runtime_sessions__runtime_session_id__optimizations_preview_post
+- R POST /api/v1/billing/cost/runtime-sessions/{runtime_session_id}/optimizations/scope
+  optimization_scope_api_v1_billing_cost_runtime_sessions__runtime_session_id__optimizations_scope_post
 - W POST /api/v1/billing/cost/runtime-sessions/{runtime_session_id}/replay
   replay_account_runtime_session_api_v1_billing_cost_runtime_sessions__runtime_session_id__replay_post
 - R GET /api/v1/billing/cost/runtime-sessions/example/optimization

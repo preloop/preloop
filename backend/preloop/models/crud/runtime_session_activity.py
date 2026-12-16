@@ -23,6 +23,7 @@ from sqlalchemy import (
     tuple_,
     update,
 )
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -38,6 +39,8 @@ RuntimeSession = models.RuntimeSession
 RuntimeSessionActivity = models.RuntimeSessionActivity
 
 MAX_AGENT_CONTROL_MESSAGE_SUMMARY_LEN = 2000
+# Bound the memory used by a worker materializing captured request bodies.
+MAX_ANALYSIS_BYTES = 32 * 1024 * 1024
 
 # One governed tool call now records ``succeeded``/``refused``/``failed``.
 # ``success`` is kept in the success set so rows written before the outcome
@@ -1481,6 +1484,167 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             .count()
         )
         return max(0, newer - limit // 2)
+
+    def optimization_window(
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        runtime_session_id: UUID,
+        start_date: datetime | None,
+        watermark: int | None,
+        first: int,
+        through: int | None,
+        sources: Sequence[str],
+        payloads: bool = False,
+    ) -> dict[str, Any]:
+        """Resolve retained requests against the same prompt intervals as Live.
+
+        The reader revision excludes late arrivals, including backdated calls.
+        Apply the source predicate *after* numbering the turns. On passive reads
+        return aggregates only. Load request bodies only for an explicit action.
+        """
+        event = models.RuntimeSessionActivity
+        scope = [
+            event.account_id == account_id,
+            event.runtime_session_id == runtime_session_id,
+        ]
+        if watermark is not None:
+            scope.append(event.reader_revision <= watermark)
+        if start_date is not None:
+            scope.append(event.timestamp >= start_date)
+        gateway = event.activity_type == "model_gateway_call"
+        prompts, calls, end = db.execute(
+            select(
+                func.count().filter(prompt_boundary()),
+                func.count().filter(gateway),
+                func.coalesce(func.max(event.reader_revision), 0),
+            ).where(*scope)
+        ).one()
+        total = prompts or calls
+        last = total if through is None else through
+        if last > total or (total and first > last):
+            raise ValueError("Choose at least one recorded turn.")
+        boundary = prompt_boundary() if prompts else gateway
+        order = self._timeline_order()
+        numbered = (
+            select(
+                event.id,
+                event.timestamp,
+                event.reader_revision,
+                func.count().filter(boundary).over(order_by=order).label("turn"),
+                case((boundary, 0), else_=1).label("position"),
+            )
+            .where(*scope, event.reader_revision <= end, or_(boundary, gateway))
+            .subquery()
+        )
+        intervals = (
+            select(
+                numbered,
+                func.first_value(numbered.c.id)
+                .over(
+                    partition_by=numbered.c.turn,
+                    order_by=(numbered.c.position, numbered.c.timestamp, numbered.c.id),
+                )
+                .label("turn_id"),
+            )
+            .where(numbered.c.turn.between(first, last))
+            .subquery()
+        )
+        meta = event.metadata_
+        request = meta["request"]
+        conditions = [
+            gateway,
+            func.jsonb_typeof(request) == "object",
+            request != {},
+            meta["capture_policy"]["content_capture_enabled"].astext.is_distinct_from(
+                "false"
+            ),
+            meta["body_compaction"]["content_omitted_for_size"].astext.is_distinct_from(
+                "true"
+            ),
+        ]
+        if len(sources) < 5:
+            kinds = {"agent": "assistant", "tool": "tool"}
+            matches = [
+                request[field].contains([{"role": kinds.get(source, source)}])
+                for field in ("messages", "input")
+                for source in sources
+            ]
+            if "system" in sources:
+                matches.extend(
+                    [request.has_key("system"), request.has_key("instructions")]
+                )
+            if "user" in sources:
+                matches.extend(
+                    [
+                        request.has_key("prompt"),
+                        func.jsonb_typeof(request["input"]) == "string",
+                    ]
+                )
+            if "agent" in sources:
+                matches.append(func.jsonb_typeof(meta["response"]) == "object")
+            if "tool" in sources:
+                matches.extend(
+                    [
+                        request.has_key("tools"),
+                        request.has_key("functions"),
+                        request["messages"].contains([{"role": "function"}]),
+                        request["input"].contains([{"role": "function"}]),
+                    ]
+                )
+            conditions.append(or_(*matches))
+        join = event.id == intervals.c.id
+        aggregate = (
+            select(
+                func.count(),
+                func.count(func.distinct(intervals.c.turn)),
+                func.coalesce(func.sum(self.metadata_size_expression()), 0),
+                func.md5(
+                    func.string_agg(
+                        func.concat(
+                            event.id,
+                            "/",
+                            event.reader_revision,
+                            "/",
+                            intervals.c.turn_id,
+                        ),
+                        aggregate_order_by(cast(",", Text), event.id),
+                    )
+                ),
+            )
+            .join_from(event, intervals, join)
+            .where(*conditions)
+        )
+        count, turns, size, digest = db.execute(aggregate).one()
+        result = dict(
+            total=total,
+            watermark=end,
+            through=last,
+            requests=count,
+            turns=turns,
+            digest=digest,
+            too_large=size > MAX_ANALYSIS_BYTES,
+        )
+        if payloads:
+            if result["too_large"]:
+                raise ValueError("Choose a smaller range of recorded turns.")
+            result["rows"] = db.execute(
+                select(
+                    event.id,
+                    event.timestamp,
+                    event.metadata_,
+                    intervals.c.turn_id,
+                    intervals.c.turn,
+                    event.reader_revision,
+                )
+                .join_from(event, intervals, join)
+                .where(*conditions)
+                .order_by(event.timestamp, event.id)
+            ).all()
+            if len(result["rows"]) != count:
+                raise ValueError("The recorded turns changed. Review again.")
+        return result
 
     def turn_window(
         self,

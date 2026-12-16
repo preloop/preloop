@@ -68,6 +68,10 @@ const SEGMENT_LABELS: Record<string, string> = {
 
 @customElement('session-optimization-panel')
 export class SessionOptimizationPanel extends LitElement {
+  /** Share measured details with the case without mounting the legacy actions. */
+  @property({ attribute: 'case-detail', reflect: true }) caseDetail:
+    'history' | 'profile' | '' = '';
+
   @property({ type: Object })
   session: ObservedSession | null = null;
 
@@ -110,6 +114,7 @@ export class SessionOptimizationPanel extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
+    if (this.caseDetail) return;
     void getUserProfile()
       .then((profile) => {
         this.permissions = profile?.permissions;
@@ -173,6 +178,15 @@ export class SessionOptimizationPanel extends LitElement {
         display: block;
       }
 
+      :host([case-detail]) .history-item {
+        background: transparent;
+        border: none;
+        padding-inline: 0;
+        overflow-wrap: anywhere;
+      }
+      :host([case-detail]) .segment-row {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+      }
       .panel {
         display: flex;
         flex-direction: column;
@@ -1282,7 +1296,9 @@ export class SessionOptimizationPanel extends LitElement {
                   })}
                 </div>
               </div>
-              <sl-badge variant="primary" pill>${item.action_type}</sl-badge>
+              <sl-badge variant="primary" pill
+                >${this.caseDetail ? item.action_type.replace(/_/g, ' ') : item.action_type}</sl-badge
+              >
             </div>
             <div class="evidence">
               Applied
@@ -1578,6 +1594,8 @@ export class SessionOptimizationPanel extends LitElement {
   }
 
   render() {
+    if (this.caseDetail === 'profile') return this.renderProfileTab();
+    if (this.caseDetail === 'history') return this.renderHistoryTab();
     if (!this.session) return '';
     if (this.jobState === 'analyzing') return this.renderAnalyzingState();
     if (this.jobState === 'failed') return this.renderFailedState();

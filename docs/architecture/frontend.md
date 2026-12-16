@@ -219,6 +219,14 @@ The Sessions page opts into the observer's `serverOrdered` and
 `mobileListDetail` properties. Other hosts retain activity ordering and stacked
 phone panes. Toolbar actions use a separate slot from the live result count.
 
+In the opt-in frame, the session case keeps Live, Replay and Optimize in one
+view. Opening Optimize reads the retained turns, prior results and applied
+changes. Only Generate starts an analysis. The server scopes each job to the
+reader, frozen turn selection and model. Apply rebuilds the proposed settings
+and tool access samples under current permissions before accepting the review.
+Verification separately requires one-use consent to send the selected recorded
+request again. Playback of recorded events makes no model calls.
+
 ### Console surfaces (`src/styles/console-surfaces.css`, `console-styles.css`)
 
 Every console background comes from one surface ladder declared per theme at document level: `--console-page`, `--console-surface`, `--console-surface-raised`, and `--console-hairline`. Declaring them on the document matters because Shoelace's dark theme is a class on `<html>` that shadow-scoped CSS cannot select, while custom properties inherit into every shadow root. In dark mode the ladder gets lighter with elevation (cards carry no border or shadow; the lightness step is the elevation); in light mode cards keep a hairline and the smallest shadow. Two rules follow from it and are enforced across the views: a depth limit of two (page, then surface: nothing inside a card gets a filled box of its own; rows separate by hairline), and states are tints, not paint (status chips are a 16% tint of their tone with dark ink; solid fills survive only on section count badges and the danger pill of a failed run). Link text and meta text are tested for WCAG AA contrast on all three rungs in both themes (`console-surfaces.test.ts`).
