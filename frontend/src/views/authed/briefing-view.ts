@@ -1,11 +1,13 @@
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { getAccountDetails } from '../../api';
+import '../../components/fleet-map-launcher';
 import '../../components/inbox-needs-you';
 import '../../components/outcome-rail';
 import '../../components/pinned-views';
 import '../../components/plan-card';
 import '../../components/plan-step-dialogs';
+import '../../components/relative-time-label';
 import {
   fetchOutcomes,
   PLAN_CHANGED_EVENT,
@@ -19,7 +21,20 @@ import { enterConsolePage } from '../../console-transition';
 import { Router } from '../../router';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../../styles/reduced-motion';
+import type { BriefingHeaderDetail } from './dashboard-control-plane-view';
 import './member-home';
+
+/**
+ * The narrowest lower area that takes Pinned views beside the sections:
+ * the sections keep at least the width they have with no pins at 1440 px
+ * with the sidebar open, so the legacy two-column sections never squeeze.
+ */
+export const PINS_BESIDE_MIN_WIDTH = 1440;
+
+/** Whether pins fit beside sections in a lower area this wide. */
+export function pinsFitBeside(width: number): boolean {
+  return width >= PINS_BESIDE_MIN_WIDTH;
+}
 
 /**
  * Whether a Home visit may be sent to Start. Only a bare `/console` with no
@@ -40,8 +55,9 @@ export function mayRedirectToStart(
 /**
  * Home in the new frame. In order: Needs you, Your plan (a single rail, the
  * team plan card or the personal plan), then the operator sections.
- * Home has no primary action; Start something new sits below the sections
- * for editors.
+ * Home has no primary action; Start something new is a quiet link in the
+ * header for editors. Needs you and Your plan run the full width; Pinned
+ * views appear only with pins, beside or below the sections.
  */
 @customElement('briefing-view')
 export class BriefingView extends LitElement {
@@ -50,8 +66,12 @@ export class BriefingView extends LitElement {
   @state() private planFailed = false;
   @state() private planLoading = true;
   @state() private account = '';
-  @state() private updatedAt?: number;
+  @state() private header: BriefingHeaderDetail = {
+    updatedAt: null,
+    fleetMap: null,
+  };
   @state() private scopeLost = false;
+  @state() private beside = false;
   private abort = new AbortController();
   private cleanup: (() => void)[] = [];
 
@@ -64,6 +84,19 @@ export class BriefingView extends LitElement {
       }
       .page {
         padding: 0 0 var(--sl-spacing-3x-large);
+      }
+      .head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--sl-spacing-small) var(--sl-spacing-medium);
+      }
+      .head-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--sl-spacing-small) var(--sl-spacing-medium);
       }
       h1 {
         margin: 0;
@@ -80,20 +113,8 @@ export class BriefingView extends LitElement {
         color: var(--console-meta-color);
         overflow-wrap: anywhere;
       }
-      nav.tabs {
-        display: flex;
-        gap: var(--sl-spacing-large);
-        margin: var(--sl-spacing-large) 0 var(--sl-spacing-medium);
-        border-bottom: 1px solid var(--console-hairline);
-      }
-      nav.tabs a {
-        padding: var(--sl-spacing-x-small) 0;
-        color: var(--sl-color-neutral-1000);
-        text-decoration: none;
-        border-bottom: 2px solid var(--sl-color-primary-600);
-        margin-bottom: -1px;
-      }
       .stack {
+        margin-top: var(--sl-spacing-large);
         display: flex;
         flex-direction: column;
         gap: var(--sl-spacing-medium);
@@ -119,8 +140,7 @@ export class BriefingView extends LitElement {
         border-radius: var(--sl-border-radius-large);
         padding: var(--sl-spacing-medium) var(--sl-spacing-large);
       }
-      .error button,
-      a.start {
+      .error button {
         color: var(--console-link-color);
         background: none;
         border: 0;
@@ -129,23 +149,28 @@ export class BriefingView extends LitElement {
         cursor: pointer;
       }
       a.start {
-        display: inline-block;
-        margin-top: var(--sl-spacing-medium);
+        color: var(--console-link-color);
+        font-size: var(--console-text-body);
       }
       dashboard-view {
         display: block;
       }
-      /* Pinned views sit beside the sections on wide and after them below. */
-      .home {
+      /* Needs you and Your plan run the full width above the sections.
+         Elements with nothing to show are hidden, so they leave no gap. */
+      .stack > [hidden] {
+        display: none;
+      }
+      /* Pinned views exist only with pins. They sit beside the sections
+         only when the sections keep their own full width; otherwise they
+         are one disclosure row below them. */
+      .lower {
         display: grid;
         gap: var(--sl-spacing-medium);
         grid-template-columns: minmax(0, 1fr);
+        align-items: start;
       }
-      @media (min-width: 1200px) {
-        .home {
-          grid-template-columns: minmax(0, 1fr) 18rem;
-          align-items: start;
-        }
+      .lower.beside:has(> pinned-views:not([hidden])) {
+        grid-template-columns: minmax(0, 1fr) 18rem;
       }
     `,
   ];
@@ -191,9 +216,32 @@ export class BriefingView extends LitElement {
   protected firstUpdated(): void {
     const page = this.renderRoot.querySelector<HTMLElement>('.page');
     if (page) this.cleanup.push(enterConsolePage(page));
+    this.observeLower();
     this.renderRoot
       .querySelector<HTMLElement>('h1')
       ?.focus({ preventScroll: true });
+  }
+
+  /** Follow the actual width of the lower area, sidebar and all. */
+  private observeLower(): void {
+    const lower = this.renderRoot.querySelector<HTMLElement>('.lower');
+    if (!lower) return;
+    const measure = (): void => {
+      const beside = pinsFitBeside(lower.clientWidth);
+      if (beside !== this.beside) this.beside = beside;
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    // Measure after the frame, so moving the pins never re-enters the
+    // observer within one layout.
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(measure);
+    });
+    this.cleanup.push(() => cancelAnimationFrame(frame));
+    observer.observe(lower);
+    this.cleanup.push(() => observer.disconnect());
   }
 
   private async readOutcomes(): Promise<void> {
@@ -222,7 +270,6 @@ export class BriefingView extends LitElement {
       if (this.abort.signal.aborted) return;
       this.plan = plan;
       this.planFailed = false;
-      this.updatedAt = Date.now();
     } catch {
       if (!this.abort.signal.aborted) this.planFailed = true;
     } finally {
@@ -265,10 +312,23 @@ export class BriefingView extends LitElement {
     );
   }
 
-  private sentence(): string {
-    const parts = [this.account || 'Your account'];
-    if (this.updatedAt) parts.push('Updated just now');
-    return parts.join(' · ');
+  /** A plan step sits above the sections (or may, while it is read). */
+  private get planShown(): boolean {
+    const plan = this.plan;
+    if (!plan) return this.planLoading;
+    if (plan.kind === 'team') return !!plan.team;
+    return plan.rails.length > 0;
+  }
+
+  /** The account and the sections' own stamp, which ages while open. */
+  private sentence(): unknown {
+    const updated = this.header.updatedAt;
+    return html`${this.account || 'Your account'}${
+      updated
+        ? html` · Updated
+            <relative-time-label .timestamp=${updated}></relative-time-label>`
+        : nothing
+    }`;
   }
 
   render() {
@@ -277,8 +337,29 @@ export class BriefingView extends LitElement {
         Your access changed. <a href="/console">Return to Home</a>
       </p>`;
     const editor = this.outcomes?.can_edit ?? this.plan?.can_edit ?? false;
+    const fleetMap = this.header.fleetMap;
     return html`<div class="page">
-      <h1 tabindex="-1">Home</h1>
+      <div class="head">
+        <h1 tabindex="-1">Home</h1>
+        <div class="head-actions">
+          ${
+            fleetMap
+              ? html`<fleet-map-launcher
+                  time-range=${fleetMap.timeRange}
+                  user-id=${fleetMap.userId}
+                  ?instance-admin=${fleetMap.instanceAdmin}
+                ></fleet-map-launcher>`
+              : nothing
+          }
+          ${
+            editor && !this.member
+              ? html`<a class="start" href="/console/start"
+                  >Start something new</a
+                >`
+              : nothing
+          }
+        </div>
+      </div>
       <div class="state">
         ${this.sentence()}${
           this.planLoading && !this.plan
@@ -292,29 +373,26 @@ export class BriefingView extends LitElement {
             : nothing
         }
       </div>
-      <nav class="tabs" aria-label="Home">
-        <a href="/console" aria-current="page">Briefing</a>
-      </nav>
-      <div class="home">
-        <div class="stack">
-          ${
-            this.member
-              ? html`<member-home
-                  .plan=${this.plan}
-                  scope=${this.scope}
-                  ?loading=${this.planLoading}
-                ></member-home>`
-              : html`<inbox-needs-you></inbox-needs-you>${this.renderPlan()}`
-          }
-          <dashboard-view briefing></dashboard-view>
+      <div class="stack">
+        ${
+          this.member
+            ? html`<member-home
+                .plan=${this.plan}
+                scope=${this.scope}
+                ?loading=${this.planLoading}
+              ></member-home>`
+            : html`<inbox-needs-you></inbox-needs-you>${this.renderPlan()}`
+        }
+        <div class="lower ${this.beside ? 'beside' : ''}">
+          <dashboard-view
+            briefing
+            ?plan-shown=${this.member || this.planShown}
+            @briefing-header=${(event: CustomEvent<BriefingHeaderDetail>) =>
+              (this.header = event.detail)}
+          ></dashboard-view>
+          <pinned-views ?beside=${this.beside}></pinned-views>
         </div>
-        <pinned-views></pinned-views>
       </div>
-      ${
-        editor && !this.member
-          ? html`<a class="start" href="/console/start">Start something new</a>`
-          : nothing
-      }
     </div>`;
   }
 }

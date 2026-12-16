@@ -174,4 +174,69 @@ describe('inbox-discovery', () => {
       'Denying blocks Review notes'
     );
   });
+
+  describe('compact on Home', () => {
+    const compact = (row: InboxRow) =>
+      fixture<InboxDiscovery>(
+        html`<inbox-discovery compact .row=${row}></inbox-discovery>`
+      );
+
+    it('keeps every reported fact on one meta line in plain words', async () => {
+      const el = await compact(discovery({ pin_count: 1 }));
+      const meta = el
+        .shadowRoot!.querySelector('.meta')!
+        .textContent!.replace(/\s+/g, ' ');
+      for (const fact of [
+        'Skill for Codex',
+        'Reported by 2 devices',
+        'laptop-a, laptop-b',
+        'Version 1.2.0',
+        'file',
+        '1 pinned version',
+        'last seen',
+      ])
+        expect(meta).to.contain(fact);
+      expect(meta).not.to.contain('codex ·');
+      expect(el.shadowRoot!.querySelector('dl')).to.equal(null);
+    });
+
+    it('reads link, then Deny, then Approve, and still confirms before saving', async () => {
+      const el = await compact(discovery());
+      const actions = el.shadowRoot!.querySelector('.actions')!;
+      expect(
+        Array.from(actions.querySelectorAll('a, sl-button')).map((c) =>
+          c.textContent!.trim()
+        )
+      ).to.deep.equal([
+        'Open in Agents',
+        'Pin this version',
+        'Deny',
+        'Approve',
+      ]);
+      await click(el, 'Approve');
+      expect(writes).to.have.length(0);
+      expect(el.shadowRoot!.querySelector('.what')!.textContent).to.contain(
+        'Approving allows Review notes in any version on 2 devices'
+      );
+      await click(el, 'Save');
+      await waitUntil(() => writes.length === 1);
+    });
+
+    it('stays a short row with the actions at the right on wide', async () => {
+      const el = await fixture<InboxDiscovery>(
+        html`<inbox-discovery
+          compact
+          style="width: 1100px"
+          .row=${discovery()}
+        ></inbox-discovery>`
+      );
+      await el.updateComplete;
+      const actions = el.shadowRoot!.querySelector<HTMLElement>('.actions')!;
+      const meta = el.shadowRoot!.querySelector<HTMLElement>('.meta')!;
+      expect(actions.getBoundingClientRect().left).to.be.greaterThan(
+        meta.getBoundingClientRect().right - 1
+      );
+      expect(el.offsetHeight).to.be.below(80);
+    });
+  });
 });
