@@ -25,6 +25,8 @@ from preloop.models.schemas.flow import FlowCreate
 from sqlalchemy import insert, text
 from sqlalchemy.orm import Session
 
+from preloop.plugins import account_hooks
+
 from tests.bound_session import bound_session_factory
 
 NOW = datetime.now(UTC).replace(tzinfo=None)
@@ -563,6 +565,9 @@ def test_flow_groups_one_membership_and_never_run(
     never = client.get("/api/v1/flows/count", params={"never_run": "true"}).json()
     assert never == {"matched": 2, "total": 3}
     members = client.get("/api/v1/flows/groups/state/enabled/flows").json()["items"]
+    drafts = client.get("/api/v1/flows/groups/state/draft/flows").json()["items"]
+    assert {row["name"] for row in drafts} == {"Idle", "Multi"}
+    members.extend(drafts)
     stats = {m["name"]: m for m in members}
     assert stats["Ran"]["total_runs"] == 2 and stats["Ran"]["last_run"]
     assert stats["Idle"]["last_run"] is None and stats["Idle"]["total_runs"] == 0
@@ -631,6 +636,236 @@ def test_grouped_flow_catalogue_scope_and_selection(
     assert all(f.is_enabled for f in (excluded, stale, draft, other, preset))
     scope["filters"] = {"unrecognized_filter": True}
     assert client.post("/api/v1/work-selections/preview", json=body).status_code == 422
+
+
+def test_grouped_draft_scope_changes_without_a_revision(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A first run can move a draft out of scope without editing its config."""
+    draft = _flow(db_session, test_user.account_id, "New draft")
+    db_session.commit()
+    scope = {"type": "query", "filters": {"status": ["draft"]}}
+    preview = _preview(client, {"kind": "flow", "action": "pause", "scope": scope})
+    assert preview["eligible_count"] == 1
+    _runs(db_session, draft, 1)
+    newcomer = _flow(db_session, test_user.account_id, "Later draft")
+    db_session.commit()
+    result = _apply(client, preview["id"]).json()
+    assert result["counts"]["changed"] == 1 and result["counts"]["applied"] == 0
+    db_session.expire_all()
+    assert draft.is_enabled and newcomer.is_enabled
+
+
+def test_grouped_drafts_are_outside_enabled_selection(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """The state group and filter must agree with the table, even after a run."""
+    draft = _flow(db_session, test_user.account_id, "New")
+    started = _flow(db_session, test_user.account_id, "Started")
+    draft.trigger_event_source = started.trigger_event_source = None
+    _runs(db_session, started, 1, start=NOW - timedelta(days=60))
+    db_session.commit()
+    params = {"stats_since": (NOW - timedelta(days=1)).isoformat()}
+    groups = client.get("/api/v1/flows/groups", params={"by": "state", **params})
+    assert {g["key"]: g["flows"] for g in groups.json()["items"]} == {
+        "enabled": 1,
+        "draft": 1,
+    }
+    for key, flow in (("draft", draft), ("enabled", started)):
+        flat = client.get("/api/v1/flows/summary", params={"status": key, **params})
+        assert [row["id"] for row in flat.json()] == [str(flow.id)]
+        count = client.get("/api/v1/flows/count", params={"state": key, **params})
+        assert count.json() == {"matched": 1, "total": 2}
+        page = client.get(f"/api/v1/flows/groups/state/{key}/flows", params=params)
+        assert [row["id"] for row in page.json()["items"]] == [str(flow.id)]
+        scope = {
+            "type": "query",
+            "filters": params,
+            "group": {"by": "state", "key": key},
+        }
+        preview = _preview(client, {"kind": "flow", "action": "pause", "scope": scope})
+        assert [row["target_id"] for row in preview["items_preview"]] == [str(flow.id)]
+    _apply(client, preview["id"])
+    db_session.expire_all()
+    assert draft.is_enabled and not started.is_enabled
+
+
+def test_grouped_saved_presets_count_but_cannot_be_paused(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Template rows have a distinct action and never become runnable by selection."""
+    owned, active, excluded = _scheduled_flows(db_session, test_user.account_id, 3)
+    global_preset = _flow(db_session, test_user.account_id, "Global example")
+    global_preset.account_id = None
+    global_preset.is_preset = owned.is_preset = True
+    owned.source_preset_id = global_preset.id
+    active.source_preset_id = excluded.source_preset_id = owned.id
+    db_session.commit()
+    flat = client.get("/api/v1/flows/summary", params={"status": "scheduled"})
+    assert {item["id"] for item in flat.json()} == {
+        str(flow.id) for flow in (owned, active, excluded)
+    }
+    assert client.get("/api/v1/flows/count").json() == {"matched": 3, "total": 3}
+    url = f"/api/v1/flows/groups/preset/{global_preset.id}/flows"
+    page = client.get(url).json()["items"]
+    assert len(page) == 1 and page[0]["id"] == str(owned.id)
+    assert page[0]["is_preset"] is True
+    scope = {"type": "query", "filters": {"status": ["scheduled"]}}
+    preview = _preview(
+        client,
+        {
+            "kind": "flow",
+            "action": "pause",
+            "scope": scope,
+            "exclude_ids": [str(excluded.id)],
+        },
+    )
+    assert preview["eligible_count"] == preview["blocked_count"] == 1
+    assert {item["target_id"]: item["reason"] for item in preview["items_preview"]} == {
+        str(owned.id): "preset",
+        str(active.id): None,
+    }
+    newcomer = _scheduled_flows(db_session, test_user.account_id, 1)[0]
+    db_session.commit()
+    assert _apply(client, preview["id"]).json()["counts"]["applied"] == 1
+    db_session.expire_all()
+    assert owned.is_enabled and excluded.is_enabled and newcomer.is_enabled
+    assert not active.is_enabled
+    assert (
+        client.get("/api/v1/flows/count", params={"search": "Global example"}).json()[
+            "matched"
+        ]
+        == 1
+    )
+    for action in ("resume", "retire"):
+        review = _preview(
+            client,
+            {
+                "kind": "flow",
+                "action": action,
+                "scope": {"type": "ids", "ids": [str(owned.id)]},
+            },
+        )
+        assert review["blocked_count"] == 1 and review["eligible_count"] == 0
+
+
+def _restrict_flow(monkeypatch: pytest.MonkeyPatch, hidden_id: uuid.UUID) -> None:
+    """Simulate the list authorizer for a member who lost one flow."""
+
+    def restrict(
+        ctx: account_hooks.AuthorizationContext, action: str, resource: Any
+    ) -> account_hooks.Decision:
+        if action == account_hooks.ACTION_RESOURCE_VIEW and resource.id == hidden_id:
+            return account_hooks.Decision("deny")
+        return account_hooks.ALLOW
+
+    monkeypatch.setattr(account_hooks, "_authorizer", restrict)
+
+
+def test_grouped_flow_visibility_after_preview(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Revocation removes receipt names and prevents writes to the hidden row."""
+    visible, hidden = _scheduled_flows(db_session, test_user.account_id, 2)
+    db_session.commit()
+    scope = {"type": "query", "filters": {"status": ["scheduled"]}}
+    body = {"kind": "flow", "action": "pause", "scope": scope}
+    preview = _preview(client, body)
+    assert preview["eligible_count"] == 2
+    hidden_id = hidden.id
+
+    _restrict_flow(monkeypatch, hidden_id)
+    assert client.get("/api/v1/flows/count").json() == {"matched": 1, "total": 1}
+    assert _preview(client, body)["eligible_count"] == 1
+    result = _apply(client, preview["id"]).json()
+    assert result["counts"]["applied"] == result["counts"]["rejected"] == 1
+    items = client.get(f"/api/v1/work-selections/{preview['id']}/items").json()
+    assert {row["target_id"]: row["name"] for row in items["items"]} == {
+        str(visible.id): visible.name,
+        str(hidden_id): None,
+    }
+    db_session.expire_all()
+    assert hidden.is_enabled and not visible.is_enabled
+
+
+def test_grouped_hidden_preset_is_not_a_search_or_label(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The visible instance does not reveal the title of a restricted template."""
+    preset = _flow(db_session, test_user.account_id, "Restricted example")
+    preset.is_preset = True
+    instance = _flow(db_session, test_user.account_id, "Instance")
+    instance.source_preset_id = preset.id
+    db_session.commit()
+    hidden_id = preset.id
+
+    _restrict_flow(monkeypatch, hidden_id)
+    groups = client.get("/api/v1/flows/groups", params={"by": "preset"}).json()
+    assert len(groups["items"]) == 1 and groups["items"][0]["label"] == "Preset"
+    params = {"search": "Restricted example"}
+    assert client.get("/api/v1/flows/summary", params=params).json() == []
+    assert client.get("/api/v1/flows/count", params=params).json()["matched"] == 0
+    assert all(
+        row["id"] != str(hidden_id)
+        for row in client.get("/api/v1/flows/presets/summary").json()
+    )
+    scope = {"type": "query", "filters": params}
+    result = _preview(client, {"kind": "flow", "action": "pause", "scope": scope})
+    assert result["eligible_count"] == 0
+
+
+def test_grouped_shared_flow_is_visible_but_read_only(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Account-shared rows count without exposing foreign runs or changing ownership."""
+    other = crud_account.create(
+        db_session, obj_in={"organization_name": "Another", "is_active": True}
+    )
+    shared = _flow(
+        db_session, other.id, "Shared example", trigger_event_source="manual"
+    )
+    _runs(db_session, shared, 2, status="FAILED")
+    db_session.commit()
+    shared_id = shared.id
+
+    def sharing(db: Session, account_id: Any, resource_type: str) -> list[Any]:
+        return [shared_id] if resource_type == account_hooks.VISIBLE_FLOW else []
+
+    monkeypatch.setattr(account_hooks, "extra_visible_ids", sharing)
+    params = {"search": "Shared example"}
+    flat = client.get("/api/v1/flows/summary", params=params)
+    assert int(flat.headers["X-Total-Count"]) == 1
+    assert client.get("/api/v1/flows/count", params=params).json() == {
+        "matched": 1,
+        "total": 1,
+    }
+    page = client.get("/api/v1/flows/groups/state/enabled/flows", params=params)
+    groups = client.get("/api/v1/flows/groups", params={"by": "state", **params})
+    (group,) = groups.json()["items"]
+    assert group["has_shared"] and group["latest_status"] is None
+    (row,) = page.json()["items"]
+    assert row["is_shared"] and row["last_run"] is None and not row["total_runs"]
+    assert (
+        client.get("/api/v1/flows/count", params={"status": "failing"}).json()[
+            "matched"
+        ]
+        == 0
+    )
+    scope = {"type": "query", "filters": params}
+    preview = _preview(client, {"kind": "flow", "action": "pause", "scope": scope})
+    assert preview["blocked_count"] == 1 and preview["eligible_count"] == 0
+    assert _apply(client, preview["id"]).json()["counts"]["applied"] == 0
+    db_session.expire_all()
+    assert shared.is_enabled
 
 
 # -- Runners ---------------------------------------------------------------

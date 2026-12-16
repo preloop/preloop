@@ -159,6 +159,7 @@ class FlowGroup(BaseModel):
     flows: int
     paused: int
     retired: int
+    has_shared: bool
     latest_status: Optional[str] = None
     latest_run_at: Optional[datetime] = None
 
@@ -191,6 +192,8 @@ class FlowGroupMember(BaseModel):
     id: UUID
     name: str
     is_enabled: bool
+    is_preset: bool
+    is_shared: bool
     retired_at: Optional[datetime] = None
     config_revision: int
     trigger_event_source: Optional[str] = None

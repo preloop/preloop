@@ -4,6 +4,7 @@ import sinon from 'sinon';
 import { invalidateApiCaches } from '../../api';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
+import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import { consoleRouteLoaders } from '../../components/console-route-loaders';
 import type { ConsoleRouteSkeleton } from '../../components/console-route-skeleton';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
@@ -63,6 +64,7 @@ describe('Grouped Flows and retirement on the new console', () => {
   let reads: URL[];
   let posts: Array<{ url: URL; body: any }>;
   let summaries: () => unknown[];
+  let members: unknown[];
 
   const mount = (permissions: string[] | null = ALL): Promise<FlowsView> =>
     fixture<FlowsView>(
@@ -101,6 +103,16 @@ describe('Grouped Flows and retirement on the new console', () => {
     reads = [];
     posts = [];
     summaries = () => [summary(1)];
+    members = [
+      member(1),
+      member(2, { is_enabled: false }),
+      member(3, {
+        is_enabled: false,
+        retired_at: '2026-12-01T00:00:00Z',
+        last_run: null,
+        total_runs: 0,
+      }),
+    ];
     sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {});
     sinon.stub(consoleRouteLoaders, 'flow-view').resolves();
     fetchStub = sinon.stub(window, 'fetch').callsFake(async (input, init) => {
@@ -148,19 +160,7 @@ describe('Grouped Flows and retirement on the new console', () => {
         return json(
           cursor
             ? { items: [member(51)], next_cursor: null }
-            : {
-                items: [
-                  member(1),
-                  member(2, { is_enabled: false }),
-                  member(3, {
-                    is_enabled: false,
-                    retired_at: '2026-12-01T00:00:00Z',
-                    last_run: null,
-                    total_runs: 0,
-                  }),
-                ],
-                next_cursor: '50',
-              }
+            : { items: members, next_cursor: '50' }
         );
       }
       if (path.endsWith('/flows/summary')) {
@@ -172,6 +172,7 @@ describe('Grouped Flows and retirement on the new console', () => {
   });
 
   afterEach(() => {
+    resetConfirmDialogForTests();
     setConsoleSession(null);
     sinon.restore();
     cache.dispose();
@@ -218,6 +219,56 @@ describe('Grouped Flows and retirement on the new console', () => {
     expect(groups(view)).to.equal(null);
     await waitUntil(() => view.shadowRoot!.querySelector('flow-windowed-list'));
     expect(localStorage.getItem('preloop.console.flows.group')).to.equal(null);
+  });
+
+  it('keeps the count visible across a warm grouping change', async () => {
+    await setViewport({ width: 390, height: 844 });
+    localStorage.setItem('preloop.console.flows.group', 'state');
+    const view = await mount();
+    view.style.width = 'calc(100vw - 32px)';
+    const header = view.shadowRoot!.querySelector('console-route-skeleton')!;
+    const count = header.shadowRoot!.querySelector('.count')!;
+    await waitUntil(() => count.textContent?.includes('427 of 431'));
+    const filters = view.shadowRoot!.querySelector<HTMLElement>(
+      'list-toolbar sl-button[aria-expanded]'
+    )!;
+    expect(count.getBoundingClientRect().left).to.be.greaterThan(
+      filters.getBoundingClientRect().right
+    );
+    filters.click();
+    await view.updateComplete;
+    await chooseGrouping(view, 'preset');
+    await waitUntil(() =>
+      reads.some((url) => url.searchParams.get('by') === 'preset')
+    );
+    await nextFrame();
+    expect(count.textContent).to.contain('427 of 431');
+  });
+
+  it('refreshes only grouped rows and counts when a saved preset is removed', async () => {
+    localStorage.setItem('preloop.console.flows.group', 'preset');
+    const view = await mount([...ALL, 'delete_flows']);
+    const root = groupRoot(view);
+    await waitUntil(() => button(root, 'Select all 427'));
+    button(root, 'Select all 427').click();
+    const remove = view.removePreset('example');
+    const confirm = () =>
+      [
+        ...(document
+          .querySelector('confirm-dialog')
+          ?.shadowRoot?.querySelectorAll('sl-button') ?? []),
+      ].find((button) => button.textContent?.trim() === 'Remove preset');
+    await waitUntil(() => !!confirm());
+    confirm()!.click();
+    await remove;
+    await groups(view)!.updateComplete;
+    expect(selectedText(root)).to.contain('0 selected');
+    for (const resource of ['groups', 'count'])
+      expect(
+        reads.filter((r) => r.pathname.endsWith('/flows/' + resource))
+      ).to.have.length(2);
+    expect(reads.some((r) => r.pathname.endsWith('/flows/summary'))).to.be
+      .false;
   });
 
   it('expands one group in place, pages it, and offers each row only what its state allows', async () => {
@@ -289,6 +340,127 @@ describe('Grouped Flows and retirement on the new console', () => {
     );
     expect(next[next.length - 1].searchParams.get('cursor')).to.equal('50');
   });
+
+  it('identifies drafts, read-only shares and preset actions in a mixed group', async () => {
+    localStorage.setItem('preloop.console.flows.group', 'preset');
+    members = [
+      member(1, { is_preset: true }),
+      member(2, { is_shared: true, last_run: null, total_runs: 0 }),
+      member(3, { trigger_event_source: null, last_run: null, total_runs: 0 }),
+      member(4, { trigger_event_source: null, total_runs: 0 }),
+    ];
+    const view = await mount();
+    const root = groupRoot(view);
+    await waitUntil(() => root.querySelector('button.toggle'));
+    root.querySelector<HTMLButtonElement>('button.toggle')!.click();
+    await waitUntil(() => root.querySelectorAll('.member').length === 4);
+    const [preset, shared, draft, prior] = root.querySelectorAll('.member');
+    expect(draft.textContent).to.contain('Draft');
+    expect(prior.textContent).to.contain('Enabled');
+    expect(shared.textContent).to.contain('Last run unavailable');
+    expect(preset.textContent).to.contain('Saved preset');
+    for (const row of [preset, shared]) {
+      row.querySelector<HTMLButtonElement>('.menu > button')!.click();
+      await groups(view)!.updateComplete;
+      const actions = [...row.querySelectorAll('[role=menuitem]')];
+      expect(actions.map((item) => item.textContent!.trim())).to.deep.equal(
+        row === preset ? ['Open flow', 'Use preset'] : ['Open flow']
+      );
+      if (row === preset)
+        expect(actions[1].getAttribute('href')).to.equal(
+          '/console/flows/new?preset_id=flow-1'
+        );
+    }
+    expect(posts).to.be.empty;
+  });
+
+  it('keeps template and shared row actions separate from live table changes', async () => {
+    await setViewport({ width: 390, height: 844 });
+    summaries = () => [
+      summary(1, { is_preset: true }),
+      summary(2, { account_id: 'other' }),
+    ];
+    const view = await mount();
+    await waitUntil(() => view.rows.length === 2);
+    const [preset, shared] = view.rows;
+    const list = view.shadowRoot!.querySelector('flow-windowed-list')!;
+    await waitUntil(() => list.shadowRoot?.querySelector('.data .trigger'));
+    expect(
+      list.shadowRoot!.querySelector('.data .trigger')!.textContent
+    ).to.contain('Saved preset · ');
+    const actions = (row: typeof preset) =>
+      view['getRowActions'](row).map((action) => action.id);
+    expect(preset.presetLabel).to.equal('Saved preset');
+    expect(actions(preset)).to.deep.equal(['open', 'use-preset', 'edit']);
+    expect(actions(shared)).to.deep.equal(['open']);
+    view.selection.toggle('flow-1');
+    await view.updateComplete;
+    expect(view['bulkActions']).to.be.empty;
+    expect(posts).to.be.empty;
+  });
+
+  it('reviews a mixed table selection without dropping blocked or paused rows', async () => {
+    summaries = () => [
+      summary(1),
+      summary(2, { is_enabled: false }),
+      summary(3, { is_preset: true }),
+      summary(4, { account_id: 'other' }),
+    ];
+    const view = await mount([...ALL, 'delete_flows']);
+    await waitUntil(() => view.rows.length === 4);
+    const ids = view.rows.map((row) => row.id);
+    for (const id of ids) view.selection.toggle(id);
+    await view.updateComplete;
+    expect(view['bulkActions'].map((action) => action.id)).to.deep.equal([
+      'pause',
+      'resume',
+      'retire',
+    ]);
+    view
+      .shadowRoot!.querySelector('list-bulk-bar')!
+      .dispatchEvent(
+        new CustomEvent('bulk-action', { detail: { id: 'pause' } })
+      );
+    await waitUntil(() => posts.length === 1);
+    expect(posts[0].url.pathname).to.match(/\/preview$/);
+    expect(posts[0].body.scope).to.deep.equal({ type: 'ids', ids });
+  });
+
+  for (const action of ['pause', 'resume', 'retire']) {
+    it(`rejects a flat ${action} review after its selected rows change`, async () => {
+      summaries = () => [
+        summary(1, { is_enabled: action !== 'resume' }),
+        summary(2),
+      ];
+      const view = await mount();
+      await waitUntil(() => view.rows.length === 2);
+      view.selection.toggle('flow-1');
+      await view.updateComplete;
+      const dialog = view.shadowRoot!.querySelector<WorkSelectionDialog>(
+        'work-selection-dialog.flat'
+      )!;
+      const open = sinon.stub(dialog, 'open');
+      view
+        .shadowRoot!.querySelector('list-bulk-bar')!
+        .dispatchEvent(
+          new CustomEvent('bulk-action', { detail: { id: action } })
+        );
+      const [review] = open.firstCall.args;
+      expect(review.scopes[0].request()).to.deep.equal({
+        kind: 'flow',
+        action,
+        scope: { type: 'ids', ids: ['flow-1'] },
+        exclude_ids: [],
+      });
+      expect(review.retry(['failed-id']).scope).to.deep.equal({
+        type: 'ids',
+        ids: ['failed-id'],
+      });
+      expect(review.isCurrent?.()).to.be.true;
+      view.selection.toggle('flow-2');
+      expect(review.isCurrent?.()).to.be.false;
+    });
+  }
 
   it('selects all matching flows with an exclusion and reviews the frozen list before retiring', async () => {
     await setViewport({ width: 1440, height: 900 });
