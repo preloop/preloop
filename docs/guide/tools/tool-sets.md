@@ -64,6 +64,41 @@ A bound key is a tool credential. Use it with MCP or with `POST /api/v1/tools/{t
 
 A bound key or sign-in client sees the same tool set at the account endpoint. Selecting another tool set returns a “Tool set unavailable” error. A refused call appears in the audit timeline with reason `tool_set_denied`. Remove an assignment to release its limit. Other assignments continue to apply.
 
+## Preview effective access
+
+Under **Tools → Connected clients**, **Preview effective access** shows what the
+MCP endpoint would decide for one member, agent or sign-in client calling one
+tool with sample arguments. **Preview** on a client row selects that client. The
+result is **Allowed**, **Approval required**, **Blocked** or **Cannot tell yet**.
+It names the controlling check, the tool set assignments (including sets a
+client inherits from its member or teams when it has no binding of its own),
+the Preloop and upstream credential type, and the approval workflow a held call
+would use.
+
+The preview runs the runtime checks in order: membership or agent state, the
+tool and its server, the intersected tool sets, tool enablement, upstream
+connection selection, sensitive-data rules and access rules, including
+agent-specific rules. It never calls the upstream tool, records an audit event,
+starts an approval or returns argument values or credentials. A rule that cannot
+read the arguments it needs makes the result **Cannot tell yet**, never
+**Allowed**.
+
+Only account administrators can preview, and every member, agent, server and
+tool set must belong to the same account.
+
+A screen that edits a tool set can preview unsaved settings through
+`POST /api/v1/effective-access/preview`. A proposed set applies the same
+server-ownership and inventory checks as saving it, and replaces that set's
+saved settings for the preview only. With `assign`, the preview treats the
+subject as directly assigned to the set in place of its current direct
+assignment. A proposed result is labelled **Proposed change, not saved**.
+
+The preview cannot know what the upstream service will allow. Upstream
+permissions, OAuth scopes and grant introspection are checked only when a call
+runs. Sensitive-data rules that need a classifier show **Cannot tell yet**,
+because the preview does not run the classifier. Servers shared from another account, and their owner's rules, are not
+previewed.
+
 ## Change or retire a tool set
 
 Disabling a tool set leaves its callers bound and gives them an empty tool list. A newly discovered tool joins a whole-server selection automatically. Removing a server removes its memberships. A successful rescan removes individual selections for tools that vanished. To delete a tool set, remove all its assignments first.
