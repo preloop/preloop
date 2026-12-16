@@ -1,5 +1,6 @@
 """Transactional idempotency and audit records for management calls."""
 
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -64,15 +65,29 @@ def freeze(
     return row
 
 
-def stage_receipts(db: Session, row: models.AgentHold) -> None:
+def stage_receipts(
+    db: Session,
+    row: models.AgentHold,
+    inverse: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
+) -> None:
     """Record each change once inside the handler's own mutation transaction.
 
     The caller locks the request, checks its state, and verifies all target
     versions under lock. A handler rollback also rolls back these audit rows.
+
+    Args:
+        db: The mutation transaction.
+        row: The locked request.
+        inverse: Resolves the inverse of one change from the operation id.
     """
     receipts = []
     for change in row.payload["changes"]:
-        event = action_receipt.record_change(db, row, change)
+        event = action_receipt.record_change(
+            db,
+            row,
+            change,
+            inverse(row.payload["operation_id"], change) if inverse else None,
+        )
         receipts.append({"object_id": change["id"], "audit_id": str(event.id)})
     row.receipts = receipts
     row.status = "committed"

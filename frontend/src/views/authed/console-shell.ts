@@ -456,6 +456,8 @@ export class ConsoleShell extends LitElement {
         display: flex;
         flex-direction: column;
         min-width: 0;
+        /* The Preloop agent panel pushes the page at 1440 px and wider. */
+        margin-right: var(--console-agent-push, 0px);
         overflow-y: hidden;
         background-color: var(--console-page);
       }
@@ -2728,9 +2730,33 @@ export class ConsoleShell extends LitElement {
                 ></console-bottom-bar>`
               : nothing
           }
+          ${this._renderAgentPanel()}
         </div>
       </div>
     `;
+  }
+
+  /**
+   * The Preloop agent is offered only in the new frame, outside session
+   * windows, when this instance reports it. The server still decides per
+   * person and account; the panel shows why it cannot answer.
+   */
+  private _agentOffered(): boolean {
+    return (
+      this._newFrame &&
+      !this._windowMode &&
+      (this.features as Record<string, unknown> | undefined)?.preloop_agent ===
+        true
+    );
+  }
+
+  private _renderAgentPanel(): TemplateResult | typeof nothing {
+    if (!this._agentOffered()) return nothing;
+    void import('../../components/preloop-agent-panel');
+    return html`<preloop-agent-panel
+      scope=${this._scope}
+      account=${currentConsoleSession()?.cache.scope.account ?? ''}
+    ></preloop-agent-panel>`;
   }
 
   /** Sidebar, rail and drawer of the new frame. */
@@ -2803,6 +2829,7 @@ export class ConsoleShell extends LitElement {
         .actions=${findActions}
         .search=${this._findObjects(access)}
         .launch=${this._launch}
+        ?ask=${this._agentOffered()}
         @refresh-actions=${this._refreshActions}
         scope=${this._scope}
       ></console-find-dialog>

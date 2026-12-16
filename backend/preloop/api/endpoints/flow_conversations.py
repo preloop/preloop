@@ -116,9 +116,16 @@ def response(
 
 
 def audit(
-    db: Session, user: models.User, row: models.FlowConversation, action: str
+    db: Session,
+    user: models.User,
+    row: models.FlowConversation,
+    action: str,
+    input_source: str | None = None,
 ) -> None:
-    """Record the human initiator without copying conversation text into audit."""
+    """Record the human initiator without copying conversation text into audit.
+
+    A dictated turn is recorded with its voice origin; no audio is stored.
+    """
     log_config_change(
         db,
         user=user,
@@ -131,6 +138,7 @@ def audit(
             "turn": row.turns,
             "owner_user_id": str(row.owner_user_id),
             "origin": row.origin,
+            **({"input_source": input_source} if input_source else {}),
         },
     )
 
@@ -259,7 +267,7 @@ def start_conversation(
     )
     # Keep orchestration on the application loop so local execution tasks survive.
     from_thread.run(dispatch, db, row, current_user)
-    audit(db, current_user, row, "started")
+    audit(db, current_user, row, "started", body.input_source)
     return response(db, row, user=current_user)
 
 
@@ -399,7 +407,7 @@ def send_message(
         from_thread.run(dispatch, db, row, current_user, native)
     else:
         db.commit()
-    audit(db, current_user, row, "message_sent")
+    audit(db, current_user, row, "message_sent", body.input_source)
     return response(db, row, user=current_user)
 
 

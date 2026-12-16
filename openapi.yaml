@@ -28969,6 +28969,154 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/agent/conversations/{conversation_id}/events:
+    get:
+      tags:
+      - Preloop agent
+      summary: Conversation Events
+      description: 'Return the owner''s turns, held requests and receipts for every
+        view.
+
+
+        Each view merges by message, request and receipt id and skips duplicates,
+
+        so a view that missed a hint catches up by reading this again. Prior
+
+        records stay readable after the account turns the agent off.'
+      operationId: conversation_events_api_v1_agent_conversations__conversation_id__events_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: conversation_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Conversation Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PanelEvents'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agent/changes/{change_id}/undo/preview:
+    post:
+      tags:
+      - Preloop agent
+      summary: Preview Undo
+      description: Show the exact inverse with the person's current rights. Changes
+        nothing.
+      operationId: preview_undo_api_v1_agent_changes__change_id__undo_preview_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: change_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Change Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UndoReview'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agent/changes/{change_id}/undo:
+    post:
+      tags:
+      - Preloop agent
+      summary: Apply Undo
+      description: Run the reviewed inverse once, as the person, and link its new
+        event.
+      operationId: apply_undo_api_v1_agent_changes__change_id__undo_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: change_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Change Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UndoRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UndoReceipt'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/agent/eligibility:
     get:
       tags:
@@ -79990,6 +80138,185 @@ components:
         validation. Third-party recognizers must be registered explicitly and
 
         stay off by default.'
+    PanelChange:
+      properties:
+        audit_id:
+          type: string
+          format: uuid
+          title: Audit Id
+        change_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Change Id
+        kind:
+          type: string
+          enum:
+          - change
+          - undo
+          title: Kind
+        sentence:
+          type: string
+          title: Sentence
+        object_id:
+          type: string
+          title: Object Id
+        undo_of:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Undo Of
+        can_undo:
+          type: boolean
+          title: Can Undo
+          default: false
+        undo_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Undo Reason
+        expires_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Expires At
+      type: object
+      required:
+      - audit_id
+      - change_id
+      - kind
+      - sentence
+      - object_id
+      title: PanelChange
+      description: One linked sentence per changed object, from the audit receipt.
+    PanelEvents:
+      properties:
+        conversation_id:
+          type: string
+          format: uuid
+          title: Conversation Id
+        session_id:
+          type: string
+          title: Session Id
+        state:
+          type: string
+          title: State
+        notice:
+          type: string
+          title: Notice
+        turns:
+          type: integer
+          title: Turns
+        max_turns:
+          type: integer
+          title: Max Turns
+        idle_deadline:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Idle Deadline
+        pending_turn:
+          type: boolean
+          title: Pending Turn
+        messages:
+          items:
+            $ref: '#/components/schemas/PanelMessage'
+          type: array
+          title: Messages
+        holds:
+          items:
+            $ref: '#/components/schemas/PanelHold'
+          type: array
+          title: Holds
+        changes:
+          items:
+            $ref: '#/components/schemas/PanelChange'
+          type: array
+          title: Changes
+        revision:
+          type: string
+          title: Revision
+      type: object
+      required:
+      - conversation_id
+      - session_id
+      - state
+      - notice
+      - turns
+      - max_turns
+      - idle_deadline
+      - pending_turn
+      - messages
+      - holds
+      - changes
+      - revision
+      title: PanelEvents
+      description: Bounded snapshot; ``revision`` changes whenever any part changes.
+    PanelHold:
+      properties:
+        request_id:
+          type: string
+          format: uuid
+          title: Request Id
+        status:
+          type: string
+          title: Status
+        expires_at:
+          type: string
+          format: date-time
+          title: Expires At
+        audit_ids:
+          items:
+            type: string
+            format: uuid
+          type: array
+          title: Audit Ids
+      type: object
+      required:
+      - request_id
+      - status
+      - expires_at
+      - audit_ids
+      title: PanelHold
+      description: A server-held request. The card itself is read from its own route.
+    PanelMessage:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        turn:
+          type: integer
+          title: Turn
+        input_source:
+          type: string
+          enum:
+          - typed
+          - voice
+          title: Input Source
+        text:
+          type: string
+          title: Text
+        answer:
+          type: string
+          title: Answer
+        status:
+          type: string
+          title: Status
+      type: object
+      required:
+      - id
+      - turn
+      - input_source
+      - text
+      - answer
+      - status
+      title: PanelMessage
+      description: One admitted turn, keyed by its server id for merging across views.
     PasskeyOnlyStatus:
       properties:
         enabled:
@@ -98041,6 +98368,62 @@ components:
       - url
       title: URLSource
       description: Documented URL source; header-bearing policies require administration.
+    UndoReceipt:
+      properties:
+        audit_id:
+          type: string
+          format: uuid
+          title: Audit Id
+        change_id:
+          type: string
+          format: uuid
+          title: Change Id
+        conversation_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Conversation Id
+      type: object
+      required:
+      - audit_id
+      - change_id
+      - conversation_id
+      title: UndoReceipt
+      description: The new audit line recorded by the inverse.
+    UndoRequest:
+      properties:
+        revision:
+          type: string
+          maxLength: 64
+          minLength: 64
+          title: Revision
+      additionalProperties: false
+      type: object
+      required:
+      - revision
+      title: UndoRequest
+      description: Bind the Undo to the exact reviewed inverse and object version.
+    UndoReview:
+      properties:
+        description:
+          type: string
+          title: Description
+        revision:
+          type: string
+          maxLength: 64
+          minLength: 64
+          title: Revision
+        inverse:
+          type: string
+          title: Inverse
+      type: object
+      required:
+      - description
+      - revision
+      - inverse
+      title: UndoReview
+      description: What the person reviews before confirming an Undo.
     UnpricedModelUsage:
       properties:
         model:
