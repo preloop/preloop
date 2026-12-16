@@ -86,15 +86,11 @@ def inventory(
         ).add(prior.facts["identity"])
     for row, decision in db.execute(query):
         state = effective_state(
-            row, decision, pins.get(decision.id) if decision else None
+            row,
+            decision,
+            pins.get(decision.id) if decision else None,
+            require_evidence=True,
         )
-        if (
-            state == "approved"
-            and decision
-            and decision.content_scope == "exact"
-            and not row.content_hash
-        ):
-            state = "content_unverified"
         if state == "approved" or (
             row.extension_kind == "mcp_server" and row.extension_id == "preloop"
         ):

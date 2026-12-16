@@ -323,7 +323,7 @@ def _record(
         ):
             current = _current_hashes(db, account, policy).get(payload.platform)
     try:
-        receipt, advanced = receipts.append(
+        _, advanced = receipts.append(
             db,
             account_id=account.id,
             agent_kind=agent_kind,
@@ -344,13 +344,12 @@ def _record(
         )
         if row is None:
             raise ValueError("Delivery is no longer available.")
-        if advanced and revision is not None:
+        if advanced and runner and revision is not None:
             device_evidence.received(
                 db,
                 account.id,
                 fp,
                 receipt=row,
-                observed_at=receipt.observed_at,
                 current=current,
                 revision=revision,
             )
@@ -537,6 +536,7 @@ def receipt_page(
     items = []
     for row in rows:
         item = DeviceReceipt.model_validate(row)
+        item.reason = receipts.safe_reason(row.reason)
         item.current = (
             row.result == "delivered"
             and row.policy_revision_hash is not None
