@@ -1,3 +1,5 @@
+import { ConsoleReadCache } from '../console-read-cache';
+import { setConsoleSession } from '../console-session';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { invalidateApiCaches } from '../api';
@@ -66,6 +68,32 @@ describe('inbox-decision', () => {
     fixture<InboxDecision>(
       html`<inbox-decision .row=${value}></inbox-decision>`
     );
+
+  it('excludes internal keys from the facts and consequence without losing arguments', async () => {
+    const args = {
+      _preloop_source: 'internal',
+      _preloop_anthropic_auth_token: 'internal',
+      _preloop_origin: 'internal',
+      _permission_prompt_consumed: true,
+      _custom: 'keep',
+      _preloop_user_field: 'also keep',
+      enabled: false,
+      amount: 0,
+    };
+    const el = await mount(row({ arguments: args }));
+    const text = el.shadowRoot!.textContent!;
+    expect(text).not.to.include('_preloop_source');
+    expect(text).not.to.include('internal');
+    for (const fact of [
+      '_custom: keep',
+      '_preloop_user_field: also keep',
+      'enabled: false',
+      'amount: 0',
+    ])
+      expect(text).to.contain(fact);
+    expect(args._preloop_source).to.equal('internal');
+  });
+
   const buttons = (el: InboxDecision) =>
     Array.from(el.shadowRoot!.querySelectorAll<HTMLElement>('sl-button'));
   const button = (el: InboxDecision, label: string) =>
@@ -115,6 +143,28 @@ describe('inbox-decision', () => {
     );
     expect(consequence).to.contain('Denying prevents this call.');
     expect(consequence).to.contain('Without a decision it expires in 4 min.');
+  });
+
+  it('drops a decision control with the membership that supplied it', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'current',
+      account: 'team',
+      person: 'member',
+      effectivePerson: 'member',
+      accessRevision: '1',
+    });
+    setConsoleSession({ enabled: true, cache, permissions: null });
+    try {
+      const el = await mount(row());
+      const stale = button(el, 'Approve');
+      setConsoleSession(null);
+      stale.click();
+      await el.updateComplete;
+      expect(posts).to.have.length(0);
+      expect(el.shadowRoot!.textContent).not.to.contain('240.00');
+    } finally {
+      setConsoleSession(null);
+    }
   });
 
   it('approves in one action and lowers the badge at once', async () => {

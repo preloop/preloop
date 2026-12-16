@@ -184,7 +184,10 @@ def read_page(
     if request.filters.sort == "cost" and not scope.costs:
         raise HTTPException(403, "Cost is unavailable")
     now = snapshot = datetime.now(UTC)
-    criteria = request.model_dump_json(exclude={"cursor", "limit", "count_only"})
+    excluded = {"cursor", "limit", "count_only"}
+    if request.find_scope is None:
+        excluded.add("find_scope")  # Keep existing session cursors valid.
+    criteria = request.model_dump_json(exclude=excluded)
     digest = hashlib.sha256(criteria.encode()).hexdigest()
     audience = f"session-page/{scope.account}/{scope.user}/{digest}"
     position = None
@@ -219,12 +222,19 @@ def read_page(
             algorithm="HS256",
         )
     facts = session_collection.page_facts(db, scope, rows)
+    if request.find_scope is not None:
+        for fact in facts.values():
+            fact.pop("prompt", None)
     page = SessionPage(
         items=[_project(row, facts[row.target], scope, now) for row in rows],
         total=total,
         next_cursor=cursor,
         snapshot=snapshot,
-        coverage="indexed" if request.query.strip() else None,
+        coverage="names_only"
+        if request.find_scope is not None
+        else "indexed"
+        if request.query.strip()
+        else None,
     )
     if request.query.strip():
         session_search_audit.record_search(

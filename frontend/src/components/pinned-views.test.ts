@@ -47,6 +47,36 @@ describe('Personal pinned views', () => {
     expect(pinSummary(pin)).to.equal('Waiting · Failures · 7d');
   });
 
+  it('restores independent Decided tools and statuses in this scope only', () => {
+    const filters = {
+      state: 'decided',
+      status: 'declined',
+      tool: 'deploy:check',
+      q: 'transient',
+    } as const;
+    const pin = pinView({ list: 'inbox', name: 'Checks', filters })!;
+    pinView({
+      list: 'inbox',
+      name: 'Other checks',
+      filters: { ...filters, status: 'approved' },
+    });
+    pinView({
+      list: 'inbox',
+      name: 'Other tool',
+      filters: { ...filters, tool: 'export' },
+    });
+    expect(readPins()).to.have.length(3);
+    expect(pin.href).to.equal(
+      '/console/inbox?state=decided&status=declined&tool=deploy%3Acheck'
+    );
+    expect(JSON.stringify(localStorage)).not.to.contain('transient');
+    expect(pinSummary(pin)).to.equal(
+      'Decided · All kinds · Denied · deploy:check · 30d'
+    );
+    enter({ scope: 'two' });
+    expect(readPins()).to.be.empty;
+  });
+
   it('deduplicates equivalent filters, whatever the search text', () => {
     const filters = { state: 'waiting', kind: 'access', range: '30d' } as const;
     pinView({ list: 'inbox', name: 'A', filters: { ...filters, q: 'x' } });

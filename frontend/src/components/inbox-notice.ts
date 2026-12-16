@@ -2,6 +2,15 @@ import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
+import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
+import '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
+import '@shoelace-style/shoelace/dist/components/menu/menu.js';
+import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
+import { isCliOnboardableAgentKind } from '../utils/agent-kinds';
+import { shellQuote } from '../utils/shell';
+import { sessionHref } from '../utils/session-window';
+import { removeAccountAgent } from '../api';
+import { REMOVE_AGENT_CONSEQUENCE } from '../utils/agent-display';
 import { confirmDialog } from './confirm-dialog';
 import { decideMCPFinding, type MCPFinding } from '../mcp-findings-api';
 import { currentConsoleSession } from '../console-session';
@@ -69,6 +78,7 @@ export function noticeSource(row: InboxRow): string {
  */
 @customElement('inbox-notice')
 export class InboxNotice extends LitElement {
+  @property({ type: Boolean }) compact = false;
   @property({ attribute: false }) row!: InboxRow;
   @property({ attribute: false }) finding?: MCPFinding;
   /** The caller's permissions, `null` when access control is off. */
@@ -105,6 +115,22 @@ export class InboxNotice extends LitElement {
         margin: 2px 0 0;
         font-size: var(--console-text-meta);
         color: var(--console-meta-color);
+      }
+      .command {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--sl-spacing-small);
+        padding: var(--sl-spacing-x-small) var(--sl-spacing-small);
+        background: var(--console-page);
+        border-radius: var(--sl-border-radius-medium);
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        sl-copy-button::part(button) {
+          min-height: 44px;
+          min-width: 44px;
+          justify-content: center;
+        }
       }
       code {
         font-family: var(--sl-font-mono);
@@ -144,6 +170,10 @@ export class InboxNotice extends LitElement {
         }
       }
       @media (max-width: 767px), (pointer: coarse) {
+        sl-menu-item::part(base) {
+          min-height: 44px;
+          align-items: center;
+        }
         .actions sl-button {
           --sl-input-height-small: 44px;
         }
@@ -189,8 +219,57 @@ export class InboxNotice extends LitElement {
     </dl>`;
   }
 
+  private get mayDismiss(): boolean {
+    return (
+      !this.compact &&
+      this.permissions !== undefined &&
+      hasPermission(this.permissions, 'manage_agents')
+    );
+  }
+
+  private async removeAgent(): Promise<void> {
+    const row = this.row;
+    const cache = currentConsoleSession()?.cache;
+    const current = () =>
+      this.isConnected &&
+      this.row === row &&
+      !cache?.disposed &&
+      currentConsoleSession()?.cache === cache &&
+      this.mayDismiss &&
+      row.evidence.can_manage === true;
+    if (this.busy || !current()) return;
+    this.busy = true;
+    this.error = '';
+    try {
+      const confirmed = await confirmDialog({
+        title: 'Remove agent',
+        message: `Remove ${row.title} from the managed agents list?`,
+        detail: REMOVE_AGENT_CONSEQUENCE,
+        confirmLabel: 'Remove agent',
+        variant: 'danger',
+      });
+      if (!confirmed || !current()) return;
+      await removeAccountAgent(String(row.evidence.agent_id), {
+        detachSubscriptions: true,
+      });
+      if (!current()) return;
+      cache?.invalidate(
+        'console.inbox',
+        'console.inbox.count',
+        'console.home.inbox'
+      );
+      window.dispatchEvent(new Event(INBOX_CHANGED_EVENT));
+    } catch {
+      if (current())
+        this.error =
+          'Could not remove this agent. Check its state and try again.';
+    } finally {
+      this.busy = false;
+    }
+  }
+
   private renderDismiss(): unknown {
-    if (!this.row.fingerprint) return nothing;
+    if (!this.mayDismiss || !this.row.fingerprint) return nothing;
     return html`<sl-button size="small" @click=${() => this.dismiss('expected')}
         >Expected</sl-button
       >
@@ -200,6 +279,53 @@ export class InboxNotice extends LitElement {
       <sl-button size="small" @click=${() => this.dismiss('fixed')}
         >Fixed</sl-button
       >`;
+  }
+
+  private agentDismissal(): unknown {
+    if (!this.row.fingerprint) return nothing;
+    return html`<sl-dropdown hoist placement="bottom-end">
+      <sl-button slot="trigger" size="small" caret>Dismiss</sl-button>
+      <sl-menu
+        @sl-select=${(event: CustomEvent<{ item: { value: NoticeDismissal } }>) => this.dismiss(event.detail.item.value)}
+      >
+        <sl-menu-item value="expected">Expected</sl-menu-item>
+        <sl-menu-item value="snoozed">Snooze 7 days</sl-menu-item>
+        <sl-menu-item value="fixed">Fixed</sl-menu-item>
+      </sl-menu>
+    </sl-dropdown>`;
+  }
+
+  private renderAgent(): unknown {
+    const e = this.evidence;
+    const id = String(e.agent_id);
+    const incomplete = e.onboarding_state === 'incomplete';
+    const cli = isCliOnboardableAgentKind(String(e.agent_kind));
+    const command =
+      'preloop agents onboard ' + shellQuote(this.row.title || id);
+    const canDismiss = e.can_manage === true && this.mayDismiss;
+    return html` ${e.live_validation_status === 'failed' ? html`<p>Live check failed ${when(e.last_validated_at)}. The agent could not complete a call through the gateway.</p>` : nothing}
+      ${
+        incomplete
+          ? cli
+            ? html`<p>Finish setup on the machine where the agent runs.</p>
+                <div class="command">
+                  <code>${command}</code
+                  ><sl-copy-button
+                    .value=${command}
+                    copy-label="Copy command"
+                  ></sl-copy-button>
+                </div>`
+            : html`<p>Start this custom agent on the machine where it runs.</p>`
+          : nothing
+      }
+      ${e.failed ? html`<p>${e.failed} of ${e.total} requests failed in the session started ${when(e.started_at)}.</p>` : nothing}
+      <div class="actions">
+        <a href=${'/console/agents/' + encodeURIComponent(id)}>Open agent</a>
+        ${e.session_id && this.permissions !== undefined && hasPermission(this.permissions, 'view_runtime_sessions') ? html`<a href=${sessionHref(String(e.session_id))}>Open session</a>` : nothing}
+        ${this.compact ? html`<a href=${'/console/inbox?item=' + encodeURIComponent(this.row.id)}>Open in Inbox</a>` : canDismiss ? this.agentDismissal() : nothing}
+        ${incomplete && !cli && canDismiss ? html`<sl-button variant="danger" outline size="small" ?loading=${this.busy} @click=${this.removeAgent}>Remove agent</sl-button>` : nothing}
+      </div>
+      ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
   }
 
   private renderFlow(): unknown {
@@ -602,30 +728,23 @@ export class InboxNotice extends LitElement {
     if (!this.row) return nothing;
     switch (noticeSource(this.row)) {
       case 'assignments': {
+        const report = this.row.evidence.report_id;
+        if (typeof report === 'string' && report)
+          return html`<p>${this.row.detail}</p>
+            <div class="actions">
+              <a
+                href=${'/console/reports/delivery/' + encodeURIComponent(report)}
+                >Open delivery report</a
+              >
+            </div>`;
         const { step } = this.row.evidence as { step: string };
         return html`<p>${this.row.detail}</p>
           <div class="actions">
             <a href=${`/console/plan#${encodeURIComponent(step)}`}>Open step</a>
           </div>`;
       }
-      case 'governor': {
-        const { flow_id, execution_id, held_since } = this.evidence;
-        return html`${this.facts([['Waiting since', when(held_since)]])}
-          <div class="actions">
-            <a
-              href=${'/console/flows/settings?flow_id=' + encodeURIComponent(String(flow_id))}
-              >Flow settings</a
-            >
-            <a href=${'/console/flows/' + encodeURIComponent(String(flow_id))}
-              >Open flow</a
-            >
-            <a
-              href=${'/console/runs/' + encodeURIComponent(String(execution_id))}
-              >Open case</a
-            >
-            ${this.renderDismiss()}
-          </div>`;
-      }
+      case 'agent':
+        return this.renderAgent();
       case 'flow':
         return this.renderFlow();
       case 'budget':

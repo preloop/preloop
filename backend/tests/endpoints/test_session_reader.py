@@ -656,3 +656,32 @@ def test_list_metering_and_safe_label_changes(
     )
     assert client.post(QUERY, json={"filters": {"sort": "cost"}}).status_code == 403
     assert client.post(QUERY, json={}).json()["items"][0]["estimated_cost"] is None
+
+
+def test_find_session_names_only_before_limit(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Find ranks exact permitted labels and never searches prompt text."""
+    exact = _session(db_session, test_user, ago=timedelta(days=2), prompt=None)
+    exact.title = "Review  Ｒelease Notes"
+    for index in range(10):
+        _session(
+            db_session, test_user, prompt=None
+        ).title = f"Review release notes {index}"
+    _session(db_session, test_user, prompt="Review release notes").title = "Processor"
+    db_session.commit()
+    scope = client.get("/api/v1/console/navigation").json()["scope"]
+    params = {"query": "review release notes", "limit": 8, "find_scope": scope}
+    response = client.post(QUERY, json=params)
+    assert response.status_code == 200
+    page = response.json()
+    assert page["coverage"] == "names_only"
+    assert page["total"] == 11
+    assert page["items"][0]["id"] == str(exact.id)
+    assert all(not row["excerpt"] and not row["match_id"] for row in page["items"])
+    last = client.post(QUERY, json={**params, "cursor": page["next_cursor"]}).json()
+    assert len(last["items"]) == 3
+    assert client.post(QUERY, json={**params, "query": "sso"}).json()["items"] == []
+    assert (
+        client.post(QUERY, json={**params, "find_scope": "0" * 64}).status_code == 403
+    )

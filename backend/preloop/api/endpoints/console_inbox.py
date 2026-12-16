@@ -29,6 +29,7 @@ RANGES = {
     "1y": timedelta(days=365),
 }
 Range = Literal["24h", "7d", "30d", "1y"]
+HistoryStatus = Literal["pending", "approved", "declined", "expired", "cancelled"]
 Kind = Literal[
     "approvals",
     "questions",
@@ -43,6 +44,7 @@ Kind = Literal[
 class InboxPage(BaseModel):
     """One page of routed items in tab order."""
 
+    scope: str
     items: list[dict[str, Any]]
     next_cursor: str | None
 
@@ -55,11 +57,14 @@ class InboxCount(BaseModel):
     decided: int
     mine: int
     by_kind: dict[str, int]
+    tools: list[str]
+    mine_by_kind: dict[str, int]
 
 
 class InboxDismissed(BaseModel):
     """Advisory rows hidden by a dismissal that still matches."""
 
+    scope: str
     items: list[dict[str, Any]]
 
 
@@ -94,6 +99,9 @@ def inbox_access(db: Session, user: models.User) -> console_inbox.InboxAccess:
         decide_owner_consent=decision_scope
         and authorize(context, "decide_owner_consent").allowed,
         manage_agents=can("manage_agents"),
+        view_agents=can("view_agents"),
+        manage_own_agents=can("manage_own_agents"),
+        view_sessions=can("view_runtime_sessions"),
         view_flows=can("view_flows"),
         view_projects=can("view_projects"),
         view_cost=can("view_cost"),
@@ -115,6 +123,8 @@ def _since(range_: Range) -> datetime:
 def read_inbox(
     state: Literal["waiting", "decided"] = "waiting",
     kind: Kind | None = None,
+    status: HistoryStatus | None = None,
+    tool: str | None = Query(None, min_length=1, max_length=255),
     q: str | None = Query(None, max_length=200),
     range_: Range = Query("30d", alias="range"),
     cursor: str | None = Query(None, max_length=512),
@@ -136,16 +146,29 @@ def read_inbox(
             kind=kind,
             search=q,
             since=_since(range_),
+            status=status,
+            tool=tool,
+            cursor_scope=console_preference.scope_key(user, _operator),
+            period=range_,
             cursor=cursor,
             limit=limit,
         )
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
-    return InboxPage(items=items, next_cursor=next_cursor)
+    return InboxPage(
+        scope=console_preference.scope_key(user, _operator),
+        items=items,
+        next_cursor=next_cursor,
+    )
 
 
 @router.get("/inbox/count")
 def read_inbox_count(
+    response: Response,
+    state: Literal["waiting", "decided"] = "waiting",
+    kind: Kind | None = None,
+    status: HistoryStatus | None = None,
+    tool: str | None = Query(None, min_length=1, max_length=255),
     q: str | None = Query(None, max_length=200),
     range_: Range = Query("30d", alias="range"),
     user: models.User = Depends(get_current_active_user),
@@ -154,7 +177,15 @@ def read_inbox_count(
 ) -> InboxCount:
     """Count waiting and decided items with the same routing as the list."""
     counts = console_inbox.read_counts(
-        db, user, inbox_access(db, user), search=q, since=_since(range_)
+        db,
+        user,
+        inbox_access(db, user),
+        search=q,
+        since=_since(range_),
+        kind=kind,
+        status=status,
+        tool=tool,
+        history=state == "decided",
     )
     return InboxCount(**counts)
 
@@ -167,5 +198,6 @@ def read_inbox_dismissed(
 ) -> InboxDismissed:
     """List dismissed advisory rows with reason, actor and time for Restore."""
     return InboxDismissed(
-        items=console_inbox.read_dismissed(db, user, inbox_access(db, user))
+        scope=console_preference.scope_key(user, _operator),
+        items=console_inbox.read_dismissed(db, user, inbox_access(db, user)),
     )

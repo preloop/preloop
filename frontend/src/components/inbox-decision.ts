@@ -1,3 +1,5 @@
+import { currentConsoleSession } from '../console-session';
+import { visibleApprovalArguments } from '../utils/approval-identity';
 import { pressConsoleLink } from '../console-transition';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -173,6 +175,22 @@ export class InboxDecision extends LitElement {
   @state() private busy: 'approve' | 'deny' | null = null;
   @state() private message = '';
   @state() private done: boolean | null = null;
+
+  private releaseScope?: () => void;
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    this.releaseScope = currentConsoleSession()?.cache.onDispose(() => {
+      this.row = undefined;
+      this.reason = this.message = '';
+      this.done = null;
+    });
+  }
+
+  disconnectedCallback(): void {
+    this.releaseScope?.();
+    super.disconnectedCallback();
+  }
 
   static styles = [
     unsafeCSS(consoleStyles),
@@ -391,7 +409,9 @@ export class InboxDecision extends LitElement {
     answer?: QuestionAnswerDetail
   ): Promise<void> {
     const evidence = this.evidence;
-    if (!evidence || this.busy || !this.row?.eligible) return;
+    if (!this.isConnected || !evidence || this.busy || !this.row?.eligible)
+      return;
+    const id = this.row.id;
     if (approved && evidence.can_approve === false) return;
     const reason = (answer?.comment ?? this.reason).trim();
     if (evidence.require_reason && !reason) {
@@ -414,6 +434,7 @@ export class InboxDecision extends LitElement {
       if (approved) await approveRequest(evidence.request_id, options);
       else await declineRequest(evidence.request_id, options);
       settle(false);
+      if (!this.isConnected || this.row?.id !== id) return;
       this.done = approved;
       this.dispatchEvent(
         new CustomEvent<InboxDecidedDetail>('inbox-decided', {
@@ -424,6 +445,7 @@ export class InboxDecision extends LitElement {
       );
     } catch (error) {
       settle(true);
+      if (!this.isConnected || this.row?.id !== id) return;
       this.message = refusal(error);
       this.dispatchEvent(
         new CustomEvent('inbox-refused', {
@@ -442,7 +464,7 @@ export class InboxDecision extends LitElement {
   private consequence(evidence: ApprovalEvidence): string {
     if (evidence.can_approve === false)
       return 'Another admin must approve desktop control. You can deny it now.';
-    const what = argumentLine(evidence.arguments);
+    const what = argumentLine(visibleApprovalArguments(evidence.arguments));
     const who = /^an agent$/i.test(evidence.agent)
       ? 'an agent'
       : evidence.agent;
@@ -488,7 +510,8 @@ export class InboxDecision extends LitElement {
         : evidence.compared
           ? JSON.stringify(evidence.compared)
           : '';
-    const args = inlineArguments(evidence.arguments);
+    const facts = visibleApprovalArguments(evidence.arguments);
+    const args = inlineArguments(facts);
     return html`<dl>
       <div class="fact">
         <dt>Asked by</dt>
@@ -508,7 +531,7 @@ export class InboxDecision extends LitElement {
           ${
             args ??
             html`<approval-request-content
-              .args=${evidence.arguments}
+              .args=${facts}
             ></approval-request-content>`
           }
         </dd>

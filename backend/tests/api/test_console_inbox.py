@@ -334,3 +334,318 @@ def test_ask_user_carries_its_options(
     assert asked[0]["evidence"]["options"] == ["eu", "us"]
     assert asked[0]["evidence"]["allow_free_text"] is True
     assert page(db_session, test_user, kind="approvals") == []
+
+
+def test_decided_filters_cover_history_and_bind_cursor(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Options precede paging and cursors cannot cross filter boundaries."""
+    flow = workflow(db_session, test_user)
+    for _ in range(51):
+        request(db_session, test_user, flow, status="approved", tool_name="publish")
+    request(db_session, test_user, flow, status="cancelled", tool_name="export")
+    request(db_session, test_user, flow, status="declined", tool_name="publish")
+    request(db_session, test_user, flow, status="approved", tool_name="ask_user")
+    request(
+        db_session,
+        test_user,
+        workflow(db_session, test_user, users=[uuid4()]),
+        status="approved",
+        tool_name="hidden",
+    )
+    filters = {
+        "state": "decided",
+        "kind": "approvals",
+        "tool": "publish",
+        "status": "approved",
+    }
+    counts = client.get(COUNT, params=filters).json()
+    assert counts["decided"] == 51
+    assert counts["tools"] == ["export", "publish"]
+    first = client.get(INBOX, params=filters).json()
+    assert len(first["items"]) == 50
+    more = dict(filters, cursor=first["next_cursor"])
+    last = client.get(INBOX, params=more).json()
+    assert len(last["items"]) == 1
+    assert last["next_cursor"] is None
+    for change in (
+        {"tool": "export"},
+        {"status": "declined"},
+        {"q": "publish"},
+        {"range": "1y"},
+        {"kind": "questions"},
+    ):
+        assert client.get(INBOX, params={**more, **change}).status_code == 422
+    for status in ("cancelled", "declined"):
+        query = {"state": "decided", "status": status}
+        assert client.get(COUNT, params=query).json()["decided"] == 1
+        assert (
+            client.get(INBOX, params=query).json()["items"][0]["evidence"]["status"]
+            == status
+        )
+    assert (
+        client.get(COUNT, params={"state": "decided", "kind": "questions"}).json()[
+            "decided"
+        ]
+        == 1
+    )
+    assert client.get(COUNT, params={**filters, "q": "nothing"}).json()["decided"] == 0
+
+
+def test_incomplete_votes_follow_effective_deadlines(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A frozen or auto-approval deadline does not expire a recorded vote."""
+    flow = workflow(db_session, test_user)
+    for name, timeout in (("auto", "approve"), ("frozen", "decline")):
+        request(
+            db_session,
+            test_user,
+            flow,
+            tool_name=name,
+            timeout_decision=timeout,
+            expires_in=timedelta(minutes=-1),
+            responses=[{"user_id": str(test_user.id), "decision": "approved"}],
+        )
+    monkeypatch.setattr(
+        crud.crud_approval_request,
+        "stale_pending_cutoff",
+        lambda *a, **k: utcnow() - timedelta(minutes=5),
+    )
+    params = {"state": "decided", "status": "pending", "limit": "1"}
+    assert client.get(COUNT, params=params).json()["decided"] == 2
+    first = client.get(INBOX, params=params).json()
+    second = client.get(INBOX, params={**params, "cursor": first["next_cursor"]}).json()
+    assert {page["items"][0]["evidence"]["tool"] for page in [first, second]} == {
+        "auto",
+        "frozen",
+    }
+    for result in [first, second]:
+        item = result["items"][0]
+        assert item["evidence"]["status"] == "pending"
+        assert not item["eligible"]
+    monkeypatch.setattr(
+        crud.crud_approval_request, "stale_pending_cutoff", lambda *a, **k: None
+    )
+    assert client.get(COUNT, params=params).json()["decided"] == 1
+    assert (
+        client.get(INBOX, params=params).json()["items"][0]["evidence"]["tool"]
+        == "auto"
+    )
+
+
+def test_decided_effective_status_and_scope(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pending vote and an expired request are separate, routed history."""
+    flow = workflow(db_session, test_user)
+    request(
+        db_session,
+        test_user,
+        flow,
+        tool_name="pending_vote",
+        responses=[{"user_id": str(test_user.id), "decision": "approved"}],
+    )
+    for i in range(3):
+        request(
+            db_session,
+            test_user,
+            flow,
+            tool_name="old",
+            requested_ago=timedelta(days=60 + i),
+            expires_in=timedelta(minutes=-i - 1),
+            timeout_decision="decline",
+        )
+    for status, tool, total in (("pending", "pending_vote", 1), ("expired", "old", 3)):
+        params = {"state": "decided", "status": status, "limit": "1"}
+        counts = client.get(COUNT, params=params).json()
+        assert counts["decided"] == total
+        body = client.get(INBOX, params=params).json()
+        assert body["items"][0]["evidence"]["tool"] == tool
+        assert not body["items"][0]["eligible"]
+    cursor = body["next_cursor"]
+    assert cursor
+    denied = crud.InboxAccess()
+    monkeypatch.setattr(api, "inbox_access", lambda *_: denied)
+    assert client.get(INBOX, params={**params, "cursor": cursor}).status_code == 422
+    assert client.get(INBOX, params=params).json()["items"] == []
+    assert client.get(COUNT, params=params).json()["tools"] == []
+
+
+def test_agent_setup_scoped_across_inbox_home_and_badge(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    test_viewer_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only active visible agents route to managers or their own operator."""
+    from preloop.plugins import account_hooks
+
+    def add(user: models.User, name: str, state: str = "active") -> models.ManagedAgent:
+        agent = models.ManagedAgent(
+            account_id=user.account_id,
+            owner_user_id=user.id,
+            display_name=name,
+            agent_kind="codex",
+            session_source_type="client",
+            session_source_id=name,
+            lifecycle_updated_at=utcnow(),
+            last_seen_at=utcnow(),
+            lifecycle_state=state,
+        )
+        db_session.add(agent)
+        db_session.flush()
+        return agent
+
+    agent = add(test_user, "Build monitor")
+    add(test_user, "Retired", "decommissioned")
+    add(test_user, "Paused", "suspended")
+    add(test_viewer_user, "Other membership")
+    other = add(test_user, "Unassigned")
+    other.owner_user_id = None
+    db_session.flush()
+    rights = ["view_agents", "manage_own_agents"]
+    monkeypatch.setattr(api, "members_have_full_access", lambda: False)
+    monkeypatch.setattr(api, "get_user_permissions", lambda *_: rights)
+    rows = client.get(INBOX, params={"limit": 3}).json()["items"]
+    assert len(rows) == 1
+    item = rows[0]
+    assert item["id"] == f"agent:{agent.id}"
+    assert item["fingerprint"] == "incomplete|unsupported||none:0"
+    assert item["evidence"]["source"] == "agent"
+    assert item["evidence"]["onboarding_state"] == "incomplete"
+    assert "config" not in str(item["evidence"])
+    assert client.get(COUNT).json()["waiting"] == 1
+    rights.append("manage_agents")
+    assert client.get(COUNT).json()["by_kind"]["failures"] == 2
+    params = {"kind": "failures", "q": "build"}
+    assert len(client.get(INBOX, params=params).json()["items"]) == 1
+    assert client.get(COUNT, params=params).json()["waiting"] == 1
+    from preloop.models.crud import crud_attention_dismissal
+
+    crud_attention_dismissal.upsert(
+        db_session,
+        account_id=test_user.account_id,
+        item_id=item["id"],
+        fingerprint=item["fingerprint"],
+        reason="expected",
+        dismissed_by_user_id=test_user.id,
+        snooze_until=None,
+    )
+    assert client.get(COUNT, params=params).json()["waiting"] == 0
+    assert client.get(INBOX + "/dismissed").json()["items"][0]["id"] == item["id"]
+
+    def deny(
+        ctx: account_hooks.AuthorizationContext, action: str, resource: Any
+    ) -> account_hooks.Decision:
+        if action == account_hooks.ACTION_RESOURCE_VIEW:
+            return account_hooks.Decision("deny")
+        return account_hooks.ALLOW
+
+    monkeypatch.setattr(account_hooks, "_authorizer", deny)
+    assert client.get(INBOX + "/dismissed").json()["items"] == []
+    assert client.get(COUNT).json()["waiting"] == 0
+    url = "/api/v1/attention/dismissals/" + item["id"]
+    assert (
+        client.put(url, json={"fingerprint": "other", "reason": "fixed"}).status_code
+        == 404
+    )
+    assert client.delete(url).status_code == 404
+    rights.clear()
+    assert client.get(INBOX).json()["items"] == []
+
+
+def test_agent_session_and_validation_changes_restore_problem(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Configured agents only surface for a failed check or visible latest failure."""
+    agent = models.ManagedAgent(
+        account_id=test_user.account_id,
+        owner_user_id=test_user.id,
+        display_name="Monitor",
+        agent_kind="custom",
+        session_source_type="custom",
+        session_source_id="monitor",
+        last_seen_at=utcnow(),
+        lifecycle_updated_at=utcnow(),
+    )
+    db_session.add(agent)
+    db_session.flush()
+    enrollment = models.ManagedAgentEnrollment(
+        account_id=test_user.account_id,
+        managed_agent_id=agent.id,
+        enrollment_type="cli_managed_config",
+        validation_result={"preloop_server_present": True},
+    )
+    db_session.add(enrollment)
+    db_session.flush()
+    assert (
+        page(
+            db_session,
+            test_user,
+            access=api.inbox_access(db_session, test_user),
+            kind="failures",
+        )
+        == []
+    )
+    enrollment.validation_result = {
+        "preloop_server_present": True,
+        "live_validation_status": "failed",
+    }
+    db_session.flush()
+    params = {"kind": "failures"}
+    body = client.get(INBOX, params=params).json()
+    item = body["items"][0]
+    assert item["detail"] == "Live check failed"
+    dismissal = "/api/v1/attention/dismissals/" + item["id"]
+    payload = {"fingerprint": item["fingerprint"], "reason": "expected"}
+    assert client.put(dismissal, json=payload).status_code == 200
+    assert client.get(INBOX, params=params).json()["items"] == []
+    session = models.RuntimeSession(
+        account_id=test_user.account_id,
+        session_source_type="custom",
+        session_source_id="monitor",
+        started_at=utcnow(),
+    )
+    db_session.add(session)
+    db_session.flush()
+    for code in (200, 400):
+        db_session.add(
+            models.ApiUsage(
+                account_id=test_user.account_id,
+                runtime_session_id=session.id,
+                endpoint="/v1/runtime",
+                method="POST",
+                status_code=code,
+                duration=1,
+            )
+        )
+    db_session.flush()
+    updated = client.get(INBOX, params=params).json()
+    evidence = updated["items"][0]["evidence"]
+    assert evidence["session_id"] == str(session.id)
+    assert (evidence["failed"], evidence["total"]) == (1, 2)
+    assert client.get(COUNT).json()["waiting"] == 1
+    assert client.get(INBOX + "/dismissed").json()["items"] == []
+    monkeypatch.setattr(
+        api,
+        "inbox_access",
+        lambda *_: crud.InboxAccess(manage_agents=True, view_agents=True),
+    )
+    assert client.get(INBOX, params=params).json()["items"] == []
+    assert (
+        "session_id"
+        not in client.get(INBOX + "/dismissed").json()["items"][0]["evidence"]
+    )
+    assert updated["scope"] == body["scope"] == client.get(COUNT).json()["scope"]
+    assert client.get(INBOX + "/dismissed").json()["scope"] == body["scope"]

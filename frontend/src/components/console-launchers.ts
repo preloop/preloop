@@ -20,6 +20,7 @@ import type { SessionReads } from '../session-reader-data';
 import { consolePage } from './console-page';
 import { runtimeSessionPathRedirect } from '../utils/runtime-session-route';
 import type { Membership } from '../hierarchy-api';
+import type { SupportAssistant } from './support-assistant';
 import type { NavAccess, NavEntry } from './console-navigation';
 
 /**
@@ -36,11 +37,7 @@ import type { NavAccess, NavEntry } from './console-navigation';
 
 /** NFKC, case folded, trimmed, whitespace collapsed. A copy for matching. */
 export function normalizeFindText(text: string): string {
-  return text
-    .normalize('NFKC')
-    .toLocaleLowerCase()
-    .trim()
-    .replace(/\s+/gu, ' ');
+  return text.normalize('NFKC').toLowerCase().trim().replace(/\s+/gu, ' ');
 }
 
 /** No match. Lower ranks are better. */
@@ -70,7 +67,16 @@ export function rankFindLabel(
   }
   const words = n.split(' ');
   if (words.some((_, i) => words.slice(i).join(' ').startsWith(q))) return 2;
-  return q.split(' ').every((token) => n.includes(token)) ? 3 : NO_MATCH;
+  const parts = n.split(/[^\p{Letter}\p{Number}]+/u);
+  return q
+    .split(' ')
+    .every((token) =>
+      token.length <= 3 && /^[\p{Letter}\p{Number}]+$/u.test(token)
+        ? parts.some((word) => word.startsWith(token))
+        : n.includes(token)
+    )
+    ? 3
+    : NO_MATCH;
 }
 
 /** One result row of Find. */
@@ -105,7 +111,9 @@ function ranked(query: string, rows: readonly FindResult[]): FindResult[] {
       row,
       rank: Math.min(
         rankFindLabel(query, row.label, row.phrases),
-        ...(row.aliases ?? []).map((alias) => rankFindLabel(query, alias))
+        ...(row.aliases ?? []).map((name) =>
+          Math.max(1, rankFindLabel(query, name))
+        )
       ),
     }))
     .filter(({ rank }) => rank < NO_MATCH)
@@ -124,34 +132,23 @@ function ranked(query: string, rows: readonly FindResult[]): FindResult[] {
     });
 }
 
-/**
- * Exact titles and names lead, followed by other pages, objects and actions.
- * An empty query lists only the permitted pages.
- */
+/** Show exact names first, then permitted pages, other objects and actions. */
 export function findGroups(
   query: string,
   pages: readonly FindResult[],
   actions: readonly FindResult[],
   objects: readonly FindResult[] = []
 ): FindGroup[] {
-  const q = normalizeFindText(query);
-  if (!q) return [{ label: 'Pages', results: [...pages] }];
-  const exact: FindResult[] = [];
+  const normalized = normalizeFindText(query);
+  if (!normalized) return [{ label: 'Pages', results: [...pages] }];
   const groups = new Map<string, FindResult[]>();
-  for (const match of ranked(q, objects)) {
-    const name = normalizeFindText(match.label);
-    if (name === q) {
+  const exact: FindResult[] = [];
+  for (const match of [...ranked(query, pages), ...ranked(query, objects)]) {
+    if (normalizeFindText(match.label) === normalized) {
       exact.push(match);
       continue;
     }
-    // A short abbreviation like SSO should start a word, including after
-    // punctuation. Keep broader substring matching for longer searches.
-    if (
-      /^[\p{L}\p{N}]{1,3}$/u.test(q) &&
-      !name.split(/[^\p{L}\p{N}]+/u).some((word) => word.startsWith(q))
-    )
-      continue;
-    const label = match.group ?? 'Agents';
+    const label = match.kind === 'page' ? 'Pages' : (match.group ?? 'Agents');
     const rows = groups.get(label) ?? [];
     rows.push(match);
     groups.set(label, rows);
@@ -163,11 +160,7 @@ export function findGroups(
     ? pageMatches.filter((page) => normalizeFindText(page.label) === q)
     : [];
   return [
-    { label: 'Exact matches', results: [...titles, ...exact] },
-    {
-      label: 'Pages',
-      results: pageMatches.filter((page) => !titles.includes(page)),
-    },
+    { label: 'Exact matches', results: exact },
     ...Array.from(groups, ([label, results]) => ({ label, results })),
     { label: 'Actions', results: ranked(query, actions) },
   ].filter((group) => group.results.length > 0);
@@ -201,7 +194,9 @@ const previousNames: Readonly<Record<string, readonly string[]>> = {
 export function pageResults(
   tree: readonly NavEntry[],
   foot: readonly NavEntry[],
-  access: NavAccess
+  access: NavAccess,
+  canPreview = false,
+  mapAvailable = false
 ): FindResult[] {
   const rows = new Map<string, FindResult>();
   for (const entry of [...tree, ...foot]) {
@@ -230,6 +225,11 @@ export function pageResults(
       entry.href,
       entry.section ? `Page · ${entry.section}` : 'Page'
     );
+    if (entry.id === 'home') {
+      if (access.can(['manage_account']))
+        add('Start', '/console/start', 'Page · Home');
+      if (mapAvailable) add('Map', '/console/map', 'Page · Home');
+    }
     for (const link of entry.links) {
       add(link.label, link.href, `Page · ${entry.label}`);
     }
@@ -256,6 +256,15 @@ export function pageResults(
   }
   return [...rows.values()];
 }
+
+const SUPPORT_ACTION: FindResult = {
+  kind: 'action',
+  id: 'support.open',
+  label: 'Ask Preloop support',
+  icon: 'question-circle',
+  href: '',
+  detail: 'Open support',
+};
 
 /** One entry of the Add menu: a link to an existing creation form. */
 export interface AddAction {
@@ -638,6 +647,7 @@ class PartialSearch extends Error {
 /** Keep transcripts out of Find and open only the exact returned target. */
 export async function searchSessions(
   reads: SessionReads,
+  scope: string,
   query: string,
   signal: AbortSignal
 ): Promise<FindResult[]> {
@@ -647,16 +657,17 @@ export async function searchSessions(
     const page = await reads.list({
       query,
       limit: 8,
+      find_scope: scope,
       include_snippet_text: false,
     }).fresh;
     const matches = page.items.flatMap((row) => {
-      // The canonical id: the runtime session, or the hosted thread alias.
-      // Both open the case and both get Open in window.
-      const canonical =
-        row.runtime_session_id ||
-        (row.conversation_id ? 'thread-' + row.conversation_id : '');
-      if (!canonical) return [];
-      const href = sessionHref(canonical);
+      const href = row.runtime_session_id
+        ? sessionHref(row.runtime_session_id)
+        : row.conversation_id &&
+          '/console/flow-conversations/' +
+            encodeURIComponent(row.conversation_id) +
+            '/talk';
+      if (!href) return [];
       const date = new Date(row.last_activity_at || row.started_at);
       const time = Number.isFinite(date.valueOf())
         ? date.toLocaleString(undefined, {
@@ -680,10 +691,14 @@ export async function searchSessions(
           kind: 'object' as const,
           group: 'Sessions',
           id: 'session:' + row.id,
-          runtimeSessionId: canonical,
+          runtimeSessionId: row.runtime_session_id || undefined,
           label: row.display_title,
           detail,
-          aliases: row.agent_name ? [row.agent_name] : [],
+          aliases: [
+            row.agent_name,
+            row.title,
+            row.terminal_location?.tab_label,
+          ].filter((value): value is string => !!value),
           icon: 'chat-left-text',
           href,
         },
@@ -908,6 +923,24 @@ export class ConsoleFindDialog extends LitElement {
   /** Current form dispatcher, bound by the authenticated shell. */
   @property({ attribute: false }) launch?: LaunchAction;
   @property({ attribute: false }) actions: FindResult[] = [];
+  @property({ attribute: false }) supportEnabled = false;
+
+  /** The optional assistant can finish loading after the frame. */
+  private get _canOpenSupport(): boolean {
+    return (
+      !!this.scope &&
+      this.supportEnabled &&
+      document.querySelector<SupportAssistant>('support-assistant')
+        ?.available === true
+    );
+  }
+
+  private get _availableActions(): FindResult[] {
+    return this._canOpenSupport
+      ? [...this.actions, SUPPORT_ACTION]
+      : this.actions;
+  }
+
   /** Server name search for this person, or none. */
   @property({ attribute: false }) search: ObjectSearch | null = null;
   /** Account and identity; a change drops matches of the previous one. */
@@ -917,8 +950,8 @@ export class ConsoleFindDialog extends LitElement {
 
   @state() private _open = false;
   @state() private _query = '';
-  // A chosen row follows its identity when exact matches arrive above it.
-  @state() private _chosen?: FindResult;
+  @state() private _active = 0;
+  private _moved = false;
   @state() private _objects: FindResult[] = [];
   @state() private _searching = false;
   @state() private _searchFailed = false;
@@ -1193,7 +1226,8 @@ export class ConsoleFindDialog extends LitElement {
 
   private _onInput(value: string): void {
     this._query = value;
-    this._chosen = undefined;
+    this._moved = false;
+    this._active = 0;
     this._searchFailed = false;
     this._cancelSearch();
     const q = normalizeFindText(value);
@@ -1239,10 +1273,19 @@ export class ConsoleFindDialog extends LitElement {
   private _replaceObjects(rows: FindResult[]): void {
     const results = (): FindResult[] =>
       this._flat(
-        findGroups(this._query, this.pages, this.actions, this._objects)
+        findGroups(
+          this._query,
+          this.pages,
+          this._availableActions,
+          this._objects
+        )
       );
     const selected = results()[this._active];
     this._objects = rows;
+    if (!this._moved && selected?.kind !== 'action') {
+      this._active = 0;
+      return;
+    }
     this._active = Math.max(
       0,
       results().findIndex(
@@ -1257,6 +1300,7 @@ export class ConsoleFindDialog extends LitElement {
   }
 
   private _warm(result: FindResult): void {
+    if (result.id === SUPPORT_ACTION.id) return;
     warmDestination(result.href);
     this.warm?.(result.href);
   }
@@ -1266,8 +1310,14 @@ export class ConsoleFindDialog extends LitElement {
     const draft = invitationDraft(result.id, this._query);
     this._returnFocus = null;
     this.close();
-    this.dispatchEvent(new CustomEvent('find-open', { detail: result.href }));
-    Router.go(result.href);
+    if (result.id === SUPPORT_ACTION.id) {
+      if (this._canOpenSupport)
+        window.dispatchEvent(new Event('preloop-open-support'));
+    } else if (result.kind === 'action') void this.launch?.(result.id, draft);
+    else {
+      this.dispatchEvent(new CustomEvent('find-open', { detail: result.href }));
+      Router.go(result.href);
+    }
   }
 
   private _onKeydown(
@@ -1279,8 +1329,9 @@ export class ConsoleFindDialog extends LitElement {
       event.preventDefault();
       if (!flat.length) return;
       const step = event.key === 'ArrowDown' ? 1 : -1;
-      this._chosen = flat[(index + step + flat.length) % flat.length];
-      this._warm(this._chosen);
+      this._moved = true;
+      this._active = (this._active + step + flat.length) % flat.length;
+      this._warm(flat[this._active]);
       void this.updateComplete.then(() =>
         this.renderRoot
           .querySelector('[aria-selected=true]')
@@ -1312,7 +1363,12 @@ export class ConsoleFindDialog extends LitElement {
 
   render() {
     const groups = this._open
-      ? findGroups(this._query, this.pages, this.actions, this._objects)
+      ? findGroups(
+          this._query,
+          this.pages,
+          this._availableActions,
+          this._objects
+        )
       : [];
     const flat = groups.flatMap((group) => group.results);
     const chosen = this._chosen;
@@ -1420,7 +1476,10 @@ export class ConsoleFindDialog extends LitElement {
                               data-kind=${result.kind}
                               data-href=${result.href}
                               @pointerenter=${() => this._warm(result)}
-                              @mousemove=${() => (this._chosen = result)}
+                              @mousemove=${() => {
+                                this._moved = true;
+                                this._active = i;
+                              }}
                               @click=${() => this._choose(result)}
                             >
                               <sl-icon

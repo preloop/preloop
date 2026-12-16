@@ -67,6 +67,83 @@ describe('inbox-notice', () => {
     localStorage.removeItem('accessToken');
   });
 
+  it('limits custom agent repair, session and dismissal actions to their readers', async () => {
+    const item = row('failures', {
+      source: 'agent',
+      agent_id: 'one',
+      agent_kind: 'custom',
+      session_id: 'first',
+      onboarding_state: 'incomplete',
+      can_manage: true,
+    });
+    const reader = await mount(item, ['view_agents', 'manage_own_agents']);
+    expect(text(reader)).not.to.contain('Snooze');
+    expect(text(reader)).not.to.contain('Remove agent');
+    expect(text(reader)).not.to.contain('Open session');
+    expect(text(reader)).to.contain('Open agent');
+    const manager = await mount(item, [
+      'view_agents',
+      'manage_agents',
+      'view_runtime_sessions',
+    ]);
+    expect(manager.shadowRoot!.querySelector('sl-copy-button')).not.to.exist;
+    expect(text(manager)).to.contain('Open session');
+    expect(text(manager)).to.contain('Remove agent');
+    expect(text(manager)).to.contain('Expected');
+  });
+
+  it('opens the assigned step without trusting a supplied URL', async () => {
+    const element = await mount(
+      row('assignments', {
+        step: 'controls',
+        href: 'https://example.com/',
+      })
+    );
+    expect(
+      element.shadowRoot!.querySelector('a')?.getAttribute('href')
+    ).to.equal('/console/plan#controls');
+  });
+
+  it('opens a delivered week without treating it as a rollout step', async () => {
+    const element = await mount(row('assignments', { report_id: 'week-2' }));
+    expect(
+      element.shadowRoot!.querySelector('a')?.getAttribute('href')
+    ).to.equal('/console/reports/delivery/week-2');
+  });
+
+  it('opens the exact budget policy for both viewers and editors', async () => {
+    for (const can_edit of [false, true]) {
+      const element = await mount(
+        row('limits', { policy_id: 'limit-1', can_edit })
+      );
+      const link = element.shadowRoot!.querySelector(
+        'a[href="/console/spend/budgets?policy=limit-1"]'
+      );
+      expect(link?.textContent?.trim()).to.equal(
+        can_edit ? 'Edit budget' : 'Open budget'
+      );
+    }
+  });
+
+  it('distinguishes a refused projection from recorded spend and a test', async () => {
+    const refused = await mount(
+      row('limits', {
+        refused: true,
+        projected: 12,
+        spent_usd: 2,
+        hard_limit_usd: 10,
+      })
+    );
+    expect(refused.shadowRoot!.textContent).to.include(
+      'projected call was refused'
+    );
+    expect(refused.shadowRoot!.textContent).to.include('$12');
+    const test = await mount(row('limits', { test: true }));
+    expect(test.shadowRoot!.textContent).to.include(
+      'Test only. No spend changed.'
+    );
+  });
+
   it('names the source of core and registered rows', () => {
     expect(noticeSource(row('failures', { flow_id: 'f' }))).to.equal('flow');
     expect(noticeSource(row('limits', { price_gap: true }))).to.equal(

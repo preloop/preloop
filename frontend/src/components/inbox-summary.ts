@@ -7,6 +7,8 @@ import {
   revokeRunnerFlowGrant,
   type RunnerFlowGrant,
 } from '../api';
+import type { ConsoleReadCache } from '../console-read-cache';
+import { currentConsoleSession } from '../console-session';
 import { REST_API_PREFIX } from '../api-path';
 import { consoleHref } from '../console-route-aliases';
 import consoleStyles from '../styles/console-styles.css?inline';
@@ -43,11 +45,14 @@ function isStats(value: unknown): value is InboxStats {
 }
 
 /** One account read shared by both tabs while the page is open. */
+let statsScope: ConsoleReadCache | undefined;
 let statsRequest: Promise<InboxStats | null> | null = null;
 
 /** Read the decision counts; `null` without approval access or on error. */
 export function readInboxStats(fresh = false): Promise<InboxStats | null> {
-  if (!statsRequest || fresh) {
+  const cache = currentConsoleSession()?.cache;
+  if (!statsRequest || fresh || cache !== statsScope) {
+    statsScope = cache;
     statsRequest = fetchWithAuth(REST_API_PREFIX + '/approval-requests/stats')
       .then(async (response) => {
         const data = response.ok ? await response.json() : null;
@@ -60,6 +65,7 @@ export function readInboxStats(fresh = false): Promise<InboxStats | null> {
 
 /** Forget the shared read, for tests and after a decision. */
 export function resetInboxStats(): void {
+  statsScope = undefined;
   statsRequest = null;
 }
 
@@ -174,16 +180,32 @@ export class InboxSummary extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    const cache = currentConsoleSession()?.cache;
+    this.release = cache?.onDispose(() => {
+      this.stats = null;
+      this.grants = [];
+      this.grantError = '';
+      if (statsScope === cache) resetInboxStats();
+    });
     void readInboxStats().then((stats) => {
-      if (this.isConnected) this.stats = stats;
+      if (this.isConnected && !cache?.disposed) this.stats = stats;
     });
     void this.loadGrants();
   }
 
+  private release?: () => void;
+
+  disconnectedCallback(): void {
+    this.release?.();
+    super.disconnectedCallback();
+  }
+
   private async loadGrants(): Promise<void> {
+    const cache = currentConsoleSession()?.cache;
     try {
       const grants = await listRunnerFlowGrants();
-      if (this.isConnected) this.grants = Array.isArray(grants) ? grants : [];
+      if (this.isConnected && !cache?.disposed)
+        this.grants = Array.isArray(grants) ? grants : [];
     } catch {
       // Grants are a runner owner's; anyone else simply has none to list.
       this.grants = [];

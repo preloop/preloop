@@ -78,6 +78,11 @@ export class SupportAssistant extends LitElement {
   private generation = 0;
   private variant: 'quiet' | 'choices' = 'quiet';
 
+  /** Find can open the assistant once the optional service has responded. */
+  get available(): boolean {
+    return this.isConnected && !!this.config;
+  }
+
   private currentPage(): string {
     const path = window.location.pathname;
     return path.startsWith('/console')
