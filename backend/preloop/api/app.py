@@ -579,6 +579,12 @@ async def _app_lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             service_role,
         )
 
+    budget_delivery = None
+    if not is_testing and is_api_role:
+        from preloop.services.budget_delivery import deliver_notices
+
+        budget_delivery = asyncio.create_task(deliver_notices())
+
     # Start the webhook delivery worker (skip in testing mode). Outbound
     # deliveries never run on the request path; this drains the outbox.
     webhook_delivery_worker = None
@@ -845,6 +851,10 @@ async def _app_lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             logger.error(f"Error stopping MCP lifespan: {type(e).__name__}")
     else:
         logger.info("Skipping MCP shutdown for %s role.", service_role)
+
+    if budget_delivery:
+        budget_delivery.cancel()
+        await asyncio.gather(budget_delivery, return_exceptions=True)
 
     # Stop the webhook delivery worker. In-flight deliveries are lost from
     # this process, not from the queue: their claim lease lapses and the next

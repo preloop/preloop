@@ -11,10 +11,17 @@ import calendar
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from urllib.parse import quote, urlsplit
+from uuid import UUID
+
+from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import spend_groups as crud
-from preloop.models.crud.budget import get_period_end, get_period_start
+from preloop.models.crud.budget import (
+    crud_budget_spend,
+    get_period_end,
+    get_period_start,
+)
 from preloop.schemas.spend import (
     GroupState,
     SpendAttentionResponse,
@@ -34,7 +41,6 @@ from preloop.schemas.spend import (
     TrafficCoverageResponse,
 )
 from preloop.services.work_item_cost import pull_request_key
-from sqlalchemy.orm import Session
 
 
 def _pull_request(url: str | None) -> str | None:
@@ -567,26 +573,32 @@ def build_attention(
     Returns:
         The notice; ``message`` is None when nothing needs attention.
     """
-    from preloop.models.models.budget import BudgetPeriod
-
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    now = datetime.now(timezone.utc)
     budgets: list[SpendBudgetNotice] = []
-    for policy in crud.account_limits(db, account_id=account_id):
+    policies = crud.account_limits(db, account_id=account_id)
+    buckets = {
+        period: ("account", None, None, period, get_period_start(now, period))
+        for period in models.BudgetPeriod
+    }
+    amounts = (
+        crud_budget_spend.get_spend_multi(
+            db, account_id=UUID(str(account_id)), buckets=list(buckets.values())
+        )
+        if policies
+        else {}
+    )
+    for policy in policies:
         value = _period_value(policy)
-        if value not in _PERIOD_ORDER:
-            continue
-        period = BudgetPeriod(value)
+        period = models.BudgetPeriod(value)
         start = get_period_start(now, period)
         end = get_period_end(now, period)
-        if start is None or end is None:
-            continue
-        days = crud.daily_spend(
-            db,
-            account_id=account_id,
-            start=start.replace(tzinfo=timezone.utc),
-            end=end.replace(tzinfo=timezone.utc),
-        )
-        spent = sum(d["amount"] for d in days.values())
+        spent = amounts.get(buckets[period])
+        if spent is None:
+            # Early usage records predate the gateway's period counters.
+            if start is None or end is None or value not in _PERIOD_ORDER:
+                continue
+            days = crud.daily_spend(db, account_id=account_id, start=start, end=end)
+            spent = sum(d["amount"] for d in days.values())
         hard = policy.hard_limit_usd
         soft = policy.soft_limit_usd
         level: Optional[str] = None
@@ -596,11 +608,10 @@ def build_attention(
             level = "warning"
         if level is None:
             continue
-        noun = _period_noun(value)
         budgets.append(
             SpendBudgetNotice(
                 policy_id=str(policy.id),
-                label=f"Account, {noun}ly" if noun != "day" else "Account, daily",
+                label="Account, " + value.replace("_", " "),
                 spent_usd=round(spent, 6),
                 threshold_usd=float(soft) if soft is not None else None,
                 limit_usd=float(hard) if hard is not None else None,

@@ -2,6 +2,8 @@ import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 
 import './spend-console';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
 import {
   type SpendConsole,
   fixPriceHref,
@@ -477,7 +479,7 @@ describe('spend-console', () => {
     history.replaceState(
       {},
       '',
-      '/console/spend?reprice=2026-11-03&reprice_model=example-model'
+      '/console/spend?group=model&q=sample&reprice=2026-11-03&reprice_model=example-model#work'
     );
     const bodies: Record<string, unknown>[] = [];
     routes['/cost/reprice'] = (_url, init) => {
@@ -511,10 +513,50 @@ describe('spend-console', () => {
     await waitUntil(() =>
       dialog.textContent!.replace(/\s+/g, ' ').includes('4 estimates updated')
     );
-    expect(bodies[0]).to.include({ dry_run: true, only_unpriced: true });
+    expect(bodies[0]).to.include({
+      dry_run: true,
+      only_unpriced: true,
+      reviewed: true,
+    });
+    expect(location.search).to.contain('group=model');
+    expect(location.search).to.contain('q=sample');
+    expect(location.hash).to.equal('#work');
     expect(bodies[0].start_date).to.equal('2026-11-03T00:00:00Z');
     expect(bodies[1]).to.include({ dry_run: false, preview_token: 'token-1' });
     expect(new URLSearchParams(location.search).has('reprice')).to.be.false;
+  });
+
+  it('keeps the review on a same-scope shell refresh and clears it on a scope change', async () => {
+    const cache = new ConsoleReadCache({
+      person: 'self',
+      effectivePerson: 'self',
+      scope: 'scope',
+      accessRevision: '1',
+      account: 'account',
+    });
+    setConsoleSession({ enabled: true, permissions: null, cache });
+    try {
+      history.replaceState({}, '', '/console/spend?reprice=2026-11-03');
+      routes['/cost/reprice'] = () => {
+        setConsoleSession({ enabled: true, permissions: null, cache });
+        return json({
+          dry_run: true,
+          preview_token: 't',
+          rows_examined: 1,
+          rows_skipped: 0,
+        });
+      };
+      const element = await mount();
+      await waitUntil(
+        () => !!element.shadowRoot!.querySelector('sl-dialog[open] dl.facts')
+      );
+      cache.dispose();
+      await element.updateComplete;
+      expect(element.shadowRoot!.querySelector('sl-dialog[open] dl.facts')).not
+        .to.exist;
+    } finally {
+      setConsoleSession(null);
+    }
   });
 
   it('asks for a new review when the preview went stale', async () => {
@@ -575,6 +617,26 @@ describe('spend-console', () => {
     await element.updateComplete;
     expect(dialog.textContent).to.contain('Pick at most 92 days');
     expect(called).to.be.false;
+  });
+
+  it('shows no totals or apply action for an entirely excluded account window', async () => {
+    history.replaceState({}, '', '/console/spend?reprice=2026-11-03');
+    routes['/cost/reprice'] = () =>
+      json({
+        dry_run: true,
+        preview_token: 't',
+        rows_examined: 5,
+        rows_skipped: 5,
+      });
+    const element = await mount();
+    const dialog = element.shadowRoot!.querySelector(
+      'sl-dialog[label="Apply to past usage"]'
+    )!;
+    await waitUntil(() =>
+      dialog.textContent!.includes('No eligible estimates')
+    );
+    expect(dialog.textContent).to.contain('All models');
+    expect(dialog.querySelector('dl, sl-button[variant=primary]')).not.to.exist;
   });
 
   it('keeps reprice read-only without budget access', async () => {

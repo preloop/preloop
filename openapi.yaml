@@ -26216,6 +26216,384 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/budget/page:
+    get:
+      tags:
+      - Budget
+      - Budget
+      summary: Page Budgets
+      description: Read only one page of account-scoped budgets and current receipts.
+      operationId: page_budgets_api_v1_budget_page_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 2048
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 160
+          default: ''
+          title: Q
+      - name: subject_type
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Subject Type
+      - name: subject_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Subject Id
+      - name: period
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - $ref: '#/components/schemas/BudgetPeriod'
+          - type: 'null'
+          title: Period
+      - name: state
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - Warning
+            - Active
+            - At limit
+            - Inactive
+            - Refused
+            - Unchecked
+            type: string
+          - type: 'null'
+          title: State
+      - name: policy
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Policy
+      - name: sort
+        in: query
+        required: false
+        schema:
+          enum:
+          - scope
+          - -scope
+          - state
+          - -state
+          - spend
+          - -spend
+          type: string
+          default: scope
+          title: Sort
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BudgetWindow'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/budget/count:
+    get:
+      tags:
+      - Budget
+      - Budget
+      summary: Count Budgets
+      description: Count all and matching budgets without loading policies.
+      operationId: count_budgets_api_v1_budget_count_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 160
+          default: ''
+          title: Q
+      - name: subject_type
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Subject Type
+      - name: subject_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Subject Id
+      - name: period
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - $ref: '#/components/schemas/BudgetPeriod'
+          - type: 'null'
+          title: Period
+      - name: state
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - Warning
+            - Active
+            - At limit
+            - Inactive
+            - Refused
+            - Unchecked
+            type: string
+          - type: 'null'
+          title: State
+      - name: policy
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Policy
+      - name: sort
+        in: query
+        required: false
+        schema:
+          enum:
+          - scope
+          - -scope
+          - state
+          - -state
+          - spend
+          - -spend
+          type: string
+          default: scope
+          title: Sort
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: integer
+                title: Response Count Budgets Api V1 Budget Count Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/budget/subjects:
+    get:
+      tags:
+      - Budget
+      - Budget
+      summary: List Subjects
+      description: Page the permitted subject picker without returning secret key
+        material.
+      operationId: list_subjects_api_v1_budget_subjects_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: kind
+        in: query
+        required: true
+        schema:
+          enum:
+          - api_key
+          - managed_agent
+          - user
+          - team
+          type: string
+          title: Kind
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 160
+          default: ''
+          title: Q
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties:
+                    type: string
+                title: Response List Subjects Api V1 Budget Subjects Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/budget/review:
+    post:
+      tags:
+      - Budget
+      - Budget
+      summary: Review Budget
+      description: Validate, then bind explicit confirmation to the live policy and
+        period.
+      operationId: review_budget_api_v1_budget_review_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BudgetDraft'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BudgetReview'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/budget/policies/{policy_id}/delivery:
+    post:
+      tags:
+      - Budget
+      - Budget
+      summary: Send Budget Test
+      description: Send an idempotent test or retry failed channels without changing
+        spend.
+      operationId: send_budget_test_api_v1_budget_policies__policy_id__delivery_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: policy_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Policy Id
+      - name: test_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Test Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: boolean
+                title: Response Send Budget Test Api V1 Budget Policies  Policy Id  Delivery
+                  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/attention/spend-outliers:
     get:
       tags:
@@ -54509,34 +54887,113 @@ components:
       - action
       title: BrowserStepIn
       description: One browser action observed by an agent.
-    BudgetPage:
+    BudgetDraft:
       properties:
-        items:
+        subject_type:
+          type: string
+          title: Subject Type
+          description: 'Subject type: account, api_key, managed_agent, ai_model, or
+            user'
+        subject_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: string
+          - type: 'null'
+          title: Subject Id
+          description: UUID of the subject. None if subject_type is account
+        model_alias:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model Alias
+          description: Model alias to restrict. None for all models.
+        period:
+          $ref: '#/components/schemas/BudgetPeriod'
+        hard_limit_usd:
+          anyOf:
+          - type: number
+            minimum: 0.0
+          - type: 'null'
+          title: Hard Limit Usd
+          description: Hard limit in USD
+        soft_limit_usd:
+          anyOf:
+          - type: number
+            minimum: 0.0
+          - type: 'null'
+          title: Soft Limit Usd
+          description: Soft limit in USD
+        notify_on_soft:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Notify On Soft
+          default: false
+        notify_on_hard:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Notify On Hard
+          default: false
+        notification_user_ids:
           anyOf:
           - items:
-              $ref: '#/components/schemas/BudgetPolicyResponse'
+              type: string
+              format: uuid
             type: array
           - type: 'null'
-          title: Items
-        next_cursor:
+          title: Notification User Ids
+          description: Users to notify using their notification preferences
+        notification_team_ids:
+          anyOf:
+          - items:
+              type: string
+              format: uuid
+            type: array
+          - type: 'null'
+          title: Notification Team Ids
+          description: Teams to notify using member notification preferences
+        notification_emails:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Notification Emails
+          description: Additional custom email addresses to notify
+        policy_id:
           anyOf:
           - type: string
             format: uuid
           - type: 'null'
-          title: Next Cursor
-        matched:
+          title: Policy Id
+        version:
           anyOf:
-          - type: integer
+          - type: string
           - type: 'null'
-          title: Matched
-        total:
+          title: Version
+        sample_usd:
+          type: number
+          minimum: 0.0
+          title: Sample Usd
+          default: 1
+        without_warning:
+          type: boolean
+          title: Without Warning
+          default: false
+        token:
           anyOf:
-          - type: integer
+          - type: string
           - type: 'null'
-          title: Total
+          title: Token
       type: object
-      title: BudgetPage
-      description: A bounded page, or a separately requested count.
+      required:
+      - subject_type
+      - period
+      title: BudgetDraft
+      description: A proposed change with a reviewed revision and optional custom
+        sample.
     BudgetPeriod:
       type: string
       enum:
@@ -54783,6 +55240,285 @@ components:
           title: Notification Emails
       type: object
       title: BudgetPolicyUpdate
+    BudgetReceipt:
+      properties:
+        kind:
+          type: string
+          title: Kind
+        recipient:
+          type: string
+          title: Recipient
+        inbox:
+          type: boolean
+          title: Inbox
+        email:
+          type: string
+          title: Email
+        mobile:
+          type: string
+          title: Mobile
+        spent:
+          type: number
+          title: Spent
+        projected:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Projected
+        refused:
+          type: boolean
+          title: Refused
+        advance_impossible:
+          type: boolean
+          title: Advance Impossible
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+      type: object
+      required:
+      - kind
+      - recipient
+      - inbox
+      - email
+      - mobile
+      - spent
+      - projected
+      - refused
+      - advance_impossible
+      - created_at
+      title: BudgetReceipt
+      description: The Inbox receipt is independent of each outward delivery channel.
+    BudgetReview:
+      properties:
+        token:
+          type: string
+          title: Token
+        current:
+          type: number
+          title: Current
+        reset:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Reset
+        other_limits:
+          type: integer
+          title: Other Limits
+        conflict:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Conflict
+        sample_refused:
+          type: boolean
+          title: Sample Refused
+        samples:
+          items:
+            $ref: '#/components/schemas/BudgetSample'
+          type: array
+          title: Samples
+        limits:
+          items:
+            $ref: '#/components/schemas/OtherLimit'
+          type: array
+          title: Limits
+        email_enabled:
+          type: boolean
+          title: Email Enabled
+        recipients:
+          type: integer
+          title: Recipients
+        saved:
+          anyOf:
+          - $ref: '#/components/schemas/BudgetPolicyResponse'
+          - type: 'null'
+      type: object
+      required:
+      - token
+      - current
+      - reset
+      - other_limits
+      - conflict
+      - sample_refused
+      - email_enabled
+      - recipients
+      title: BudgetReview
+      description: Preview or verified commit result, never a gateway dispatch.
+    BudgetRow:
+      properties:
+        subject_type:
+          type: string
+          title: Subject Type
+          description: 'Subject type: account, api_key, managed_agent, ai_model, or
+            user'
+        subject_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: string
+          - type: 'null'
+          title: Subject Id
+          description: UUID of the subject. None if subject_type is account
+        model_alias:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model Alias
+          description: Model alias to restrict. None for all models.
+        period:
+          $ref: '#/components/schemas/BudgetPeriod'
+        hard_limit_usd:
+          anyOf:
+          - type: number
+            minimum: 0.0
+          - type: 'null'
+          title: Hard Limit Usd
+          description: Hard limit in USD
+        soft_limit_usd:
+          anyOf:
+          - type: number
+            minimum: 0.0
+          - type: 'null'
+          title: Soft Limit Usd
+          description: Soft limit in USD
+        notify_on_soft:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Notify On Soft
+          default: false
+        notify_on_hard:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Notify On Hard
+          default: false
+        notification_user_ids:
+          anyOf:
+          - items:
+              type: string
+              format: uuid
+            type: array
+          - type: 'null'
+          title: Notification User Ids
+          description: Users to notify using their notification preferences
+        notification_team_ids:
+          anyOf:
+          - items:
+              type: string
+              format: uuid
+            type: array
+          - type: 'null'
+          title: Notification Team Ids
+          description: Teams to notify using member notification preferences
+        notification_emails:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Notification Emails
+          description: Additional custom email addresses to notify
+        id:
+          type: string
+          format: uuid
+          title: Id
+        current_spend_usd:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Current Spend Usd
+        period_start:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Period Start
+        period_end:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Period End
+        crossing:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Crossing
+        name:
+          type: string
+          title: Name
+        scope:
+          type: string
+          title: Scope
+        state:
+          type: string
+          title: State
+        receipts:
+          items:
+            $ref: '#/components/schemas/BudgetReceipt'
+          type: array
+          title: Receipts
+        gaps:
+          items:
+            type: string
+          type: array
+          title: Gaps
+        version:
+          type: string
+          title: Version
+      type: object
+      required:
+      - subject_type
+      - period
+      - id
+      - name
+      - scope
+      - state
+      - receipts
+      - gaps
+      - version
+      title: BudgetRow
+      description: One named subject and the server's own current-period measurement.
+    BudgetSample:
+      properties:
+        cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Cost
+        refused:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Refused
+      type: object
+      required:
+      - cost
+      - refused
+      title: BudgetSample
+      description: The proposed budget's verdict on one historical amount.
+    BudgetWindow:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/BudgetRow'
+          type: array
+          title: Items
+        nextCursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Nextcursor
+      type: object
+      required:
+      - items
+      - nextCursor
+      title: BudgetWindow
+      description: A window of policies with an independent count.
     BuiltinOutcome:
       properties:
         kind:
@@ -79882,6 +80618,33 @@ components:
       type: object
       title: OrganizationUpdate
       description: Model for updating an organization.
+    OtherLimit:
+      properties:
+        period:
+          $ref: '#/components/schemas/BudgetPeriod'
+        hard:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Hard
+        soft:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Soft
+        alias:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Alias
+      type: object
+      required:
+      - period
+      - hard
+      - soft
+      - alias
+      title: OtherLimit
+      description: A threshold on the same subject that can also apply.
     Outcome:
       properties:
         state:
@@ -84937,6 +85700,10 @@ components:
       description: Where a repository project is bound.
     RepriceRequest:
       properties:
+        reviewed:
+          type: boolean
+          title: Reviewed
+          default: false
         start_date:
           type: string
           format: date-time
@@ -84969,6 +85736,18 @@ components:
       description: Request body for re-pricing historical gateway usage.
     RepriceResponse:
       properties:
+        account_label:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Account Label
+        source_changes:
+          anyOf:
+          - additionalProperties:
+              type: integer
+            type: object
+          - type: 'null'
+          title: Source Changes
         submitted_async:
           type: boolean
           title: Submitted Async

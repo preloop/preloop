@@ -1,14 +1,6 @@
-import { currentConsoleSession } from '../console-session';
 import { isNewConsole } from '../utils/console-preferences';
-import { replaceListFilters } from '../utils/list-filter-url';
-import { modelStyles } from '../styles/model-console';
-import { formatLocalDateTime } from '../utils/date';
-import { ApiError } from '../api';
-import { hasPermission } from '../permissions';
-import { ConsolePager } from '../console-paging';
-import { modelSource } from '../views/authed/model-data';
-import type { ConsoleRow } from './console-windowed-list';
-import './console-windowed-list';
+import { BudgetsView } from '../views/authed/budgets-view';
+import '../views/authed/budgets-view';
 import { REST_API_PREFIX } from '../api-path';
 import { EditPermissions } from '../controllers/edit-permissions';
 import { LitElement, html, css, nothing } from 'lit';
@@ -306,37 +298,16 @@ export class BudgetPolicyEditor extends LitElement {
     `,
   ];
 
+  @property({ type: Boolean }) page = false;
+  @property({ type: Boolean }) builtin = false;
+
+  openEditor(): void {
+    this.renderRoot.querySelector<BudgetsView>('budgets-view')?.openEditor();
+  }
+
   async connectedCallback() {
     super.connectedCallback();
-    if (this.guided) {
-      if (!hasPermission(currentConsoleSession()?.permissions, 'view_cost'))
-        return;
-      const params = new URLSearchParams(location.search);
-      this.source = new AbortController();
-      this.target = params.get('policy') || '';
-      this.launched = params.get('dialog') === 'set';
-      this.loadingFeatures = true;
-      this.release = currentConsoleSession()!.cache.onDispose(() => {
-        this.source?.abort();
-        this.policies = [];
-        this.models = [];
-        this.availableUsers = [];
-        this.agents = [];
-        this.teams = [];
-        this.showList();
-        this.requestUpdate();
-      });
-      this.loadDirectory();
-      this.features = {
-        ...(await getConfigurationCapabilities().catch(() => ({
-          advanced_budget_administration: false,
-        }))),
-      };
-      if (this.source.signal.aborted) return;
-      this.loadingFeatures = false;
-      void this.loadChoices();
-      return;
-    }
+    if (isNewConsole()) return;
     this.loadingPolicies = true;
     try {
       this.features = {
@@ -1814,14 +1785,14 @@ export class BudgetPolicyEditor extends LitElement {
   }
 
   render() {
-    if (
-      this.guided &&
-      !hasPermission(currentConsoleSession()?.permissions, 'view_cost')
-    )
-      return html`<p>
-        You cannot view budgets here. An account admin can review your access.
-      </p>`;
-    if (this.guided) return this.renderGuided();
+    if (isNewConsole())
+      return html`<budgets-view
+        .embedded=${!this.page}
+        .readOnly=${!this.canManage}
+        .builtin=${this.builtin}
+        .subjectType=${this.subjectType}
+        .subjectId=${this.subjectId}
+      ></budgets-view>`;
     if (this.loadingFeatures) {
       return html`
         <div class="loading-state" role="status" aria-live="polite">
@@ -1874,5 +1845,11 @@ export class BudgetPolicyEditor extends LitElement {
         ${this.canManage ? this.renderDeleteConfirm() : nothing}
       </div>
     `;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'budget-policy-editor': BudgetPolicyEditor;
   }
 }

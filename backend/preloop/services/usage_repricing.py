@@ -20,6 +20,8 @@ not even on a full ``only_unpriced=False`` recompute.
 
 from __future__ import annotations
 
+import hmac
+import json
 import logging
 import time
 import uuid
@@ -29,16 +31,16 @@ from typing import Any, Callable, Dict, Optional, Sequence, Union
 
 from sqlalchemy.orm import Session
 
-from preloop.models.crud import crud_ai_model, crud_api_usage
 from preloop.models import models
+from preloop.models.crud import crud_ai_model, crud_api_usage
 from preloop.services.model_price_catalog import lookup_model_price_now
 from preloop.services.model_pricing import (
     CostEstimate,
     _iter_litellm_model_candidates,
     estimate_ai_model_usage_cost_detailed,
 )
-from preloop.services.pricing_overrides import resolve_pricing_override
 from preloop.services.openrouter_generation_cost import OpenRouterGenerationCostLookup
+from preloop.services.pricing_overrides import resolve_pricing_override
 
 logger = logging.getLogger(__name__)
 
@@ -128,12 +130,13 @@ def reprice_single_row(
     if ai_model is None or row.account_id is None:
         return False
 
-    pricing_override = resolve_pricing_override(
+    resolved = resolve_pricing_override(
         db,
         account_id=row.account_id,
         ai_model=ai_model,
         requested_alias=row.model_alias,
     )
+    pricing_override = dict(resolved) if resolved is not None else None
     meta = row.meta_data if isinstance(row.meta_data, dict) else {}
     usage_details = meta.get("usage_details")
     estimate = estimate_ai_model_usage_cost_detailed(
@@ -178,6 +181,8 @@ def sync_execution_rollups(
     db: Session,
     execution_ids: Sequence[Union[uuid.UUID, str]],
     progress: Optional[Callable[[], None]] = None,
+    *,
+    commit: bool = True,
 ) -> int:
     """Refresh stored per-execution cost rollups after repricing.
 
@@ -188,6 +193,8 @@ def sync_execution_rollups(
     Args:
         db: Database session.
         execution_ids: Flow execution ids whose rollups may be stale.
+        progress: Optional heartbeat during a long scan.
+        commit: False to publish the repair, its audit and invalidation together.
 
     Returns:
         Number of executions whose rollup was recomputed.
@@ -203,7 +210,7 @@ def sync_execution_rollups(
                 synced += 1
         except Exception:  # noqa: BLE001 - a rollup miss must not fail repricing
             logger.error("Failed to sync cost rollup for execution %s", execution_id)
-    if synced:
+    if synced and commit:
         db.commit()
     return synced
 
@@ -298,6 +305,62 @@ def hydrate_alibaba_prices_for_repricing(
     return summary
 
 
+class StaleReviewError(ValueError):
+    """The proposed changes no longer match the reviewed usage."""
+
+
+class PriceReview:
+    """Bind the whole ordered scan to one person, rate revision and UTC range."""
+
+    def __init__(
+        self,
+        db: Session,
+        account_id: str,
+        user_id: uuid.UUID,
+        revision: str,
+        expected: str | None,
+    ) -> None:
+        from preloop.config import settings
+        from preloop.models.crud import crud_model_price_override
+
+        self.expected = expected
+        self.changes: dict[str, int] = {}
+        self.digest = hmac.new(
+            settings.security.secret_key.encode(), b"usage.review.v1", "sha256"
+        )
+        self.add(account_id, user_id, revision)
+        self.overrides = crud_model_price_override.list_for_account(
+            db, account_id=account_id, active_only=True
+        )
+
+    def add(self, *values: Any) -> None:
+        """Hash individual rows without retaining the usage set in memory."""
+        self.digest.update(json.dumps(values, sort_keys=True, default=str).encode())
+
+    def rate(
+        self, model: models.AIModel, alias: str | None, observed: datetime
+    ) -> dict[str, Any] | None:
+        """Apply the historical override window, including its exclusive end."""
+        from preloop.services.pricing_overrides import (
+            _matches,
+            _sort_key,
+            alias_candidates,
+        )
+
+        if not observed.tzinfo:
+            observed = observed.replace(tzinfo=timezone.utc)
+        for candidate in alias_candidates(model, alias):
+            matched = [
+                o
+                for o in self.overrides
+                if _matches(o, ai_model=model, alias=candidate, observed_at=observed)
+            ]
+            if matched:
+                winner = min(matched, key=_sort_key)
+                return {**winner.to_pricing_dict(), "id": str(winner.id)}
+        return None
+
+
 def reprice_gateway_usage(
     db: Session,
     *,
@@ -307,6 +370,7 @@ def reprice_gateway_usage(
     only_unpriced: bool = True,
     dry_run: bool = False,
     batch_size: int = 500,
+    review: PriceReview | None = None,
     progress: Optional[Callable[[], None]] = None,
 ) -> RepriceResult:
     """Re-price gateway usage rows in a time window.
@@ -335,15 +399,17 @@ def reprice_gateway_usage(
             are never rewritten in either mode.
         dry_run: Compute and report without persisting.
         batch_size: Rows fetched per query page.
+        review: Pin local rates and row outcomes until a single atomic commit.
         progress: Optional worker lease check before each row and rollup.
 
     Returns:
         Aggregate counts and the before/after cost totals for examined rows.
     """
     try:
-        hydrate_alibaba_prices_for_repricing(
-            account_id=account_id, start=start, end=end, progress=progress
-        )
+        if review is None:
+            hydrate_alibaba_prices_for_repricing(
+                account_id=account_id, start=start, end=end, progress=progress
+            )
     except Exception:  # noqa: BLE001 - failed recovery must not prevent local repricing
         logger.error("Alibaba catalog preflight failed")
     if progress:
@@ -365,9 +431,22 @@ def reprice_gateway_usage(
         end=end,
         only_unpriced=only_unpriced,
         batch_size=batch_size,
+        lock=review is not None and not dry_run,
     ):
         if progress:
             progress()
+        if review:
+            review.add(
+                row.id,
+                row.timestamp,
+                row.ai_model_id,
+                row.model_alias,
+                row.estimated_cost,
+                row.cost_source,
+                row.prompt_tokens,
+                row.completion_tokens,
+                row.total_tokens,
+            )
         result.rows_examined += 1
         result.cost_before += float(row.estimated_cost or 0.0)
 
@@ -391,12 +470,21 @@ def reprice_gateway_usage(
 
         # Use a unit separator so aliases containing ":" cannot collide.
         override_key = f"{model_id}\x1f{row.model_alias or ''}"
-        if override_key not in override_cache:
-            override_cache[override_key] = resolve_pricing_override(
+        if review:
+            override_cache[override_key] = review.rate(
+                ai_model,
+                row.model_alias,
+                _pricing_observed_at(row.meta_data, row.timestamp),
+            )
+        elif override_key not in override_cache:
+            resolved = resolve_pricing_override(
                 db,
                 account_id=account_id,
                 ai_model=ai_model,
                 requested_alias=row.model_alias,
+            )
+            override_cache[override_key] = (
+                dict(resolved) if resolved is not None else None
             )
         pricing_override = override_cache[override_key]
 
@@ -404,7 +492,7 @@ def reprice_gateway_usage(
         usage_details = meta.get("usage_details")
         usage_details = usage_details if isinstance(usage_details, dict) else None
 
-        estimate_kwargs = {
+        estimate_kwargs: dict[str, Any] = {
             "prompt_tokens": int(row.prompt_tokens or 0),
             "completion_tokens": int(row.completion_tokens or 0),
             "total_tokens": int(row.total_tokens or 0),
@@ -427,7 +515,8 @@ def reprice_gateway_usage(
         from preloop.services.alibaba_pricing import is_alibaba
 
         if (
-            estimate.cost is None
+            review is None
+            and estimate.cost is None
             and model_id not in lookup_attempted
             and not is_alibaba(ai_model)
         ):
@@ -445,7 +534,7 @@ def reprice_gateway_usage(
                 )
 
         provider_meta_patch: dict[str, Any] = {}
-        if estimate.cost is None:
+        if review is None and estimate.cost is None:
             generation = generation_lookup.lookup(ai_model=ai_model, usage_row=row)
             if generation is not None:
                 estimate = CostEstimate(cost=generation.cost, source="provider")
@@ -457,18 +546,36 @@ def reprice_gateway_usage(
                     "provider_cost_lookup": generation.provenance,
                 }
 
+        if review:
+            review.add(
+                estimate.cost,
+                estimate.source,
+                estimate.pricing_snapshot,
+                pricing_override,
+            )
+            if estimate.cost is None:
+                result.rows_skipped += 1
+                result.cost_after += float(row.estimated_cost or 0)
+                continue
         pricing_meta = _pricing_metadata(meta, estimate, pricing_override)
         unchanged = (
             estimate.cost == row.estimated_cost
             and estimate.source == row.cost_source
             and all(meta.get(key) == value for key, value in pricing_meta.items())
         )
+        if review:
+            review.add(unchanged)
         if unchanged:
+            if review:
+                result.rows_skipped += 1
             result.cost_after += float(row.estimated_cost or 0.0)
             continue
 
         result.cost_after += float(estimate.cost or 0.0)
         result.rows_updated += 1
+        if review:
+            change = f"{row.cost_source or 'unpriced'} → {estimate.source}"
+            review.changes[change] = review.changes.get(change, 0) + 1
         if dry_run:
             continue
 
@@ -489,11 +596,15 @@ def reprice_gateway_usage(
             commit=False,
         )
         pending_updates += 1
-        if pending_updates >= batch_size:
+        if not review and pending_updates >= batch_size:
             db.commit()
             pending_updates = 0
 
-    if pending_updates and not dry_run:
+    if review and not dry_run:
+        if not hmac.compare_digest(review.digest.hexdigest(), review.expected or ""):
+            db.rollback()
+            raise StaleReviewError("Review the change again.")
+    if pending_updates and not dry_run and not review:
         db.commit()
 
     if not dry_run:
@@ -507,6 +618,7 @@ def reprice_gateway_usage(
                 db, account_id=account_id, start=start, end=end
             ),
             progress=progress,
+            commit=review is None,
         )
 
     result.provider_lookup = dict(generation_lookup.summary)

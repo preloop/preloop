@@ -1,25 +1,20 @@
 """Account-scoped basic budget administration for every edition."""
 
+import hmac
+import json
 import logging
-from datetime import datetime, timezone
-from typing import Any, List
 import uuid
+from datetime import datetime, timezone
+from typing import Any, List, Literal, Sequence
 
+from email_validator import EmailNotValidError, validate_email
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
-from preloop.models.db.session import get_db_session
-from preloop.utils.permissions import require_permission
 from preloop.models import models
-from preloop.models.models.access_values import BUDGET_SUBJECT_TEAM
-from preloop.services.configuration_gating import authorize_budget_configuration
-from preloop.models.crud.budget_configuration import (
-    validate_budget_subject,
-    validate_budget_recipients,
-)
-from preloop.utils.permissions import ensure_permission_in_oss
+from preloop.models.crud import budget_notice, crud_account, crud_user
 from preloop.models.crud.budget import (
     budget_crossing,
     crud_budget_policy,
@@ -27,6 +22,21 @@ from preloop.models.crud.budget import (
     get_period_end,
     get_period_start,
     spend_bucket_for_policy,
+)
+from preloop.models.crud.budget_configuration import (
+    validate_budget_recipients,
+    validate_budget_subject,
+)
+from preloop.models.db.session import get_db_session
+from preloop.models.models.access_values import BUDGET_SUBJECT_TEAM
+from preloop.services import budget_delivery
+from preloop.services.configuration_gating import authorize_budget_configuration
+from preloop.services.model_gateway_budget_enforcer import budget_decision
+from preloop.utils.email import email_is_configured
+from preloop.utils.permissions import (
+    ensure_permission_in_oss,
+    require_permission,
+    user_holds_permission,
 )
 
 logger = logging.getLogger(__name__)
@@ -149,7 +159,7 @@ def _policy_response_fields(policy: Any) -> BudgetPolicyResponse:
 
 
 def _policies_to_response(
-    db: Session, policies: list[Any]
+    db: Session, policies: Sequence[Any]
 ) -> list[BudgetPolicyResponse]:
     """Decorate one account's policies from a single current-period spend query."""
     responses = [_policy_response_fields(policy) for policy in policies]
@@ -188,6 +198,50 @@ def _policies_to_response(
 
 def _policy_to_response(db: Session, policy: Any) -> BudgetPolicyResponse:
     return _policies_to_response(db, [policy])[0]
+
+
+def _validate_thresholds(
+    db: Session, account_id: uuid.UUID, data: dict[str, Any]
+) -> None:
+    """Check the complete value, including fields omitted from a partial edit."""
+    soft, hard = data.get("soft_limit_usd"), data.get("hard_limit_usd")
+    if soft is None and hard is None:
+        raise HTTPException(422, "Set a warning, a limit or both.")
+    if soft is not None and (soft <= 0 or (hard is not None and soft >= hard)):
+        raise HTTPException(422, "Choose a warning above zero and below the limit.")
+    if data.get("notify_on_soft") and soft is None:
+        raise HTTPException(422, "Choose a warning amount.")
+    if data.get("notify_on_hard") and hard is None:
+        raise HTTPException(422, "Choose a limit for refusal alerts.")
+    for address in data.get("notification_emails") or []:
+        try:
+            validate_email(address, check_deliverability=False)
+        except EmailNotValidError as exc:
+            raise HTTPException(422, "Check the additional email addresses.") from exc
+    if data.get("notify_on_soft") or data.get("notify_on_hard"):
+        targets = budget_notice.recipients(db, account_id, data)
+        if not targets or (not any(targets.values()) and not email_is_configured()):
+            raise HTTPException(422, "Choose a reachable recipient.")
+
+
+def _save_and_warn(db: Session, policy: models.BudgetPolicy) -> BudgetPolicyResponse:
+    """Publish the policy and any immediate crossing atomically."""
+    result = _policy_to_response(db, policy)
+    if policy.notify_on_soft and policy.soft_limit_usd is not None:
+        if result.current_spend_usd is None:
+            db.rollback()
+            raise HTTPException(503, "Could not verify current spend.")
+        if result.current_spend_usd >= policy.soft_limit_usd:
+            budget_notice.enqueue(
+                db,
+                policy,
+                start=result.period_start,
+                spent=result.current_spend_usd,
+                projected=None,
+                kinds=["warning"],
+            )
+    db.commit()
+    return result
 
 
 @router.post(
@@ -229,6 +283,8 @@ def create_budget_policy(
         )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
+    _validate_thresholds(db, current_user.account_id, policy_in.model_dump())
+    crud_account.lock_for_update(db, account_id=current_user.account_id)
     # Check for existing policy
     existing = crud_budget_policy.get_policies_for_subject(
         db,
@@ -245,6 +301,7 @@ def create_budget_policy(
 
     new_policy = crud_budget_policy.create(
         db=db,
+        commit=False,
         obj_in={
             "account_id": current_user.account_id,
             "subject_type": subject_type,
@@ -260,7 +317,7 @@ def create_budget_policy(
             "notification_emails": policy_in.notification_emails,
         },
     )
-    return _policy_to_response(db, new_policy)
+    return _save_and_warn(db, new_policy)
 
 
 class BudgetPage(BaseModel):
@@ -391,7 +448,7 @@ def update_budget_policy(
     """Update a budget policy."""
     ensure_permission_in_oss(db, current_user, "manage_budgets")
     policy = crud_budget_policy.get(
-        db, id=policy_id, account_id=current_user.account_id
+        db, id=policy_id, account_id=str(current_user.account_id)
     )
     if not policy:
         raise HTTPException(status_code=404, detail="Policy not found")
@@ -426,8 +483,19 @@ def update_budget_policy(
         )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
-    policy = crud_budget_policy.update(db, db_obj=policy, obj_in=update_data)
-    return _policy_to_response(db, policy)
+    merged = _policy_response_fields(policy).model_dump() | update_data
+    # The classic API also permits clearing the last threshold to retire it.
+    if (
+        merged["soft_limit_usd"] is not None
+        or merged["hard_limit_usd"] is not None
+        or merged["notify_on_soft"]
+        or merged["notify_on_hard"]
+    ):
+        _validate_thresholds(db, current_user.account_id, merged)
+    policy = crud_budget_policy.update(
+        db, db_obj=policy, obj_in=update_data, commit=False
+    )
+    return _save_and_warn(db, policy)
 
 
 @router.delete("/policies/{policy_id}")
@@ -441,10 +509,470 @@ def delete_budget_policy(
     """Delete a budget policy."""
     ensure_permission_in_oss(db, current_user, "manage_budgets")
     policy = crud_budget_policy.get(
-        db, id=policy_id, account_id=current_user.account_id
+        db, id=policy_id, account_id=str(current_user.account_id)
     )
     if not policy:
         raise HTTPException(status_code=404, detail="Policy not found")
 
     crud_budget_policy.remove(db, id=policy_id, account_id=str(current_user.account_id))
     return {"status": "ok"}
+
+
+class BudgetFilters(BaseModel):
+    """The same predicate is used for count, page and policy links."""
+
+    q: str = Field("", max_length=160)
+    subject_type: str | None = None
+    subject_id: uuid.UUID | None = None
+    period: models.BudgetPeriod | None = None
+    state: (
+        Literal["Warning", "Active", "At limit", "Inactive", "Refused", "Unchecked"]
+        | None
+    ) = None
+    policy: uuid.UUID | None = None
+    sort: Literal["scope", "-scope", "state", "-state", "spend", "-spend"] = "scope"
+
+
+class BudgetReceipt(BaseModel):
+    """The Inbox receipt is independent of each outward delivery channel."""
+
+    kind: str
+    recipient: str
+    inbox: bool
+    email: str
+    mobile: str
+    spent: float
+    projected: float | None
+    refused: bool
+    advance_impossible: bool
+    created_at: datetime
+
+
+class BudgetRow(BudgetPolicyResponse):
+    """One named subject and the server's own current-period measurement."""
+
+    name: str
+    scope: str
+    state: str
+    receipts: list[BudgetReceipt]
+    gaps: list[str]
+    version: str
+
+
+class BudgetWindow(BaseModel):
+    """A window of policies with an independent count."""
+
+    items: list[BudgetRow]
+    next_cursor: str | None = Field(serialization_alias="nextCursor")
+
+
+def _version(policy: models.BudgetPolicy) -> str:
+    """Detect intervening edits even if both amounts stayed the same."""
+    return str(policy.updated_at or policy.created_at)
+
+
+@router.get("/page")
+@require_permission("view_cost")
+def page_budgets(
+    filters: BudgetFilters = Depends(),
+    cursor: str | None = Query(None, max_length=2048),
+    limit: int = Query(50, ge=1, le=50),
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> BudgetWindow:
+    """Read only one page of account-scoped budgets and current receipts."""
+    ensure_permission_in_oss(db, current_user, "view_cost")
+    now = datetime.now(timezone.utc)
+    selection = filters.model_dump()
+    if filters.subject_type == "ai_model" and filters.subject_id:
+        try:
+            _, _, alias = _subject_coordinates(
+                db, current_user.account_id, "ai_model", filters.subject_id
+            )
+        except ValueError as exc:
+            raise HTTPException(404, "Model unavailable.") from exc
+        selection["alias"] = alias
+    try:
+        rows, after = budget_notice.list_policies(
+            db,
+            account_id=current_user.account_id,
+            now=now,
+            filters=selection,
+            cursor=cursor,
+            limit=limit,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, "Invalid budget cursor.") from exc
+    # Keep delivery destinations and receipts out of cached list payloads.
+    notices = (
+        budget_notice.current(
+            db,
+            account_id=current_user.account_id,
+            policies=[r[0] for r in rows],
+            now=now,
+        )
+        if filters.policy
+        else {}
+    )
+    manager = filters.policy and user_holds_permission(
+        db, current_user, "manage_budgets"
+    )
+    recipient_names = {current_user.id: "Me"}
+    if manager and user_holds_permission(db, current_user, "view_users"):
+        ids = {
+            n.user_id
+            for entries in notices.values()
+            for n in entries
+            if n.user_id and n.user_id != current_user.id
+        }
+        recipient_names.update(
+            {
+                user.id: user.username
+                for user in crud_user.get_by_ids(
+                    db, account_id=str(current_user.account_id), user_ids=ids
+                )
+            }
+        )
+    items = []
+    for policy, name, amount, state, scope, _ in rows:
+        details = _policy_response_fields(policy)
+        if not manager:
+            details.notification_user_ids = details.notification_team_ids = (
+                details.notification_emails
+            ) = None
+        details.current_spend_usd = amount
+        details.period_start = get_period_start(now, policy.period)
+        details.period_end = get_period_end(now, policy.period)
+        event = budget_crossing(policy, amount, details.period_start)
+        details.crossing = event[0] if event else None
+        entries = notices.get(policy.id, [])
+        receipts = [
+            BudgetReceipt(
+                kind=r.kind.split(":")[0],
+                recipient=recipient_names.get(r.user_id, "Account member")
+                if r.user_id
+                else r.recipient,
+                inbox=r.user_id is not None,
+                email=r.email,
+                mobile=r.mobile,
+                spent=r.spent,
+                projected=r.projected,
+                refused=r.refused,
+                advance_impossible=r.advance_impossible,
+                created_at=r.created_at,
+            )
+            for r in entries
+            if r.kind != "unpriced" and (manager or r.user_id == current_user.id)
+        ]
+        items.append(
+            BudgetRow(
+                **details.model_dump(),
+                name=name,
+                scope=scope,
+                state=state,
+                receipts=receipts,
+                gaps=[r.recipient for r in entries if r.kind == "unpriced"],
+                version=_version(policy),
+            )
+        )
+    return BudgetWindow(items=items, next_cursor=after)
+
+
+@router.get("/count")
+@require_permission("view_cost")
+def count_budgets(
+    filters: BudgetFilters = Depends(),
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> dict[str, int]:
+    """Count all and matching budgets without loading policies."""
+    ensure_permission_in_oss(db, current_user, "view_cost")
+    selection = filters.model_dump()
+    if filters.subject_type == "ai_model" and filters.subject_id:
+        try:
+            _, _, selection["alias"] = _subject_coordinates(
+                db, current_user.account_id, "ai_model", filters.subject_id
+            )
+        except ValueError as exc:
+            raise HTTPException(404, "Model unavailable.") from exc
+    counts: dict[str, int] = budget_notice.list_policies(
+        db,
+        account_id=current_user.account_id,
+        now=datetime.now(timezone.utc),
+        filters=selection,
+        count=True,
+    )
+    return counts
+
+
+@router.get("/subjects")
+@require_permission("manage_budgets")
+def list_subjects(
+    kind: Literal["api_key", "managed_agent", "user", "team"],
+    q: str = Query("", max_length=160),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> list[dict[str, str]]:
+    """Page the permitted subject picker without returning secret key material."""
+    ensure_permission_in_oss(db, current_user, "manage_budgets")
+    permission = {
+        "user": "view_users",
+        "team": "view_teams",
+        "managed_agent": "view_agents",
+        "api_key": "manage_budgets",
+    }[kind]
+    if not user_holds_permission(db, current_user, permission):
+        raise HTTPException(403, "Subject list unavailable.")
+    if kind == "api_key":
+        from preloop.models.crud import crud_api_key
+
+        keys, _, _ = crud_api_key.page_by_user(
+            db,
+            username=current_user.username,
+            account_id=str(current_user.account_id),
+            search=q.strip(),
+            include_retired=False,
+            only_retired=False,
+            sort="name",
+            descending=False,
+            offset=offset,
+            limit=50,
+            count=False,
+        )
+        return [dict(id=str(key.id), name=key.name) for key in keys]
+    return budget_notice.subject_options(
+        db, account_id=current_user.account_id, kind=kind, query=q, offset=offset
+    )
+
+
+class BudgetDraft(BudgetPolicyCreate):
+    """A proposed change with a reviewed revision and optional custom sample."""
+
+    policy_id: uuid.UUID | None = None
+    version: str | None = None
+    sample_usd: float = Field(1, ge=0, allow_inf_nan=False)
+    without_warning: bool = False
+    token: str | None = None
+
+
+class BudgetSample(BaseModel):
+    """The proposed budget's verdict on one historical amount."""
+
+    cost: float | None
+    refused: bool | None
+
+
+class OtherLimit(BaseModel):
+    """A threshold on the same subject that can also apply."""
+
+    period: models.BudgetPeriod
+    hard: float | None
+    soft: float | None
+    alias: str | None
+
+
+class BudgetReview(BaseModel):
+    """Preview or verified commit result, never a gateway dispatch."""
+
+    token: str
+    current: float
+    reset: datetime | None
+    other_limits: int
+    conflict: uuid.UUID | None
+    sample_refused: bool
+    samples: list[BudgetSample] = Field(default_factory=list)
+    limits: list[OtherLimit] = Field(default_factory=list)
+    email_enabled: bool
+    recipients: int
+    saved: BudgetPolicyResponse | None = None
+
+
+@router.post("/review")
+@require_permission("manage_budgets")
+def review_budget(
+    draft: BudgetDraft,
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> BudgetReview:
+    """Validate, then bind explicit confirmation to the live policy and period."""
+    ensure_permission_in_oss(db, current_user, "manage_budgets")
+    account_id = current_user.account_id
+    if draft.token:
+        crud_account.lock_for_update(db, account_id=account_id)
+    fields = draft.model_dump(include=set(BudgetPolicyCreate.model_fields))
+    authorize_budget_configuration(db, str(account_id), fields)
+    try:
+        requested_id = uuid.UUID(str(draft.subject_id)) if draft.subject_id else None
+        kind, subject, alias = _subject_coordinates(
+            db, account_id, draft.subject_type, requested_id, draft.model_alias
+        )
+        validate_budget_recipients(db, account_id=account_id, data=fields)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    _validate_thresholds(db, account_id, fields)
+    if (
+        draft.hard_limit_usd
+        and draft.soft_limit_usd is None
+        and not draft.without_warning
+    ):
+        raise HTTPException(422, "Confirm you will get no advance warning.")
+    policies = crud_budget_policy.get_policies_for_subject(
+        db, account_id=account_id, subject_type=kind, subject_id=subject
+    )
+    if draft.subject_type == "ai_model":
+        # Older limits used the model id instead of an account and gateway alias.
+        legacy = crud_budget_policy.get_policies_for_subject(
+            db, account_id=account_id, subject_type="ai_model", subject_id=requested_id
+        )
+        policies = [*policies, *legacy]
+    matching = [
+        p
+        for p in policies
+        if p.period == draft.period
+        and (p.subject_type == "ai_model" or (p.model_alias or None) == alias)
+    ]
+    existing = next((p for p in matching if p.id == draft.policy_id), None)
+    if draft.policy_id and (not existing or _version(existing) != draft.version):
+        raise HTTPException(409, "Review the change again.")
+    conflict = next((p.id for p in matching if p.id != draft.policy_id), None)
+    now = datetime.now(timezone.utc)
+    start = get_period_start(now, draft.period)
+    spent = crud_budget_spend.get_spend(
+        db, account_id, kind, subject, alias, draft.period, start
+    )
+    targets = budget_notice.recipients(db, account_id, fields)
+    revision = [
+        account_id,
+        current_user.id,
+        draft.model_dump(exclude={"token"}),
+        kind,
+        subject,
+        alias,
+        start,
+        spent,
+        sorted(targets),
+        sorted((str(p.id), _version(p)) for p in policies),
+    ]
+    from preloop.config import settings
+
+    token = hmac.new(
+        settings.security.secret_key.encode(),
+        b"budget.review.v1"
+        + json.dumps(revision, default=str, sort_keys=True).encode(),
+        "sha256",
+    ).hexdigest()
+    result = BudgetReview(
+        token=token,
+        current=spent,
+        reset=get_period_end(now, draft.period),
+        other_limits=len(policies) - len(matching),
+        conflict=uuid.UUID(str(conflict)) if conflict else None,
+        sample_refused=budget_decision(
+            spent, draft.sample_usd, draft.soft_limit_usd, draft.hard_limit_usd
+        )[2],
+        email_enabled=email_is_configured(),
+        recipients=len(targets),
+    )
+    if not draft.token:
+        if user_holds_permission(db, current_user, "view_cost"):
+            result.samples = [
+                BudgetSample(
+                    cost=cost,
+                    refused=budget_decision(
+                        spent, cost, draft.soft_limit_usd, draft.hard_limit_usd
+                    )[2]
+                    if cost is not None
+                    else None,
+                )
+                for cost in budget_notice.recent_costs(
+                    db,
+                    account_id=account_id,
+                    kind=kind,
+                    subject=subject,
+                    alias=alias,
+                    now=now,
+                )
+            ]
+        others = [
+            p
+            for p in policies
+            if p not in matching
+            and (not alias or not p.model_alias or p.model_alias == alias)
+        ]
+        result.other_limits = len(others)
+        result.limits = [
+            OtherLimit.model_validate(
+                dict(
+                    period=p.period,
+                    hard=p.hard_limit_usd,
+                    soft=p.soft_limit_usd,
+                    alias=p.model_alias,
+                )
+            )
+            for p in sorted(others, key=lambda p: (bool(p.model_alias), str(p.id)))[:5]
+        ]
+        return result
+    if conflict or not hmac.compare_digest(token, draft.token):
+        raise HTTPException(409, "Review the change again.")
+    if existing is not None:
+        updates = {
+            k: v for k, v in fields.items() if k in BudgetPolicyUpdate.model_fields
+        }
+        if existing.subject_type == "ai_model":
+            updates.update(subject_type=kind, subject_id=subject, model_alias=alias)
+        policy = crud_budget_policy.update(
+            db, db_obj=existing, obj_in=updates, commit=False
+        )
+    else:
+        fields.update(
+            subject_type=kind,
+            subject_id=subject,
+            model_alias=alias,
+            account_id=account_id,
+        )
+        policy = crud_budget_policy.create(db, obj_in=fields, commit=False)
+    result.saved = _save_and_warn(db, policy)
+    return result
+
+
+@router.post("/policies/{policy_id}/delivery")
+@require_permission("manage_budgets")
+def send_budget_test(
+    policy_id: uuid.UUID,
+    test_id: uuid.UUID | None = None,
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> dict[str, bool]:
+    """Send an idempotent test or retry failed channels without changing spend."""
+    ensure_permission_in_oss(db, current_user, "manage_budgets")
+    policy = crud_budget_policy.get(
+        db, id=policy_id, account_id=str(current_user.account_id)
+    )
+    if not policy:
+        raise HTTPException(404, "Policy not found")
+    authorize_budget_configuration(
+        db, str(current_user.account_id), {"notify_on_soft": True}
+    )
+    if test_id:
+        if not (policy.notify_on_soft or policy.notify_on_hard):
+            raise HTTPException(422, "Routed alerts are off.")
+        if not budget_notice.recipients(db, current_user.account_id, vars(policy)):
+            raise HTTPException(422, "Choose a reachable recipient.")
+        details = _policy_to_response(db, policy)
+        if details.current_spend_usd is None:
+            raise HTTPException(503, "Could not verify current spend.")
+        budget_notice.enqueue(
+            db,
+            policy,
+            start=details.period_start,
+            spent=details.current_spend_usd,
+            projected=None,
+            kinds=[f"test:{test_id}"],
+            test_id=test_id,
+        )
+        db.commit()
+    else:
+        budget_notice.retry(db, policy)
+    budget_delivery.drain(db, policy=policy, crossing_id=test_id)
+    return {"queued": True}
