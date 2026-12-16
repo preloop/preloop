@@ -1,8 +1,5 @@
-import {
-  isApprovalPoller,
-  scopeDecisions,
-  type GrantTool,
-} from '../services/grant-access';
+import { Router } from '../router';
+import { isNewConsole } from '../utils/console-preferences';
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import {
@@ -21,7 +18,7 @@ import { consoleDialogStyles } from '../styles/console-dialog';
 import { confirmDialog } from './confirm-dialog';
 import { discoveryToggle, mcpEndpoint } from './mcp-discovery';
 import './grant-access-wizard';
-import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
+import './console-windowed-list';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -81,7 +78,28 @@ export class ToolSetsPanel extends LitElement {
         display: block;
         font-size: var(--console-text-body, 0.875rem);
       }
-      .endpoint,
+      .set-picker {
+        min-width: 0;
+        flex: 1;
+      }
+      .set-picker sl-button[variant='text'] {
+        min-width: 0;
+      }
+      .set-picker sl-button[variant='text']::part(label) {
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .set-picker summary {
+        cursor: pointer;
+        overflow-wrap: anywhere;
+        padding-block: var(--sl-spacing-small);
+      }
+      .set-picker[open] {
+        flex-basis: 100%;
+      }
+      header:has(.set-picker) {
+        flex-wrap: wrap;
+      }
       header,
       footer,
       .actions,
@@ -313,6 +331,11 @@ export class ToolSetsPanel extends LitElement {
     const select = event.target as HTMLSelectElement;
     const value = select.value;
     select.value = this.selected?.id ?? '';
+    await this.chooseSet(value);
+  }
+
+  private async chooseSet(value: string): Promise<void> {
+    if (this.busy || !this.sets) return;
     if (
       this.dirty &&
       !(await confirmDialog({
@@ -322,6 +345,9 @@ export class ToolSetsPanel extends LitElement {
       }))
     )
       return;
+    const picker =
+      this.renderRoot.querySelector<HTMLDetailsElement>('.set-picker');
+    if (picker) picker.open = false;
     if (value === '+') {
       this.edit();
       this.creating = true;
@@ -390,6 +416,15 @@ export class ToolSetsPanel extends LitElement {
     this.error = '';
     const id =
       caller.tool_set_id === this.assigning.id ? null : this.assigning.id;
+    if (isNewConsole() && caller.kind !== 'keys' && caller.kind !== 'clients') {
+      const query = new URLSearchParams({
+        give: caller.id,
+        kind: caller.kind,
+        set: id ?? 'clear',
+      });
+      Router.go('/console/people/access?' + query);
+      return;
+    }
     this.busy = true;
     try {
       await toolSetRequest(bindingPath(caller), 'PUT', { tool_set_id: id });
@@ -839,18 +874,67 @@ export class ToolSetsPanel extends LitElement {
     const selected = this.selected;
     const url = mcpEndpoint(selected?.slug ?? '', this.discovery);
     return html`<header>
-        <label
-          >Tool set:
-          <select
-            aria-label="Tool set"
-            ?disabled=${this.busy || !this.sets}
-            @change=${this.switchToolSet}
-          >
-            <option value="" .selected=${!selected}>All tools</option>
-            ${this.sets?.map((set) => html`<option value=${set.id} .selected=${set.id === selected?.id}>${set.name}</option>`)}
-            <option value="+">+ New tool set</option>
-          </select></label
-        >
+        ${
+          isNewConsole()
+            ? html`<details class="set-picker">
+                <summary>Tool set · ${selected?.name || 'All tools'}</summary>
+                <sl-button
+                  size="small"
+                  ?disabled=${this.busy || !this.sets}
+                  @click=${() => this.chooseSet('')}
+                  >All tools</sl-button
+                >
+                <sl-button
+                  size="small"
+                  ?disabled=${this.busy || !this.sets}
+                  @click=${() => this.chooseSet('+')}
+                  >New tool set</sl-button
+                >
+                <console-windowed-list
+                  embedded
+                  label="Tool sets"
+                  .loading=${!this.sets && !this.error}
+                  .rows=${this.sets || []}
+                  .present=${(set: ToolSet) => ({
+                    id: set.id,
+                    name: set.name,
+                    href: '',
+                    facts: [],
+                    content: html`<div
+                      style="display:flex;align-items:center;justify-content:space-between;gap:var(--sl-spacing-small)"
+                    >
+                      <sl-button
+                        size="small"
+                        variant="text"
+                        ?disabled=${this.busy}
+                        @click=${() => this.chooseSet(set.id)}
+                        >${set.name}</sl-button
+                      >
+                      <sl-button
+                        size="small"
+                        ?disabled=${this.busy || !set.enabled}
+                        href=${'/console/people/access?give=&set=' + set.id}
+                        >Assign</sl-button
+                      >
+                    </div>`,
+                  })}
+                ></console-windowed-list>
+              </details>`
+            : html`
+                <label
+                  >Tool set:
+                  <select
+                    aria-label="Tool set"
+                    ?disabled=${this.busy || !this.sets}
+                    @change=${this.switchToolSet}
+                  >
+                    <option value="" .selected=${!selected}>All tools</option>
+                    ${this.sets?.map((set) => html`<option value=${set.id} .selected=${set.id === selected?.id}>${set.name}</option>`)}
+                    <option value="+">+ New tool set</option>
+                  </select></label
+                >
+              `
+        }
         <sl-button
           class="about-tool-sets"
           size="small"
@@ -870,6 +954,7 @@ export class ToolSetsPanel extends LitElement {
         ${
           selected
             ? html`<div class="actions">
+                ${isNewConsole() ? html`<sl-button size="small" href=${'/console/people/access?give=&set=' + selected.id}>Assign</sl-button>` : nothing}
                 <sl-button
                   size="small"
                   @click=${() => this.openAssignments(selected)}

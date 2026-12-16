@@ -883,6 +883,130 @@ def _grouped(
 # --------------------------------------------------------------------------
 
 
+def _access_query(
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    state: str,
+    search: str | None,
+    since: datetime | None,
+) -> Any:
+    """Read the current outbox event under today's reviewer authority."""
+    from preloop.models.crud import tool_sets
+    from preloop.services.member_scope import can_view_others_work
+
+    if not user.is_active or vars(user).get("_auth_api_key") is not None:
+        return None
+    r, n, u = models.AccessRequest, models.AccessNotice, models.User
+    person = models.Person
+    display = case(
+        (person.identity_status == "quarantined", "Member"),
+        else_=func.coalesce(
+            func.nullif(person.full_name, ""), person.username, "Member"
+        ),
+    )
+    query = (
+        db.query(r, display)
+        .join(n, and_(n.request_id == r.id, n.revision == r.revision))
+        .join(u, and_(u.id == r.requester_id, u.account_id == r.account_id))
+        .join(person, person.id == u.person_id)
+        .filter(r.account_id == user.account_id)
+    )
+    if state == WAITING:
+        if (
+            not access.view_approvals
+            or not access.private_approvals
+            or not tool_sets.can_manage(db, user)
+            or not can_view_others_work(db, user)
+        ):
+            return None
+        query = query.filter(
+            r.state == "pending", r.requester_id != user.id, u.is_active.is_(True)
+        )
+    else:
+        query = query.filter(r.requester_id == user.id, r.state != "pending")
+        if since:
+            query = query.filter(r.updated_at >= _naive(since))
+    if search:
+        query = query.filter(
+            or_(
+                r.tool_name.icontains(search, autoescape=True),
+                display.icontains(search, autoescape=True),
+            )
+        )
+    return query
+
+
+def _access_rows(
+    query: Any, state: str, after: tuple[Any, ...] | None, limit: int
+) -> list[InboxEntry]:
+    """Use the same keyset as the merged queue, including tied timestamps."""
+    r = models.AccessRequest
+    key = func.concat("access:", cast(r.id, Text))
+    waiting = state == WAITING
+    if waiting:
+        if after:
+            query = query.filter(
+                tuple_(
+                    literal(PRIORITY["access"]),
+                    literal(_naive(FAR_FUTURE)),
+                    r.created_at,
+                    key,
+                )
+                > tuple_(
+                    after[0],
+                    _naive(_from_epoch(after[1])),
+                    _naive(_from_epoch(after[2])),
+                    after[3],
+                )
+            )
+        query = query.order_by(r.created_at, key)
+    else:
+        if after:
+            boundary = _naive(_from_epoch(-int(after[0])))
+            query = query.filter(
+                or_(
+                    r.updated_at < boundary,
+                    and_(r.updated_at == boundary, key > after[1]),
+                )
+            )
+        query = query.order_by(r.updated_at.desc(), key)
+    entries = []
+    for row, name in query.limit(limit):
+        result = {
+            "granted": "Access given",
+            "declined": "Request declined",
+            "withdrawn": "Request withdrawn",
+            "sign_in_required": "Sign-in still needed",
+        }.get(row.state, "Waiting for review")
+        entries.append(
+            InboxEntry(
+                id=f"access:{row.id}",
+                kind="access",
+                priority=PRIORITY["access"],
+                deadline=None,
+                requested=row.created_at,
+                revision=str(row.revision),
+                eligible=waiting,
+                state=state,
+                decided_at=None if waiting else row.updated_at,
+                title=f"{name} asks for {row.tool_name}" if waiting else result,
+                detail="Review the original refusal."
+                if waiting
+                else "Open your request for details.",
+                evidence=dict(
+                    request_id=str(row.id),
+                    person=name if waiting else "You",
+                    requested=row.tool_name if waiting else None,
+                    reason=row.reason if waiting else None,
+                    refused_case_id=str(row.case_id),
+                    state=row.state,
+                ),
+            )
+        )
+    return entries
+
+
 def read_page(
     db: Session,
     user: models.User,
@@ -948,6 +1072,10 @@ def read_page(
                         now=moment,
                     )
                 )
+    if kind in (None, "access"):
+        access_query = _access_query(db, user, access, state, search, since)
+        if access_query is not None:
+            candidates.extend(_access_rows(access_query, state, after, limit + 1))
     if state == WAITING and kind not in ("approvals", "questions"):
         candidates.extend(
             _grouped(db, user, access, kind=kind, search=search, now=moment)
@@ -972,11 +1100,14 @@ def _approval_after(
     model = models.ApprovalRequest
     stamp = func.coalesce(model.resolved_at, model.requested_at)
     boundary = _naive(_from_epoch(-int(after[0])))
-    request_id = str(after[1]).removeprefix("approval:")
+    request_id = str(after[1])
     return query.filter(
         or_(
             stamp < boundary,
-            and_(stamp == boundary, cast(model.id, Text) > request_id),
+            and_(
+                stamp == boundary,
+                func.concat("approval:", cast(model.id, Text)) > request_id,
+            ),
         )
     )
 
@@ -1046,6 +1177,16 @@ def read_counts(
             )
     for entry in _grouped(db, user, access, kind=None, search=search, now=moment):
         by_kind[entry.kind] += 1
+    for tab in (WAITING, DECIDED):
+        queue = _access_query(db, user, access, tab, search, since)
+        if queue is not None:
+            count = int(
+                queue.with_entities(func.count(models.AccessRequest.id)).scalar() or 0
+            )
+            if tab == WAITING:
+                by_kind["access"] = count
+            else:
+                decided += count
     waiting = sum(by_kind.values())
     return {
         "waiting": waiting,

@@ -1308,6 +1308,7 @@ def _register_control_plane_routes(
     )
     from preloop.api.endpoints import (
         connected_mcp_clients,
+        access_requests,
         effective_access,
         tool_exec,
         tool_sets,
@@ -1316,6 +1317,7 @@ def _register_control_plane_routes(
     app.include_router(tool_exec.router, prefix="/api/v1")
 
     app.include_router(tool_sets.router, prefix="/api/v1")
+    app.include_router(access_requests.router, prefix="/api/v1")
     app.include_router(effective_access.router, prefix="/api/v1")
 
     from preloop.api.endpoints import flow_governor

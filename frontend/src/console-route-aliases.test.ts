@@ -174,9 +174,13 @@ describe('console route aliases', () => {
     expect(outlet.firstElementChild?.localName).to.equal('not-found-view');
   });
 
-  it('withholds a disabled extension and serves it once reported', async () => {
-    await router.render('/console/people/access');
-    expect(leaf().localName).to.equal('not-found-view');
+  it('serves ordinary Access before the hierarchy extension is reported', async () => {
+    await router.render(
+      '/console/people/access?request=approval:example#request'
+    );
+    expect(leaf().localName).to.equal('access-grants-view');
+    expect(router.location!.search).to.equal('?request=approval:example');
+    expect(router.location!.hash).to.equal('#request');
     await router.render('/console/devices');
     // Like the old path: the console home without the fleet capability.
     expect(router.location!.pathname).to.equal('/console');

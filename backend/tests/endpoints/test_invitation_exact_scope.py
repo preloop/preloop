@@ -763,3 +763,113 @@ def test_expired_invitation_releases_set_before_background_sweep(
     assert expired.value.status_code == 400
     assert client.delete(f"/api/v1/tool-sets/{data['tool_set_id']}").status_code == 204
     assert _invitation(db_session, data["id"]).status == "expired"
+
+
+@pytest.mark.parametrize(
+    ("tool", "amount", "allowed"),
+    [("lookup", 1, True), ("refund", 13000, True), ("refund", 1, False)],
+)
+def test_first_member_call_matches_conditional_invite(
+    client: TestClient,
+    db_session: Session,
+    admin: models.User,
+    mail: MagicMock,
+    tool: str,
+    amount: int,
+    allowed: bool,
+) -> None:
+    """Compare planned access to the accepted identity, runtime rule and revocation."""
+    from preloop.models.crud import upstream_connections
+    from preloop.services.effective_access import Invitee, preview_access
+    from preloop.services.policy_evaluator import evaluate_policy
+    from tests.api.test_effective_access import _server, _refund_rule
+
+    db = db_session
+    route = _server(db, admin.account_id, mode="per_member", auth="bearer")
+    _refund_rule(db, admin.account_id, route)
+    selected = tool_sets.save(
+        db,
+        admin.account_id,
+        admin.id,
+        None,
+        name="Support",
+        slug="support",
+        description="",
+        enabled=True,
+        include_builtins=False,
+        members={(route.id, tool)} if allowed else set(),
+    )
+    args = {"amount_minor": amount, "currency": "GBP"}
+    planned = preview_access(
+        db,
+        account_id=admin.account_id,
+        subject_kind="invitee",
+        subject_id="new",
+        tool_id=f"{route.id}/{tool}",
+        arguments=args,
+        invitee=Invitee(tool_set_id=selected.id),
+    )
+    issued = client.post(
+        API, json={"email": "member@example.com", "tool_set_id": str(selected.id)}
+    )
+    assert issued.status_code == 201
+    accepted = _accept(db, mail, username="new-member")
+    uid = UUID(accepted["user_id"])
+    grant = upstream_connections.owned(db, route, {"user_id": uid}, create=True)
+    assert grant
+    upstream_connections.write_token(route, grant, "synthetic-only")
+    db.commit()
+    surface = tool_sets.resolve(db, admin.account_id, None, None, user_id=uid)
+    assert surface
+    decision = surface.decision(route.id, tool)[0]
+    if decision == "allow":
+        decision = evaluate_policy(
+            db,
+            tool_name=f"pay_{tool}",
+            tool_args=args,
+            account_id=admin.account_id,
+            user_id=uid,
+            server_name=route.name,
+            tool_source="mcp",
+            mcp_server_id=route.id,
+            upstream_name=tool,
+            subject_context={"managed_agent_id": None},
+            record=False,
+        ).action
+    outcome = {
+        "allow": "allowed",
+        "require_approval": "approval_required",
+        "deny": "blocked",
+    }[decision]
+    actual = preview_access(
+        db,
+        account_id=admin.account_id,
+        subject_kind="member",
+        subject_id=str(uid),
+        tool_id=f"{route.id}/{tool}",
+        arguments=args,
+    )
+    assert actual.outcome == outcome == planned.if_signed_in
+    person = client.get(f"/api/v1/person-access/{uid}")
+    assert person.status_code == 200 and "synthetic-only" not in person.text
+    assert person.json()["servers"][0]["state"] == "connected"
+    assert (
+        client.get("/api/v1/me/effective-access").json()["servers"][0]["state"]
+        == "disconnected"
+    )
+    change = {"kind": "users", "subject_id": str(uid), "action": "revoke"}
+    revision = client.post("/api/v1/access-bindings/preview", json=change).json()[
+        "revision"
+    ]
+    assert (
+        client.put(
+            "/api/v1/access-bindings", json={**change, "revision": revision}
+        ).status_code
+        == 200
+    )
+    revoked = tool_sets.resolve(db, admin.account_id, None, None, user_id=uid)
+    assert (
+        revoked
+        and not revoked.allows(route.id, tool)
+        and not revoked.allows(None, "read")
+    )

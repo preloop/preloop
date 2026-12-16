@@ -10,6 +10,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { ifDefined } from 'lit/directives/if-defined.js';
 import consoleStyles from '../styles/console-styles.css?inline';
+import { pressConsoleLink } from '../console-transition';
 import type { ConsoleCount } from '../console-paging';
 
 export interface ConsoleColumn {
@@ -349,6 +350,7 @@ export class ConsoleWindowedList<
             event.stopPropagation();
             row.activate();
           }}
+          @pointerdown=${pressConsoleLink}
           @pointerenter=${row.warm ?? nothing}
           @focus=${row.warm ?? nothing}
           >${row.name}</a
@@ -622,6 +624,7 @@ export class ConsoleWindowedList<
         color: var(--console-link-color);
         font-size: var(--console-text-meta);
       }
+      .name a.pending,
       :host([records]) .name a[aria-busy],
       :host([records]) .name a:active {
         background: var(--console-hover-tint);

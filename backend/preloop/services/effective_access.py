@@ -263,7 +263,7 @@ def _surface(
         row = tool_sets.get_set(db, account_id, set_id)
         if row is None:
             raise LookupError("Tool set unavailable")
-        surfaces.append(tool_sets._snapshot(db, row))
+        surfaces.append(tool_sets.snapshot(db, row))
     first, *others = surfaces
     return tool_sets.ToolSurface(
         first.enabled,
@@ -378,6 +378,7 @@ def preview_access(
     arguments: dict[str, Any],
     proposal: ProposedSet | None = None,
     assign_proposal: bool = False,
+    private_copy: bool = False,
     invitee: Invitee | None = None,
 ) -> Preview:
     """Explain the decision a live call would get, without side effects.
@@ -391,6 +392,7 @@ def preview_access(
         arguments: Sample arguments; used for conditions, never returned.
         proposal: Unsaved settings for one of the account's sets.
         assign_proposal: Treat the proposed set as also assigned to the subject.
+        private_copy: Evaluate a server-created copy without modifying a shared set.
         invitee: Planned access of a person who is not a member yet; used when
             ``subject_kind`` is ``invitee``. Nothing about them is stored.
 
@@ -427,6 +429,7 @@ def preview_access(
         )
     if (
         proposal is not None
+        and not private_copy
         and tool_sets.get_set(db, account_id, proposal.tool_set_id) is None
     ):
         raise PreviewNotFoundError("Tool set not found")

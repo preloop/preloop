@@ -35,7 +35,7 @@ from preloop.api.endpoints.approval_requests import (
     _require_approval_permission,
 )
 from preloop.api.managed_credentials import is_managed_execution_credential
-from preloop.models.crud import crud_account, crud_work_case
+from preloop.models.crud import access_request, crud_account, crud_work_case
 from preloop.models.crud.work_case import DECISION_EVIDENCE_VERSION, RECORD_LIMIT
 from preloop.models.db.session import get_db_session
 from preloop.models.models.user import User
@@ -168,6 +168,7 @@ class ApprovalCase(BaseModel):
     cannot_decide_reason: Optional[str] = None
     receipt: ApprovalReceipt
     own_refusal: bool = False
+    access_request_state: str | None = None
     rule_draft: Optional[RuleDraft] = None
     links: list[CaseLink] = Field(default_factory=list)
     record: CaseRecord
@@ -626,6 +627,12 @@ def read_approval_case(
         )
 
     correlation_id = row.correlation_id
+    own_refusal = (
+        row.status == "declined"
+        and requester_id is not None
+        and str(requester_id) == str(current_user.id)
+    )
+    existing = access_request.latest(db, current_user, row.id) if own_refusal else None
     return ApprovalCase(
         id=str(row.id),
         status=row.status,
@@ -648,9 +655,8 @@ def read_approval_case(
         ),
         cannot_decide_reason=reason,
         receipt=_receipt(row),
-        own_refusal=row.status == "declined"
-        and requester_id is not None
-        and str(requester_id) == str(current_user.id),
+        own_refusal=own_refusal,
+        access_request_state=existing.state if existing else None,
         rule_draft=draft,
         links=links,
         record=_record(

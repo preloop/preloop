@@ -11322,10 +11322,617 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/Binding'
+              $ref: '#/components/schemas/PrincipalBinding'
       responses:
         '204':
           description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/me/effective-access:
+    get:
+      tags:
+      - Access requests
+      summary: Own Access
+      description: Return visible server choices, sign-in state and optionally an
+        owned refusal.
+      operationId: own_access_api_v1_me_effective_access_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Request Id
+      - name: case_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Case Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Own Access Api V1 Me Effective Access Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/access-requests:
+    post:
+      tags:
+      - Access requests
+      summary: Ask
+      description: Create one pending request and one Inbox event, including on retry.
+      operationId: ask_api_v1_access_requests_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Ask'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Ask Api V1 Access Requests Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/access-requests/{request_id}:
+    get:
+      tags:
+      - Access requests
+      summary: Status
+      description: Only the owning membership can read this status.
+      operationId: status_api_v1_access_requests__request_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Status Api V1 Access Requests  Request Id  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/access-requests/{request_id}/withdraw:
+    post:
+      tags:
+      - Access requests
+      summary: Withdraw
+      description: Withdraw while still pending, serialized with both decision paths.
+      operationId: withdraw_api_v1_access_requests__request_id__withdraw_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Withdraw Api V1 Access Requests  Request Id  Withdraw
+                  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/access-requests/{request_id}/preview:
+    get:
+      tags:
+      - Access requests
+      summary: Compare
+      description: Bind the reviewer, requester, refusal and current access to one
+        revision.
+      operationId: compare_api_v1_access_requests__request_id__preview_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Compare Api V1 Access Requests  Request Id  Preview
+                  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/access-requests/{request_id}/decision:
+    post:
+      tags:
+      - Access requests
+      summary: Decide
+      description: Commit grant, checked result, decision and notification together.
+      operationId: decide_api_v1_access_requests__request_id__decision_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccessDecision'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Decide Api V1 Access Requests  Request Id  Decision
+                  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/access-bindings/preview:
+    post:
+      tags:
+      - Access requests
+      summary: Preview Binding
+      description: Show direct and remaining assignments without changing the caller.
+      operationId: preview_binding_api_v1_access_bindings_preview_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BindingReview'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Preview Binding Api V1 Access Bindings Preview Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/access-bindings:
+    put:
+      tags:
+      - Access requests
+      summary: Change Binding
+      description: Compare under lock, apply the exact change and read back the saved
+        limits.
+      operationId: change_binding_api_v1_access_bindings_put
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BindingChange'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Change Binding Api V1 Access Bindings Put
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/access-directory:
+    get:
+      tags:
+      - Access requests
+      summary: Assignments
+      description: Ordinary assignments remain available without account hierarchy.
+      operationId: assignments_api_v1_access_directory_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 255
+          default: ''
+          title: Q
+      - name: source
+        in: query
+        required: false
+        schema:
+          enum:
+          - ''
+          - users
+          - teams
+          - agents
+          - direct
+          - inherited
+          - unassigned
+          type: string
+          default: ''
+          title: Source
+      - name: descending
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Descending
+      - name: count
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 2048
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Assignments Api V1 Access Directory Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/team-directory:
+    get:
+      tags:
+      - Access requests
+      summary: Teams
+      description: Read team summaries without enumerating each team's members.
+      operationId: teams_api_v1_team_directory_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 255
+          default: ''
+          title: Q
+      - name: source
+        in: query
+        required: false
+        schema:
+          enum:
+          - ''
+          - users
+          - teams
+          - agents
+          - direct
+          - inherited
+          - unassigned
+          type: string
+          default: ''
+          title: Source
+      - name: descending
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Descending
+      - name: count
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 2048
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Teams Api V1 Team Directory Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/person-access/{member_id}:
+    get:
+      tags:
+      - Access requests
+      summary: Person
+      description: Give the member or a permitted manager a credential-free summary.
+      operationId: person_api_v1_person_access__member_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: member_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Member Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Person Api V1 Person Access  Member Id  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/person-access/{member_id}/activity:
+    get:
+      tags:
+      - Access requests
+      summary: Activity
+      description: Include the first real call and a separate recent page for this
+        subject.
+      operationId: activity_api_v1_person_access__member_id__activity_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: member_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Member Id
+      - name: count
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Activity Api V1 Person Access  Member Id  Activity
+                  Get
         '422':
           description: Validation Error
           content:
@@ -39625,6 +40232,14 @@ paths:
           type: string
           format: uuid
           title: Team Id
+      - name: revision
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Revision
       responses:
         '204':
           description: Successful Response
@@ -39662,6 +40277,14 @@ paths:
           type: string
           format: uuid
           title: Team Id
+      - name: revision
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Revision
       requestBody:
         required: true
         content:
@@ -39757,6 +40380,14 @@ paths:
           type: string
           format: uuid
           title: User Id
+      - name: revision
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Revision
       responses:
         '204':
           description: Successful Response
@@ -39814,6 +40445,66 @@ paths:
               schema:
                 title: Response Update Team Member Api V1 Teams  Team Id  Members  User
                   Id  Patch
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/teams/{team_id}/review:
+    get:
+      tags:
+      - Teams
+      summary: Review Team
+      description: Read affected members and remaining restrictions before confirmation.
+      operationId: review_team_api_v1_teams__team_id__review_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: team_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Team Id
+      - name: action
+        in: query
+        required: false
+        schema:
+          enum:
+          - inspect
+          - add
+          - remove
+          - delete
+          type: string
+          default: inspect
+          title: Action
+      - name: user_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: User Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Review Team Api V1 Teams  Team Id  Review Get
         '422':
           description: Validation Error
           content:
@@ -42086,6 +42777,29 @@ components:
       - models
       title: AIModelsUsageOverviewResponse
       description: Usage counters for callers that already have a model inventory.
+    AccessDecision:
+      properties:
+        revision:
+          type: string
+          minLength: 1
+          title: Revision
+        approved:
+          type: boolean
+          title: Approved
+        reason:
+          anyOf:
+          - type: string
+            maxLength: 500
+            minLength: 1
+          - type: 'null'
+          title: Reason
+      additionalProperties: false
+      type: object
+      required:
+      - revision
+      - approved
+      title: AccessDecision
+      description: A reviewer can only accept the exact exception or give a reason.
     AccessRuleConflict:
       properties:
         detail:
@@ -45860,6 +46574,11 @@ components:
           type: boolean
           title: Own Refusal
           default: false
+        access_request_state:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Access Request State
         rule_draft:
           anyOf:
           - $ref: '#/components/schemas/RuleDraft'
@@ -47669,6 +48388,25 @@ components:
       - facets
       title: ArtifactSearchOut
       description: One page of account-wide artifact search, newest first.
+    Ask:
+      properties:
+        target:
+          type: string
+          format: uuid
+          title: Target
+        reason:
+          type: string
+          maxLength: 500
+          minLength: 1
+          title: Reason
+      additionalProperties: false
+      type: object
+      required:
+      - target
+      - reason
+      title: Ask
+      description: The authenticated member and original case determine every other
+        field.
     AssignmentChoice:
       properties:
         kind:
@@ -49161,6 +49899,79 @@ components:
       - tool_set_id
       title: Binding
       description: A null identifier explicitly clears the credential ceiling.
+    BindingChange:
+      properties:
+        kind:
+          type: string
+          enum:
+          - users
+          - teams
+          - agents
+          title: Kind
+        subject_id:
+          type: string
+          format: uuid
+          title: Subject Id
+        action:
+          type: string
+          enum:
+          - assign
+          - clear
+          - revoke
+          title: Action
+        tool_set_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Set Id
+        revision:
+          type: string
+          minLength: 1
+          title: Revision
+      additionalProperties: false
+      type: object
+      required:
+      - kind
+      - subject_id
+      - action
+      - revision
+      title: BindingChange
+      description: A confirmation always requires a fresh comparison.
+    BindingReview:
+      properties:
+        kind:
+          type: string
+          enum:
+          - users
+          - teams
+          - agents
+          title: Kind
+        subject_id:
+          type: string
+          format: uuid
+          title: Subject Id
+        action:
+          type: string
+          enum:
+          - assign
+          - clear
+          - revoke
+          title: Action
+        tool_set_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Set Id
+      additionalProperties: false
+      type: object
+      required:
+      - kind
+      - subject_id
+      - action
+      title: BindingReview
+      description: Clearing and refusing are deliberately different actions.
     BitbucketDCWebhookRegisterRequest:
       properties:
         repository:
@@ -76450,6 +77261,24 @@ components:
       type: object
       title: PriceCatalogInfo
       description: Provenance of the vendored model-price catalog.
+    PrincipalBinding:
+      properties:
+        tool_set_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Set Id
+        revision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Revision
+      type: object
+      required:
+      - tool_set_id
+      title: PrincipalBinding
+      description: Existing clients can opt into a comparison from the grant dialog.
     PrincipalIdentity:
       properties:
         hostname:

@@ -2682,7 +2682,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
             size="small"
             variant="primary"
             href=${consoleHref(`/console/settings/access-grants?request=approval:${request.id}`)}
-            >Ask for access</sl-button
+            >${data.access_request_state && data.access_request_state !== 'withdrawn' ? 'View access request' : 'Ask for access'}</sl-button
           >`
         : auditHref && !parts.isPending
           ? html`<sl-button

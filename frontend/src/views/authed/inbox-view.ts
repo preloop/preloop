@@ -1,3 +1,5 @@
+import '../../components/access-request-dialog';
+import type { AccessLaunch } from '../../components/access-request-dialog';
 import {
   css,
   html,
@@ -145,6 +147,7 @@ export class InboxView extends LitElement {
   @state() private countFailed = false;
   @state() private expanded = new Set<string>();
   @state() private dismissed: DismissedRow[] = [];
+  @state() private accessLaunch?: AccessLaunch;
   @state() private windowStart = 0;
   @state() private notice = '';
   @state() private tick = 0;
@@ -872,7 +875,22 @@ export class InboxView extends LitElement {
       case 'questions':
         return html`<inbox-decision .row=${row}></inbox-decision>`;
       case 'access':
-        return html`<inbox-access .row=${row}></inbox-access>`;
+        return html`<inbox-access
+          .row=${row}
+          @inbox-access-decide=${(
+            event: CustomEvent<{ requestId: string; approved: boolean }>
+          ) => {
+            if (
+              row.eligible &&
+              row.state === 'waiting' &&
+              event.detail.requestId === row.evidence.request_id
+            )
+              this.accessLaunch = {
+                request: event.detail.requestId,
+                decline: !event.detail.approved,
+              };
+          }}
+        ></inbox-access>`;
       case 'discoveries':
         return html`<inbox-discovery .row=${row}></inbox-discovery>`;
       default:
@@ -1087,6 +1105,17 @@ export class InboxView extends LitElement {
         <a href=${classic}>full list</a>.
       </p>
       ${this.renderList()}
+      ${
+        this.accessLaunch
+          ? html`<access-request-dialog
+              .launch=${this.accessLaunch}
+              @access-close=${() => {
+                this.accessLaunch = undefined;
+                this.onChanged();
+              }}
+            ></access-request-dialog>`
+          : nothing
+      }
     </div>`;
   }
 }

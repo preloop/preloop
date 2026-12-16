@@ -1,6 +1,10 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import {
+  setNewConsoleForTest,
+  resetConsolePreferencesForTest,
+} from '../utils/console-preferences';
+import {
   applyGrant,
   emptyDraft,
   planSteps,
@@ -68,6 +72,14 @@ function stubApi(fail: Record<string, number> = {}): Call[] {
       });
     const json = (value: unknown, status = 200) =>
       new Response(JSON.stringify(value), { status });
+    if (path === '/access-bindings/preview')
+      return json({
+        revision: 'checked',
+        current: 'Original',
+        current_id: 'old',
+        proposed: 'Support',
+      });
+    if (path === '/effective-access/samples') return json({ samples: [] });
     if (path === '/tool-sets/callers')
       return json([
         {
@@ -391,6 +403,8 @@ describe('Grant access wizard', () => {
     localStorage.removeItem('accessToken');
   });
 
+  afterEach(() => resetConsolePreferencesForTest());
+
   const mount = () =>
     fixture<GrantAccessWizard>(
       html`<grant-access-wizard
@@ -430,35 +444,61 @@ describe('Grant access wizard', () => {
     await el.updateComplete;
   };
 
-  it('clears approval mode after editing a new selection and switching back', async () => {
-    stubApi();
+  it('requires a new comparison on stale assignments before adding a role', async () => {
+    setNewConsoleForTest(true);
+    const calls = stubApi({ 'PUT /tool-sets/principals/users/u-1': 409 });
     const el = await mount();
     await loaded(el);
     await go(el, 'Next');
-    await choose(el, 'Tool set', '+');
-    const root = el.shadowRoot!;
-    const modes = root.querySelectorAll<HTMLInputElement>(
-      'input[name="read-mode"]'
+    await go(el, 'Next');
+    await choose(el, 'Member', 'u-1');
+    await choose(el, 'Role', 'r-dev');
+    await go(el, 'Next');
+    await waitUntil(
+      () =>
+        el.shadowRoot!.querySelector('what-this-allows') &&
+        !(button(el, 'Apply') as HTMLButtonElement)?.disabled
     );
-    modes[2].click();
-    await el.updateComplete;
-    root.querySelectorAll<HTMLInputElement>('.tools input')[1].click();
-    await el.updateComplete;
-    await choose(el, 'New tool set name', 'Support');
-    const scope = () => (el as unknown as { scope: ToolSet }).scope;
-    expect(scope().rules).to.have.length(1);
-    modes[0].click();
-    await el.updateComplete;
-    expect(scope().members).to.have.length(1);
-    expect(scope().rules).to.deep.equal([]);
-    expect(scope().approve_changes).to.equal(false);
+    await go(el, 'Apply');
+    await waitUntil(() => !!button(el, 'Review again'));
+    expect(calls.find((c) => c.method === 'PUT')?.body).to.deep.equal({
+      tool_set_id: 'set-1',
+      revision: 'checked',
+    });
+    expect(calls.some((c) => c.path.endsWith('/u-1/roles'))).to.be.false;
+    expect(el.shadowRoot!.querySelector('what-this-allows')).not.to.exist;
+    await go(el, 'Review again');
+    await waitUntil(() => !!el.shadowRoot!.querySelector('what-this-allows'));
+    expect(calls.filter((c) => c.path.endsWith('/preview'))).to.have.length(2);
+    expect(calls.filter((c) => c.method === 'PUT')).to.have.length(1);
+  });
+
+  it('sends the exact invitation scope shown in the shared preview', async () => {
+    setNewConsoleForTest(true);
+    const calls = stubApi();
+    const el = await mount();
+    await loaded(el);
+    await go(el, 'Next');
+    await go(el, 'Next');
+    await choose(el, 'Invite email', 'invite@example.com');
+    await choose(el, 'Role', 'r-dev');
+    await go(el, 'Next');
+    await waitUntil(
+      () =>
+        el.shadowRoot!.querySelector('what-this-allows') &&
+        !(button(el, 'Apply') as HTMLButtonElement)?.disabled
+    );
     expect(
-      withReadMode(
-        { ...scope(), approve_changes: true },
-        'strict_read_only',
-        TOOLS
-      ).approve_changes
-    ).to.equal(false);
+      calls.find((c) => c.path.endsWith('/samples'))?.body?.invitee
+    ).to.deep.equal({ tool_set_id: 'set-1', team_ids: [] });
+    await go(el, 'Apply');
+    await waitUntil(() =>
+      el.shadowRoot!.textContent!.includes('apply on acceptance')
+    );
+    expect(calls.find((c) => c.path === '/invitations')?.body).to.deep.include({
+      tool_set_id: 'set-1',
+    });
+    expect(calls.some((c) => c.method === 'PUT')).to.be.false;
   });
 
   it('walks the agent journey, shows the secret once with a copyable endpoint', async () => {

@@ -3,7 +3,7 @@
 import time
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert
@@ -125,7 +125,7 @@ class ToolSurface:
         return self.decision(server_id, name)[0] != "deny"
 
 
-def _snapshot(db: Session, row: models.ToolSet) -> ToolSurface:
+def snapshot(db: Session, row: models.ToolSet) -> ToolSurface:
     """Resolve positive read-only hints for the selected inventory."""
     return surface_from(
         db,
@@ -285,7 +285,8 @@ def member_assignment_sources(
             user.tool_set_id.is_not(None),
         )
     ):
-        found[user_id].append(AssignmentSource("member", name, set_id))
+        if set_id is not None:
+            found[user_id].append(AssignmentSource("member", name, set_id))
     team = models.Team
     membership = models.TeamMembership
     for user_id, name, set_id in db.execute(
@@ -387,7 +388,7 @@ def resolve(
     )
     if len(rows) != len(ids):
         raise LookupError("Tool set unavailable")
-    first, *others = [_snapshot(db, row) for row in rows]
+    first, *others = [snapshot(db, row) for row in rows]
     return replace(first, inherited=tuple(others))
 
 
@@ -459,7 +460,8 @@ def bound_callers(db: Session, account_id: UUID) -> dict[UUID, list[str]]:
         )
     )
     for set_id, name in keys:
-        callers.setdefault(set_id, []).append(name)
+        if set_id is not None:
+            callers.setdefault(set_id, []).append(name)
     clients = db.execute(
         select(
             usage.tool_set_id, client.client_name, usage.client_id, models.User.username
@@ -468,8 +470,11 @@ def bound_callers(db: Session, account_id: UUID) -> dict[UUID, list[str]]:
         .outerjoin(client, client.client_id == usage.client_id)
         .where(usage.account_id == account_id, usage.tool_set_id.is_not(None))
     )
-    for set_id, name, client_id, username in clients:
-        callers.setdefault(set_id, []).append(f"{name or client_id} ({username})")
+    for set_id, client_name, client_id, username in clients:
+        if set_id is not None:
+            callers.setdefault(set_id, []).append(
+                f"{client_name or client_id} ({username})"
+            )
     for model, label in (
         (models.User, models.User.username),
         (models.Team, models.Team.name),
@@ -480,7 +485,8 @@ def bound_callers(db: Session, account_id: UUID) -> dict[UUID, list[str]]:
                 model.account_id == account_id, model.tool_set_id.is_not(None)
             )
         ):
-            callers.setdefault(set_id, []).append(name)
+            if set_id is not None:
+                callers.setdefault(set_id, []).append(name)
     return callers
 
 
@@ -521,6 +527,8 @@ def save(
         if set_id
         else models.ToolSet(account_id=account_id, created_by=user_id)
     )
+    if row.protected_empty:
+        raise ValueError("No tools is a protected selection")
     rules = rules or {}
     servers = {server for server, _ in members.union(rules) if server is not None}
     owned = set(
@@ -569,12 +577,44 @@ def save(
     return row
 
 
+def protected_empty(db: Session, actor: models.User) -> models.ToolSet:
+    """Return a dedicated immutable deny-all set within the outer transaction."""
+    db.scalar(
+        select(models.Account.id)
+        .where(models.Account.id == actor.account_id)
+        .with_for_update()
+    )
+    row = db.scalar(
+        select(models.ToolSet).where(
+            models.ToolSet.account_id == actor.account_id,
+            models.ToolSet.protected_empty.is_(True),
+        )
+    )
+    if row is None:
+        row = models.ToolSet(
+            account_id=actor.account_id,
+            created_by=actor.id,
+            name="No tools",
+            slug=f"no-tools-{uuid4().hex}",
+            enabled=True,
+            include_builtins=False,
+            protected_empty=True,
+        )
+        db.add(row)
+        db.flush()
+    if row.include_builtins or row.members or row.rules:
+        raise ValueError("No tools selection changed")
+    return row
+
+
 def remove(db: Session, account_id: UUID, set_id: UUID) -> None:
     """Refuse removal while a key or sign-in connection references the set."""
     from preloop.models.crud import crud_user_invitation
 
     crud_user_invitation.release_expired_set(db, account_id=account_id, set_id=set_id)
     row = locked_set(db, account_id, set_id)
+    if row.protected_empty:
+        raise ValueError("No tools is a protected selection")
     callers = bound_callers(db, account_id).get(set_id)
     if callers:
         raise ValueError("Unbind these callers first: " + ", ".join(sorted(callers)))
@@ -634,7 +674,8 @@ def bind_client(
 
 
 PrincipalKind = Literal["users", "teams", "agents"]
-PRINCIPALS = {
+Principal = models.User | models.Team | models.ManagedAgent
+PRINCIPALS: dict[str, tuple[type[Principal], Any]] = {
     "users": (models.User, models.User.username),
     "teams": (models.Team, models.Team.name),
     "agents": (models.ManagedAgent, models.ManagedAgent.display_name),
@@ -657,7 +698,7 @@ def bind_principal(
         .where(model.account_id == account_id, model.id == subject_id)
         .with_for_update()
     )
-    if subject is None:
+    if not isinstance(subject, Principal):
         raise LookupError("Caller unavailable")
     subject.tool_set_id = set_id
     db.commit()
@@ -666,10 +707,11 @@ def bind_principal(
 def assignment_choices(db: Session, account_id: UUID) -> list[dict[str, Any]]:
     """List non-secret account caller labels and their direct assignment."""
     choices = []
-    for kind, (model, label) in {
+    callers: dict[str, tuple[type[Principal | models.ApiKey], Any]] = {
         **PRINCIPALS,
         "keys": (models.ApiKey, models.ApiKey.name),
-    }.items():
+    }
+    for kind, (model, label) in callers.items():
         query = select(model.id, label, model.tool_set_id).where(
             model.account_id == account_id
         )
@@ -711,7 +753,8 @@ def assignment_choices(db: Session, account_id: UUID) -> list[dict[str, Any]]:
 
 def export_policy_sets(db: Session, account_id: UUID) -> list[dict[str, Any]]:
     """Serialize portable names and exclude all assignments."""
-    rows = list_sets(db, account_id)
+    # The internal revocation ceiling cannot be edited or restored by policy import.
+    rows = [row for row in list_sets(db, account_id) if not row.protected_empty]
     if not rows:
         return []
     names = dict(
@@ -731,12 +774,15 @@ def export_policy_sets(db: Session, account_id: UUID) -> list[dict[str, Any]]:
             read_only=row.read_only,
             approve_changes=row.approve_changes,
             members=[
-                dict(server=names.get(m.mcp_server_id), tool_name=m.tool_name)
+                dict(
+                    server=names.get(m.mcp_server_id) if m.mcp_server_id else None,
+                    tool_name=m.tool_name,
+                )
                 for m in row.members
             ],
             rules=[
                 dict(
-                    server=names.get(r.mcp_server_id),
+                    server=names.get(r.mcp_server_id) if r.mcp_server_id else None,
                     tool_name=r.tool_name,
                     decision=r.decision,
                     **({"preset": r.preset} if r.preset else {}),
