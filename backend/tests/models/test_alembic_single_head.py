@@ -75,6 +75,22 @@ def test_alembic_head_is_reachable_from_base() -> None:
     )
 
 
+def test_rolling_upgrade_path_is_linear() -> None:
+    """Rolling upgrades follow one parent at a time back to the supported floor."""
+    script = _script_directory()
+    baseline = "20270216_tool_sets"
+    revision = script.get_current_head()
+    assert revision is not None
+    while revision != baseline:
+        step = script.get_revision(revision)
+        assert step is not None, f"Missing rollout revision {revision}"
+        assert not step.dependencies, f"Unexpected dependency at {step.revision}"
+        assert isinstance(step.down_revision, str), (
+            f"Expected a single parent for {step.revision} down to {baseline}"
+        )
+        revision = step.down_revision
+
+
 def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     """Preserve published chains and converge on one migration head."""
     script = _script_directory()
@@ -880,13 +896,9 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     console_preference = script.get_revision("20270218_console_preference")
     assert console_preference.down_revision == set_rules.revision
     holds = script.get_revision("agent_holds")
-    assert holds.down_revision == set_rules.revision
+    assert holds.down_revision == console_preference.revision
     sessions = script.get_revision("work_16")
-    assert sessions.down_revision == set_rules.revision
+    assert sessions.down_revision == holds.revision
     console_merge = script.get_revision("20270218_console_merge")
-    assert set(console_merge.down_revision) == {
-        console_preference.revision,
-        holds.revision,
-        sessions.revision,
-    }
+    assert console_merge.down_revision == sessions.revision
     assert script.get_heads() == [console_merge.revision]
