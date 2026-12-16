@@ -25,6 +25,7 @@ import { getConsoleReaderIdentity } from '../../utils/console-auth-identity';
 import { matchesConsoleReader } from '../../console-session';
 import { hasPermission } from '../../permissions';
 import { consoleHref } from '../../console-route-aliases';
+import { pressConsoleLink } from '../../console-transition';
 import { isNewConsole } from '../../utils/console-preferences';
 import {
   FLOW_SNAPSHOT_PREFIX,
@@ -2773,6 +2774,7 @@ export class FlowsView extends LitElement {
                 <a
                   href=${row.detailUrl}
                   title=${row.name}
+                  @pointerdown=${pressConsoleLink}
                   @pointerenter=${paged.warmRow}
                   @focus=${paged.warmRow}
                   >${row.name}</a
