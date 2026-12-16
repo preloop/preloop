@@ -133,6 +133,7 @@ def _argument_rows(tool: str, args: dict[str, Any]) -> list[tuple[str, str]]:
             "Rule",
             "Requests",
             "Explanation",
+            "Agent reason",
         }:
             label = f"Argument {label}"
         rows.append((label, _display(display, 160) or '""'))
@@ -143,6 +144,7 @@ def approval_context(
     *,
     tool_name: str | None,
     summary: str | None = None,
+    agent_reasoning: str | None = None,
     rule_context: dict[str, Any] | None = None,
     tool_args: dict[str, Any] | None = None,
     server_name: str | None = None,
@@ -153,6 +155,7 @@ def approval_context(
 
     Args:
         tool_name: Name of the gated action.
+        agent_reasoning: Untrusted reason supplied by the caller.
         summary: Server-generated ask for runner consent.
         rule_context: Stored rule and optional runner snapshot.
         tool_args: Stored arguments after account-level redaction.
@@ -189,6 +192,7 @@ def approval_context(
     if rule_name and rule_name == str(context.get("expression") or "").strip():
         rule_name = "Access rule"
     rows = [
+        ("Agent reason", _display(agent_reasoning or "", 500)),
         caller,
         ("Tool", tool),
         ("Server", _display(server_name or "")),
@@ -232,6 +236,7 @@ def approval_context_for_request(
         ]
     return approval_context(
         tool_name=request.tool_name,
+        agent_reasoning=getattr(request, "agent_reasoning", None),
         summary=getattr(request, "summary", None),
         rule_context=getattr(request, "rule_context", None),
         tool_args=request.tool_args,

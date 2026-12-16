@@ -1010,6 +1010,7 @@ class ApprovalService:
                     reading,
                     tool_args,
                     stored_tool_args,
+                    profile if descriptor else None,
                 )
                 if evidence is not None:
                     stored_evidence = await self._storage_redacted_tool_args(

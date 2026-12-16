@@ -93,7 +93,7 @@ def resolve_profile(
 
 
 def visible_inspection(
-    binding: Any, original: Any, stored: Any
+    binding: Any, original: Any, stored: Any, profile: Profile | None = None
 ) -> dict[str, Any] | None:
     """Withhold derived data whenever storage or credential handling hides input."""
     from preloop.services.sensitive_data.reference import is_reference_record
@@ -103,7 +103,15 @@ def visible_inspection(
     if redact_agent_config(redact_dict(original)) != original:
         return None
     return redact_agent_config(
-        {"complete": binding["complete"], "requests": binding["requests"]}
+        {
+            "complete": binding["complete"],
+            "requests": binding["requests"],
+            **(
+                {"language": profile.language, "argument": profile.argument}
+                if profile
+                else {}
+            ),
+        }
     )
 
 

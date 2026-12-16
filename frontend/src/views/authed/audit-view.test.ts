@@ -26,6 +26,7 @@ describe('AuditView', () => {
     };
     render(view._renderEventDetails(details), container);
     const content = container.textContent || '';
+    expect(container.querySelector('approval-request-content')).to.exist;
     expect(content).to.contain('PUT /zones/demo');
     expect(content).to.contain('could not be fully read');
     expect(content.indexOf('Requests')).to.be.lessThan(

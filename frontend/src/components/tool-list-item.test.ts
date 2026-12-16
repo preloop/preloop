@@ -12,7 +12,7 @@ import type { ToolListItem } from './tool-list-item';
  *  - Opening the justification dialog populates current mode
  *  - Saving with an existing config_id calls updateToolConfiguration
  *  - Saving without config_id creates a new configuration first
- *  - Disabled mode sends null as justification_mode
+ *  - Inheritance sends null as justification_mode
  *  - tool-updated event fires after save
  */
 describe('ToolListItem – justification settings', () => {
@@ -110,14 +110,14 @@ describe('ToolListItem – justification settings', () => {
     expect((el as any)._justificationMode).to.equal('required');
   });
 
-  it('defaults justification mode to disabled when tool has no mode', async () => {
+  it('inherits the account setting when tool has no mode', async () => {
     stubApi();
     const el = await createItem({ justification_mode: null });
 
     (el as any)._openJustificationDialog();
     await el.updateComplete;
 
-    expect((el as any)._justificationMode).to.equal('disabled');
+    expect((el as any)._justificationMode).to.equal('inherit');
   });
 
   it('creates new config when saving justification on tool without config_id', async () => {
@@ -168,11 +168,11 @@ describe('ToolListItem – justification settings', () => {
     expect(body.justification_mode).to.equal('optional');
   });
 
-  it('sends null justification_mode when mode is disabled', async () => {
+  it('sends null justification_mode when inheriting', async () => {
     stubApi({ configId: 'cfg-1' });
     const el = await createItem({ config_id: 'cfg-1' });
 
-    (el as any)._justificationMode = 'disabled';
+    (el as any)._justificationMode = 'inherit';
     await (el as any)._saveJustificationMode();
 
     const updateCall = fetchStub.getCalls().find((c) => {

@@ -11652,6 +11652,7 @@ export async function saveSuggestedRules(
 }
 
 export interface RecentToolCall {
+  inspection?: import('./utils/argument-language').Inspection;
   event_id?: string | null;
   arguments: Record<string, unknown>;
   called_at?: string | null;

@@ -574,7 +574,10 @@ def _log_policy_decision_async(
                 from preloop.services.code_call_profiles import visible_inspection
 
                 summary = visible_inspection(
-                    inspected[1] or {"requests": [], "complete": False}, tool_args, args
+                    inspected[1] or {"requests": [], "complete": False},
+                    tool_args,
+                    args,
+                    inspected[0],
                 )
                 # A path assembled from constants can contain a sensitive value
                 # even when no individual source literal triggered redaction.

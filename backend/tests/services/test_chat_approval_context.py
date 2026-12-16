@@ -414,3 +414,24 @@ def test_private_approval_recipient_and_expiry_notice(provider: str) -> None:
     assert notice in text
     if provider == "teams":
         assert presentation["card"]["content"]["body"][-1]["text"] == notice
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("provider", "delivery"), DELIVERIES)
+async def test_intent_before_arguments(
+    provider: str, delivery: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Show the agent's statement separately from the generated summary."""
+    payload = await render(
+        provider,
+        delivery,
+        {
+            "tool_name": "query",
+            "summary": "Allow query?",
+            "agent_reasoning": "Check remaining capacity",
+            "tool_args": {"region": "west"},
+        },
+        monkeypatch,
+    )
+    text = body(provider, delivery, payload)
+    assert text.index("Check remaining capacity") < text.index("west")

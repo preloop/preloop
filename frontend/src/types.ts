@@ -1242,6 +1242,7 @@ export interface SubjectGovernanceResponse {
  * carries no explicit per-agent value. Final fallback is "enforce".
  */
 export interface AccountGovernanceDefaults {
+  justification_mode?: 'off' | 'optional' | 'required';
   native_tool_approvals?: 'enforce' | 'off' | null;
   approval_workflow_id?: string | null;
 }
@@ -3009,6 +3010,8 @@ export interface ApprovalRuleContext {
     connection_id?: string;
   };
   code_inspection?: {
+    language?: string;
+    argument?: string;
     complete: boolean;
     requests: { method: string; path: string; resolved: boolean }[];
   };

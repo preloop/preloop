@@ -95,7 +95,7 @@ tools:
 preloop policy apply production-safeguards.yaml
 ```
 
-The request arrives where you are. If nobody answers within ten minutes, the call is declined. [Policy as code](docs/guide/concepts/policy-as-code.md) · [Approval channels](docs/guide/approvals/notifications.md) · [Timeout decisions](docs/guide/approvals/timeout-decisions.md)
+Use [Ask agents why](docs/guide/approvals/justification.md) to set an account default and override it for individual tools. The request arrives where you are. If nobody answers within ten minutes, the call is declined. [Policy as code](docs/guide/concepts/policy-as-code.md) · [Approval channels](docs/guide/approvals/notifications.md) · [Timeout decisions](docs/guide/approvals/timeout-decisions.md)
 
 <p align="center">
   <img alt="An approval request on a phone, with the tool arguments, Approve and Decline, next to the agent session that is waiting for the decision" src="frontend/public/assets/screenshots/quickstart/mobile_approval.png" style="width: 100%; max-width: 720px; border-radius: 12px;" />

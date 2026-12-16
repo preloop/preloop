@@ -38797,6 +38797,14 @@ components:
       description: Account-scoped gateway usage summary.
     AccountGovernanceDefaults:
       properties:
+        justification_mode:
+          type: string
+          enum:
+          - 'off'
+          - optional
+          - required
+          title: Justification Mode
+          default: 'off'
         native_tool_approvals:
           anyOf:
           - type: string
@@ -82468,11 +82476,12 @@ components:
           anyOf:
           - type: string
             enum:
+            - 'off'
             - optional
             - required
           - type: 'null'
           title: Justification Mode
-          description: 'Justification parameter mode: null (disabled), ''optional'',
+          description: 'Justification parameter mode: null (inherit), ''off'', ''optional'',
             or ''required'''
         account_id:
           type: string
@@ -82647,11 +82656,12 @@ components:
           anyOf:
           - type: string
             enum:
+            - 'off'
             - optional
             - required
           - type: 'null'
           title: Justification Mode
-          description: 'Justification parameter mode: null (disabled), ''optional'',
+          description: 'Justification parameter mode: null (inherit), ''off'', ''optional'',
             or ''required'''
       type: object
       title: ToolConfigurationUpdate

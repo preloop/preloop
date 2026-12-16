@@ -2385,13 +2385,16 @@ async def update_account_governance_defaults_endpoint(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Approval workflow not found in this account",
             )
-    account.meta_data = set_account_governance_defaults(
-        account.meta_data or {},
-        defaults=payload.model_dump(),
-    )
-    db.add(account)
-    db.commit()
-    db.refresh(account)
+
+    def save_defaults() -> Account:
+        """Merge only fields the editor owns under the account write lock."""
+        locked = crud_account.lock_for_update(db, account_id=account.id)
+        defaults = get_account_governance_defaults(locked.meta_data)
+        defaults.update(payload.model_dump(exclude_unset=True))
+        meta = set_account_governance_defaults(locked.meta_data, defaults=defaults)
+        return crud_account.update(db, db_obj=locked, obj_in={"meta_data": meta})
+
+    account = await run_db_off_loop(save_defaults)
     invalidate_account_governance_cache(str(account.id))
     return _governance_defaults_response(db, account)
 
