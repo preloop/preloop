@@ -40,9 +40,9 @@ class ToolConfigurationBase(BaseModel):
     custom_config: Optional[Dict[str, Any]] = Field(
         None, description="Additional configuration options"
     )
-    justification_mode: Optional[Literal["optional", "required"]] = Field(
+    justification_mode: Optional[Literal["off", "optional", "required"]] = Field(
         None,
-        description="Justification parameter mode: null (disabled), 'optional', or 'required'",
+        description="Justification parameter mode: null (inherit), 'off', 'optional', or 'required'",
     )
 
 

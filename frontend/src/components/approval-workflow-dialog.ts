@@ -1,3 +1,4 @@
+import './approval-intent-setting';
 import {
   listChatConnections,
   listSlackChannels,
@@ -1146,6 +1147,7 @@ DENY if:
           ></sl-textarea>
         </div>
 
+        ${this.open ? html`<approval-intent-setting></approval-intent-setting>` : null}
         <div class="form-row workflow-type-row">
           <div class="form-field">
             <label class="form-label">Type</label>

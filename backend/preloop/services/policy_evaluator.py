@@ -583,7 +583,10 @@ def _log_policy_decision_async(
 
                 root = inspection_root(inspected[0])
                 summary = visible_inspection(
-                    inspected[1] or empty_inspection(root), tool_args, args
+                    inspected[1] or empty_inspection(root),
+                    tool_args,
+                    args,
+                    inspected[0],
                 )
                 # A path assembled from constants can contain a sensitive value
                 # even when no individual source literal triggered redaction.

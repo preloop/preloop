@@ -62,9 +62,13 @@
     "@tanstack/table-core": "^9.3.1",
     "ansi_up": "^6.0.2",
     "dompurify": "^3.5.1",
+    "highlight.js": "^11.13.0",
+    "js-tokens": "^10.0.3",
     "lit": "^3.3.3",
+    "lowlight": "^3.3.0",
     "marked": "^18.4.1",
-    "qrcode-generator": "^2.0.4"
+    "qrcode-generator": "^2.0.4",
+    "unraw": "^3.0.0"
   },
   "devDependencies": {
     "@open-wc/testing": "^5.0.0",

@@ -85,6 +85,22 @@ describe('ApprovalsView', () => {
     };
   }
 
+  it('shows intent alongside a summary and opens the argument reader', async () => {
+    const element = await renderList([
+      baseRequest({
+        summary: 'Check files',
+        agent_reasoning: 'Verify the export',
+        tool_args: { code: 'const x = 1;' },
+      }),
+    ]);
+    expect(element.shadowRoot!.textContent).to.include('Verify the export');
+    element
+      .shadowRoot!.querySelector<HTMLElement>('summary.arguments')!
+      .click();
+    await waitUntil(
+      () => !!element.shadowRoot!.querySelector('approval-request-content')
+    );
+  });
   it('shows recovery guidance on the first native delivery warning', async () => {
     const element = await renderList([
       baseRequest({

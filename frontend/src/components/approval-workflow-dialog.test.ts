@@ -18,6 +18,37 @@ describe('ApprovalWorkflowDialog', () => {
     localStorage.clear();
   });
 
+  it('saves only the account intent field from the workflow', async () => {
+    fetchStub.callsFake(
+      async (url: string, init?: RequestInit) =>
+        new Response(
+          JSON.stringify(
+            url.toString().includes('governance-defaults')
+              ? {
+                  defaults: init?.body
+                    ? JSON.parse(String(init.body))
+                    : { justification_mode: 'optional' },
+                }
+              : []
+          )
+        )
+    );
+    const el = await fixture(
+      html`<approval-workflow-dialog open></approval-workflow-dialog>`
+    );
+    const field = el.shadowRoot!.querySelector('approval-intent-setting');
+    expect(field).to.exist;
+    await waitUntil(() => !!field!.shadowRoot?.querySelector('sl-select'));
+    const select = field!.shadowRoot!.querySelector('sl-select')!;
+    expect(select.value).to.equal('optional');
+    select.value = 'required';
+    select.dispatchEvent(new Event('sl-change'));
+    await waitUntil(() =>
+      fetchStub
+        .getCalls()
+        .some((c) => c.args[1]?.body === '{"justification_mode":"required"}')
+    );
+  });
   it('explains the inclusive threshold and preserves the zero endpoint', async () => {
     fetchStub.resolves(new Response('{}'));
     const el = await fixture<ApprovalWorkflowDialog>(
