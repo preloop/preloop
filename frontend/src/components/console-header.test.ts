@@ -126,6 +126,59 @@ describe('console-header user menu trigger', () => {
  * Only unread notification rows put a red number on the bell.
  * Published findings and live approval counts belong on the Attention link.
  */
+describe('console-header in the new frame', () => {
+  let restoreFetch: () => void;
+
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'test-token');
+    restoreFetch = stubFetch();
+    (window as any).BRAND_CONFIG = {
+      ...((window as any).BRAND_CONFIG ?? {}),
+      name: 'Preloop',
+      docs_url: 'https://docs.example.com',
+    };
+  });
+
+  afterEach(() => {
+    restoreFetch();
+    localStorage.removeItem('accessToken');
+  });
+
+  it('keeps only account, Find, Add and person in the bar and moves Help into the person menu', async () => {
+    const el = await fixture<ConsoleHeader>(
+      html`<console-header new-frame></console-header>`
+    );
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    expect(root.querySelector('.help-menu')).to.equal(null);
+    expect(root.querySelector('.attention-link')).to.equal(null);
+    const bell = root
+      .querySelector('.notification-button')!
+      .closest('sl-dropdown')!;
+    expect(getComputedStyle(bell).display).to.equal('none');
+    const help = root.querySelector('[data-testid="person-help"]');
+    expect(help?.textContent).to.contain('Help');
+    expect(
+      help?.querySelector('sl-menu[slot="submenu"]')?.textContent
+    ).to.contain('Documentation');
+    expect(root.textContent).to.contain('Notifications');
+    expect(root.textContent).not.to.contain('Notification preferences');
+  });
+
+  it('keeps the bell and help in the old frame', async () => {
+    const el = await fixture<ConsoleHeader>(
+      html`<console-header></console-header>`
+    );
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    expect(root.querySelector('[data-testid="person-help"]')).to.equal(null);
+    const bell = root
+      .querySelector('.notification-button')!
+      .closest('sl-dropdown')!;
+    expect(getComputedStyle(bell).display).not.to.equal('none');
+  });
+});
+
 describe('console-header notification button', () => {
   let restoreFetch: () => void;
   let el: ConsoleHeader;

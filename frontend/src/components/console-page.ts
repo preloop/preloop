@@ -37,6 +37,16 @@ export function consolePage(
   const allowed = (id: string): boolean =>
     tree.some((entry) => entry.id === id);
   switch (owner) {
+    case 'home':
+      if (legacy === '') page.title = 'Home';
+      break;
+    case 'inbox':
+      if (legacy === 'attention') page.title = 'Inbox';
+      break;
+    case 'sessions':
+      if (legacy === 'sessions' || legacy === 'runtime-sessions')
+        page.title = 'Sessions';
+      break;
     case 'agents': {
       if (legacy.startsWith('agents/')) break;
       const ci = links.find((item) => item.href.endsWith('/ci'));

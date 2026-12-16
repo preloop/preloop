@@ -92,6 +92,9 @@ function consoleApi(url: string, init?: RequestInit): Response | null {
       home_tab: null,
     });
   }
+  if (url.endsWith('/api/v1/account/details')) {
+    return json({ id: 'account-1', organization_name: 'Example Org' });
+  }
   if (url.endsWith('/api/v1/console/navigation')) {
     return json({
       scope: 'synthetic-scope',
@@ -972,5 +975,22 @@ describe('console frame in the shell', () => {
           ),
       'first page warmed'
     );
+  });
+
+  it('shows the account name in the new top bar with a single membership', async () => {
+    choice = true;
+    const el = await mount();
+    await waitUntil(
+      () =>
+        el
+          .shadowRoot!.querySelector('[data-testid="frame-account"]')
+          ?.textContent?.includes('Example Org'),
+      'account name'
+    );
+    await setNewConsole(false);
+    await el.updateComplete;
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="frame-account"]')
+    ).to.equal(null);
   });
 });

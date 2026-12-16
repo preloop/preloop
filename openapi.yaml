@@ -28267,8 +28267,7 @@ paths:
       tags:
       - Flows
       summary: Recover Native Review Execution
-      description: Recover a failed, resultless GitHub App review on its original
-        candidate.
+      description: Recover an eligible failed GitHub App review on its original candidate.
       operationId: recover_native_review_execution_api_v1_flows_executions__execution_id__recover_native_review_post
       security:
       - bearerAuth: []

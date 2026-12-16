@@ -507,6 +507,25 @@ describe('console placement', () => {
     }
   });
 
+  it('names Home, Inbox and Sessions in the new words', () => {
+    const all = {
+      can: () => true,
+      feature: () => true,
+      capability: () => true,
+      fleetAllowed: true,
+      superuser: false,
+      ciSetup: true,
+    };
+    expect(consolePage('/console', '', all).title).to.equal('Home');
+    expect(consolePage('/console/inbox', '', all).title).to.equal('Inbox');
+    expect(consolePage('/console/attention', '', all).title).to.equal('Inbox');
+    expect(consolePage('/console/sessions', '', all).title).to.equal(
+      'Sessions'
+    );
+    expect(consolePage('/console/runs', '', all).title).to.equal('Runs');
+    expect(consolePage('/console/audit', '', all).title).to.equal('Audit log');
+  });
+
   it('does not advertise disabled plugins or unavailable settings', () => {
     const member = {
       can: () => false,
