@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Optional
 from sqlalchemy import (
     BigInteger,
     DateTime,
+    FetchedValue,
     ForeignKey,
     Index,
     Integer,
@@ -157,8 +158,8 @@ class RuntimeSessionActivity(Base):
     metadata_bytes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     reader_revision: Mapped[int] = mapped_column(
         BigInteger,
-        server_default=text("nextval('session_reader_revision')"),
-        onupdate=text("nextval('session_reader_revision')"),
+        server_default="0",
+        server_onupdate=FetchedValue(),
         deferred=True,
     )
     timestamp: Mapped[datetime] = mapped_column(

@@ -78,11 +78,6 @@ def upgrade() -> None:
                 "reader_revision", sa.BigInteger(), nullable=False, server_default="0"
             ),
         )
-        op.alter_column(
-            table,
-            "reader_revision",
-            server_default=sa.text("nextval('session_reader_revision')"),
-        )
 
 
 def downgrade() -> None:
