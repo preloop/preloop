@@ -4,6 +4,9 @@ export const consoleRouteLoaders = {
   'oauth-consent-view': () => import('../views/authed/oauth-consent-view'),
   'dashboard-view': () =>
     import('../views/authed/dashboard-control-plane-view'),
+  'briefing-view': () => import('../views/authed/briefing-view'),
+  'start-view': () => import('../views/authed/start-view'),
+  'rollout-plan': () => import('../views/authed/rollout-plan'),
   'trackers-view': () => import('../views/authed/trackers-view'),
   'tracker-detail-view': () => import('../views/authed/tracker-detail-view'),
   'tracker-issue-view': () => import('../views/authed/tracker-issue-view'),

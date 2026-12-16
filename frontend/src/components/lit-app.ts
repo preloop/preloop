@@ -55,7 +55,23 @@ function consoleRedirect(destination: string, tab?: string): Route['action'] {
  */
 export function consoleChildRoutes(): Route[] {
   return [
+    // The new frame's Home; the old frame keeps today's dashboard.
+    {
+      path: '',
+      component: 'briefing-view',
+      matchesSearch: () => isNewConsole(),
+    },
     { path: '', component: 'dashboard-view' },
+    {
+      path: 'start',
+      component: 'start-view',
+      matchesSearch: () => isNewConsole(),
+    },
+    {
+      path: 'plan',
+      component: 'rollout-plan',
+      matchesSearch: () => isNewConsole(),
+    },
     {
       path: 'trackers',
       children: [
@@ -147,10 +163,14 @@ export function consoleChildRoutes(): Route[] {
     { path: '/agents/:agentId', component: 'agent-detail-view' },
     {
       path: '/onboarding',
-      action: (_context, commands) => {
-        // Legacy onboarding page removed; agents onboard from the
+      action: (context, commands) => {
+        // The new frame's Start owns onboarding; the old frame keeps the
         // Agents page (or the dashboard get-started wizard).
-        return commands.redirect('/console/agents');
+        return commands.redirect(
+          (isNewConsole() ? '/console/start' : '/console/agents') +
+            context.search +
+            context.hash
+        );
       },
     },
     // Cost is a nav group like Audit and Settings: Spend answers "what

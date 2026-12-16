@@ -1,0 +1,308 @@
+"""Conditional writes to the shared rollout plan's step metadata.
+
+Only who owns a step and whether it was skipped are stored. Whether a step
+is verified is always derived from evidence (see ``console_setup``).
+"""
+
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from preloop.models import models
+
+STEP_KEYS: tuple[str, ...] = models.PLAN_STEP_KEYS
+REASON_LIMIT = 1000
+
+
+class StaleStepError(Exception):
+    """The submitted revision is older than the stored one."""
+
+    def __init__(self, current: models.ConsolePlanStep) -> None:
+        """Carry the winning row so the caller can show it.
+
+        Args:
+            current: The step as stored now.
+        """
+        super().__init__("This step changed. Review it again.")
+        self.current = current
+
+
+class InvalidStepChangeError(ValueError):
+    """The change is not allowed for this step or recipient."""
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def list_steps(db: Session, account_id: UUID) -> dict[str, models.ConsolePlanStep]:
+    """Return stored step metadata keyed by step.
+
+    Args:
+        db: Active session.
+        account_id: The account.
+
+    Returns:
+        Rows keyed by ``step_key``; a missing key has no metadata yet.
+    """
+    rows = db.scalars(
+        select(models.ConsolePlanStep)
+        .where(models.ConsolePlanStep.account_id == account_id)
+        .execution_options(populate_existing=True)
+    ).all()
+    return {row.step_key: row for row in rows}
+
+
+def ensure_steps(
+    db: Session, account_id: UUID, creator_id: UUID, scope: dict[str, Any]
+) -> dict[str, models.ConsolePlanStep]:
+    """Create the six rows once, owned by the creator. Idempotent.
+
+    Args:
+        db: Active session.
+        account_id: The account.
+        creator_id: The editor who started the plan.
+        scope: Intended scope, for example the selected rails.
+
+    Returns:
+        All six rows keyed by step.
+    """
+    for key in STEP_KEYS:
+        db.execute(
+            insert(models.ConsolePlanStep)
+            .values(
+                id=models.ConsolePlanStep.generate_id(),
+                account_id=account_id,
+                step_key=key,
+                scope=scope,
+                owner_id=creator_id,
+                history=[
+                    {
+                        "action": "created",
+                        "actor": str(creator_id),
+                        "at": _now().isoformat(),
+                    }
+                ],
+                revision=1,
+            )
+            .on_conflict_do_nothing(constraint="uq_console_plan_step")
+        )
+    db.flush()
+    return list_steps(db, account_id)
+
+
+def _locked(
+    db: Session, account_id: UUID, key: str, revision: int
+) -> models.ConsolePlanStep:
+    if key not in STEP_KEYS:
+        raise InvalidStepChangeError("Unknown step")
+    row = db.scalar(
+        select(models.ConsolePlanStep)
+        .where(
+            models.ConsolePlanStep.account_id == account_id,
+            models.ConsolePlanStep.step_key == key,
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if row is None:
+        raise InvalidStepChangeError("This plan has not started.")
+    if row.revision != revision:
+        raise StaleStepError(row)
+    return row
+
+
+def _record(row: models.ConsolePlanStep, entry: dict[str, Any]) -> None:
+    row.history = [*row.history, {**entry, "at": _now().isoformat()}]
+    row.revision += 1
+
+
+def hand_off(
+    db: Session,
+    user: models.User,
+    key: str,
+    *,
+    revision: int,
+    owner: models.User | None = None,
+    invitation: models.UserInvitation | None = None,
+) -> models.ConsolePlanStep:
+    """Assign a step to a member, or bind it to a pending invitation.
+
+    A pending invitation keeps the current owner until it is accepted, so
+    the step is never left without someone responsible. Assignment alone
+    confers no rights.
+
+    Args:
+        db: Active session.
+        user: The plan editor making the change.
+        key: Step key.
+        revision: The revision the editor saw.
+        owner: An active member of the same account.
+        invitation: A pending invitation of the same account.
+
+    Returns:
+        The updated row.
+
+    Raises:
+        StaleStepError: When the step changed since ``revision``.
+        InvalidStepChangeError: On a recipient outside the account or inactive.
+    """
+    if (owner is None) == (invitation is None):
+        raise InvalidStepChangeError("Choose one person or one invitation.")
+    row = _locked(db, user.account_id, key, revision)
+    if owner is not None:
+        if owner.account_id != user.account_id or not owner.is_active:
+            raise InvalidStepChangeError("Choose someone in this account.")
+        if row.owner_id == owner.id and row.invitation_id is None:
+            return row
+        row.owner_id = owner.id
+        row.invitation_id = None
+        row.assigned_by_id = user.id
+        _record(
+            row, {"action": "assigned", "actor": str(user.id), "owner": str(owner.id)}
+        )
+    else:
+        assert invitation is not None
+        if invitation.account_id != user.account_id or invitation.status != "pending":
+            raise InvalidStepChangeError("This invitation is no longer pending.")
+        if row.invitation_id == invitation.id:
+            return row
+        row.invitation_id = invitation.id
+        row.assigned_by_id = user.id
+        _record(
+            row,
+            {
+                "action": "invited",
+                "actor": str(user.id),
+                "invitation": str(invitation.id),
+            },
+        )
+    db.flush()
+    return row
+
+
+def skip(
+    db: Session, user: models.User, key: str, *, revision: int, reason: str
+) -> models.ConsolePlanStep:
+    """Record why a step can wait. It never counts as verified.
+
+    Args:
+        db: Active session.
+        user: The plan editor.
+        key: Step key.
+        revision: The revision the editor saw.
+        reason: Free text; surrounding whitespace is trimmed.
+
+    Returns:
+        The updated row.
+
+    Raises:
+        StaleStepError: When the step changed since ``revision``.
+        InvalidStepChangeError: On a blank or overlong reason.
+    """
+    text = reason.strip()
+    if not text:
+        raise InvalidStepChangeError("Enter a reason.")
+    if len(text) > REASON_LIMIT:
+        raise InvalidStepChangeError("Keep the reason under 1000 characters.")
+    row = _locked(db, user.account_id, key, revision)
+    row.skipped_reason = text
+    row.skipped_by_id = user.id
+    row.skipped_at = _now()
+    _record(row, {"action": "skipped", "actor": str(user.id), "reason": text})
+    db.flush()
+    return row
+
+
+def restore(
+    db: Session, user: models.User, key: str, *, revision: int
+) -> models.ConsolePlanStep:
+    """Undo a skip; the next read checks live evidence again.
+
+    Args:
+        db: Active session.
+        user: The plan editor.
+        key: Step key.
+        revision: The revision the editor saw.
+
+    Returns:
+        The updated row.
+
+    Raises:
+        StaleStepError: When the step changed since ``revision``.
+    """
+    row = _locked(db, user.account_id, key, revision)
+    if row.skipped_reason is None:
+        return row
+    row.skipped_reason = None
+    row.skipped_by_id = None
+    row.skipped_at = None
+    _record(row, {"action": "restored", "actor": str(user.id)})
+    db.flush()
+    return row
+
+
+def route_accepted_invitation(
+    db: Session, invitation: models.UserInvitation, member: models.User
+) -> list[models.ConsolePlanStep]:
+    """Hand bound steps to the person who accepted, exactly once.
+
+    Only the intended invitation moves a step, and only to a member of the
+    same account. A second call finds nothing bound and changes nothing.
+
+    Args:
+        db: Active session.
+        invitation: The accepted invitation.
+        member: The membership created or joined by accepting.
+
+    Returns:
+        The steps that moved.
+    """
+    if member.account_id != invitation.account_id:
+        return []
+    rows = db.scalars(
+        select(models.ConsolePlanStep)
+        .where(models.ConsolePlanStep.invitation_id == invitation.id)
+        .with_for_update()
+    ).all()
+    for row in rows:
+        row.owner_id = member.id
+        row.invitation_id = None
+        _record(
+            row,
+            {
+                "action": "accepted",
+                "actor": str(member.id),
+                "invitation": str(invitation.id),
+            },
+        )
+    db.flush()
+    return list(rows)
+
+
+def assigned_to(db: Session, user: models.User) -> list[models.ConsolePlanStep]:
+    """Steps someone else handed to this member and that are not skipped.
+
+    Args:
+        db: Active session.
+        user: The member.
+
+    Returns:
+        Their assigned steps.
+    """
+    step = models.ConsolePlanStep
+    return list(
+        db.scalars(
+            select(step).where(
+                step.account_id == user.account_id,
+                step.owner_id == user.id,
+                step.assigned_by_id.is_not(None),
+                step.assigned_by_id != user.id,
+                step.skipped_reason.is_(None),
+            )
+        ).all()
+    )

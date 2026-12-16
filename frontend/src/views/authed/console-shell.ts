@@ -1396,6 +1396,16 @@ export class ConsoleShell extends LitElement {
     // A bare Sessions address has a different default in each frame.
     // Pin the open list before a switch so reloading keeps the same reader.
     let remountList = false;
+    // Home has a different page in each frame. A cold visit can mount the
+    // old dashboard before the frame choice resolves, so swap it here.
+    const home = this.firstElementChild?.localName;
+    if (
+      /^\/console\/?$/.test(this._currentPath) &&
+      (next ? home === 'dashboard-view' : home === 'briefing-view')
+    )
+      remountList = true;
+    // A frame-only page (the rollout plan) is not found until then.
+    if (next && home === 'not-found-view') remountList = true;
     if (this._permissionsLoaded && this._currentPath === '/console/sessions') {
       const url = new URL(window.location.href);
       const conversations =
