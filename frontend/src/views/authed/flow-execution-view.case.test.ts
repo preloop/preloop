@@ -345,6 +345,19 @@ describe('FlowExecutionView in the new console', () => {
     expect(frame.heading).to.include('is running');
   });
 
+  it('keeps Open conversation for a run started from a conversation', async () => {
+    stubFetch(
+      execution({ trigger_event_details: { _conversation_id: 'conv-1' } }),
+      runCase()
+    );
+    const { view } = await mount();
+    expect(
+      view
+        .shadowRoot!.querySelector('[data-testid="open-conversation"]')!
+        .getAttribute('href')
+    ).to.equal('/console/flow-conversations/conv-1/talk');
+  });
+
   it('keeps the run when the case read fails', async () => {
     stubFetch(execution(), 500);
     const { frame } = await mount();

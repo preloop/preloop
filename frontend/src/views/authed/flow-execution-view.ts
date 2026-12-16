@@ -6294,6 +6294,16 @@ ${execution.resolved_input_prompt}</pre>
                 : nothing
             }
             <sl-button size="small" @click=${copyLink}>Copy link</sl-button>
+            ${
+              execution.trigger_event_details?._conversation_id
+                ? html`<sl-button
+                    size="small"
+                    data-testid="open-conversation"
+                    href=${`/console/flow-conversations/${execution.trigger_event_details._conversation_id}/talk`}
+                    >Open conversation</sl-button
+                  >`
+                : nothing
+            }
           </div>
           <div class="case-more">${this.renderHeaderActions(execution)}</div>
         </div>
