@@ -1,4 +1,6 @@
 import { consoleHref } from '../../console-route-aliases';
+import '../../components/review-setup';
+import { isNewConsole } from '../../utils/console-preferences';
 import '../../components/flow-review-grant';
 import '../../components/flow-conversation-list';
 import '../../components/flow-ci-health-card';
@@ -571,6 +573,20 @@ export class FlowView extends LitElement {
   private readonly loadEditorFlows = () =>
     (this.editorFlows ??= getAllFlowSummaries());
 
+  /**
+   * Hosted review setup (from #3209): only a new flow without an explicit
+   * preset link, and only in the new console.
+   */
+  private get reviewSetup(): boolean {
+    const params = new URLSearchParams(this._routeSearch);
+    return (
+      isNewConsole() &&
+      !this.flowId &&
+      params.get('setup') === 'reviews' &&
+      !params.has('preset_id')
+    );
+  }
+
   private async loadFlowData() {
     this.editorFlows = undefined;
     const generation = ++this.flowLoadGeneration;
@@ -587,6 +603,10 @@ export class FlowView extends LitElement {
     this.projects = [];
     this.organizations = [];
     this.recentExecutions = [];
+    if (this.reviewSetup) {
+      this.requestUpdate();
+      return;
+    }
 
     if (this.flowId) {
       this.isNew = false;
@@ -930,6 +950,7 @@ export class FlowView extends LitElement {
   }
 
   render() {
+    if (this.reviewSetup) return html`<review-setup></review-setup>`;
     if (!this.flowReady) {
       return html`
         <div
