@@ -5898,6 +5898,19 @@ async def otlp_tool_session_id(user_context: Any) -> Optional[str]:
     return str(session_id) if session_id is not None else None
 
 
+def flow_tool_names(tools: Any) -> list[str]:
+    """Read both current and legacy names from an execution's tool list."""
+    names = []
+    for tool in tools:
+        if isinstance(tool, str):
+            names.append(tool)
+        elif isinstance(tool, dict):
+            name = tool.get("tool_name") or tool.get("name")
+            if name:
+                names.append(name)
+    return names
+
+
 def flow_allowed_tool_names(
     allowed_flow_tools: Any, context: UserContext | None = None
 ) -> set[str]:
@@ -6010,17 +6023,7 @@ def create_user_context_from_scope(scope: dict) -> Optional[UserContext]:
             # Combine allowed_mcp_tools with tool names from allowed_mcp_servers
             allowed_mcp_tools = api_key.context_data.get("allowed_mcp_tools")
             if allowed_mcp_tools is not None:
-                # Extract tool names from the allowed_mcp_tools list
-                # This could be a list of strings or a list of dicts with "name" or "tool_name" key
-                allowed_flow_tools = []
-                for tool in allowed_mcp_tools:
-                    if isinstance(tool, str):
-                        allowed_flow_tools.append(tool)
-                    elif isinstance(tool, dict):
-                        # Support both "tool_name" (from DB schema) and "name" (legacy)
-                        tool_name = tool.get("tool_name") or tool.get("name")
-                        if tool_name:
-                            allowed_flow_tools.append(tool_name)
+                allowed_flow_tools = flow_tool_names(allowed_mcp_tools)
 
                 logger.info(
                     f"Flow execution context: execution_id={flow_execution_id}, "

@@ -120,6 +120,17 @@ class Preview:
     matched_rule_id: str | None = None
 
 
+@dataclass(frozen=True)
+class FlowSubject:
+    """Server-resolved execution scope, before a runtime key or run exists."""
+
+    owner: models.User
+    flow_id: UUID | None
+    name: str
+    tools: list[str]
+    agent_id: UUID | None = None
+
+
 @dataclass
 class _Caller:
     """The identity a live call from this subject would carry."""
@@ -413,7 +424,7 @@ def preview_access(
     db: Session,
     *,
     account_id: UUID,
-    subject_kind: SubjectKind,
+    subject_kind: SubjectKind | Literal["flow"],
     subject_id: str,
     tool_id: str,
     arguments: dict[str, Any],
@@ -421,15 +432,15 @@ def preview_access(
     assign_proposal: bool = False,
     private_copy: bool = False,
     invitee: Invitee | None = None,
-    draft_scope: DraftScope | None = None,
-    issued_key: IssuedKey | None = None,
+    flow: FlowSubject | None = None,
 ) -> Preview:
     """Explain the decision a live call would get, without side effects.
 
     Args:
         db: Database session. Nothing is added, flushed or committed.
         account_id: The operator's account; every reference must belong to it.
-        subject_kind: Member, agent, client, invitee or verified consent draft.
+        subject_kind: A saved caller, invitee or proposed flow execution.
+        flow: Server-resolved execution owner and allowed tools for a flow.
         subject_id: Member id, agent id, or ``<member id>:<client id>``.
         tool_id: ``builtin/<name>`` or ``<server id>/<upstream tool name>``.
         arguments: Sample arguments; used for conditions, never returned.
@@ -461,7 +472,30 @@ def preview_access(
 
     server_id, tool_name = parse_tool_id(tool_id)
     invitee_sources: list[tool_sets.AssignmentSource] | None = None
-    if subject_kind == "invitee":
+    user_id: UUID | None
+    agent_id: UUID | None
+    bound: UUID | None
+    if subject_kind == "flow":
+        if (
+            not flow
+            or flow.owner.account_id != account_id
+            or not flow.owner.is_active
+            or server_id is not None
+            or proposal is not None
+        ):
+            raise PreviewNotFoundError("Flow scope unavailable")
+        user_id, agent_id, bound = flow.owner.id, flow.agent_id, None
+        caller = _Caller(
+            str(account_id),
+            str(user_id),
+            runtime_principal_type="flow_execution",
+            managed_agent_id=str(agent_id) if agent_id else None,
+            runtime_principal_name=flow.name,
+            flow_id=str(flow.flow_id) if flow.flow_id else None,
+            allowed_flow_tools=flow.tools,
+        )
+        membership = Stage("membership", "Flow", "pass", "Active execution owner")
+    elif subject_kind == "invitee":
         caller = _Caller(str(account_id), None)
         membership = Stage(
             "membership", "Membership", "pass", "Joins when the invitation is accepted"
@@ -519,7 +553,13 @@ def preview_access(
         )
     )
     if proposal is not None and assign_proposal:
-        sources = _assign(sources, subject_kind, proposal)
+        if subject_kind == "flow":
+            raise ValueError("A flow has its own tool list")
+        sources = [s for s in sources if s.source != subject_kind] + [
+            tool_sets.AssignmentSource(
+                subject_kind, "Proposed assignment", proposal.tool_set_id
+            )
+        ]
     surface = _surface(db, account_id, sources, proposal)
     names = tool_sets.set_names(db, account_id, {s.tool_set_id for s in sources})
     if proposal is not None:
@@ -582,8 +622,37 @@ def preview_access(
         managed_agent_id=caller.managed_agent_id,
         api_key_id=caller.api_key_id,
         oauth_client_id=caller.oauth_client_id,
+        flow_id=caller.flow_id,
+        allowed_flow_tools=caller.allowed_flow_tools,
     )
-    if server is None:
+    if subject_kind == "flow":
+        from preloop.services.dynamic_fastmcp import flow_allowed_tool_names
+
+        if tool_name not in flow_allowed_tool_names(
+            caller.allowed_flow_tools, user_context
+        ):
+            stages.append(
+                Stage("flow_tools", "Flow tools", "block", "Outside this flow’s tools")
+            )
+    if subject_kind == "flow" and not scoped:
+        # Unscoped flow executions opt into their explicit built-ins. The
+        # gateway still intersects subject overrides with the flow list.
+        from preloop.models.crud import crud_account
+        from preloop.services.subject_governance import is_tool_enabled_for_subject
+
+        account = crud_account.get(db, id=account_id)
+        enabled = bool(
+            account
+            and is_tool_enabled_for_subject(
+                account.meta_data,
+                tool_name=tool_name,
+                subject_context={
+                    "flow_id": caller.flow_id,
+                    "managed_agent_id": caller.managed_agent_id,
+                },
+            )
+        )
+    elif server is None:
         enabled = builtin_enabled_for_replay(
             db, caller.account_id, tool_name, user_context, scoped=scoped
         )
@@ -607,6 +676,7 @@ def preview_access(
         "preloop": {
             "member": "Member sign-in or personal key",
             "agent": "Agent credential",
+            "flow": "Flow execution",
             "client": "Client sign-in (OAuth)",
             "consent": "Your sign-in through the requesting app",
             "invitee": "Their own sign-in after joining",
@@ -661,8 +731,8 @@ def preview_access(
         credential["upstream"] = {"mode": "none", "auth_type": "none"}
 
     subject_context = {
-        "api_key_id": caller.api_key_id,
-        "flow_id": None,
+        "api_key_id": None,
+        "flow_id": caller.flow_id,
         "managed_agent_id": caller.managed_agent_id,
         "runtime_session_id": None,
         "runtime_principal_type": caller.runtime_principal_type,
@@ -775,7 +845,7 @@ def preview_access(
         route = _workflow_route(db, account_id, workflow_id)
     return Preview(
         outcome=outcome,
-        scope="proposed" if draft or applied or subject_kind == "invitee" else "saved",
+        scope="proposed" if applied or subject_kind == "flow" else "saved",
         controlling=controlling,
         stages=stages,
         assignments=assignments,
