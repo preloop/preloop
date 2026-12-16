@@ -33,6 +33,7 @@ from preloop.api.flow_preconditions import (
     require_flow_revision,
     set_flow_etag,
 )
+from preloop.api.endpoints.console_work import flow_router as _console_flow_router
 from preloop.api.heavy_routes import heavy_route
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.api.traffic_attribution import set_reason_code
@@ -151,6 +152,11 @@ from preloop.services.host_exec_usage import summarize_host_exec_usage
 from preloop.services.issue_triage_controller import TriageControllerError
 from preloop.services.read_only_review import ReadOnlyHumanTriggerError
 from preloop.services.kill_switch import FlowHaltActiveError
+from preloop.services.flow_trigger_service import (
+    FLOW_RETIRED_MESSAGE,
+    is_retired,
+    FlowRetiredError,
+)
 from preloop.services.model_gateway_usage import ModelGatewayUsageService
 from preloop.services.model_routing import (
     ModelRoutingError,
@@ -192,6 +198,9 @@ from preloop.utils.workspace_seed import (
 )
 
 router = APIRouter()
+# Grouped reads, lifecycle and work selections (console work-02). Included
+# before ``/flows/{flow_id}`` so ``/flows/groups`` is not read as an id.
+router.include_router(_console_flow_router)
 
 
 crud_flow = CRUDFlow()
@@ -892,7 +901,7 @@ def _page_viewable_flows(
     lightweight: bool,
     catalogue: FlowListQuery | None = None,
     lookup: Literal["ci", "chat"] | None = None,
-    name_query: str = "",
+    include_retired: bool = False,
 ) -> list[Any]:
     """Return one page of the flows the caller may view, and set the total.
 
@@ -908,21 +917,21 @@ def _page_viewable_flows(
         limit: Maximum number of flows to return.
         lightweight: Load only the summary columns.
         lookup: Load only selector inputs.
-        catalogue: Optional interactive summary filters and order.
-        name_query: Literal substring of the display name.
+        include_retired: Also list retired flows (left out by default).
 
     Returns:
         The requested page of visible flows, in creation order by default.
     """
     projection: dict[str, Any] = {"lookup": lookup} if lookup else {}
-    scope: dict[str, Any] = {"catalogue": catalogue} if catalogue else {}
-    if name_query:
-        scope["name_query"] = name_query
+    projection["include_retired"] = include_retired
     if get_authorizer() is None:
         # Nothing is hidden per row, so page and count in SQL.
         response.headers["X-Total-Count"] = str(
             crud_flow.count_multi(
-                db, account_id=current_user.account_id, include_shared=True, **scope
+                db,
+                account_id=current_user.account_id,
+                include_shared=True,
+                include_retired=include_retired,
             )
         )
         if limit == 0:
@@ -984,6 +993,10 @@ def read_flows(
             )
         ),
     ] = None,
+    include_retired: Annotated[
+        bool,
+        Query(description="Also list retired flows, which are left out by default."),
+    ] = False,
     current_user: User = Depends(get_current_active_user),
 ):
     """Retrieve flows for the account.
@@ -992,7 +1005,13 @@ def read_flows(
     The ``X-Total-Count`` header carries how many flows the caller can see.
     """
     flows = _page_viewable_flows(
-        db, current_user, response, skip=skip, limit=limit, lightweight=False
+        db,
+        current_user,
+        response,
+        skip=skip,
+        limit=limit,
+        lightweight=False,
+        include_retired=include_retired,
     )
 
     _attach_flow_stats(db, flows, current_user=current_user, stats_since=stats_since)
@@ -1141,7 +1160,10 @@ def read_flow_summaries(
     limit: int = Query(100, ge=0, le=500),
     include_stats: bool = False,
     stats_since: Optional[datetime] = None,
-    q: Annotated[str, Query(max_length=200, description="Match flow names")] = "",
+    include_retired: Annotated[
+        bool,
+        Query(description="Also list retired flows, which are left out by default."),
+    ] = False,
     current_user: User = Depends(get_current_active_user),
     search: str = "",
     types: Annotated[
@@ -1211,8 +1233,7 @@ def read_flow_summaries(
         skip=skip,
         limit=limit,
         lightweight=True,
-        catalogue=catalogue,
-        name_query=q.strip(),
+        include_retired=include_retired,
     )
     if include_stats:
         # The list prints the window's spend and tokens, never the lifetime
@@ -4335,6 +4356,57 @@ def get_flow_gateway_usage_summary(
     )
 
 
+async def stop_execution_for_user(
+    db: Session,
+    execution: Any,
+    current_user: User,
+    *,
+    nats_client: Any,
+    payload: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Stop one execution for a person, the core of the stop command.
+
+    Shared by ``POST /flows/executions/{id}/command`` and the bulk Stop of a
+    work selection, so both write the same status, attribution and audit
+    row. Idempotent: an execution that already ended is left alone.
+
+    Args:
+        db: Database session.
+        execution: The execution, already scoped to the caller's account.
+        current_user: The person (or their API token) asking.
+        nats_client: Connected NATS client, or None.
+        payload: Payload forwarded with the stop command.
+
+    Returns:
+        ``{"status": "stopped"}``, or ``{"status": "not_running",
+        "execution_status": ...}`` when it had already ended.
+    """
+    from preloop.services.flow_execution_stop import (
+        api_token_stop_attribution,
+        stop_execution,
+    )
+
+    # A stop sent with an API token is automation more often than a person
+    # (a CI job's cleanup step): record it as such.
+    attribution = api_token_stop_attribution(current_user)
+    outcome = await stop_execution(
+        db,
+        execution,
+        account_id=current_user.account_id,
+        nats_client=nats_client,
+        error_message=attribution.error_message,
+        stop_reason=attribution.reason,
+        stop_source=attribution.source,
+        command_payload=payload,
+        user_id=current_user.id,
+    )
+    if outcome.stopped or outcome.status.upper() == "STOPPED":
+        return {"status": "stopped"}
+    # Already ended some other way (succeeded, failed, timed out): the stop
+    # is a no-op, and the caller learns how the run ended.
+    return {"status": "not_running", "execution_status": outcome.status}
+
+
 @router.post("/flows/executions/{execution_id}/command")
 @require_permission("execute_flows", ci_action=CiAction.STOP_EXECUTION)
 async def send_execution_command(
@@ -4358,10 +4430,7 @@ async def send_execution_command(
         )
     import logging
 
-    from preloop.services.flow_execution_stop import (
-        api_token_stop_attribution,
-        stop_execution,
-    )
+    from preloop.services.flow_execution_stop import stop_execution
     from preloop.sync.services.event_bus import get_nats_client
 
     logger = logging.getLogger(__name__)
@@ -4426,25 +4495,13 @@ async def send_execution_command(
         nats_client = None
 
     if command_data.command == "stop":
-        # A stop sent with an API token is automation more often than a
-        # person (a CI job's cleanup step): record it as such.
-        attribution = api_token_stop_attribution(current_user)
-        outcome = await stop_execution(
+        return await stop_execution_for_user(
             db,
             execution,
-            account_id=current_user.account_id,
+            current_user,
             nats_client=nats_client,
-            error_message=attribution.error_message,
-            stop_reason=attribution.reason,
-            stop_source=attribution.source,
-            command_payload=command_data.payload,
-            user_id=current_user.id,
+            payload=command_data.payload,
         )
-        if outcome.stopped or outcome.status.upper() == "STOPPED":
-            return {"status": "stopped"}
-        # Already ended some other way (succeeded, failed, timed out): the
-        # stop is a no-op, and the caller learns how the run ended.
-        return {"status": "not_running", "execution_status": outcome.status}
 
     # For other commands, try to send via NATS
     try:
@@ -4471,6 +4528,19 @@ def _display_name(user: User) -> str:
     """
     name = (getattr(user, "full_name", None) or "").strip()
     return name or getattr(user, "username", None) or getattr(user, "email", "") or ""
+
+
+def _reject_retired(flow: Any) -> None:
+    """Refuse every start of a retired flow with one 409 sentence.
+
+    Args:
+        flow: The flow about to be started.
+
+    Raises:
+        HTTPException: 409 "This flow is retired." when it is.
+    """
+    if is_retired(flow):
+        raise HTTPException(status_code=409, detail=FLOW_RETIRED_MESSAGE)
 
 
 def _halted_response() -> HTTPException:
@@ -4807,10 +4877,13 @@ async def trigger_flow_execution(
             ) from None
         except FlowHaltActiveError:
             raise _halted_response()
+        except FlowRetiredError as exc:
+            raise HTTPException(409, str(exc)) from None
     # Verify flow exists and user has access
     flow = crud_flow.get(db=db, id=flow_id, account_id=current_user.account_id)
     if not flow:
         raise HTTPException(status_code=404, detail="Flow not found")
+    _reject_retired(flow)
     # Refuse a stale precondition early; the service checks it again under a
     # share lock right before the insert, which is the authoritative check.
     require_flow_revision(expected_revision, flow)
@@ -5224,6 +5297,7 @@ async def retry_flow_execution(
             status_code=404,
             detail="The flow associated with this execution no longer exists.",
         )
+    _reject_retired(flow)
 
     # Trigger a new execution with the same trigger event data
     from preloop.models.models.flow_execution import ROUTING_RECORD_KEY
@@ -6482,6 +6556,7 @@ async def trigger_flow_via_webhook(
     ):
         raise HTTPException(status_code=403, detail="Invalid webhook secret")
 
+    _reject_retired(flow)
     # Check if flow is enabled
     if not flow.is_enabled:
         raise HTTPException(status_code=400, detail="Flow is disabled")

@@ -155,6 +155,7 @@ from .approval_event import ApprovalEvent
 from .tool_access_rule import ToolAccessRule
 from .notification_preferences import NotificationPreferences
 from .console_preference import ConsoleAccountPreference, ConsolePreference
+from .work_selection import WorkSelection, WorkSelectionItem
 from .user_guide_preference import UserGuidePreference
 from .registration_token import RegistrationToken
 from .team import Team, TeamMembership
@@ -466,6 +467,8 @@ __all__ = [
     "NotificationPreferences",
     "ConsoleAccountPreference",
     "ConsolePreference",
+    "WorkSelection",
+    "WorkSelectionItem",
     "UserGuidePreference",
     "RegistrationToken",
     "Team",

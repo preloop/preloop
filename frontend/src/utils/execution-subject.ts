@@ -259,38 +259,39 @@ export function isSafeSubjectUrl(url: string): boolean {
 }
 
 /**
- * The run case title: one sentence naming the flow, what happened and the
- * subject. "Posted" is said only with a provider receipt; a finished run
- * without one says it finished.
+ * A subject already projected by the server (the grouped run reads send
+ * `subject` and `subject_url`). The same rule applies: only http(s) and
+ * console-relative URLs become links, external ones open in a new tab, and
+ * the click never reaches the row around it.
  */
-export function executionCaseSentence(
-  exec: ExecutionSubjectSource & { status?: string | null },
-  flowName: string,
-  { verified = false }: { verified?: boolean } = {}
-): string {
-  const subject = subjectOf(exec);
-  const on = subject ? ` on ${subject}` : '';
-  const name = flowName.trim() || 'This run';
-  switch ((exec.status || '').toUpperCase()) {
-    case 'PENDING':
-    case 'STARTING':
-    case 'INITIALIZING':
-    case 'RUNNING':
-      return `${name} is running${on}`;
-    case 'WAITING_FOR_HUMAN':
-    case 'PARKED':
-      return `${name} is waiting${on}`;
-    case 'FAILED':
-    case 'TIMEOUT':
-      return `${name} could not finish${on}`;
-    case 'CANCELLED':
-    case 'STOPPED':
-      return `${name} was stopped${on}`;
-    case 'SUCCEEDED':
-      return verified
-        ? `${name} posted a review${on}`
-        : `${name} finished${on}`;
-    default:
-      return `${name}${on}`;
-  }
+export function renderSubjectLink(
+  subject: string | null | undefined,
+  url: string | null | undefined,
+  fallback = 'No subject'
+): TemplateResult {
+  const text = subject?.trim() || fallback;
+  if (!url || !isSafeSubjectUrl(url))
+    return html`<span
+      class="execution-subject${subject ? '' : ' is-fallback'}"
+      ><span class="execution-subject-text" title=${text}>${text}</span></span
+    >`;
+  const external = !url.trim().startsWith('/');
+  return html`<span class="execution-subject"
+    ><a
+      class="execution-subject-link"
+      href=${url}
+      target=${external ? '_blank' : '_self'}
+      rel=${external ? 'noopener noreferrer' : ''}
+      title=${text}
+      @click=${(event: Event) => event.stopPropagation()}
+      ><span class="execution-subject-text">${text}</span>${
+        external
+          ? html`<sl-icon
+              name="box-arrow-up-right"
+              label="Opens in a new tab"
+            ></sl-icon>`
+          : nothing
+      }</a
+    ></span
+  >`;
 }

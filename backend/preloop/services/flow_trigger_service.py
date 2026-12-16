@@ -577,6 +577,45 @@ def _validate_manual_trigger_payload(
         )
 
 
+#: The one sentence every start path answers for a retired flow.
+FLOW_RETIRED_MESSAGE = "This flow is retired."
+
+
+class FlowRetiredError(Exception):
+    """A start path was asked to run a retired flow; nothing was created."""
+
+    def __init__(self, message: str = FLOW_RETIRED_MESSAGE) -> None:
+        super().__init__(message)
+
+
+def is_retired(target: Any) -> bool:
+    """Whether a flow or runner carries a retirement time.
+
+    Only a real timestamp counts, so partial stand-ins without the column (and
+    rows loaded before the column existed) read as not retired.
+
+    Args:
+        target: A flow or runner row.
+
+    Returns:
+        True when ``retired_at`` is set.
+    """
+    return isinstance(getattr(target, "retired_at", None), datetime)
+
+
+def reject_retired_flow(flow: Any) -> None:
+    """Refuse to start a retired flow.
+
+    Args:
+        flow: The flow about to get an execution.
+
+    Raises:
+        FlowRetiredError: The flow is retired.
+    """
+    if is_retired(flow):
+        raise FlowRetiredError()
+
+
 class FlowDispatchError(Exception):
     """A flow execution row was durably committed, but the subsequent
     dispatch (NATS acquisition / worker hand-off) failed.
@@ -2841,6 +2880,9 @@ class FlowTriggerService:
                     # This flow's durable subscription owns follow-up routing.
                     # Independent reviewer and ordinary event flows still run.
                     continue
+                if is_retired(flow):
+                    logger.info("Skipping retired flow %s", flow.id)
+                    continue
                 if not flow.is_enabled:
                     self._record_azure_review_outcome(flow_event, "flow_paused", flow)
                     logger.warning(
@@ -3530,6 +3572,10 @@ class FlowTriggerService:
             )
             return "not_scheduled"
 
+        if is_retired(flow):
+            logger.info("Scheduled tick suppressed for retired flow %s", flow.id)
+            return "suppressed_retired"
+
         if not flow.is_enabled:
             logger.info(
                 f"Scheduled tick suppressed for disabled flow '{flow.name}' ({flow.id})"
@@ -3809,6 +3855,7 @@ class FlowTriggerService:
 
         if not flow:
             raise ValueError(f"Flow {flow_id} not found")
+        reject_retired_flow(flow)
 
         await self._authorize_flow_run(flow, authorization_context)
 
@@ -4171,6 +4218,7 @@ class FlowTriggerService:
         flow = crud_flow.get(self.db, id=str(flow_id))
         if not flow:
             raise ValueError(f"Flow {flow_id} not found")
+        reject_retired_flow(flow)
 
         from preloop.services.issue_triage_controller import (
             TriageControllerError,

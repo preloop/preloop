@@ -45,6 +45,9 @@ from preloop.models.crud import (
     crud_flow_execution_log,
     crud_user,
 )
+from preloop.api.endpoints.console_work import (
+    runner_router as _console_runner_router,
+)
 from preloop.models.crud.flow_runner import RunnerHasLeasesError, crud_flow_runner
 from preloop.models.db.session import get_db_session as get_db
 from preloop.models.db.session import release_transaction
@@ -115,6 +118,9 @@ FlowRunner = models.FlowRunner
 User = models.User
 
 router = APIRouter()
+# Runner grouping, retirement and impact (console work-02), before the
+# ``/runners/{runner_id}`` routes so ``/runners/groups`` is not an id.
+router.include_router(_console_runner_router)
 logger = logging.getLogger(__name__)
 
 # runner_id -> live websocket (this process only)
@@ -129,6 +135,7 @@ RUNNER_LOG_BROADCAST_TIMEOUT = 1.0
 #: revoked. The CLI treats any error frame as fatal and exits.
 RUNNER_DELETED_ERROR = "Runner was deleted"
 RUNNER_TOKEN_ROTATED_ERROR = "Runner token was rotated"
+RUNNER_RETIRED_ERROR = "Runner was retired"
 #: How long a delete or rotate waits for the goodbye frames to a live
 #: runner. A half-open socket can stall a send for minutes; past this the
 #: socket is already out of ``_live`` and ends on its next frame anyway.
@@ -1056,6 +1063,9 @@ def _authenticate_runner(db: Session, runner_id: UUID, token: str) -> FlowRunner
         str(row.token_hash or ""), hash_runner_token(token)
     ):
         raise HTTPException(status_code=401, detail="Invalid runner credentials")
+    if crud_flow_runner.refuses_connection(row):
+        # Retired, and nothing assigned is left to finish (work_39).
+        raise HTTPException(status_code=403, detail=RUNNER_RETIRED_ERROR)
     return row
 
 
@@ -1344,6 +1354,12 @@ async def runner_ws(
             ):
                 await websocket.send_json(
                     {"type": "error", "error": RUNNER_TOKEN_ROTATED_ERROR}
+                )
+                break
+            if crud_flow_runner.refuses_connection(runner):
+                # Retired and its assigned work has finished: end the session.
+                await websocket.send_json(
+                    {"type": "error", "error": RUNNER_RETIRED_ERROR}
                 )
                 break
 
