@@ -131,6 +131,61 @@ class FlowSubject:
     agent_id: UUID | None = None
 
 
+def resolve_flow_subject(
+    db: Session,
+    account: models.Account,
+    flow: models.Flow,
+    *,
+    changes: dict[str, Any] | None = None,
+    future_clone: bool = False,
+) -> FlowSubject | None:
+    """Resolve the execution identity without issuing a credential or cloning.
+
+    Args:
+        db: Read session.
+        account: Account that will run the flow.
+        flow: Saved flow or the selected source preset.
+        changes: Validated draft fields, with omitted values left unchanged.
+        future_clone: A preset clone has no identity for flow-specific rules yet.
+
+    Returns:
+        The runtime caller and its tools, or None for an unavailable binding.
+    """
+    from preloop.models.crud import crud_managed_agent
+    from preloop.services.dynamic_fastmcp import flow_tool_names
+    from preloop.services.flow_runtime_token import flow_runtime_owner
+    from preloop.services.read_only_review import read_only_review
+
+    if flow.builtin_agent or (not future_clone and flow.account_id != account.id):
+        return None
+    owner = flow_runtime_owner(db, account)
+    if not owner or owner.account_id != account.id:
+        return None
+    sent = changes or {}
+    trigger = sent.get("trigger_config", flow.trigger_config) or {}
+    config = sent.get("agent_config", flow.agent_config) or {}
+    agent_id = None
+    if isinstance(trigger.get("employee_events"), dict):
+        agent = crud_managed_agent.get_for_account(
+            db,
+            account_id=str(account.id),
+            agent_id=str(config.get("target_agent_id") or ""),
+        )
+        if not agent or agent.lifecycle_state != "active":
+            return None
+        agent_id = agent.id
+    tools = sent.get("allowed_mcp_tools", flow.allowed_mcp_tools)
+    if read_only_review(sent.get("git_clone_config", flow.git_clone_config)):
+        tools = []
+    return FlowSubject(
+        owner,
+        None if future_clone else flow.id,
+        str(sent.get("name") or flow.name),
+        flow_tool_names(tools or []),
+        agent_id,
+    )
+
+
 @dataclass
 class _Caller:
     """The identity a live call from this subject would carry."""
@@ -482,7 +537,6 @@ def preview_access(
             not flow
             or flow.owner.account_id != account_id
             or not flow.owner.is_active
-            or server_id is not None
             or draft_scope is not None
             or issued_key is not None
             or proposal is not None
@@ -634,7 +688,7 @@ def preview_access(
             if exposed in allowed
             else Stage("flow_tools", "Flow tools", "block", "Outside this flow’s tools")
         )
-    if subject_kind == "flow" and not scoped:
+    if subject_kind == "flow" and server is None and not scoped:
         # Unscoped flow executions opt into their explicit built-ins. The
         # gateway still intersects subject overrides with the flow list.
         from preloop.models.crud import crud_account
@@ -676,7 +730,7 @@ def preview_access(
         "preloop": {
             "member": "Member sign-in or personal key",
             "agent": "Agent credential",
-            "flow": "Flow execution",
+            "flow": "The run’s own key for this flow",
             "client": "Client sign-in (OAuth)",
             "consent": "Your sign-in through the requesting app",
             "invitee": "Their own sign-in after joining",

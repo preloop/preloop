@@ -950,6 +950,57 @@ actions:
     seconds: 600
     condition: for new enabled flows only
 
+- id: flow.update
+  title: Edit flow
+  phrases: [edit flow, change flow settings]
+  permission: edit_flows
+  requires: [edit_flows]
+  sources: [flow, flows]
+  inputs:
+    type: object
+    properties:
+      id: {type: string, format: uuid}
+      revision: {type: integer, minimum: 0}
+      changes: {type: object, minProperties: 1}
+    required: [id, revision, changes]
+    additionalProperties: false
+  preview:
+    sentence: Change {fields} for future runs of {flow}. Existing runs keep their inputs.
+    what_this_allows: true
+  held_for_agent: false
+  addable: false
+  apply: PUT /api/v1/flows/{flow_id}
+  status: existing
+  operation_id: update_flow_api_v1_flows__flow_id__put
+  body_fields: [name, prompt_template, agent_config, allowed_mcp_tools]
+  related:
+  - apply: POST /api/v1/flows/{flow_id}/edit-preview
+    status: existing
+    operation_id: preview_flow_edit_api_v1_flows__flow_id__edit_preview_post
+    requires: [edit_flows]
+    body_fields: [changes]
+
+- id: flow.delete
+  title: Delete flow
+  phrases: [delete flow, delete a flow]
+  permission: delete_flows
+  requires: [delete_flows]
+  sources: [flow, flows]
+  inputs:
+    type: object
+    properties:
+      id: {type: string, format: uuid}
+    required: [id]
+    additionalProperties: false
+  preview:
+    sentence: Delete {flow} and its runs, logs and artifacts permanently.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: DELETE /api/v1/flows/{flow_id}
+  status: existing
+  operation_id: delete_flow_api_v1_flows__flow_id__delete
+
 - id: flow.pause
   title: Pause flow
   phrases: [pause flow, pause a flow, stop a flow]
@@ -1003,7 +1054,7 @@ actions:
   phrases: [retire flow, retire a flow]
   permission: edit_flows
   requires: [edit_flows]
-  sources: [flows]
+  sources: [flow, flows]
   inputs:
     type: object
     properties:
@@ -1015,10 +1066,10 @@ actions:
     what_this_allows: false
   held_for_agent: false
   addable: false
-  apply: PUT /api/v1/flows/{flow_id}
+  apply: POST /api/v1/flows/{flow_id}/retire
   status: existing
-  operation_id: update_flow_api_v1_flows__flow_id__put
-  body_fields: [is_enabled]
+  operation_id: retire_flow_api_v1_flows__flow_id__retire_post
+  body_fields: [config_revision]
   undo:
   - {target: flow.restore, seconds: 600}
 
@@ -1027,7 +1078,7 @@ actions:
   phrases: [restore flow, restore a retired flow]
   permission: edit_flows
   requires: [edit_flows]
-  sources: [flows]
+  sources: [flow, flows]
   inputs:
     type: object
     properties:
@@ -1039,10 +1090,10 @@ actions:
     what_this_allows: false
   held_for_agent: false
   addable: false
-  apply: PUT /api/v1/flows/{flow_id}
+  apply: POST /api/v1/flows/{flow_id}/restore
   status: existing
-  operation_id: update_flow_api_v1_flows__flow_id__put
-  body_fields: [is_enabled]
+  operation_id: restore_flow_api_v1_flows__flow_id__restore_post
+  body_fields: [config_revision]
 
 - id: flow.run
   title: Run flow

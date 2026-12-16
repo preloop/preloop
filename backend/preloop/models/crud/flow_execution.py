@@ -1056,6 +1056,55 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         ).first()
         return first, latest
 
+    def first_run_id(self, db: Session, *, flow_id: uuid.UUID) -> str | None:
+        """Return the earliest non-skipped case for a visible flow."""
+        first = (
+            db.query(self.model.id)
+            .filter(
+                self.model.flow_id == flow_id, self.model.status != self.STATUS_SKIPPED
+            )
+            .order_by(self.model.start_time.asc(), self.model.id.asc())
+            .first()
+        )
+        return str(first[0]) if first else None
+
+    def recent_ids(
+        self,
+        db: Session,
+        *,
+        flow_id: Any,
+        account_id: Any,
+        since: datetime,
+        limit: int = 20,
+    ) -> List[str]:
+        """Return ids of a flow's runs started since ``since``, newest first.
+
+        A run's calls carry its execution id as their runtime principal, so
+        these ids find what the flow itself called recently.
+
+        Args:
+            db: Database session; read only.
+            flow_id: Flow id.
+            account_id: Account that must own the flow.
+            since: Oldest start time considered.
+            limit: Most ids returned.
+
+        Returns:
+            Execution ids as strings.
+        """
+        ids: Iterable[uuid.UUID] = db.scalars(
+            select(self.model.id)
+            .join(Flow, Flow.id == self.model.flow_id)
+            .where(
+                self.model.flow_id == flow_id,
+                Flow.account_id == account_id,
+                self.model.start_time >= literal(since),
+            )
+            .order_by(self.model.start_time.desc(), self.model.id.desc())
+            .limit(limit)
+        )
+        return [str(value) for value in ids]
+
     def purge_workspace_snapshots(self, db: Session, *, cutoff: Any) -> int:
         """Release terminal and orphaned snapshots; recent active runs retain state."""
         from preloop.models import models
@@ -4241,6 +4290,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             cache_split_columns,
             cache_split_from_row,
             exclude_replay_usage_condition,
+            unpriced_execution_condition,
         )
         from preloop.models.models.api_usage import ApiUsage
         from preloop.services.flow_failure_category import FAILURE_STATUSES
@@ -4249,6 +4299,12 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         exec_stats = (
             db.query(
                 self.model.flow_id,
+                func.count(self.model.id)
+                .filter(self.model.status != self.STATUS_SKIPPED)
+                .label("lifetime_runs"),
+                func.count(self.model.id)
+                .filter(self.model.status.in_(FAILURE_STATUSES))
+                .label("lifetime_failed"),
                 func.count(self.model.id).label("total_execs"),
                 func.sum(
                     case(
@@ -4277,6 +4333,9 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             cost_stats = (
                 db.query(
                     ApiUsage.flow_id,
+                    func.count(ApiUsage.id)
+                    .filter(unpriced_execution_condition())
+                    .label("unpriced"),
                     func.coalesce(func.sum(ApiUsage.estimated_cost), 0.0).label(
                         "estimated_cost"
                     ),
@@ -4304,6 +4363,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 .all()
             )
 
+        unpriced = {str(row.flow_id): row.unpriced for row in cost_stats}
         cost_map = {str(row.flow_id): row.estimated_cost for row in cost_stats}
         # Lifetime tokens, split the same way the windowed figures are, so a
         # caller that asks for no window still gets volume before price.
@@ -4473,6 +4533,9 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         class FlowStatResponse:
             def __init__(self, row):
                 self.flow_id = row.flow_id
+                self.lifetime_runs = row.lifetime_runs
+                self.lifetime_failed = row.lifetime_failed
+                self.lifetime_unpriced = unpriced.get(str(row.flow_id), 0)
                 self.total_execs = row.total_execs
                 self.running_execs = row.running_execs
                 self.last_seen_at = row.last_seen_at

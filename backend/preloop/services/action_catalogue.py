@@ -238,11 +238,6 @@ def _visible_action(
     key = resolve_binding(action, openapi)
     if not key:
         return None
-    if action.id in {"flow.retire", "flow.restore"}:
-        # A pause still permits manual runs and retries.
-        operation = openapi["paths"]["/api/v1/flows/{flow_id}"]["put"]
-        if "is_retired" not in _body_schema(operation, openapi).get("properties", {}):
-            return None
     aliases = tuple(
         alias
         for alias in action.aliases
@@ -255,6 +250,8 @@ def _visible_action(
         if access.permissions.issuperset(binding.requires)
         and (operation_id := resolve_binding(binding, openapi))
     )
+    if action.id == "flow.update" and not related:
+        return None
     return action.model_copy(
         update={
             "operation_id": key,

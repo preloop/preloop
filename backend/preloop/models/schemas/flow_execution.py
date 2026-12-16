@@ -658,6 +658,9 @@ class FlowExecutionListResponse(ExecutionModelProjection):
     tool_calls_count: Optional[int] = 0
     total_tokens: Optional[int] = 0
     estimated_cost: Optional[float] = 0.0
+    cost_is_partial: bool = Field(
+        False, description="The estimated subtotal excludes unpriced requests."
+    )
     created_at: datetime
     updated_at: datetime
     flow_name: Optional[str] = None

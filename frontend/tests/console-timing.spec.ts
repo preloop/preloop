@@ -119,7 +119,9 @@ const journeys = (frame: Frame): Journey[] => {
         '.flow-identity .row-link,.flow-title a,' +
         'tr.data[data-id] td.name a',
       leaf: 'flow-view',
-      useful: '.flow-summary-strip,.detail-grid,.execution-row',
+      useful: modern
+        ? '.flow-page[aria-busy="false"] .flow-facts'
+        : '.flow-summary-strip,.detail-grid,.execution-row',
     },
     {
       name: 'Runs',

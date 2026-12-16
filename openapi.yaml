@@ -36606,6 +36606,82 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/flows/{flow_id}/edit-preview:
+    post:
+      tags:
+      - Flows
+      summary: Preview Flow Edit
+      description: "Review an unsaved edit before it is saved. Writes nothing.\n\n\
+        The draft passes the same validation as a save. The response lists the\nchanged\
+        \ settings (secret values hidden, nested keys a save would drop\nshown as\
+        \ removed), the repositories the flow reaches before and after,\nand, when\
+        \ its tools change, up to five sample calls decided as a run of\nthe draft\
+        \ would make them.\n\nArgs:\n    db: Database session; nothing is written.\n\
+        \    flow_id: Flow to edit.\n    body: The draft fields.\n    current_user:\
+        \ Caller; needs ``edit_flows``.\n    if_match: The revision the draft started\
+        \ from. 412 when the flow has\n        moved on, so the person compares again\
+        \ before saving.\n\nReturns:\n    ``revision``, ``changes``, ``repositories``,\
+        \ ``repository_total``,\n    ``access_changed``, ``samples`` and ``unknowns``."
+      operationId: preview_flow_edit_api_v1_flows__flow_id__edit_preview_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: flow_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Flow Id
+      - name: If-Match
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: 'Optional precondition: the flow''s ETag (its revision in quotes,
+            for example "7") or *. A stale value is refused with 412 and nothing is
+            changed. Without the header the request is unconditional.'
+          title: If-Match
+        description: 'Optional precondition: the flow''s ETag (its revision in quotes,
+          for example "7") or *. A stale value is refused with 412 and nothing is
+          changed. Without the header the request is unconditional.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FlowEditPreviewRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Preview Flow Edit Api V1 Flows  Flow Id  Edit Preview
+                  Post
+        '400':
+          description: The If-Match header is malformed.
+        '412':
+          description: 'If-Match named another revision; nothing was changed. The
+            body names current_revision and the ETag header carries it: re-read the
+            flow and reconsider the change.'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/flows/{flow_id}/apply-preset:
     post:
       tags:
@@ -55047,6 +55123,11 @@ components:
           - type: 'null'
           title: Estimated Cost
           default: 0.0
+        cost_is_partial:
+          type: boolean
+          title: Cost Is Partial
+          description: The estimated subtotal excludes unpriced requests.
+          default: false
         created_at:
           type: string
           format: date-time
@@ -66695,6 +66776,11 @@ components:
           - type: 'null'
           title: Estimated Cost
           default: 0.0
+        cost_is_partial:
+          type: boolean
+          title: Cost Is Partial
+          description: The estimated subtotal excludes unpriced requests.
+          default: false
         created_at:
           type: string
           format: date-time
@@ -70068,6 +70154,15 @@ components:
       - prompt_template
       - agent_config
       title: FlowCreate
+    FlowEditPreviewRequest:
+      properties:
+        changes:
+          $ref: '#/components/schemas/FlowUpdate'
+      type: object
+      required:
+      - changes
+      title: FlowEditPreviewRequest
+      description: An unsaved edit, exactly as ``PUT /flows/{id}`` would receive it.
     FlowExecutionCommand:
       properties:
         command:
@@ -70267,6 +70362,11 @@ components:
           - type: 'null'
           title: Estimated Cost
           default: 0.0
+        cost_is_partial:
+          type: boolean
+          title: Cost Is Partial
+          description: The estimated subtotal excludes unpriced requests.
+          default: false
         created_at:
           type: string
           format: date-time

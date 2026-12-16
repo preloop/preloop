@@ -395,6 +395,15 @@ def _api_key_owner_id(db: Session, api_key_id: Any) -> Optional[uuid.UUID]:
     return db.query(ApiKey.user_id).filter(ApiKey.id == key_id).scalar()
 
 
+def unpriced_execution_condition() -> Any:
+    """Match unpriced calls with billable tokens in list and detail totals."""
+    return and_(
+        ApiUsage.estimated_cost.is_(None),
+        func.coalesce(ApiUsage.cost_source, "") != "subscription",
+        ApiUsage.total_tokens > 0,
+    )
+
+
 class CRUDApiUsage(CRUDBase[ApiUsage]):
     """CRUD operations for API usage tracking."""
 
@@ -3939,13 +3948,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             was priceable), ``cost_is_partial`` when priced and unpriced rows
             are mixed, and the unpriced request/token volume.
         """
-        unpriced_condition = and_(
-            ApiUsage.estimated_cost.is_(None),
-            func.coalesce(ApiUsage.cost_source, "") != "subscription",
-            # A zero-token request (failed or cancelled upstream) has nothing
-            # to price; it must not make the execution's cost look partial.
-            ApiUsage.total_tokens > 0,
-        )
+        unpriced_condition = unpriced_execution_condition()
         # Subscription (OAuth) rows record $0 spend and keep the catalog
         # price of the same tokens in meta_data.api_equivalent_cost. That
         # estimate is what a USD ceiling can compare for such runs.

@@ -1133,13 +1133,18 @@ export class ReviewSetup extends LitElement {
 /** Words for the cost of a reviewer, never an invented exact average. */
 export function costSentence(cost: ReviewCost): string {
   const money = (value: number) => `$${value.toFixed(2)}`;
+  if (!cost.attempts && !cost.posted)
+    return `No attempts in ${cost.days} days.`;
+  const total = money(cost.cost);
+  const basis = `${cost.posted} posted reviews and ${cost.attempts} attempts in ${cost.days} days.`;
+  const missing = cost.unpriced_requests
+    ? ` ${cost.unpriced_requests} requests unpriced.`
+    : '';
   if (!cost.posted)
-    return cost.attempts
-      ? `${money(cost.cost)} over ${cost.attempts} attempts. No posted reviews in ${cost.days} days.`
-      : `No attempts in ${cost.days} days.`;
-  if (!cost.complete)
-    return `Partial: ${money(cost.cost)} subtotal over ${cost.posted} posted reviews. ${cost.unpriced_requests} requests unpriced, so no exact average.`;
-  return `Est. ${money(cost.per_review ?? 0)} per review: ${money(cost.cost)} over ${cost.posted} posted reviews and ${cost.attempts} attempts in ${cost.days} days.`;
+    return `${total}${cost.complete ? '' : ' subtotal'} over ${cost.attempts} attempts. No posted reviews in ${cost.days} days.${missing}`;
+  if (!cost.complete || cost.per_review == null)
+    return `Partial estimate of ${total} over ${basis}${missing} No exact average.`;
+  return `Est. ${money(cost.per_review)} per review. ${total} over ${basis}`;
 }
 
 /**
@@ -1171,6 +1176,19 @@ export class ReviewCostCard extends LitElement {
         color: var(--console-meta-color);
         font-size: var(--console-text-meta);
       }
+      .range select {
+        margin-inline-start: var(--sl-spacing-x-small);
+        font: inherit;
+        color: inherit;
+        background: transparent;
+        border: 1px solid var(--console-hairline);
+        border-radius: var(--sl-border-radius-medium);
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        .range select {
+          min-height: 44px;
+        }
+      }
       a {
         color: var(--console-link-color, var(--sl-color-primary-600));
       }
@@ -1178,12 +1196,38 @@ export class ReviewCostCard extends LitElement {
   ];
 
   @property() flowId = '';
+  /** Offer a range (7, 30 or 90 days) instead of the fixed 30. */
+  @property({ type: Boolean }) ranged = false;
+  @state() private days = 30;
   @state() private cost: ReviewCost | null = null;
   @state() private failed = false;
   private controller?: AbortController;
 
   protected updated(changed: Map<string, unknown>): void {
-    if (changed.has('flowId') && this.flowId) void this.load();
+    if ((changed.has('flowId') || changed.has('days')) && this.flowId)
+      void this.load();
+  }
+
+  private renderRange() {
+    if (!this.ranged) return nothing;
+    return html`<label class="meta range"
+      >Range
+      <select
+        data-testid="cost-range"
+        .value=${String(this.days)}
+        @change=${(event: Event) => {
+          this.cost = null;
+          this.days = Number((event.target as HTMLSelectElement).value);
+        }}
+      >
+        ${[7, 30, 90].map(
+          (days) =>
+            html`<option value=${days} ?selected=${days === this.days}>
+              Last ${days} days
+            </option>`
+        )}
+      </select></label
+    >`;
   }
 
   disconnectedCallback(): void {
@@ -1196,7 +1240,11 @@ export class ReviewCostCard extends LitElement {
     const controller = (this.controller = new AbortController());
     this.failed = false;
     try {
-      const cost = await readReviewCost(this.flowId, 30, controller.signal);
+      const cost = await readReviewCost(
+        this.flowId,
+        this.days,
+        controller.signal
+      );
       if (!controller.signal.aborted) this.cost = cost;
     } catch {
       if (!controller.signal.aborted) this.failed = true;
@@ -1219,6 +1267,7 @@ export class ReviewCostCard extends LitElement {
       aria-busy=${String(!cost && !this.failed)}
     >
       <h2 id="cost-title">Cost per review</h2>
+      ${this.renderRange()}
       ${
         this.failed
           ? html`<p role="alert">
@@ -1241,7 +1290,7 @@ export class ReviewCostCard extends LitElement {
                   Only reviews the tracker confirmed count as posted. The setup
                   estimate is separate.
                 </p>`
-            : html`<p class="meta">Last 30 days</p>`
+            : html`<p class="meta">Last ${this.days} days</p>`
       }
     </section>`;
   }

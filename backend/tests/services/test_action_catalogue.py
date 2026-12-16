@@ -54,9 +54,9 @@ def test_complete_inventory(openapi: dict[str, Any]) -> None:
     """Check primary and related methods, operation ids and dialog schemas."""
     catalogue = definitions()
     assert catalogue.version == 2
-    assert len({a.id for a in catalogue.actions}) == 62
+    assert len({a.id for a in catalogue.actions}) == 64
     assert Counter(a.status for a in catalogue.actions) == {
-        "existing": 59,
+        "existing": 61,
         "plugin-client": 3,
     }
     for action in catalogue.actions:
@@ -109,10 +109,9 @@ def test_endpoint_is_filtered_and_private(
             "role.assign",
             "price.edit",
             "subaccount.create",
-            "flow.retire",
-            "flow.restore",
         }
     )
+    assert {"flow.update", "flow.delete", "flow.retire", "flow.restore"} <= ids
     assert "period" in data["$defs"]
     assert "report.schedule" in ids
     assert data["$defs"]["weekday"]["maximum"] == 6
@@ -200,7 +199,23 @@ def test_missing_tracker_body_and_wrong_flow_method(openapi: dict[str, Any]) -> 
     visible = catalogue_for({**openapi, "paths": paths}, actor)
     assert not visible.find("tracker.connect")
     assert not visible.find("flow.pause")
-    assert not visible.find("flow.retire")
+    assert not visible.find("flow.update")
+    assert visible.find("flow.retire")
+    paths.pop("/api/v1/flows/{flow_id}/retire")
+    assert not catalogue_for({**openapi, "paths": paths}, actor).find("flow.retire")
+
+
+def test_flow_review_needs_both_operations(openapi: dict[str, Any]) -> None:
+    """A missing comparison hides Edit. Deletion has independent authority."""
+    actor = access("edit_flows")
+    allowed = catalogue_for(openapi, actor)
+    assert allowed.find("flow.update") and not allowed.find("flow.delete")
+    paths = dict(openapi["paths"])
+    paths.pop("/api/v1/flows/{flow_id}/edit-preview")
+    visible = catalogue_for({**openapi, "paths": paths}, actor)
+    assert not visible.find("flow.update")
+    assert visible.find("flow.pause")
+    assert not catalogue_for(openapi, access("view_flows")).find("flow.update")
 
 
 def installed(binding: ActionBinding, fields: list[str], key: str) -> dict[str, Any]:
@@ -411,6 +426,11 @@ def test_conditional_inputs_and_aliases(openapi: dict[str, Any]) -> None:
 @pytest.mark.parametrize(
     ("name", "effect", "expected"),
     [
+        ("flow.update", {"prompt_template": "Check the change"}, "flow.update"),
+        ("flow.update", {"is_retired": True}, None),
+        ("flow.retire", {"config_revision": 5}, "flow.retire"),
+        ("flow.restore", {"config_revision": 6}, "flow.restore"),
+        ("flow.delete", {}, "flow.delete"),
         ("flow.pause", {"is_enabled": False}, "flow.pause"),
         ("flow.pause", {"is_enabled": True}, "flow.resume"),
         ("flow.pause", {"is_enabled": 0}, None),

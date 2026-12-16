@@ -97,6 +97,8 @@ export interface FlowScheduleState {
 
 export interface FlowExecutionStats {
   total_execs?: number;
+  first_execution_id?: string | null;
+  unpriced_requests?: number | null;
   /** When the account governor (#2542) began holding this flow; null if not held. */
   held_since?: string | null;
   /** The governor rule holding this flow; null if not held. */
@@ -114,9 +116,8 @@ export interface FlowExecutionStats {
    */
   token_usage?: GatewayTokenUsage | null;
   /**
-   * Present only when the flows request named a window (`stats_since`), and
-   * then every field below is measured over that same window, so a list that
-   * says "in the last 30d" can say one thing.
+   * The list measures these fields over its requested window. Detail gives
+   * lifetime run and failure counts, excluding skipped triggers.
    */
   since?: string;
   runs?: number;

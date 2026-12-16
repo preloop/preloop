@@ -568,6 +568,10 @@ describe('Cost per review', () => {
       unpriced_requests: 2,
     };
     expect(costSentence(partial)).to.include('Partial');
+    expect(costSentence({ ...partial, posted: 0 })).to.include(
+      '2 requests unpriced'
+    );
+    expect(costSentence({ ...base, per_review: null })).not.to.include('$0.00');
     expect(costSentence(partial)).not.to.include('per review:');
     const none = { ...base, posted: 0, per_review: null };
     expect(costSentence(none)).to.include('No posted reviews');

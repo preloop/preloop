@@ -2286,6 +2286,19 @@ def read_flow_executions(
     project_execution_totals(db, executions)
     project_resume_lineage(db, executions, account_id=current_user.account_id)
 
+    from preloop.services.work_selection import holds_permission
+
+    if flow_id is not None and not holds_permission(db, current_user, "view_cost"):
+        rows = [
+            schemas.FlowExecutionListResponse.model_validate(row) for row in executions
+        ]
+        for item in rows:
+            item.estimated_cost = None
+            item.cost_priced_at = None
+            item.cost_is_partial = False
+            if item.resume_totals:
+                item.resume_totals.estimated_cost = None
+        return rows
     return executions
 
 
@@ -6299,19 +6312,44 @@ def read_flow(
     # recent runs and has to be able to say how many there are in total; a
     # link that reads "View all executions" over 95 of them tells the operator
     # nothing about whether it is worth the click.
-    stats = crud_flow_execution.get_execution_stats_for_flows(db, [flow.id])
+    from preloop.services.work_selection import holds_permission
+
+    owner = own_work_user_id(db, current_user)
+    visible_runs = owner is None or bool(flow.created_by_user_id == owner)
+    cost_visible = visible_runs and holds_permission(db, current_user, "view_cost")
+    stats = (
+        crud_flow_execution.get_execution_stats_for_flows(
+            db, [flow.id], include_lifetime_usage=cost_visible
+        )
+        if visible_runs
+        else []
+    )
     stat = stats[0] if stats else None
-    flow.execution_stats = {
-        "total_execs": int(getattr(stat, "total_execs", 0) or 0),
-        "running_execs": int(getattr(stat, "running_execs", 0) or 0),
-        "last_seen_at": (
-            stat.last_seen_at.isoformat()
-            if stat and getattr(stat, "last_seen_at", None)
-            else None
-        ),
-        "estimated_cost": float(getattr(stat, "estimated_cost", 0.0) or 0.0),
-        "token_usage": getattr(stat, "token_usage", None),
-    }
+    flow.execution_stats = (
+        {
+            "total_execs": int(getattr(stat, "total_execs", 0) or 0),
+            "running_execs": int(getattr(stat, "running_execs", 0) or 0),
+            "last_seen_at": (
+                stat.last_seen_at.isoformat()
+                if stat and getattr(stat, "last_seen_at", None)
+                else None
+            ),
+            "runs": int(getattr(stat, "lifetime_runs", 0) or 0),
+            "failed": int(getattr(stat, "lifetime_failed", 0) or 0),
+            "first_execution_id": crud_flow_execution.first_run_id(db, flow_id=flow.id)
+            if stat and getattr(stat, "lifetime_runs", 0)
+            else None,
+            "estimated_cost": float(getattr(stat, "estimated_cost", 0.0) or 0.0)
+            if cost_visible
+            else None,
+            "unpriced_requests": getattr(stat, "lifetime_unpriced", 0)
+            if cost_visible
+            else None,
+            "token_usage": getattr(stat, "token_usage", None) if cost_visible else None,
+        }
+        if visible_runs
+        else None
+    )
     flow.recent_commit_trigger_skips = [
         {**event.event_data, "timestamp": event.timestamp}
         for event in crud.crud_event.recent_flow_commit_skips(
@@ -6352,6 +6390,13 @@ def read_flow_review_cost(
     flow = crud_flow.get(db, id=flow_id, account_id=current_user.account_id)
     if not flow or not filter_viewable(db, current_user, VISIBLE_FLOW, [flow]):
         raise HTTPException(status_code=404, detail="Flow not found")
+    from preloop.services.work_selection import holds_permission
+
+    owner = own_work_user_id(db, current_user)
+    if owner is not None and flow.created_by_user_id != owner:
+        raise HTTPException(404, "Flow not found")
+    if not holds_permission(db, current_user, "view_cost"):
+        raise HTTPException(403, "Cost access required")
     provider = None
     if flow.trigger_event_source and _is_uuid(flow.trigger_event_source):
         tracker = crud_tracker.get(
@@ -6780,6 +6825,140 @@ def prepare_flow_update(
     )
 
 
+def _validate_updated_precheck(
+    db: Session, current_user: User, flow: models.Flow, flow_in: schemas.FlowUpdate
+) -> None:
+    """Check the same effective precondition on preview and conditional save."""
+    sent = flow_in.model_fields_set
+    if sent & {"precheck", "trigger_project_ids", "git_clone_config"} or (
+        "is_enabled" in sent and flow_in.is_enabled is True and not flow.is_enabled
+    ):
+        # The scope is the flow after the save: a sent field replaces the
+        # stored one, an omitted field keeps it.
+        _reject_invalid_precheck(
+            db,
+            account_id=current_user.account_id,
+            precheck=flow_in.precheck if "precheck" in sent else flow.precheck,
+            trigger_project_ids=(
+                flow_in.trigger_project_ids
+                if "trigger_project_ids" in sent
+                else flow.trigger_project_ids
+            ),
+            git_clone_config=(
+                flow_in.git_clone_config
+                if "git_clone_config" in sent
+                else flow.git_clone_config
+            ),
+        )
+
+
+class FlowEditPreviewRequest(BaseModel):
+    """An unsaved edit, exactly as ``PUT /flows/{id}`` would receive it."""
+
+    changes: schemas.FlowUpdate
+
+
+@router.post(
+    "/flows/{flow_id}/edit-preview",
+    responses=CONDITIONAL_RESPONSES,
+)
+@require_permission("edit_flows")
+def preview_flow_edit(
+    *,
+    db: Session = Depends(get_db),
+    flow_id: uuid.UUID,
+    body: FlowEditPreviewRequest,
+    response: Response,
+    current_user: User = Depends(get_current_active_user),
+    if_match: Optional[str] = Header(
+        default=None, alias="If-Match", description=IF_MATCH_DESCRIPTION
+    ),
+) -> Dict[str, Any]:
+    """Review an unsaved edit before it is saved. Writes nothing.
+
+    The draft passes the same validation as a save. The response lists the
+    changed settings (secret values hidden, nested keys a save would drop
+    shown as removed), the repositories the flow reaches before and after,
+    and, when its tools change, up to five sample calls decided as a run of
+    the draft would make them.
+
+    Args:
+        db: Database session; nothing is written.
+        flow_id: Flow to edit.
+        body: The draft fields.
+        current_user: Caller; needs ``edit_flows``.
+        if_match: The revision the draft started from. 412 when the flow has
+            moved on, so the person compares again before saving.
+
+    Returns:
+        ``revision``, ``changes``, ``repositories``, ``repository_total``,
+        ``access_changed``, ``samples`` and ``unknowns``.
+    """
+    from preloop.api.endpoints.effective_access import SampleView, _view
+    from preloop.services.flow_edit_preview import review_edit
+
+    from preloop.models.crud import tool_sets
+    from preloop.services.work_selection import holds_permission
+
+    response.headers["Cache-Control"] = "private, no-store"
+    ensure_permission_in_oss(db, current_user, "edit_flows")
+    condition = if_match_condition(if_match)
+    flow = crud_flow.get(db=db, id=flow_id, account_id=current_user.account_id)
+    if not flow or not filter_viewable(db, current_user, VISIBLE_FLOW, [flow]):
+        raise HTTPException(status_code=404, detail="Flow not found")
+    require_flow_revision(condition, flow)
+    draft = body.changes.model_copy(deep=True)
+    # Validation only normalizes the copied input; the stored row is untouched.
+    prepare_flow_update(db=db, flow=flow, flow_in=draft, current_user=current_user)
+    _validate_updated_precheck(db, current_user, flow, draft)
+    # Compare what the person sent, with the values a save would store. A
+    # field the normalization adds on its own (a webhook secret generated
+    # for a flow that has none) is not their change.
+    normalized = jsonable_encoder(draft.model_dump(mode="json", exclude_unset=True))
+    sent = {
+        k: v
+        for k, v in normalized.items()
+        if k in body.changes.model_fields_set
+        or k in {"trigger_event_types", "schedule_config"}
+    }
+    review = review_edit(
+        db,
+        account_id=current_user.account_id,
+        flow=flow,
+        sent=sent,
+        can_preview=tool_sets.can_manage(db, current_user)
+        and holds_permission(db, current_user, "view_policies")
+        and holds_permission(db, current_user, "view_tools"),
+        can_view_projects=holds_permission(db, current_user, "view_projects"),
+    )
+    samples = [
+        SampleView(
+            tool_id=s.tool_id,
+            tool_name=s.tool_name,
+            server_name=s.server_name,
+            reason=s.reason,
+            read_only=s.read_only,
+            preview=_view(db, current_user, s.preview),
+        ).model_dump(mode="json")
+        for s in review.samples
+    ]
+    return {
+        "revision": review.revision,
+        "changes": [
+            {"field": c.field, "before": c.before, "after": c.after, "kind": c.kind}
+            for c in review.changes
+        ],
+        "repositories": [
+            {"id": r.id, "name": r.name, "change": r.change}
+            for r in review.repositories
+        ],
+        "repository_total": review.repository_total,
+        "access_changed": review.access_changed,
+        "samples": samples,
+        "unknowns": review.unknowns,
+    }
+
+
 @router.put(
     "/flows/{flow_id}",
     response_model=schemas.FlowResponse,
@@ -6818,32 +6997,12 @@ def update_flow(
     flow = crud_flow.get(
         db=db, id=flow_id, account_id=current_user.account_id, for_update=True
     )
-    if not flow:
+    if not flow or not filter_viewable(db, current_user, VISIBLE_FLOW, [flow]):
         raise HTTPException(status_code=404, detail="Flow not found")
     require_flow_revision(condition, flow)
 
     prepare_flow_update(db=db, flow=flow, flow_in=flow_in, current_user=current_user)
-    sent = flow_in.model_fields_set
-    if sent & {"precheck", "trigger_project_ids", "git_clone_config"} or (
-        "is_enabled" in sent and flow_in.is_enabled is True and not flow.is_enabled
-    ):
-        # The scope is the flow after the save: a sent field replaces the
-        # stored one, an omitted field keeps it.
-        _reject_invalid_precheck(
-            db,
-            account_id=current_user.account_id,
-            precheck=flow_in.precheck if "precheck" in sent else flow.precheck,
-            trigger_project_ids=(
-                flow_in.trigger_project_ids
-                if "trigger_project_ids" in sent
-                else flow.trigger_project_ids
-            ),
-            git_clone_config=(
-                flow_in.git_clone_config
-                if "git_clone_config" in sent
-                else flow.git_clone_config
-            ),
-        )
+    _validate_updated_precheck(db, current_user, flow, flow_in)
     existing_secret = (flow.webhook_config or {}).get("webhook_secret")
     old_enabled = flow.is_enabled
     from preloop.services.flow_result_schema import ResultSchemaError
@@ -7011,6 +7170,9 @@ def delete_flow(
                 f"(belongs to {flow_any.account_id}, is_preset={flow_any.is_preset})"
             )
             raise HTTPException(status_code=404, detail="Flow not found")
+
+    if not filter_viewable(db, current_user, VISIBLE_FLOW, [flow]):
+        raise HTTPException(404, "Flow not found")
 
     from preloop.services.flow_deletion import (
         FlowDeleteRefusedError,

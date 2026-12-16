@@ -249,6 +249,8 @@ def posted_review_cost(
         ``cost``, ``attempts``, ``posted``, ``unpriced_requests``,
         ``first_posted`` and ``latest_posted``.
     """
+    from preloop.models.crud.api_usage import exclude_replay_usage_condition
+
     execution = models.FlowExecution
     usage = models.ApiUsage
     receipt = models.ReviewPublicationReceipt
@@ -275,7 +277,11 @@ def posted_review_cost(
             ),
             func.count(usage.id).filter(~priced),
         )
-        .filter(usage.flow_execution_id.in_(db.query(attempt_ids.c.id)))
+        .filter(
+            usage.account_id == account_id,
+            usage.flow_execution_id.in_(db.query(attempt_ids.c.id)),
+            exclude_replay_usage_condition(),
+        )
         .one()
     )
     posted_rows: list[Any] = []
@@ -286,9 +292,10 @@ def posted_review_cost(
             .join(execution, execution.id == receipt.execution_id)
             .filter(
                 receipt.account_id == account_id,
-                execution.flow_id == flow_id,
+                execution.id.in_(db.query(attempt_ids.c.id)),
                 func.lower(receipt.provider) == provider.lower(),
                 receipt.provider_review_id.isnot(None),
+                func.trim(receipt.provider_review_id) != "",
                 receipt.created_at >= since,
             )
         )

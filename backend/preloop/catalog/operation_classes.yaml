@@ -946,6 +946,8 @@
   start_conversation_api_v1_flows__flow_id__conversations_post
 - W POST /api/v1/flows/{flow_id}/dismiss-preset-update
   dismiss_preset_update_api_v1_flows__flow_id__dismiss_preset_update_post
+- R POST /api/v1/flows/{flow_id}/edit-preview
+  preview_flow_edit_api_v1_flows__flow_id__edit_preview_post
 - R GET /api/v1/flows/{flow_id}/gateway-usage/summary
   get_flow_gateway_usage_summary_api_v1_flows__flow_id__gateway_usage_summary_get
 - R POST /api/v1/flows/{flow_id}/precheck/evaluate

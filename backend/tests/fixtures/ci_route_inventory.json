@@ -753,6 +753,7 @@
   "POST /api/v1/flows/{flow_id}/apply-preset-update": "deny",
   "POST /api/v1/flows/{flow_id}/conversations": "deny",
   "POST /api/v1/flows/{flow_id}/dismiss-preset-update": "deny",
+  "POST /api/v1/flows/{flow_id}/edit-preview": "deny",
   "POST /api/v1/flows/{flow_id}/precheck/evaluate": "deny",
   "POST /api/v1/flows/{flow_id}/restore": "deny",
   "POST /api/v1/flows/{flow_id}/retire": "deny",
