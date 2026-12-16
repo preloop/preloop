@@ -129,9 +129,17 @@ export class FlowEditReviewStep extends LitElement {
         color: var(--console-meta-color);
       }
       .value {
-        white-space: pre-wrap;
+        display: grid;
+        gap: var(--sl-spacing-3x-small);
         max-height: 12rem;
         overflow: auto;
+      }
+      .value > span {
+        white-space: pre-wrap;
+      }
+      section > .note,
+      section > .meta {
+        margin-top: var(--sl-spacing-x-small);
       }
       .note,
       .meta {
@@ -208,14 +216,13 @@ export class FlowEditReviewStep extends LitElement {
             <span class="value"
               >${
                 change.kind === 'removed'
-                  ? html`<span class="before">${valueText(change.before)}</span>
-                      <span class="meta">Removed by this save</span>`
+                  ? html`<span class="before">${valueText(change.before)}</span
+                      ><span class="meta">Removed by this save</span>`
                   : change.kind === 'added'
-                    ? valueText(change.after)
+                    ? html`<span>${valueText(change.after)}</span>`
                     : html`<span class="before"
                           >${valueText(change.before)}</span
-                        >
-                        → ${valueText(change.after)}`
+                        ><span>${valueText(change.after)}</span>`
               }</span
             >
           </li>`

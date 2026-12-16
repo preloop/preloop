@@ -584,7 +584,12 @@ def preview_access(
         managed_agent_id=caller.managed_agent_id,
         oauth_client_id=caller.oauth_client_id,
     )
-    if server is None:
+    if server is None and flow is not None and not scoped:
+        # The gateway exempts a flow run's explicit allow-list from the
+        # account's built-in enable switches (no tool set applies); the
+        # Flow tools stage above already decides whether it is listed.
+        enabled = True
+    elif server is None:
         enabled = builtin_enabled_for_replay(
             db, caller.account_id, tool_name, user_context, scoped=scoped
         )
