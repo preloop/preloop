@@ -207,7 +207,9 @@ describe('Inbox, the routed queue', () => {
       });
     const view = await mount();
     await ready(view);
-    const actions = root(view).querySelector('.advisory-actions')!;
+    const notice = root(view).querySelector('inbox-notice')!;
+    await notice.updateComplete;
+    const actions = notice.shadowRoot!.querySelector('.actions')!;
     expect(actions.querySelector('a')!.getAttribute('href')).to.contain(
       '/console/models/model-1?pricing=edit&back='
     );
@@ -386,8 +388,10 @@ describe('Inbox, the routed queue', () => {
     await ready(view);
     root(view).querySelectorAll<HTMLElement>('.row')[2].click();
     await view.updateComplete;
+    const notice = root(view).querySelector('inbox-notice')!;
+    await notice.updateComplete;
     const snooze = Array.from(
-      root(view).querySelectorAll<HTMLElement>('.advisory-actions sl-button')
+      notice.shadowRoot!.querySelectorAll<HTMLElement>('.actions sl-button')
     ).find((b) => b.textContent!.includes('Snooze 7 days'))!;
     snooze.click();
     await waitUntil(() =>
@@ -530,5 +534,324 @@ describe('Inbox, the routed queue', () => {
     setNewConsoleForTest(true);
     expect(unifiedInboxKnownOff('')).to.equal(false);
     expect(unifiedInboxKnownOff('?classic=1')).to.equal(true);
+  });
+  describe('bulk decisions, notices and the summary', () => {
+    const discovery = (i: number): InboxRow =>
+      approval(i, {
+        id: `discovery:claude_code:skill:notes-${i}`,
+        kind: 'discoveries',
+        priority: 3,
+        deadline: null,
+        title: `Example agent loaded a new skill ${i}`,
+        detail: `notes-${i} · 2 devices`,
+        evidence: {
+          agent_kind: 'claude_code',
+          extension_kind: 'skill',
+          extension_id: `notes-${i}`,
+          name: `notes-${i}`,
+          devices: 2,
+          approval_state: 'unknown',
+        },
+      });
+    const confirmYes = async () => {
+      await waitUntil(() =>
+        document
+          .querySelector('confirm-dialog')
+          ?.shadowRoot?.querySelector('[data-testid="confirm-dialog-confirm"]')
+      );
+      document
+        .querySelector('confirm-dialog')!
+        .shadowRoot!.querySelector<HTMLElement>(
+          '[data-testid="confirm-dialog-confirm"]'
+        )!
+        .click();
+    };
+    const checkboxes = (view: InboxView) =>
+      Array.from(root(view).querySelectorAll<HTMLInputElement>('.pick input'));
+
+    it('offers selection only on rows decidable from the row', async () => {
+      pages = () =>
+        json({
+          items: [
+            approval(1),
+            approval(2, {
+              evidence: { ...approval(2).evidence, require_reason: true },
+            }),
+            approval(3, { evidence: { ...approval(3).evidence, own: true } }),
+            failure,
+          ],
+          next_cursor: null,
+        });
+      const view = await mount();
+      await ready(view);
+      const rows = root(view).querySelectorAll('article');
+      expect(rows[0].querySelector('.pick input')).to.exist;
+      expect(rows[1].querySelector('.pick input')).not.to.exist;
+      expect(rows[2].querySelector('.pick input')).not.to.exist;
+      expect(rows[3].querySelector('.pick input')).not.to.exist;
+    });
+
+    it('approves a selection in one batch and keeps failed rows selected', async () => {
+      let batch: unknown;
+      fetchStub.callsFake(async (input, init) => {
+        const url = new URL(String(input), location.origin);
+        requests.push(url);
+        if (url.pathname.endsWith('/approval-requests/decide-batch')) {
+          batch = JSON.parse(String(init?.body));
+          return json({
+            results: [
+              { id: 'req-1', ok: true, status: 'approved' },
+              { id: 'req-2', ok: false, status: 'expired', error: 'expired' },
+            ],
+            succeeded: 1,
+            failed: 1,
+          });
+        }
+        if (url.pathname.endsWith('/console/inbox/count')) return json(counts);
+        if (url.pathname.endsWith('/console/inbox/dismissed'))
+          return json({ items: [] });
+        if (url.pathname.endsWith('/console/inbox')) return pages(url);
+        return json({});
+      });
+      const view = await mount();
+      await ready(view);
+      const all =
+        root(view).querySelector<HTMLInputElement>('.pick-all input')!;
+      all.click();
+      await view.updateComplete;
+      expect(checkboxes(view).every((box) => box.checked)).to.equal(true);
+      expect(root(view).querySelector('.bulk')!.textContent).to.contain(
+        '2 selected'
+      );
+      const approve = Array.from(
+        root(view).querySelectorAll<HTMLElement>('.bulk sl-button')
+      ).find((b) => b.textContent!.replace(/\s+/g, ' ').includes('Approve 2'))!;
+      approve.click();
+      await confirmYes();
+      await waitUntil(() => root(view).querySelector('.bulk-result'));
+      expect(batch).to.deep.equal({
+        ids: ['req-1', 'req-2'],
+        approved: true,
+        comment: null,
+      });
+      const result = root(view).querySelector('.bulk-result')!;
+      expect(result.getAttribute('role')).to.equal('alert');
+      expect(result.textContent).to.contain('Approved 1.');
+      expect(result.textContent).to.contain('Could not approve 1');
+      expect(result.textContent).to.contain('expired');
+      expect(root(view).querySelector('.bulk')!.textContent).to.contain(
+        '1 selected'
+      );
+    });
+
+    it('selects with X, clears with Escape and never decides without confirm', async () => {
+      const view = await mount();
+      await ready(view);
+      const row = root(view).querySelector<HTMLElement>('.row')!;
+      row.focus();
+      row.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'x',
+          bubbles: true,
+          composed: true,
+        })
+      );
+      await view.updateComplete;
+      expect(checkboxes(view)[0].checked).to.equal(true);
+      row.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          composed: true,
+        })
+      );
+      await view.updateComplete;
+      expect(checkboxes(view).some((box) => box.checked)).to.equal(false);
+      expect(
+        requests.some((u) => u.pathname.endsWith('/decide-batch'))
+      ).to.equal(false);
+    });
+
+    it('bulk approves undecided extensions and offers no bulk Deny for them', async () => {
+      let body: Record<string, unknown> | undefined;
+      fetchStub.callsFake(async (input, init) => {
+        const url = new URL(String(input), location.origin);
+        requests.push(url);
+        if (url.pathname.endsWith('/extension-approvals/bulk')) {
+          body = JSON.parse(String(init?.body));
+          return json({ updated: 2 });
+        }
+        if (url.pathname.endsWith('/console/inbox/count')) return json(counts);
+        if (url.pathname.endsWith('/console/inbox/dismissed'))
+          return json({ items: [] });
+        if (url.pathname.endsWith('/console/inbox'))
+          return json({
+            items: [discovery(1), discovery(2)],
+            next_cursor: null,
+          });
+        return json({});
+      });
+      const view = await mount();
+      await ready(view);
+      root(view).querySelector<HTMLInputElement>('.pick-all input')!.click();
+      await view.updateComplete;
+      const labels = Array.from(
+        root(view).querySelectorAll<HTMLElement>('.bulk sl-button')
+      ).map((b) => b.textContent!.trim());
+      expect(labels.some((l) => l.startsWith('Deny'))).to.equal(false);
+      Array.from(root(view).querySelectorAll<HTMLElement>('.bulk sl-button'))
+        .find((b) => b.textContent!.replace(/\s+/g, ' ').includes('Approve 2'))!
+        .click();
+      await confirmYes();
+      await waitUntil(() => body);
+      expect(body).to.deep.include({
+        approval_state: 'approved',
+        only_undecided: true,
+      });
+      expect((body!.extensions as unknown[]).length).to.equal(2);
+    });
+
+    it('reports a failed extension save without losing the selection', async () => {
+      fetchStub.callsFake(async (input) => {
+        const url = new URL(String(input), location.origin);
+        if (url.pathname.endsWith('/extension-approvals/bulk'))
+          return json({ detail: 'Not allowed' }, 403);
+        if (url.pathname.endsWith('/console/inbox/count')) return json(counts);
+        if (url.pathname.endsWith('/console/inbox/dismissed'))
+          return json({ items: [] });
+        if (url.pathname.endsWith('/console/inbox'))
+          return json({ items: [discovery(1)], next_cursor: null });
+        return json({});
+      });
+      const view = await mount();
+      await ready(view);
+      checkboxes(view)[0].click();
+      await view.updateComplete;
+      Array.from(root(view).querySelectorAll<HTMLElement>('.bulk sl-button'))
+        .find((b) => b.textContent!.replace(/\s+/g, ' ').includes('Approve 1'))!
+        .click();
+      await confirmYes();
+      await waitUntil(() => root(view).querySelector('.bulk-result'));
+      expect(root(view).querySelector('.bulk-result')!.textContent).to.contain(
+        'Could not approve 1'
+      );
+      expect(checkboxes(view)[0].checked).to.equal(true);
+    });
+
+    it('keeps bulk targets touch sized at 390 px', async () => {
+      await setViewport({ width: 390, height: 844 });
+      try {
+        const view = await mount();
+        await ready(view);
+        const pick = root(view).querySelector<HTMLElement>('.pick')!;
+        expect(pick.getBoundingClientRect().height).to.be.at.least(43.5);
+        const all = root(view).querySelector<HTMLElement>('.pick-all')!;
+        expect(all.getBoundingClientRect().height).to.be.at.least(43.5);
+        expect(document.documentElement.scrollWidth).to.be.at.most(390);
+      } finally {
+        await setViewport({ width: 1280, height: 800 });
+      }
+    });
+
+    it('marks rows new since the last visit once', async () => {
+      localStorage.setItem('preloop.approvals.seen', JSON.stringify(['req-1']));
+      const view = await mount();
+      await ready(view);
+      const dots = () =>
+        Array.from(root(view).querySelectorAll('article')).map((a) =>
+          Boolean(a.querySelector('.dot'))
+        );
+      expect(dots()).to.deep.equal([false, true, true]);
+      const seen = JSON.parse(localStorage.getItem('preloop.approvals.seen')!);
+      expect(seen).to.include.members(['req-1', 'req-2', failure.id]);
+      const again = await mount();
+      await ready(again);
+      expect(again.shadowRoot!.querySelector('.dot')).not.to.exist;
+    });
+
+    it('shows no dot on the very first visit', async () => {
+      const view = await mount();
+      await ready(view);
+      expect(root(view).querySelector('.dot')).not.to.exist;
+    });
+
+    it('opens the spend alerts settings from the Spend fragment for budget managers', async () => {
+      setConsoleSession({
+        enabled: true,
+        permissions: ['manage_budgets', 'view_cost'],
+        cache: new ConsoleReadCache({
+          person: 'p',
+          effectivePerson: 'p',
+          account: 'a',
+          scope: 's',
+          accessRevision: 'r',
+        }),
+      });
+      history.replaceState(null, '', '/console/attention#spend-outliers');
+      try {
+        const view = await mount('/console/attention');
+        await ready(view);
+        expect(view['filters'].kind).to.equal('limits');
+        const dialog = root(view).querySelector(
+          'spend-outlier-settings-dialog'
+        )!;
+        expect(dialog.hasAttribute('open')).to.equal(true);
+        expect(
+          Array.from(root(view).querySelectorAll('.filters sl-button')).some(
+            (b) => b.textContent!.includes('Spend alerts')
+          )
+        ).to.equal(true);
+      } finally {
+        history.replaceState(null, '', '/');
+        setConsoleSession(null);
+      }
+    });
+
+    it('keeps the spend alerts settings closed for readers', async () => {
+      setConsoleSession({
+        enabled: true,
+        permissions: ['view_cost'],
+        cache: new ConsoleReadCache({
+          person: 'p',
+          effectivePerson: 'p',
+          account: 'a',
+          scope: 's',
+          accessRevision: 'r',
+        }),
+      });
+      history.replaceState(null, '', '/console/attention#spend-outliers');
+      try {
+        const view = await mount('/console/attention');
+        await ready(view);
+        const dialog = root(view).querySelector(
+          'spend-outlier-settings-dialog'
+        )!;
+        expect(dialog.hasAttribute('open')).to.equal(false);
+        expect(
+          Array.from(root(view).querySelectorAll('.filters sl-button')).some(
+            (b) => b.textContent!.includes('Spend alerts')
+          )
+        ).to.equal(false);
+      } finally {
+        history.replaceState(null, '', '/');
+        setConsoleSession(null);
+      }
+    });
+
+    it('has no link to a classic list and mounts the summary on both tabs', async () => {
+      const view = await mount();
+      await ready(view);
+      expect(root(view).textContent).not.to.contain('full list');
+      expect(root(view).querySelector('a[href*="classic=1"]')).not.to.exist;
+      expect(
+        root(view).querySelector('inbox-summary')!.getAttribute('mode')
+      ).to.equal('waiting');
+      const decided = await mount('/console/inbox', '?state=decided');
+      await ready(decided);
+      expect(
+        decided.shadowRoot!.querySelector('inbox-summary')!.getAttribute('mode')
+      ).to.equal('decided');
+      expect(decided.shadowRoot!.querySelector('.pick')).not.to.exist;
+    });
   });
 });
