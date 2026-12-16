@@ -66,10 +66,12 @@ export class ConsoleReadCache {
       throw new RangeError('Invalid cache capacity');
     this.scope = Object.freeze({ ...scope });
     // API cache invalidation (a token refresh included) drops the saved
-    // reads but keeps the cache, so a mounted list stays bound. A new
+    // reads but keeps the cache and every pending read: a refresh runs inside
+    // the 401'd request, which retries on the same signal. A mounted list
+    // stays bound. A new
     // identity or sign-out disposes it; the shell also disposes it on any
     // scope, impersonation or access revision change.
-    const stopInvalidate = onApiCachesInvalidated(() => this.invalidate());
+    const stopInvalidate = onApiCachesInvalidated(() => this.dropSaved());
     const onAuth = (event: Event): void => {
       if (!isTokenRefresh(event)) this.dispose();
     };
@@ -96,6 +98,17 @@ export class ConsoleReadCache {
     this.unsubscribe();
     this.invalidate();
     this.lifetime.abort();
+  }
+
+  /**
+   * Forget saved values without aborting pending reads. A read in flight
+   * belongs to the same person and still saves its result.
+   */
+  private dropSaved(): void {
+    for (const [key, entry] of this.entries) {
+      if (entry.pending) entry.saved = undefined;
+      else this.entries.delete(key);
+    }
   }
 
   /** Invalidate the affected list, count, detail and Home resources together. */
