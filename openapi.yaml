@@ -67466,6 +67466,10 @@ components:
           type: boolean
           title: Quote
           default: false
+        route:
+          type: string
+          title: Route
+          default: ''
         configured:
           type: integer
           title: Configured

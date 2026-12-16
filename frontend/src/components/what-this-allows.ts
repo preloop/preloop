@@ -625,7 +625,13 @@ export class WhatThisAllows extends LitElement {
         ${[0, 1, 2].map(() => html`<div class="placeholder"></div>`)}
       </div>`;
     if (!this.loaded.length && !this.error)
-      return html`<p class="empty">Choose a tool to try a sample call.</p>`;
+      return html`<p class="empty">
+        ${
+          this.fresh && this.subject
+            ? 'No example calls: this account has no discovered tools yet. Connect an MCP server to see what this caller may call.'
+            : 'Choose a tool to try a sample call.'
+        }
+      </p>`;
     return this.renderRows();
   }
 
@@ -644,7 +650,7 @@ export class WhatThisAllows extends LitElement {
             : nothing
         }
         <span class="scope"
-          >${this.scope === 'proposed' ? 'Proposed' : 'Saved'}</span
+          >${this.scope === 'proposed' ? 'Proposed change, not saved' : 'Uses the saved settings'}</span
         >
       </header>
       ${this.loaded[0]?.preview.credential.upstream?.auth_type === 'tracker' ? html`<span class="scope">PR reviewer uses the shared tracker sign-in.</span>` : nothing}

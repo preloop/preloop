@@ -1049,14 +1049,32 @@ def choose_samples(
             seen.add(key)
             chosen.append((tool, reason))
 
+    by_name: dict[str, list[Any]] = {}
+    for t in inventory:
+        for name in {t.tool_name, exposed_tool_name(t.tool_prefix, t.tool_name)}:
+            by_name.setdefault(name, []).append(t)
+
+    def rule_tool(server_id: UUID | None, name: str) -> Any:
+        if server_id:
+            return by_identity.get((server_id, name))
+        # A rule without a server id names its tool; use it only when unique.
+        matches = by_name.get(name, [])
+        return matches[0] if len(matches) == 1 else None
+
+    rule_tools = [
+        tool
+        for tool in (rule_tool(server_id, name) for server_id, name in rules)
+        if tool is not None
+    ]
+    # Recent calls are mostly allowed; keep room for up to two tools a rule
+    # holds or refuses, which teach more than another allowed call.
+    reserve = min(2, len({(t.server_id, t.tool_name) for t in rule_tools}))
     for call in recent:
         tool = by_exposed.get((call.server_name, call.exposed_name))
-        if tool is not None:
+        if tool is not None and len(chosen) < limit - reserve:
             add(tool, "recent")
-    for server_id, name in rules:
-        tool = by_identity.get((server_id, name)) if server_id else None
-        if tool is not None:
-            add(tool, "rule")
+    for tool in rule_tools:
+        add(tool, "rule")
     servers: dict[UUID, list[Any]] = {}
     for tool in inventory:
         if selected(tool):

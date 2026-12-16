@@ -95,6 +95,8 @@ export function providerName(row: ModelRow, rows: readonly ModelRow[]): string {
   if (same.length < 2) return row.name;
   const owners = same.filter((other) => other.ownership === row.ownership);
   if (owners.length === 1) return `${row.name} · ${row.ownership}`;
+  const routes = owners.filter((other) => other.route === row.route);
+  if (row.route && routes.length === 1) return `${row.name} · ${row.route}`;
   const place = same.findIndex((other) => other.id === row.id) + 1;
   return place > 1 ? `${row.name} · connection ${place}` : row.name;
 }
@@ -625,11 +627,14 @@ export class ModelDirectory extends LitElement {
           chip,
           formatCount(row.models),
           signInFact(row),
-          row.quote ? 'Available' : 'Manual',
+          priceLabels[row.price] ?? 'Unknown',
         ],
+        detailFacts: this.narrow.matches,
         actions: html`<p>
-            ${row.ownership} · ${row.failures} failing · ${row.unpriced}
-            unpriced. Each model has its own sign-in settings.
+            ${row.route ? row.route + ' · ' : ''}${row.ownership} ·
+            ${row.failures} failing · ${row.unpriced} unpriced.
+            ${row.quote ? 'Catalog prices can be refreshed.' : ''} Each model
+            has its own sign-in settings.
           </p>
           ${row.verified ? 'Last successful request ' + formatLocalDateTime(row.verified) : ''}
           ${row.last_failure ? 'Last failure ' + formatLocalDateTime(row.last_failure) : ''}
@@ -851,7 +856,7 @@ export class ModelDirectory extends LitElement {
     const label = this.providers ? 'Providers' : 'Models';
     const back = !this.embedded && returnToCase();
     const cols = this.providers
-      ? ['Provider', 'Health', 'Models', 'Sign-in', 'Price catalog']
+      ? ['Provider', 'Health', 'Models', 'Sign-in', 'Price source']
       : [
           'Model',
           'Health',
@@ -859,7 +864,7 @@ export class ModelDirectory extends LitElement {
           ...this.columns.map((v) => v[0].toUpperCase() + v.slice(1)),
         ];
     const sorts = this.providers
-      ? ['name', 'health', 'models', 'credentials', 'quote']
+      ? ['name', 'health', 'models', 'credentials', 'price']
       : ['name', 'health', 'price', ...this.columns];
     const empty = pager.ready && !pager.rows.length && count?.total === 0;
     const partial =

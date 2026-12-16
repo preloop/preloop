@@ -71,6 +71,8 @@ export interface OutcomeRail {
         key: string;
         label: string;
         revision: string;
+        /** The only readable candidate, named without a saved choice. */
+        only?: boolean;
       })
     | null;
   outcome: Exclude<OutcomeChoice, 'team'>;

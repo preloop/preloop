@@ -63,6 +63,28 @@ describe('Choose setup evidence', () => {
     await waitUntil(() => options(root)?.querySelector('input[type=radio]'));
     return root;
   }
+  it('moves focus into the search field when the picker opens', async () => {
+    const root = await open();
+    await waitUntil(
+      () => root.activeElement?.getAttribute('type') === 'search'
+    );
+    expect(root.activeElement!.getAttribute('aria-label')).to.equal(
+      'Find flow'
+    );
+  });
+  it('names the only candidate and offers no picker for it', async () => {
+    const element = await fixture<PlanTarget>(
+      html`<plan-target
+        .rail=${{
+          ...rail,
+          target: { ...rail.target!, id: 'f1', name: 'Only flow', only: true },
+        }}
+      ></plan-target>`
+    );
+    const root = element.shadowRoot!;
+    expect(root.textContent).to.contain('Flow · Only flow');
+    expect(root.querySelector('.link')).to.equal(null);
+  });
   it('windows a page and moves keyboard selection to its last option', async () => {
     const root = await open();
     const list = options(root)!;

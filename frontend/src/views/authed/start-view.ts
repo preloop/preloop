@@ -14,6 +14,7 @@ import { loadNavigation } from '../../utils/console-preferences';
 import { currentConsoleSession } from '../../console-session';
 import { enterConsolePage } from '../../console-transition';
 import { Router } from '../../router';
+import { pageTitle } from '../../utils/page-title';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../../styles/reduced-motion';
 import {
@@ -240,6 +241,10 @@ export class StartView extends LitElement {
         .look {
           min-height: 44px;
         }
+        .mic {
+          min-width: 44px;
+          min-height: 44px;
+        }
       }
     `,
   ];
@@ -270,6 +275,7 @@ export class StartView extends LitElement {
   }
 
   protected firstUpdated(): void {
+    document.title = pageTitle('Start');
     const page = this.renderRoot.querySelector<HTMLElement>('.page');
     if (page) this.cleanup.push(enterConsolePage(page));
     this.renderRoot
