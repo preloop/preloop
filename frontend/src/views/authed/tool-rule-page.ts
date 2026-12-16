@@ -1,5 +1,11 @@
 import '../../components/builtin-agent-settings';
-import { consoleSessionReady } from '../../console-session';
+import '../../components/write-rule';
+import {
+  consoleSessionReady,
+  currentConsoleSession,
+  consoleSessionResolving,
+  type ConsoleSession,
+} from '../../console-session';
 import { isNewConsole } from '../../utils/console-preferences';
 import { consoleHref, legacyConsolePath } from '../../console-route-aliases';
 import { LitElement, html, nothing, type TemplateResult } from 'lit';
@@ -405,6 +411,8 @@ export class ToolRulePage extends LitElement {
   private params = new URLSearchParams();
   @state() private builtin = false;
 
+  @state() private editorSession?: ConsoleSession;
+  @state() private editorAddress = '';
   async onAfterEnter(location: RouterLocation): Promise<void> {
     this.params = location.searchParams;
     if (this.params.get('builtin') === 'preloop_agent')
@@ -412,6 +420,24 @@ export class ToolRulePage extends LitElement {
     this.builtin =
       isNewConsole() && this.params.get('builtin') === 'preloop_agent';
     if (this.builtin) return;
+    if (consoleSessionResolving()) await consoleSessionReady();
+    const frame = currentConsoleSession();
+    this.editorSession = undefined;
+    if (
+      frame?.enabled &&
+      isNewConsole() &&
+      !this.scoped &&
+      (this.params.has('from_approval') ||
+        this.params.has('fromCase') ||
+        (!this.params.has('model') &&
+          !this.params.has('from_activity') &&
+          this.params.get('editor') !== 'advanced'))
+    ) {
+      ++this.loadVersion;
+      this.editorSession = frame;
+      this.editorAddress = window.location.href;
+      return;
+    }
     const session = journeyId(this.params);
     const step = stepFrom(this.params);
     if (this.ready && this.session === session) {
@@ -2588,6 +2614,11 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
   }
 
   render() {
+    if (this.editorSession && !this.builtin)
+      return html`<write-rule
+        .session=${this.editorSession}
+        .address=${this.editorAddress}
+      ></write-rule>`;
     if (this.builtin)
       return html`<builtin-agent-settings
         page="rule"

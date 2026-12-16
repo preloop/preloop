@@ -1213,6 +1213,7 @@ def evaluate_policy(
     mcp_server_id: Optional[uuid.UUID] = None,
     upstream_name: Optional[str] = None,
     server_label: Optional[str] = None,
+    preview_scoped: list[dict[str, Any]] | None = None,
     preview_rules: tuple[models.ToolConfiguration, list[models.ToolAccessRule]]
     | None = None,
 ) -> PolicyDecision:
@@ -1239,6 +1240,7 @@ def evaluate_policy(
         resolve_tool_configuration: Look up a configuration by name when no ID is given.
         extra_bindings: Additional condition roots, such as sensitive-data findings.
         record: Emit audit records when True; disable for read-only simulation.
+        preview_scoped: Simulation-only replacement of the selected agent rules.
         preview_rules: Simulation-only configuration and ordered rules for a draft.
         trace: Optional list populated with condition results in evaluation order.
 
@@ -1253,7 +1255,7 @@ def evaluate_policy(
           decisions, else None. Persisted on the approval request so the
           approver can see WHICH rule fired and what its expression was.
     """
-    if record and preview_rules is not None:
+    if record and (preview_rules is not None or preview_scoped is not None):
         raise ValueError("Draft rules require read-only evaluation.")
     writes: list[Callable[[Session], None]] = []
     audit_token = _policy_audit_writes.set(writes)
@@ -1299,6 +1301,9 @@ def evaluate_policy(
                     tool_name=alias,
                     subject_context=subject_context or {},
                 )
+
+        if preview_scoped is not None:
+            scoped_rules = preview_scoped
 
         # Get tool configuration
         if preview_rules is not None:
@@ -1385,7 +1390,9 @@ def evaluate_policy(
         if scoped_decision is not None:
             return scoped_decision
 
-        if scoped_rules:
+        # Additive agent restrictions leave account checks in force on a miss.
+        # Legacy replacement lists retain their own default.
+        if scoped_rules and not all(r.get("inherit_on_miss") for r in scoped_rules):
             decision = PolicyDecision(
                 "allow",
                 None,
@@ -2160,7 +2167,9 @@ async def evaluate_policy_async(
         if scoped_decision is not None:
             return scoped_decision
 
-        if scoped_rules:
+        # Additive agent restrictions leave account checks in force on a miss.
+        # Legacy replacement lists retain their own default.
+        if scoped_rules and not all(r.get("inherit_on_miss") for r in scoped_rules):
             decision = PolicyDecision(
                 "allow",
                 None,

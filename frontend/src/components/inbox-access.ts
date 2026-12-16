@@ -7,6 +7,7 @@ import consoleStyles from '../styles/console-styles.css?inline';
 /** An access request from People, as the routed read will project it. */
 export interface AccessEvidence {
   request_id: string;
+  proposal?: boolean;
   person: string;
   role?: string | null;
   tool_set?: string | null;
@@ -105,6 +106,12 @@ export class InboxAccess extends LitElement {
     const evidence = this.row?.evidence as unknown as
       AccessEvidence | undefined;
     if (!evidence) return nothing;
+    if (evidence.proposal && evidence.refused_case_id) {
+      const id = encodeURIComponent(evidence.refused_case_id);
+      return html`<p>${evidence.reason}</p>
+        <a href=${'/console/approvals/' + id}>Original case</a>
+        ${this.row?.eligible ? html`<a href=${'/console/rules/edit?from_approval=' + id + '&proposal=' + encodeURIComponent(evidence.request_id)}>Review rule proposal</a>` : nothing}`;
+    }
     if (this.row?.state === 'decided' || !this.row?.eligible)
       return html`<a
         href=${'/console/people/access?status=' + encodeURIComponent(evidence.request_id)}
