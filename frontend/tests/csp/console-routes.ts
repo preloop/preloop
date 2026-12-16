@@ -160,6 +160,17 @@ export function consoleRoutes(): SweepRoute[] {
   const start = litApp.indexOf(marker);
   if (start < 0) throw new Error(`lit-app.ts no longer contains "${marker}"`);
   const patterns = readRouteArray(litApp, start + marker.length - 1);
+  // The console's children live in their own table, mounted under /console
+  // (and again at their new-navigation paths through withConsoleAliases).
+  const childMarker =
+    'export function consoleChildRoutes(): Route[] {\n  return [';
+  const childStart = litApp.indexOf(childMarker);
+  if (childStart < 0) {
+    throw new Error(`lit-app.ts no longer contains "${childMarker}"`);
+  }
+  patterns.push(
+    ...readRouteArray(litApp, childStart + childMarker.length - 1, '/console')
+  );
 
   const lazy = fs.readFileSync(
     path.join(FRONTEND, 'src', 'lazy-routes.ts'),
