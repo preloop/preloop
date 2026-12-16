@@ -1,5 +1,5 @@
 import {
-  setNewConsole,
+  setNewConsoleForTest,
   resetConsolePreferencesForTest,
 } from '../../utils/console-preferences';
 import type { ToolWithRules } from '../../components/tools-editor-component';
@@ -405,7 +405,7 @@ describe('ToolsView (approvals + conditions)', () => {
     it(`places the existing ${panel} panel at ${path}`, async () => {
       const previous = location.href;
       history.replaceState({}, '', '/console/' + path + '#row');
-      setNewConsole(true);
+      setNewConsoleForTest(true);
       try {
         const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
         await waitUntil(() => !el['loading']);
