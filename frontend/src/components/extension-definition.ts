@@ -24,6 +24,7 @@ import {
   type Review,
 } from './extension-evidence';
 import { when } from '../views/authed/agent-collection';
+import { pressConsoleLink } from '../console-transition';
 import './extension-bulk-review';
 
 @customElement('extension-definition')
@@ -269,6 +270,7 @@ export class ExtensionDefinition extends LitElement {
       <div class="links crumbs">
         <a
           href=${inventory}
+          @pointerdown=${pressConsoleLink}
           @click=${(e: MouseEvent) => {
             if (!e.metaKey && !e.ctrlKey && !e.shiftKey && hasInAppHistory()) {
               e.preventDefault();

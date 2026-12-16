@@ -205,6 +205,10 @@ export const evidenceStyles = [
       overflow-wrap: anywhere;
       line-height: 1.5;
     }
+    .notice a.pending,
+    .crumbs a.pending {
+      background: var(--console-hover-tint);
+    }
     .surface h2 {
       margin: 0;
     }
