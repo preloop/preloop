@@ -24,6 +24,7 @@ from preloop.models import models
 from preloop.models.crud import spend_groups
 from preloop.models.crud.approval_request import crud_approval_request
 from preloop.models.crud.attention_dismissal import crud_attention_dismissal
+from preloop.models.crud.console_inbox_notices import notice_entries
 from preloop.models.crud.budget import (
     crud_budget_spend,
     get_period_start,
@@ -84,6 +85,8 @@ class InboxEntry:
     fingerprint: str | None = None
     decided_at: datetime | None = None
     state: str = WAITING
+    # A snooze hides later fingerprints of the same item until it ends.
+    snooze_any: bool = False
 
     def key(self, state: str) -> tuple[Any, ...]:
         """Return the stable order key for the tab this row belongs to."""
@@ -127,6 +130,7 @@ class InboxAccess:
     view_flows: bool = False
     view_cost: bool = False
     manage_budgets: bool = False
+    view_policies: bool = False
     private_approvals: bool = True
     view_owner_consent: bool = False
     decide_owner_consent: bool = False
@@ -826,6 +830,9 @@ def _limit_entries(
                     "model": alias,
                     "requests": gap["requests"],
                     "ai_model_id": gap["ai_model_id"],
+                    "first_at": _iso(gap["first_at"]),
+                    "last_at": _iso(gap["last_at"]),
+                    "can_edit": access.manage_budgets,
                 },
             )
         )
@@ -837,16 +844,21 @@ def _without_dismissed(
 ) -> list[InboxEntry]:
     """Drop advisory rows whose dismissal still matches their fingerprint."""
     active = {
-        row.item_id: row.fingerprint
+        row.item_id: row
         for row in crud_attention_dismissal.get_active_for_account(
             db, account_id=user.account_id, now=now
         )
     }
-    return [
-        entry
-        for entry in entries
-        if entry.fingerprint is None or active.get(entry.id) != entry.fingerprint
-    ]
+    return [entry for entry in entries if not _hidden(entry, active.get(entry.id))]
+
+
+def _hidden(entry: InboxEntry, row: Any) -> bool:
+    """Whether an active dismissal still hides this advisory row."""
+    if row is None or entry.fingerprint is None:
+        return False
+    if row.fingerprint == entry.fingerprint:
+        return True
+    return bool(entry.snooze_any and row.reason == "snoozed" and row.snooze_until)
 
 
 def _matches(entry: InboxEntry, search: str | None) -> bool:
@@ -874,6 +886,12 @@ def _grouped(
     for name, read in sources.items():
         if kind is None or kind == name:
             entries.extend(read(db, user, access, now))
+    if kind in (None, "failures", "limits"):
+        entries.extend(
+            entry
+            for entry in notice_entries(db, user, access, now)
+            if kind is None or entry.kind == kind
+        )
     entries = _without_dismissed(db, user, entries, now)
     return [entry for entry in entries if _matches(entry, search)]
 
@@ -1061,7 +1079,7 @@ def read_dismissed(
     """Advisory rows hidden by a dismissal that still matches, for Restore."""
     moment = now or datetime.now(UTC)
     entries: list[InboxEntry] = []
-    for read in (_failure_entries, _limit_entries):
+    for read in (_failure_entries, _limit_entries, notice_entries):
         entries.extend(read(db, user, access, moment))
     by_id = {entry.id: entry for entry in entries}
     hidden = []
@@ -1069,7 +1087,7 @@ def read_dismissed(
         db, account_id=user.account_id, now=moment
     ):
         entry = by_id.get(row.item_id)
-        if entry is None or entry.fingerprint != row.fingerprint:
+        if entry is None or not _hidden(entry, row):
             continue
         hidden.append(
             {
