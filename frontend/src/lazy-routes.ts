@@ -2,6 +2,7 @@ import { withWeeklyReportRoutes } from './weekly-report-routes';
 import { flattenRoutes, normalizePath } from './router';
 import type { Route, Router } from './router';
 import type { Capability, CapabilitySet } from './capabilities';
+import { capabilityAliasRoutes } from './console-route-aliases';
 
 type ComponentLoaders = Readonly<Record<string, () => Promise<unknown>>>;
 
@@ -42,7 +43,7 @@ export interface CapabilityRoute {
  * registered, and no module behind it is fetched, unless `/features` reports
  * the capability.
  */
-export const CAPABILITY_ROUTES: readonly CapabilityRoute[] = [
+const LEGACY_CAPABILITY_ROUTES: readonly CapabilityRoute[] = [
   {
     capability: 'cloud_support',
     path: 'support/:conversationId',
@@ -88,6 +89,15 @@ export const CAPABILITY_ROUTES: readonly CapabilityRoute[] = [
     path: 'shared/:kind/:resourceId',
     component: 'shared-resource-view',
   },
+];
+
+/**
+ * Console routes behind a capability, relative to `/console`: today's paths,
+ * then the same pages at their paths in the new navigation.
+ */
+export const CAPABILITY_ROUTES: readonly CapabilityRoute[] = [
+  ...LEGACY_CAPABILITY_ROUTES,
+  ...capabilityAliasRoutes(LEGACY_CAPABILITY_ROUTES),
 ];
 
 export const capabilityRouteLoaders: ComponentLoaders = {

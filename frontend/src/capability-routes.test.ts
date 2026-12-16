@@ -78,6 +78,9 @@ describe('capability routes', () => {
       'settings/subaccounts',
       'settings/access-grants',
       'shared/:kind/:resourceId',
+      // New-navigation paths of the same pages.
+      'people/access',
+      'settings/account/subaccounts',
     ]);
     expect(capabilityRoutesFor(caps('multi_account', 'abac_rules'))).to.eql([]);
   });
@@ -85,7 +88,7 @@ describe('capability routes', () => {
   it('gates chat separately from hierarchy routes', () => {
     expect(
       capabilityRoutesFor(caps('chat_connections')).map((r) => r.path)
-    ).to.eql(['settings/chat']);
+    ).to.eql(['settings/chat', 'settings/integrations/chat']);
     expect(
       capabilityRoutesFor(caps('account_hierarchy')).some(
         (r) => r.path === 'settings/chat'
@@ -97,7 +100,10 @@ describe('capability routes', () => {
   it('gates provider inference hooks on their own capability', () => {
     expect(
       capabilityRoutesFor(caps('anthropic_inference_hooks')).map((r) => r.path)
-    ).to.eql(['settings/inference-hooks']);
+    ).to.eql([
+      'settings/inference-hooks',
+      'settings/integrations/inference-hooks',
+    ]);
     expect(
       capabilityRoutesFor(caps('chat_connections')).some(
         (r) => r.path === 'settings/inference-hooks'
