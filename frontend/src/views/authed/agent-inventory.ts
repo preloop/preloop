@@ -1,5 +1,6 @@
 import { agentsRoute } from './agent-routes';
 import '../../components/view-header';
+import '../../components/copilot-activity-panel';
 import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
 import { html, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -51,6 +52,7 @@ interface AgentRow {
   cli_version?: string;
   workstation_fingerprint?: string;
   manageable: boolean;
+  connection_counts?: Record<string, number>;
   connections: { id: string; name: string; state: string; last_use?: string }[];
 }
 interface Summary {
@@ -64,6 +66,7 @@ interface Options {
   kinds: string[];
   sources: string[];
   groups?: Record<string, number>;
+  copilot_seat_activity?: boolean;
 }
 const decisions = '/console/settings/compliance?tab=needs-decision';
 const connections = '/console/agents/connections';
@@ -92,7 +95,6 @@ export class AgentInventory extends AgentCollection<AgentRow> {
   @property() pending = '';
   @state() private summary?: Summary;
   @state() private summaryFailed = false;
-  @state() private filtersOpen = false;
   @state() private selecting = false;
   @state() private selected = new Set<string>();
   @state() private busy = new Set<string>();
@@ -330,16 +332,25 @@ export class AgentInventory extends AgentCollection<AgentRow> {
   private row = (r: AgentRow): ConsoleRow => {
     const a = r.agent;
     const groups = (this.directory?.totals as unknown as Options)?.groups;
-    const linked = r.connections[0];
+    const active = r.connections.filter((key) => key.state === 'active');
+    const linked = active[0];
+    const counts = r.connection_counts;
+    const current = counts?.active ?? active.length;
+    const total = counts
+      ? Object.values(counts).reduce((sum, n) => sum + n, 0)
+      : r.connections.length;
+    const all =
+      connections + '?agent=' + encodeURIComponent(r.id) + '&state=all';
     const href = a
       ? '/console/agents/' + r.id
       : '/console/agents?identify=' + encodeURIComponent(r.id);
     const busy = this.busy.has(r.id) || this.pending === r.id;
     const info = a
       ? linked
-        ? linked.name +
-          (r.connections.length > 1 ? ' +' + (r.connections.length - 1) : '')
-        : a.tool_set_name || 'No bound key'
+        ? linked.name + (current > 1 ? ' +' + (current - 1) : '')
+        : total
+          ? 'No active key'
+          : a.tool_set_name || 'No bound key'
       : 'No verified link';
     return {
       id: r.id,
@@ -417,10 +428,18 @@ export class AgentInventory extends AgentCollection<AgentRow> {
                     .map(([k, v]) => k + '=' + v)
                     .join(', ')}</span
                 >
-                ${r.connections.map((key) => html`<a href=${connections + '?identify=key:' + key.id}>${key.name} · ${key.state} · ${when(key.last_use)}</a>`)}
+                ${
+                  total
+                    ? html`<span class="full">
+                        ${active.slice(0, 2).map((key) => html`<a href=${connections + '?identify=key:' + key.id}>${key.name} · Active · ${when(key.last_use)}</a>`)}
+                        <a href=${all}>${'All connections (' + total + ')'}</a>
+                        ${counts ? ['expired', 'revoked'].map((state) => (counts[state] ? html` · ${counts[state]} ${state}` : nothing)) : nothing}
+                      </span>`
+                    : nothing
+                }
                 <a href=${href}>Open agent</a>
                 ${r.owner_id && this.can('view_users') ? html`<a href=${'/console/people/' + r.owner_id}>Owner</a>` : nothing}
-                ${r.manageable ? html`<resource-actions .actions=${this.actions(a)}></resource-actions>` : nothing}`
+                ${r.manageable ? html`<resource-actions size="small" .actions=${this.actions(a)}></resource-actions>` : nothing}`
         }
         ${r.workstation_fingerprint && this.features.fleet_coverage && this.can('view_device_fleet') ? html`<a href=${'/console/devices/' + r.workstation_fingerprint}>Device</a>` : nothing}
         ${this.can('manage_agents') ? html`<a href=${typeReview(r.agent_kind)}>Review type</a>` : nothing}
@@ -432,7 +451,7 @@ export class AgentInventory extends AgentCollection<AgentRow> {
     const d = this.directory,
       f = this.filters,
       opts = d.totals as unknown as Options | undefined;
-    return html`<div class="page">
+    return html`<div class="page inventory">
       <view-header
         directory
         headerText="Agents"
@@ -447,59 +466,59 @@ export class AgentInventory extends AgentCollection<AgentRow> {
       ${this.review()}
       <div class="bar">
         ${this.search(agentsRoute.filters[0])}
-        ${this.pick('state', 'All states', [
-          ['active', 'Active'],
-          ['suspended', 'Paused'],
-          ['decommissioned', 'Decommissioned'],
-          ['discovered', 'Discovered'],
-          ['ignored', 'Ignored'],
-        ])}
-        <sl-button
-          size="small"
-          @click=${() => (this.filtersOpen = !this.filtersOpen)}
-          aria-expanded=${String(this.filtersOpen)}
-          >Filters
-          ${[f.kind, f.owner, f.seen, f.source, f.coverage].filter(Boolean).length || ''}</sl-button
-        >
-        <sl-button
-          size="small"
-          @click=${() => this.change('group', f.group ? '' : 'true')}
-          >${f.group ? 'Ungroup' : 'Group by kind'}</sl-button
-        >
+        ${this.filterButton([f.kind, f.owner, f.seen, f.source, f.coverage, f.state].filter(Boolean).length)}
+        <div class="quick" ?data-open=${this.filtersOpen}>
+          ${this.pick('state', 'All states', [
+            ['active', 'Active'],
+            ['suspended', 'Paused'],
+            ['decommissioned', 'Decommissioned'],
+            ['discovered', 'Discovered'],
+            ['ignored', 'Ignored'],
+          ])}
+          <sl-button
+            size="small"
+            @click=${() => this.change('group', f.group ? '' : 'true')}
+            >${f.group ? 'Ungroup' : 'Group by kind'}</sl-button
+          >
+        </div>
         ${this.count('agents')}
+        ${
+          this.filtersOpen
+            ? html`<div class="extra">
+                ${this.pick(
+                  'kind',
+                  'All kinds',
+                  (opts?.kinds || []).map((k) => [k, agentKindLabel(k)])
+                )}
+                ${this.pick(
+                  'source',
+                  'All sources',
+                  (opts?.sources || []).map((k) => [k, k.replace(/_/g, ' ')])
+                )}
+                <sl-input
+                  clearable
+                  size="small"
+                  placeholder="Owner username"
+                  aria-label="Owner username"
+                  .value=${f.owner}
+                  @sl-change=${(e: Event) => this.change('owner', (e.target as HTMLInputElement).value)}
+                ></sl-input>
+                ${this.seen('Last seen')}
+                ${this.pick('coverage', 'Coverage', [
+                  ['reported', 'Reported in 7 days'],
+                  ['missing', 'No recent report'],
+                ])}
+                ${this.phoneSort(agentsRoute.columns)}
+                <small class="help"
+                  >Search by name, tags:team=build or owner:username.</small
+                >
+              </div>`
+            : nothing
+        }
       </div>
-      ${
-        this.filtersOpen
-          ? html`<div class="bar">
-              ${this.pick(
-                'kind',
-                'All kinds',
-                (opts?.kinds || []).map((k) => [k, agentKindLabel(k)])
-              )}
-              ${this.pick(
-                'source',
-                'All sources',
-                (opts?.sources || []).map((k) => [k, k.replace(/_/g, ' ')])
-              )}
-              <sl-input
-                clearable
-                size="small"
-                placeholder="Owner username"
-                aria-label="Owner username"
-                .value=${f.owner}
-                @sl-change=${(e: Event) => this.change('owner', (e.target as HTMLInputElement).value)}
-              ></sl-input>
-              ${this.seen('Last seen')}
-              ${this.pick('coverage', 'Coverage', [
-                ['reported', 'Reported in 7 days'],
-                ['missing', 'No recent report'],
-              ])}
-              <small>Search by name, tags:team=build or owner:username.</small>
-            </div>`
-          : nothing
-      }
       ${this.bulk()}${this.notice ? html`<p role="status">${this.notice}</p>` : nothing}
       ${d.render('Agents', agentsRoute.columns, (r) => this.row(r), this.sort, this.empty('Add an agent to see what it can use and what it did.'))}
+      ${this.features.copilot_seat_activity === true && opts?.copilot_seat_activity === true && this.can('view_cost') ? html`<copilot-activity-panel enabled inventory></copilot-activity-panel>` : nothing}
     </div>`;
   }
 }

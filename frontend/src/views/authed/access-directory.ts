@@ -1,4 +1,10 @@
-import { LitElement, html, css, nothing } from 'lit';
+import {
+  peopleControls,
+  peopleSearch,
+  peopleFilters,
+  peopleSelect,
+} from './people-controls';
+import { LitElement, html, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
 import { ApiError } from '../../api';
@@ -51,6 +57,7 @@ export class AccessDirectory extends LitElement {
   @state() private manager = false;
   @state() private denied = false;
   @state() private tick = 0;
+  @state() private filtersOpen = false;
   private session: ConsoleSession | null = null;
   private pager?: ConsolePager<Assignment>;
   private cleanup: (() => void)[] = [];
@@ -59,29 +66,7 @@ export class AccessDirectory extends LitElement {
   private sort = 'name';
   private timer?: number;
   private trigger?: HTMLElement;
-  static styles = [
-    ...accessStyles,
-    css`
-      .filters {
-        display: flex;
-        flex-wrap: wrap;
-        gap: var(--sl-spacing-small);
-        flex: 1;
-        align-items: center;
-      }
-      .filters input {
-        width: min(17rem, 100%);
-      }
-      @media (max-width: 767px) {
-        .filters {
-          flex-basis: 100%;
-        }
-        .filters input {
-          width: 100%;
-        }
-      }
-    `,
-  ];
+  static styles = [...accessStyles, peopleControls];
   connectedCallback(): void {
     super.connectedCallback();
     void consoleSessionReady().then(this.syncSession);
@@ -149,6 +134,7 @@ export class AccessDirectory extends LitElement {
     this.pager = undefined;
     this.cleanup.splice(0).forEach((f) => f());
     this.session = null;
+    this.filtersOpen = false;
     this.trigger = undefined;
     this.grant = null;
     this.team = undefined;
@@ -207,6 +193,8 @@ export class AccessDirectory extends LitElement {
     void this.pager.refresh();
   }
   private filter(): void {
+    clearTimeout(this.timer);
+    if (!this.session || this.session.cache.disposed) return;
     const url = new URL(location.href);
     for (const [key, value] of Object.entries({
       q: this.search,
@@ -382,6 +370,7 @@ export class AccessDirectory extends LitElement {
           ['unassigned', 'No direct set'],
         ];
     return html`<console-route-skeleton
+        directory
         .shape=${shape}
         .busy=${!this.denied && !pager?.ready && !failed}
         .empty=${this.denied || (empty && !filtered)}
@@ -402,27 +391,43 @@ export class AccessDirectory extends LitElement {
         }}
       >
         <div slot="filters" class="filters">
-          <input
-            type="search"
-            aria-label="Search"
-            placeholder=${this.teams ? 'Search teams' : 'Search people, sets or tools'}
-            .value=${this.search}
-            @input=${(e: Event) => {
-              this.search = (e.target as HTMLInputElement).value;
+          ${peopleSearch(
+            this.teams ? 'Search teams' : 'Search people, sets or tools',
+            this.search,
+            (value) => {
+              this.search = value;
               clearTimeout(this.timer);
               this.timer = window.setTimeout(() => this.filter(), 220);
-            }}
-          />
-          <select
-            aria-label="Source"
-            @change=${(e: Event) => {
-              this.source = (e.target as HTMLSelectElement).value;
-              this.filter();
-            }}
-          >
-            <option value="">All sources</option>
-            ${sources.map(([key, label]) => html`<option value=${key} ?selected=${key === this.source}>${label}</option>`)}
-          </select>
+            }
+          )}
+          ${peopleFilters(
+            this.filtersOpen,
+            () => (this.filtersOpen = !this.filtersOpen),
+            html`
+              ${peopleSelect(
+                'Source',
+                this.source,
+                [['', 'All sources'], ...sources],
+                (value) => {
+                  this.source = value;
+                  this.filter();
+                }
+              )}
+              ${peopleSelect(
+                'Sort by',
+                this.sort,
+                [
+                  ['name', 'Name A–Z'],
+                  ['-name', 'Name Z–A'],
+                ],
+                (value) => {
+                  this.sort = value;
+                  this.filter();
+                },
+                true
+              )}
+            `
+          )}
         </div>
         ${
           this.denied

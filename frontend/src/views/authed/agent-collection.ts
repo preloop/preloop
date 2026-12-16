@@ -10,7 +10,10 @@ import { type ConsoleSession, isHistoryTraversal } from '../../console-session';
 import { hasPermission } from '../../permissions';
 import { formatRelativeTime, parseUTCDate } from '../../utils/date';
 import { formatCount } from '../../utils/count-format';
-import type { ListAnchor } from '../../components/console-windowed-list';
+import type {
+  ConsoleColumn,
+  ListAnchor,
+} from '../../components/console-windowed-list';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
@@ -81,6 +84,7 @@ export abstract class AgentCollection<
   protected abstract defaults: Record<string, string>;
   protected filters: Record<string, string> = {};
   protected query = '';
+  @state() protected filtersOpen = false;
   private timer?: number;
   private off?: () => void;
   private restoreAnchor?: ListAnchor;
@@ -107,6 +111,69 @@ export abstract class AgentCollection<
       }
       .bar .count sl-skeleton {
         width: 100%;
+      }
+      .inventory .quick {
+        display: contents;
+      }
+      .inventory .phone {
+        display: none;
+      }
+      .inventory .extra {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-small);
+        flex-basis: 100%;
+        min-width: 0;
+      }
+      .inventory .help {
+        flex-basis: 100%;
+      }
+      .inventory .bar .count {
+        white-space: normal;
+      }
+      @media (min-width: 1200px) {
+        tool-directory-list[label='Agents'] {
+          --console-columns: minmax(0, 1.6fr) minmax(8rem, 1fr)
+            minmax(0, 1.25fr) minmax(10rem, 1.5fr) minmax(7rem, 1fr)
+            minmax(8rem, 1fr) 5rem;
+        }
+        tool-directory-list[label='Connections'] {
+          --console-columns: minmax(0, 1.5fr) minmax(8rem, 1fr)
+            minmax(9rem, 1.35fr) minmax(9rem, 1fr) minmax(0, 1fr)
+            minmax(7rem, 1fr) 5rem;
+        }
+      }
+      @media (max-width: 767px) {
+        .inventory {
+          --console-narrow-sort: none;
+        }
+        .inventory .phone {
+          display: block;
+        }
+        .inventory .quick:not([data-open]) {
+          display: none;
+        }
+        .inventory .bar > sl-input {
+          max-width: none;
+          width: auto;
+          flex: 1 1 55%;
+        }
+        .inventory .bar > sl-button {
+          flex: 0 0 auto;
+        }
+        .inventory .bar .count {
+          order: 1;
+          flex-basis: 100%;
+        }
+        .inventory .quick sl-select,
+        .inventory .extra sl-select {
+          width: auto;
+          flex: 1 1 9rem;
+        }
+        .inventory .quick sl-select.phone,
+        .inventory .extra .phone {
+          flex-basis: 100%;
+        }
       }
       .notice {
         display: flex;
@@ -210,9 +277,12 @@ export abstract class AgentCollection<
           this.session.cache);
     if (newScope) {
       this.denied = false;
+      this.filtersOpen = false;
+      clearTimeout(this.timer);
       this.off?.();
       this.resetDraft();
       this.off = this.session.cache.onDispose(() => {
+        clearTimeout(this.timer);
         this.directory?.pager.disconnect();
         this.directory = undefined;
         this.notice = '';
@@ -239,6 +309,13 @@ export abstract class AgentCollection<
                 ? 'kinds'
                 : name
           ) ?? next[name];
+      // Historical bookmarks identify one exact connection, in any state.
+      if (
+        this.path === connectionsPath &&
+        next.identify &&
+        !params.has('state')
+      )
+        next.state = 'all';
       this.query = next.query;
       if (isHistoryTraversal())
         this.restoreAnchor = anchors
@@ -324,7 +401,11 @@ export abstract class AgentCollection<
           : key === 'kind' && this.path === agentsPath
             ? 'kinds'
             : key;
-      if (next[key] && next[key] !== this.defaults[key])
+      if (
+        next[key] &&
+        (next[key] !== this.defaults[key] ||
+          (key === 'state' && next.identify && this.path === connectionsPath))
+      )
         url.searchParams.set(param, next[key]);
       else url.searchParams.delete(param);
     }
@@ -379,6 +460,31 @@ export abstract class AgentCollection<
       ['last_7_days', 'Last 7 days'],
       ...(this.path === connectionsPath ? [['never', 'Never used']] : []),
     ]);
+  }
+  protected filterButton(count: number, phoneOnly = false): unknown {
+    return html`<sl-button
+      class=${phoneOnly ? 'phone' : ''}
+      size="small"
+      aria-expanded=${String(this.filtersOpen)}
+      @click=${() => (this.filtersOpen = !this.filtersOpen)}
+      >Filters ${count || ''}</sl-button
+    >`;
+  }
+  protected phoneSort(columns: ConsoleColumn[]): unknown {
+    return html`<sl-select
+      class="phone"
+      aria-label="Sort by"
+      size="small"
+      .value=${this.filters.sort}
+      @sl-change=${(event: Event) => this.sort((event.target as HTMLSelectElement).value)}
+    >
+      ${columns.map(({ label, sort }) =>
+        sort
+          ? html`<sl-option value=${sort}>${label} ascending</sl-option>
+              <sl-option value=${'-' + sort}>${label} descending</sl-option>`
+          : nothing
+      )}
+    </sl-select>`;
   }
   protected count(label: string): unknown {
     const counts = this.directory?.totals;

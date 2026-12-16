@@ -1,4 +1,12 @@
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
+import { setViewport, sendKeys } from '@web/test-runner-commands';
+import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
+import { setConsoleSession } from '../../console-session';
+import {
+  setNewConsoleForTest,
+  resetConsolePreferencesForTest,
+} from '../../utils/console-preferences';
+import { pageTitle } from '../../utils/page-title';
 import sinon from 'sinon';
 import { ConsoleReadCache } from '../../console-read-cache';
 import type { ConsoleSession } from '../../console-session';
@@ -156,6 +164,439 @@ describe('Agents and connections directories', () => {
     await waitUntil(() => !!list(root)?.querySelector('.name a'));
     return root;
   }
+  it('shows signed-in apps first with server totals and an explicit all states choice', async () => {
+    const states = {
+      active: 9,
+      expired: 1,
+      inactive: 2,
+      revoked: 152,
+      paused: 2,
+      retired: 1,
+      no_key: 3,
+    };
+    api = mockApi({
+      routes: [
+        {
+          path: connections,
+          body: ({ search }: RecordedCall) => {
+            const q = new URLSearchParams(search);
+            return q.has('count')
+              ? {
+                  total: 170,
+                  matched: q.get('state') === 'active' ? 9 : 170,
+                  states,
+                  ci: true,
+                }
+              : { items: [app], nextCursor: null };
+          },
+        },
+      ],
+    });
+    const el = await fixture(
+      html`<connections-view .session=${session}></connections-view>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => !!list(root)?.querySelector('.name a'));
+    expect(list(root).textContent).to.contain('Signed in');
+    expect(
+      api
+        .callsTo(connections)
+        .map((c) => new URLSearchParams(c.search).get('state'))
+    ).to.eql(['active', 'active']);
+    const count = root.querySelector('.count')!.textContent!;
+    for (const text of [
+      '9 active',
+      '1 expired',
+      '2 inactive',
+      '152 revoked',
+      '2 paused',
+      '1 retired',
+      '3 no key',
+    ])
+      expect(count).to.contain(text);
+    const select = root.querySelector(
+      'sl-select[aria-label="Connection state"]'
+    )!;
+    expect(select.textContent).to.contain('All states');
+    expect(select.textContent).to.contain('Inactive');
+    Object.assign(select, { value: 'all' });
+    select.dispatchEvent(new Event('sl-change'));
+    await waitUntil(() => api.callsTo(connections).length === 4);
+    expect(
+      api
+        .callsTo(connections)
+        .slice(-2)
+        .every((c) => c.search.includes('state=all'))
+    ).to.equal(true);
+    expect(location.search).to.contain('state=all');
+    await waitUntil(() =>
+      root
+        .querySelector('.count')
+        ?.getAttribute('title')
+        ?.includes('170 of 170 connections')
+    );
+  });
+  it('drops a delayed history page after the count loses access', async () => {
+    api = mockApi();
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => (finish = resolve));
+    api.stub
+      .withArgs(sinon.match(/agents\/connections\?/))
+      .callsFake((input: string) =>
+        input.includes('count=true')
+          ? Promise.resolve(Response.json({}, { status: 403 }))
+          : pending
+      );
+    const el = await fixture(
+      html`<connections-view
+        .session=${session}
+        address="/console/agents/connections?state=all"
+      ></connections-view>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => root.textContent!.includes('Access changed'));
+    finish(Response.json({ items: [app], nextCursor: null }));
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => resolve())
+    );
+    expect(root.querySelector('tool-directory-list')).to.equal(null);
+    expect(root.querySelector('sl-select')).to.equal(null);
+    expect(root.querySelector('connect-agent')).to.equal(null);
+  });
+  it('opens historical bookmarks and offers history when every key is revoked', async () => {
+    api = mockApi({
+      routes: [
+        {
+          path: connections,
+          body: ({ search }: RecordedCall) => {
+            const q = new URLSearchParams(search);
+            const active = q.get('state') === 'active';
+            return q.has('count')
+              ? { total: 1, matched: active ? 0 : 1, states: { revoked: 1 } }
+              : {
+                  items: active ? [] : [{ ...app, state: 'revoked' }],
+                  nextCursor: null,
+                };
+          },
+        },
+      ],
+    });
+    const el = await fixture(
+      html`<connections-view .session=${session}></connections-view>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => !!button(root, 'Show all states'));
+    expect(root.textContent).not.to.contain('Connect an app');
+    button(root, 'Show all states').click();
+    await waitUntil(() =>
+      root
+        .querySelector('tool-directory-list')
+        ?.shadowRoot?.textContent?.includes('Revoked')
+    );
+    Object.assign(el, {
+      address: '/console/agents/connections?identify=app:self:editor',
+    });
+    await waitUntil(() => api.callsTo(connections).length === 6);
+    expect(
+      api
+        .callsTo(connections)
+        .slice(-2)
+        .every((c) => c.search.includes('state=all'))
+    ).to.equal(true);
+    await waitUntil(() => !!list(root).querySelector('.action button'));
+    list(root).querySelector<HTMLButtonElement>('.action button')!.click();
+    await waitUntil(() => !!list(root).querySelector('.details'));
+    expect(button(list(root), 'Revoke connection')).to.equal(undefined);
+  });
+  it('bounds agent previews and links to the complete history for this agent', async () => {
+    api = mockApi({
+      routes: [
+        page(agents, [
+          {
+            ...rows[0],
+            connection_counts: { active: 3, expired: 1, revoked: 93 },
+            connections: [
+              { name: 'Previous', id: 'old', state: 'revoked' },
+              { name: 'Current', id: 'live', state: 'active' },
+            ],
+          },
+        ]),
+        { path: summary, body: {} },
+      ],
+    });
+    const root = await inventory();
+    expect(list(root).textContent).to.contain('Current +2');
+    list(root).querySelector<HTMLButtonElement>('.action button')!.click();
+    await waitUntil(() => !!list(root).querySelector('.details'));
+    const details = list(root).querySelector('.details')!;
+    expect(details.textContent).not.to.contain('Previous');
+    expect(details.textContent).to.include('93 revoked');
+    expect(
+      details.querySelector('a[href$="?agent=0&state=all"]')?.textContent
+    ).to.include('97');
+    expect(details.querySelector('a[href$="identify=key:live"]')).to.exist;
+    expect(api.callsTo(connections)).to.have.length(0);
+  });
+  it('retains the reversible discovery action without a type decision', async () => {
+    session.permissions = ['view_agents', 'manage_own_agents'];
+    api = mockApi({
+      routes: [
+        page(agents, [
+          {
+            ...rows[0],
+            agent: null,
+            state: 'discovered',
+            candidate_id: 'candidate',
+          },
+        ]),
+      ],
+    });
+    const root = await inventory();
+    list(root).querySelector<HTMLButtonElement>('.action button')!.click();
+    await waitUntil(() => !!button(list(root), 'Ignore discovery'));
+    button(list(root), 'Ignore discovery').click();
+    expect(await answerConfirmDialog(false)).to.include('restore');
+    expect(api.calls.every((c) => c.method === 'GET')).to.equal(true);
+  });
+  it('requires both the installation and account capability for seats, preserving load errors', async () => {
+    const seat = '/api/v1/cost/copilot/seat-activity';
+    let enabled = false;
+    api = mockApi({
+      routes: [
+        {
+          path: agents,
+          body: ({ search }: RecordedCall) =>
+            search.includes('count=true')
+              ? { total: 1, matched: 1, copilot_seat_activity: enabled }
+              : { items: [rows[0]], nextCursor: null },
+        },
+        { path: summary, body: {} },
+        { path: seat, status: 500 },
+      ],
+    });
+    const root = await inventory();
+    const host = root.host as HTMLElement & {
+      refresh: () => void;
+      features: Record<string, boolean>;
+    };
+    host.features = { copilot_seat_activity: true };
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(api.callsTo(seat)).to.have.length(0);
+    enabled = true;
+    host.refresh();
+    await waitUntil(
+      () =>
+        !!root
+          .querySelector('copilot-activity-panel')
+          ?.shadowRoot?.querySelector('[role=alert]')
+    );
+    expect(api.callsTo(seat)).to.have.length(1);
+    session.cache.dispose();
+    await waitUntil(() => !root.querySelector('copilot-activity-panel'));
+  });
+  it('keeps headings on one line and places phone sort and state inside Filters', async () => {
+    api = mockApi({
+      routes: [page(agents, rows), { path: summary, body: {} }],
+    });
+    await loadShoelaceTokens();
+    try {
+      const root = await inventory();
+      for (const width of [1440, 1280]) {
+        await setViewport({ width, height: 900 });
+        const listHost = root.querySelector<HTMLElement>(
+          'tool-directory-list'
+        )!;
+        listHost.style.width = width - 296 + 'px';
+        expect(
+          list(root).querySelector('thead tr')!.getBoundingClientRect().height
+        ).to.be.at.most(44);
+        listHost.style.width = '';
+      }
+      await setViewport({ width: 390, height: 844 });
+      const state = root.querySelector<HTMLElement>(
+        '[aria-label="All states"]'
+      )!;
+      expect(state.getClientRects().length).to.equal(0);
+      expect(
+        list(root).querySelector('.sort')!.getClientRects().length
+      ).to.equal(0);
+      button(root, 'Filters').click();
+      await waitUntil(() => !!root.querySelector('[aria-label="Sort by"]'));
+      expect(state.getBoundingClientRect().height).to.be.at.least(44);
+      const sort = root.querySelector('[aria-label="Sort by"]')!;
+      Object.assign(sort, { value: 'name' });
+      sort.dispatchEvent(new Event('sl-change'));
+      await waitUntil(
+        () =>
+          api.callsTo(agents).filter((c) => c.search.includes('sort=name'))
+            .length === 2
+      );
+    } finally {
+      await setViewport({ width: 1280, height: 800 });
+    }
+  });
+  it('focuses Add an agent and returns Escape to its modern trigger', async () => {
+    api = mockApi({
+      routes: [page(agents, rows), { path: summary, body: {} }],
+    });
+    await import('./agents-view');
+    history.replaceState({}, '', '/console/agents');
+    setNewConsoleForTest(true);
+    setConsoleSession(session);
+    try {
+      const host = await fixture(html`<agents-view></agents-view>`);
+      const root = host.shadowRoot!;
+      await waitUntil(() => !!root.querySelector('agent-inventory'));
+      const inventory = root.querySelector('agent-inventory')!.shadowRoot!;
+      const trigger = button(inventory, 'Add an agent');
+      trigger.focus();
+      await sendKeys({ press: 'Enter' });
+      const dialog = () =>
+        root.querySelector('sl-dialog[open][label="Add an agent"]');
+      await waitUntil(() => !!dialog()?.matches(':focus-within'));
+      await sendKeys({ press: 'Escape' });
+      await waitUntil(() => !dialog() && trigger.matches(':focus-within'));
+    } finally {
+      setConsoleSession(null);
+      resetConsolePreferencesForTest();
+    }
+  });
+  it('keeps connection configuration actions behind their policy permissions', async () => {
+    api = mockApi({ routes: [page(connections, [app])] });
+    await import('./tools-view');
+    history.replaceState({}, '', '/console/agents/connections');
+    setNewConsoleForTest(true);
+    try {
+      for (const permission of [
+        'manage_tools',
+        'view_policies',
+        'manage_policies',
+      ]) {
+        setConsoleSession({
+          ...session,
+          permissions: ['view_tools', permission],
+        });
+        const host = await fixture(html`<tools-view></tools-view>`);
+        const menu = host.shadowRoot!.querySelector(
+          'connections-view sl-menu'
+        )!;
+        expect(!!menu.querySelector('[value=import]')).to.equal(
+          permission === 'manage_policies'
+        );
+        expect(!!menu.querySelector('[value=export]')).to.equal(
+          permission === 'view_policies'
+        );
+        host.remove();
+      }
+      expect(api.callsTo(/policies/)).to.have.length(0);
+    } finally {
+      setConsoleSession(null);
+      resetConsolePreferencesForTest();
+    }
+  });
+  it('discards a pending export and a confirmed import after access changes', async () => {
+    api = mockApi({ routes: [page(connections, [app])] });
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => (finish = resolve));
+    const download = sinon.spy(URL, 'createObjectURL');
+    const read = api.stub
+      .withArgs(sinon.match(/policies\/export/))
+      .returns(pending);
+    const choose = sinon.stub(HTMLInputElement.prototype, 'click');
+    await import('./tools-view');
+    history.replaceState({}, '', '/console/agents/connections');
+    setNewConsoleForTest(true);
+    setConsoleSession(session);
+    try {
+      const host = await fixture(html`<tools-view></tools-view>`);
+      const menu = host.shadowRoot!.querySelector('connections-view sl-menu')!;
+      for (const value of ['export', 'import']) {
+        const item = menu.querySelector('[value=' + value + ']');
+        expect(item).to.exist;
+        menu.dispatchEvent(new CustomEvent('sl-select', { detail: { item } }));
+      }
+      await waitUntil(() => read.called && choose.called);
+      const file = choose.firstCall.thisValue as HTMLInputElement;
+      expect(file.type).to.equal('file');
+      Object.defineProperty(file, 'files', {
+        value: [new File([''], 'configuration.yaml')],
+      });
+      file.dispatchEvent(new Event('change'));
+      await waitUntil(() =>
+        document
+          .querySelector('confirm-dialog')
+          ?.shadowRoot?.querySelector('sl-dialog[open]')
+      );
+      session.cache.dispose();
+      finish(new Response('configuration'));
+      await answerConfirmDialog(true);
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => resolve())
+      );
+      expect(api.callsTo(/policies\/upload/)).to.have.length(0);
+      expect(download.called).to.equal(false);
+    } finally {
+      setConsoleSession(null);
+      resetConsolePreferencesForTest();
+    }
+  });
+  it('keeps Access and Teams titles and filters with the scoped pager', async () => {
+    const source = '/api/v1/access-directory',
+      team = '/api/v1/team-directory';
+    const result = {
+      can_manage: true,
+      items: [
+        {
+          id: 'm:1',
+          kind: 'users',
+          subject_id: 'one',
+          name: 'Member 1',
+          source: 'Direct',
+          roles: [],
+        },
+      ],
+      next_cursor: null,
+      total: 1,
+      matched: 1,
+    };
+    api = mockApi({
+      routes: [
+        { path: source, body: result },
+        { path: team, body: result },
+      ],
+    });
+    await import('./access-directory');
+    setConsoleSession(session);
+    try {
+      for (const teams of [false, true]) {
+        history.replaceState(
+          {},
+          '',
+          teams ? '/console/people/teams' : '/console/people/access'
+        );
+        const host = await fixture(
+          html`<access-directory .teams=${teams}></access-directory>`
+        );
+        const root = host.shadowRoot!;
+        await waitUntil(() => !!root.querySelector('console-windowed-list'));
+        expect(document.title).to.equal(pageTitle(teams ? 'Teams' : 'Access'));
+        expect(root.querySelector('.filters select')).to.equal(null);
+        const select = root.querySelector('sl-select[aria-label=Source]')!;
+        Object.assign(select, { value: 'unassigned' });
+        select.dispatchEvent(new Event('sl-change'));
+        await waitUntil(
+          () =>
+            api
+              .callsTo(teams ? team : source)
+              .filter((c) => c.search.includes('source=unassigned')).length ===
+            2
+        );
+        host.remove();
+      }
+    } finally {
+      setConsoleSession(null);
+    }
+  });
   it('keeps waiting work independent of filters and windows forty grouped agents', async () => {
     api = mockApi({
       routes: [
@@ -413,6 +854,18 @@ describe('Agents and connections directories', () => {
     );
     button(root, 'Preview binding').click();
     await waitUntil(() => root.textContent?.includes('What this allows'));
+    const issue = [
+      ...root.querySelectorAll<HTMLLabelElement>('.fields label'),
+    ].find((label) => label.textContent?.includes('Issue an initial key'))!;
+    issue.querySelector('input')!.click();
+    await waitUntil(() => !!button(root, 'Preview binding'));
+    button(root, 'Preview binding').click();
+    await waitUntil(() => !!button(root, 'Create identity and key'));
+    expect(
+      api.calls.filter(
+        (c) => c.method !== 'GET' && !c.path.endsWith('/preview')
+      )
+    ).to.have.length(0);
     project.value = 'other';
     project.dispatchEvent(new Event('change'));
     await waitUntil(() => !!button(root, 'Preview binding'));

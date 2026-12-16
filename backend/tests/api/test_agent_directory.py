@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
+from fastapi import APIRouter, FastAPI, Request
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -310,3 +311,139 @@ def test_personal_signin_without_directory_permissions(
     monkeypatch.setattr(test_user, "_auth_api_key", object(), raising=False)
     assert client.get(setup).status_code == 403
     assert client.get(path + "?own=true").status_code == 403
+
+
+def test_connection_history_pages_and_agent_summary(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Page current keys before tied history and bound agent previews in SQL."""
+    inventory(db_session, test_user, 4)
+    path = "/api/v1/agents/connections"
+    agent_path = "/api/v1/agents/directory"
+    agent = client.get(path + "?state=expired").json()["items"][0]["agent_id"]
+    now = datetime.now(UTC).replace(tzinfo=None)
+    insert_batch(
+        db_session,
+        CRUDBase(models.ApiKey),
+        [
+            dict(
+                account_id=test_user.account_id,
+                user_id=test_user.id,
+                name=f"Repeated access {i}",
+                context_data={"managed_agent_id": agent},
+                is_active=i >= 152,
+                last_used_at=now if i < 152 else None,
+            )
+            for i in range(161)
+        ],
+    )
+    db_session.commit()
+    scoped = {"agent": agent, "kind": "key"}
+    counts = client.get(
+        path, params={**scoped, "state": "active", "count": True}
+    ).json()
+    assert counts["matched"] == 9
+    assert counts["states"] == {"active": 9, "expired": 1, "revoked": 152}
+    filtered = client.get(
+        path,
+        params={**scoped, "count": True, "query": "Repeated", "seen": "never"},
+    ).json()
+    assert filtered["states"] == {"active": 9}
+    for sort in ("-seen", "name"):
+        params = {**scoped, "state": "all", "sort": sort}
+        rows = []
+        while True:
+            page = client.get(path, params=params).json()
+            assert 0 < len(page["items"]) <= 50
+            rows.extend(page["items"])
+            if not page["nextCursor"]:
+                break
+            params["cursor"] = page["nextCursor"]
+        assert len(rows) == len({row["id"] for row in rows}) == 162
+        assert [row["state"] for row in rows[:9]] == ["active"] * 9
+        assert rows[9]["state"] == "expired"
+    summary = client.get(agent_path, params={"identify": agent}).json()["items"][0]
+    assert summary["connection_counts"] == counts["states"]
+    assert [key["state"] for key in summary["connections"]] == ["active"] * 2
+    assert "key_hash" not in str(summary)
+    assert client.get(path + "?limit=51").status_code == 422
+
+
+def test_seat_activity_requires_route_permission_and_account_connection(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A plugin declaration alone cannot enable the optional inventory read."""
+    from preloop.api.endpoints import account
+    from preloop.models import crud
+
+    path = "/api/v1/agents/directory?count=true"
+
+    def available() -> bool:
+        return client.get(path).json()["copilot_seat_activity"] is True
+
+    app = FastAPI()
+    router = APIRouter()
+
+    @router.get("/seat-activity")
+    def seat_activity() -> None:
+        """Stand in for an installed extension."""
+
+    app.include_router(router, prefix="/api/v1/cost/copilot")
+    request = Request({"type": "http", "app": app})
+    assert account._seat_route_installed(request)
+    missing = Request({"type": "http", "app": FastAPI()})
+    assert not account._seat_route_installed(missing)
+    monkeypatch.setattr(account, "_seat_route_installed", lambda _: True)
+    assert not available()
+    monkeypatch.setattr(
+        crud.crud_copilot_import_connection,
+        "get_for_account",
+        lambda db, *, account_id: (
+            object() if account_id == test_user.account_id else None
+        ),
+    )
+    assert available()
+    monkeypatch.setattr(
+        "preloop.utils.permissions.user_holds_permission",
+        lambda db, user, permission: permission != "view_cost",
+    )
+    assert not available()
+
+
+def test_inactive_app_binding_keeps_its_ceiling_and_scope(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """An inactive membership is history even when an assignment remains."""
+    member = CRUDBase(models.User).create(
+        db_session,
+        obj_in=dict(
+            account_id=test_user.account_id,
+            username="inactive-member",
+            email="inactive@example.com",
+            is_active=False,
+        ),
+    )
+    limited = CRUDBase(models.ToolSet).create(
+        db_session,
+        obj_in=dict(account_id=test_user.account_id, slug="limited", name="Limited"),
+    )
+    CRUDBase(models.OAuthMCPUsage).create(
+        db_session,
+        obj_in=dict(
+            account_id=test_user.account_id,
+            user_id=member.id,
+            client_id="editor",
+            tool_set_id=limited.id,
+        ),
+    )
+    path = "/api/v1/agents/connections?kind=app"
+    counts = client.get(path + "&count=true&state=active").json()
+    assert counts["states"] == {"inactive": 1}
+    assert counts["matched"] == 0
+    assert client.get(path + "&count=true&own=true").json()["states"] == {}
+    row = client.get(path + "&state=inactive").json()["items"][0]
+    assert row["direct"] == "Limited"
+    assert not row["own"]
