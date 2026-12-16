@@ -6,6 +6,7 @@ of public files. No live adapter is installed by the console.
 """
 
 import hashlib
+import json
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -107,25 +108,53 @@ class Opened:
     number: int
     fork: str | None = None
     branch: str | None = None
+    head: str | None = None
+    checked_head: str | None = None
+    files_digest: str | None = None
 
 
 class Publisher(Protocol):
-    """Only this adapter has authority to publish. Lookup must never create."""
+    """Open once by key, only after verifying the exact fork head and checks.
+
+    A definitive pre-publication denial raises PermissionError. An uncertain
+    outcome raises TimeoutError. Success still requires independent readback.
+    """
+
+    repository: str
+    bot: str
+    fork: str | None
 
     def open(
         self, request: PublicRequest, files: tuple[tuple[str, str], ...]
-    ) -> Opened: ...
-    def lookup(self, key: str) -> Opened | None: ...
+    ) -> None: ...
 
 
-def verified(request: PublicRequest, receipt: Opened) -> bool:
-    """Never accept a similar subject, an arbitrary link or an unexpected fork."""
+def files_digest(files: tuple[tuple[str, str], ...]) -> str | None:
+    """Bind the scanned public files to the independently observed fork diff."""
+    if not files:
+        return None
+    encoded = json.dumps(sorted(files), separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def verified(
+    request: PublicRequest, receipt: Opened, expected_digest: str | None = None
+) -> bool:
+    """Require the exact approved words and independently checked public head."""
+    pull = request.kind == "pull"
     return (
         receipt.request == request
         and type(receipt.number) is int
         and receipt.number > 0
         and receipt.branch == request.branch
-        and receipt.fork == (FORK if request.kind == "pull" else None)
+        and receipt.fork == (FORK if pull else None)
+        and receipt.files_digest == expected_digest
+        and receipt.checked_head == receipt.head
+        and (
+            bool(expected_digest and re.fullmatch(r"[a-f0-9]{40}", receipt.head or ""))
+            if pull
+            else receipt.head is None and expected_digest is None
+        )
     )
 
 
@@ -134,7 +163,14 @@ def checked(run: RunReceipt, private: tuple[str, ...]) -> bool:
     return (
         run.state == "ready"
         and run.checks_passed is True
+        and isinstance(run.files, tuple)
         and 0 < len(run.files) <= 100
+        and all(
+            isinstance(item, tuple)
+            and len(item) == 2
+            and all(type(value) is str for value in item)
+            for item in run.files
+        )
         and len({path for path, _ in run.files}) == len(run.files)
         and sum(len(content) for _, content in run.files) <= 500_000
         and all(
@@ -142,6 +178,7 @@ def checked(run: RunReceipt, private: tuple[str, ...]) -> bool:
             and "/alembic/" not in path
             and not PATCH_PRIVATE.search(path + "\n" + content)
             and "\0" not in content
+            and not any(unicodedata.category(c) in {"Cf", "Cs"} for c in content)
             and not any(
                 value and value.casefold() in (path + content).casefold()
                 for value in private

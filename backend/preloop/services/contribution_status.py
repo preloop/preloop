@@ -2,31 +2,37 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from packaging.version import Version
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
+from preloop import config
 from preloop.models import models
-from preloop.models.crud import access_request, contribution
-from preloop.services import contribution_run as runs
+from preloop.models.crud import access_request, contribution, governance_review
+from preloop.services import contribution_publisher as public, contribution_run as runs
+from preloop.services.contribution_adapters import (
+    VERSION,
+    Access,
+    Adapters,
+    Inclusion,
+    Running,
+    Upstream,
+    configured,
+)
 
 if TYPE_CHECKING:
     from preloop.models.crud.console_inbox import InboxAccess, InboxCoverage, InboxEntry
 
 
-VERSION = r"^v?[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?$"
-
-
 class Delivery(BaseModel):
-    """One full observation from the installation's trusted reconciler.
-
-    The join to deployment proof stays private. Independent of delivery order,
-    only the latest authenticated observation can change effective availability.
-    """
+    """Legacy signed signal. Payload claims never establish delivery facts."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
     request_id: UUID = Field(strict=False)
@@ -44,13 +50,256 @@ class Delivery(BaseModel):
     rolled_back: bool = False
 
 
-def reconcile(db: Session, event: Delivery) -> None:
-    """Apply the same deduplication to signed callbacks and periodic snapshots."""
-    row = contribution.by_operation(db, event.request_id)
+# The existing signed envelope is a wake-up signal. The forge, release and
+# runtime each have their own clock. A callback sequence cannot advance them.
+FRESHNESS = timedelta(minutes=5)
+
+
+def _upstream(
+    row: models.Contribution, source: Upstream, now: datetime
+) -> dict[str, Any]:
+    """Validate the operation, immutable public head and change chronology."""
+    old = row.result
+    if "forge_sequence" not in old:
+        # Legacy signed snapshots lack independent merge and release proof.
+        # Retain the publication checkpoint and the original number to match.
+        checkpoint = (
+            "dispatched",
+            "started",
+            "files_digest",
+            "number",
+            "fork",
+            "branch",
+        )
+        old = {key: old[key] for key in checkpoint if key in old}
+    request = runs.public_request(row)
+    opened = source.opened
+    pull = request.kind == "pull"
+    change = source.change
+    merged = source.state == "merged"
+    if (
+        not public.verified(request, opened, old.get("files_digest"))
+        or old.get("number", opened.number) != opened.number
+        or old.get("head", opened.head) != opened.head
+        or (pull and (change != opened.number or source.linked_issue is not None))
+        or (not pull and change == opened.number)
+        or (not pull and source.linked_issue != (opened.number if change else None))
+        or (old.get("change") and old["change"] != change)
+        or (old.get("merged") and not merged)
+        or (merged and not change)
+        or merged != bool(source.merge_sha)
+        or merged != bool(source.merged_at)
+        or (
+            source.merged_at
+            and not (row.confirmed_at and row.confirmed_at <= source.merged_at <= now)
+        )
+    ):
+        raise ValueError("Unmatched upstream request")
+    snapshot = dict(
+        number=opened.number,
+        fork=opened.fork,
+        branch=opened.branch,
+        head=opened.head,
+        change=change,
+        forge_state=source.state,
+        forge_sequence=source.sequence,
+        merged=merged,
+        merge_sha=source.merge_sha,
+        merged_at=source.merged_at.astimezone(UTC).isoformat()
+        if source.merged_at
+        else None,
+    )
+    if (
+        source.sequence < old.get("forge_sequence", 0)
+        or (
+            old.get("forge_sequence") == source.sequence
+            and any(old.get(k) != v for k, v in snapshot.items())
+        )
+        or (
+            old.get("merge_sha")
+            and any(old[k] != snapshot[k] for k in ("merge_sha", "merged_at"))
+        )
+    ):
+        raise ValueError("Stale or conflicting forge evidence")
+    return {**old, **snapshot}
+
+
+def _inclusion(facts: dict[str, Any], release: Inclusion, now: datetime) -> None:
+    """Bind the release to the exact merged commit and immutable build."""
+    at = release.released_at.astimezone(UTC)
+    version = Version(release.version)
+    if (
+        release.repository != public.REPOSITORY
+        or release.change != facts["change"]
+        or release.merge_sha != facts["merge_sha"]
+        or not datetime.fromisoformat(facts["merged_at"]) <= at <= now
+    ):
+        raise ValueError("Unmatched release")
+    if facts.get("artifact"):
+        same = facts["release"] == release.version
+        if (
+            release.capability != facts["capability"]
+            or (
+                same
+                and (
+                    release.artifact != facts["artifact"]
+                    or at.isoformat() != facts["released_at"]
+                )
+            )
+            or (
+                not same
+                and (
+                    version <= Version(facts["release"])
+                    or at <= datetime.fromisoformat(facts["released_at"])
+                )
+            )
+        ):
+            raise ValueError("Conflicting release")
+    if facts.get("release") != release.version:
+        facts.update(
+            available=False,
+            installed=None,
+            disabled=False,
+            rolled_back=False,
+            valid_until=None,
+        )
+    facts.update(
+        release=release.version,
+        released_at=at.isoformat(),
+        artifact=release.artifact,
+        capability=release.capability,
+    )
+
+
+def _current(
+    facts: dict[str, Any], kind: str, record: Running | Access, now: datetime
+) -> bool:
+    """Reject expired evidence, time travel and changes at the same instant."""
+    at = record.observed_at.astimezone(UTC)
+    if at > now or at < datetime.fromisoformat(facts["released_at"]):
+        raise ValueError("Invalid observation time")
+    observed = record.model_dump(mode="json", exclude={"account_id", "user_id"})
+    previous = facts.get(kind)
+    if previous:
+        prior = datetime.fromisoformat(previous["observed_at"])
+        if (
+            at < prior
+            or record.generation < previous["generation"]
+            or (
+                record.generation == previous["generation"]
+                and any(
+                    observed.get(field) != previous.get(field)
+                    for field in ("version", "artifact", "rolled_back")
+                )
+            )
+            or (at == prior and previous != observed)
+        ):
+            raise ValueError("Stale or conflicting observation")
+    facts[kind] = observed
+    return at + FRESHNESS > now
+
+
+def _effective(row: models.Contribution, facts: dict[str, Any], host: Adapters) -> None:
+    """Require independent evidence of both a running build and effective access."""
+    mode = row.review["funding"]["mode"]
+    facts.update(
+        installed=None,
+        available=False,
+        disabled=False,
+        rolled_back=False,
+        valid_until=None,
+    )
+    current = host.running(row.account_id) if host.running else None
+    if current is None:
+        return
+    if (
+        not isinstance(current, Running)
+        or current.mode != mode
+        or current.account_id != row.account_id
+    ):
+        raise ValueError("Unmatched deployment")
+    if not _current(facts, "deployment", current, datetime.now(UTC)):
+        return
+    if mode == "self-hosted":
+        if current.version.removeprefix("v") != config.SERVER_VERSION:
+            return
+        facts["installed"] = current.version
+    facts["valid_until"] = (current.observed_at + FRESHNESS).isoformat()
+    facts["rolled_back"] = current.rolled_back
+    if (
+        current.rolled_back
+        or current.artifact != facts["artifact"]
+        or current.version != facts["release"]
+    ):
+        return
+    # Without an access observation neither a positive nor a negative
+    # Cloud availability notice is warranted.
+    if mode == "cloud":
+        facts["valid_until"] = None
+    if not host.access:
+        return
+    flag = host.access(row.account_id, row.user_id, facts["capability"])
+    if flag is None:
+        return
+    if (
+        not isinstance(flag, Access)
+        or flag.account_id != row.account_id
+        or flag.user_id != row.user_id
+        or flag.capability != facts["capability"]
+        or flag.artifact != current.artifact
+        or flag.generation != current.generation
+    ):
+        raise ValueError("Unmatched effective access")
+    if not _current(facts, "feature", flag, datetime.now(UTC)):
+        return
+    facts.update(
+        available=flag.enabled,
+        disabled=not flag.enabled,
+        valid_until=(
+            min(current.observed_at, flag.observed_at) + FRESHNESS
+        ).isoformat(),
+    )
+
+
+def _milestones(row: models.Contribution, facts: dict[str, Any], now: datetime) -> None:
+    """Keep one merge and one current delivery notice, stable across retries."""
+    notices = dict(facts.get("notices", {}))
+    notices.setdefault("merged", now.isoformat())
+    if facts.get("artifact"):
+        cloud = row.review["funding"]["mode"] == "cloud"
+        available = facts["available"]
+        marker = [facts["release"], available]
+        if (
+            not cloud
+            or available
+            or ("delivery" in notices and facts.get("valid_until"))
+        ):
+            if marker != facts.get("delivery_marker"):
+                notices["delivery"] = now.isoformat()
+                facts["delivery_marker"] = marker
+    facts["notices"] = notices
+
+
+def reconcile(
+    db: Session, request_id: UUID, host: Adapters, event: Delivery | None = None
+) -> None:
+    """Refresh one confirmed operation from authenticated local journals only."""
+    row = contribution.by_operation(db, request_id)
     if (
         not row
-        or event.revision != row.revision
-        or row.result.get("number") != event.number
+        or row.status not in contribution.OBSERVABLE
+        or not row.result.get("dispatched")
+        or row.revision != runs.signature(row)
+        or row.review["funding"]["mode"] != governance_review.deployment_mode()
+        or (
+            event
+            and (
+                event.request_id != row.id
+                or event.revision != row.revision
+                or (event.rollout_account and event.rollout_account != row.account_id)
+                or (event.release and event.included_change != event.change)
+            )
+        )
     ):
         raise HTTPException(409, "Unmatched request.")
     try:
@@ -58,57 +307,83 @@ def reconcile(db: Session, event: Delivery) -> None:
     except LookupError as exc:
         raise HTTPException(404, runs.MISSING) from exc
     runs.access(db, user, row.conversation_id, lock=True)
-    old = row.result
-    if event.sequence <= old.get("sequence", 0):
+    if event and event.sequence <= row.result.get("signal_sequence", 0):
         return
-    change = event.change
-    if (
-        (row.review["kind"] == "pull" and change != event.number)
-        or (row.review["kind"] == "issue" and change == event.number)
-        or (old.get("change") and old["change"] != change)
-        or (event.state == "merged" and not change)
-        or (old.get("merged") and event.state != "merged")
-        or (old.get("release") and not event.release)
-        or (
-            event.release
-            and (event.state != "merged" or event.included_change != change)
-        )
-        or (event.rollout_account and event.rollout_account != row.account_id)
-    ):
-        raise HTTPException(409, "Unmatched change or release.")
-    status: str = event.state
-    facts: dict[str, Any] = dict(old, sequence=event.sequence, change=change)
-    notices = dict(old.get("notices", {}))
-    now = datetime.now(UTC).isoformat()
-    if event.state == "merged":
-        facts["merged"] = True
-        notices.setdefault("merged", now)
-    if event.release:
-        cloud = row.review["funding"]["mode"] == "cloud"
-        effective = (
-            event.rollout_account == row.account_id and event.deployed
-            if cloud
-            else event.installed == event.release
-        )
-        available = effective and event.enabled and not event.rolled_back
-        status = "available" if available else "released"
-        facts.update(
-            release=event.release,
-            installed=None if cloud else event.installed,
-            rolled_back=event.rolled_back,
-            disabled=effective and not event.enabled,
-        )
-        # Replace a stale live notice immediately on rollback or flag loss.
-        if available or not cloud or old.get("available") or event.rolled_back:
-            if old.get("release") != event.release or old.get("available") != available:
-                notices["delivery"] = now
-        facts["available"] = available
-    if notices:
-        facts["notices"] = notices
-    row.result = facts
-    row.status = status
-    contribution.save(db, row)
+    if not host.forge:
+        if event:
+            raise HTTPException(503, "Observation unavailable.")
+        return
+    try:
+        source = host.forge(row.review["key"])
+        if source is None:
+            if event:
+                raise HTTPException(503, "Observation unavailable.")
+            return
+        if not isinstance(source, Upstream):
+            raise ValueError("Invalid upstream evidence")
+        if event and (
+            event.number != source.opened.number or event.change != source.change
+        ):
+            raise HTTPException(409, "Unmatched request.")
+        now = datetime.now(UTC)
+        facts = _upstream(row, source, now)
+    except (OSError, LookupError, ValueError) as exc:
+        if event:
+            raise HTTPException(409, "Unverified observation.") from exc
+        return
+
+    status: str = source.state
+    if source.merge_sha and source.change:
+        # A missing downstream observation must not suppress a verified merge
+        # or release. Never renew a lease using a partial or stale snapshot.
+        try:
+            release = (
+                host.release(source.change, source.merge_sha) if host.release else None
+            )
+            if release is not None:
+                if not isinstance(release, Inclusion):
+                    raise ValueError("Invalid inclusion")
+                _inclusion(facts, release, datetime.now(UTC))
+            if facts.get("artifact"):
+                runtime = dict(facts)
+                _effective(row, runtime, host)
+                facts = runtime
+        except (OSError, LookupError, ValueError):
+            # Leave the signal retryable. The monitor can also complete it.
+            event = None
+        if facts.get("artifact"):
+            status = "available" if facts["available"] else "released"
+        _milestones(row, facts, now)
+    if event:
+        facts["signal_sequence"] = event.sequence
+    if row.result != facts or row.status != status:
+        row.result = facts
+        row.status = status
+        contribution.save(db, row)
     db.commit()
+
+
+def _fresh(row: models.Contribution) -> bool:
+    """Avoid stale availability after missed checks, upgrades or a hosting change."""
+    until = row.result.get("valid_until")
+    return bool(
+        until
+        and datetime.fromisoformat(until) > datetime.now(UTC)
+        and governance_review.deployment_mode() == row.review["funding"]["mode"]
+        and (
+            not row.result.get("installed")
+            or row.result["installed"].removeprefix("v") == config.SERVER_VERSION
+        )
+    )
+
+
+def current_status(row: models.Contribution) -> str:
+    """Expired proof leaves the verified release visible."""
+    if row.status in contribution.OBSERVABLE and "forge_sequence" not in row.result:
+        return "publication_pending"
+    if row.status == "available" and not _fresh(row):
+        return "released"
+    return row.status
 
 
 def link(number: int, kind: str) -> str:
@@ -119,13 +394,14 @@ def link(number: int, kind: str) -> str:
 def project(row: models.Contribution, user: models.User) -> dict[str, Any]:
     """Expose the exact approved words and verified facts, never job credentials."""
     review = row.review
-    result = row.result
+    result = row.result if "forge_sequence" in row.result else {}
+    fresh = _fresh(row)
     number = result.get("number")
     change = result.get("change")
     return dict(
         id=row.id,
         conversation_id=row.conversation_id,
-        status=row.status,
+        status=current_status(row),
         revision=row.revision,
         expires_at=row.expires_at,
         title=review["title"],
@@ -138,7 +414,7 @@ def project(row: models.Contribution, user: models.User) -> dict[str, Any]:
         repository=review["repository"],
         bot=review["bot"],
         funding=review["funding"],
-        started=result.get("started"),
+        started=row.result.get("started"),
         number=number,
         url=link(number, review["kind"]) if number else None,
         change_url=link(change, "pull")
@@ -147,9 +423,9 @@ def project(row: models.Contribution, user: models.User) -> dict[str, Any]:
         fork=result.get("fork"),
         branch=result.get("branch"),
         release=result.get("release"),
-        installed=result.get("installed"),
-        rolled_back=result.get("rolled_back", False),
-        disabled=result.get("disabled", False),
+        installed=result.get("installed") if fresh else None,
+        rolled_back=fresh and result.get("rolled_back", False),
+        disabled=fresh and result.get("disabled", False),
     )
 
 
@@ -173,6 +449,8 @@ def inbox_entries(
     rows = contribution.notices(db, user, state["flow_id"], GROUP_LIMIT + 1)
     entries = []
     for row in bounded(rows, GROUP_LIMIT, coverage):
+        if "forge_sequence" not in row.result:
+            continue
         for kind, at in row.result["notices"].items():
             cloud = row.review["funding"]["mode"] == "cloud"
             release = row.result.get("release") if kind == "delivery" else None
@@ -183,15 +461,17 @@ def inbox_entries(
                     else "Merged. Waiting for release."
                 )
             elif cloud:
+                if not _fresh(row):
+                    continue
                 detail = (
                     "Live for your account."
-                    if row.status == "available"
+                    if current_status(row) == "available"
                     else "No longer live for your account."
                 )
             else:
                 detail = f"Released in {release}. " + (
                     "Installed and enabled."
-                    if row.status == "available"
+                    if current_status(row) == "available"
                     else "Check your installation."
                 )
             key = f"contribution:{row.id}:{kind}"
@@ -216,3 +496,32 @@ def inbox_entries(
                 )
             )
     return entries
+
+
+def monitor_check(app: FastAPI) -> Callable[[], Awaitable[None]] | None:
+    """Attach a bounded local read pass to the existing API execution monitor."""
+    from preloop.services.builtin_conversation import instance_enabled
+    from preloop.services.db_executor import run_db_async
+
+    if not configured(app).forge:
+        return None
+    cursor: UUID | None = None
+
+    async def check() -> None:
+        """Walk all requests, including closed issues and previously live builds."""
+        nonlocal cursor
+        host = configured(app)
+        if not instance_enabled() or not host.forge:
+            return
+        batch = await run_db_async(lambda db: contribution.observations(db, cursor, 32))
+        for request_id in batch:
+            cursor = request_id
+            try:
+                await run_db_async(partial(reconcile, request_id=request_id, host=host))
+            except HTTPException:
+                # A departed owner or a disabled frame must not block other rows.
+                continue
+        if len(batch) < 32:
+            cursor = None
+
+    return check
