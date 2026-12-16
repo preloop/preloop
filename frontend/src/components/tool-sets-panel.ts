@@ -1,4 +1,8 @@
-import { scopeDecisions, type GrantTool } from '../services/grant-access';
+import {
+  isApprovalPoller,
+  scopeDecisions,
+  type GrantTool,
+} from '../services/grant-access';
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import {
@@ -428,19 +432,16 @@ export class ToolSetsPanel extends LitElement {
     return this.preview(set).filter((row) => row.included).length;
   }
   private preview(set: SetInput) {
-    return scopeDecisions(
-      set,
-      this.tools.filter(
-        (t) => !(t.source === 'builtin' && t.name === 'get_approval_status')
-      )
-    ).filter((row) => row.source !== 'Not selected');
+    return scopeDecisions(set, this.tools).filter(
+      (row) => row.source !== 'Not selected'
+    );
   }
   private choices(): Choice[] {
     const groups = new Map<string, Choice[]>();
     const builtins: Choice[] = [];
     for (const tool of this.tools) {
       if (tool.source === 'builtin') {
-        if (tool.name === 'get_approval_status') continue;
+        if (isApprovalPoller(tool)) continue;
         builtins.push({
           tool,
           label: tool.name,

@@ -262,6 +262,16 @@ describe('Grant access adapter', () => {
     ).to.deep.equal([]);
   });
 
+  it('keeps the built-in poller out of selectable tool counts only', () => {
+    const name = 'get_approval_status';
+    const rows = scopeDecisions({ ...SET, read_only: true }, [
+      { name, source: 'builtin' },
+      { ...TOOLS[1], name },
+    ]);
+    expect(rows).to.have.length(1);
+    expect(rows[0]).to.deep.include({ server: 'Desk', included: false });
+  });
+
   it('distinguishes strict read-only from reads allowed with approval for changes', () => {
     const strict = scopeDecisions(
       withReadMode(SET, 'strict_read_only', TOOLS),
@@ -419,6 +429,37 @@ describe('Grant access wizard', () => {
     button(el, label)!.click();
     await el.updateComplete;
   };
+
+  it('clears approval mode after editing a new selection and switching back', async () => {
+    stubApi();
+    const el = await mount();
+    await loaded(el);
+    await go(el, 'Next');
+    await choose(el, 'Tool set', '+');
+    const root = el.shadowRoot!;
+    const modes = root.querySelectorAll<HTMLInputElement>(
+      'input[name="read-mode"]'
+    );
+    modes[2].click();
+    await el.updateComplete;
+    root.querySelectorAll<HTMLInputElement>('.tools input')[1].click();
+    await el.updateComplete;
+    await choose(el, 'New tool set name', 'Support');
+    const scope = () => (el as unknown as { scope: ToolSet }).scope;
+    expect(scope().rules).to.have.length(1);
+    modes[0].click();
+    await el.updateComplete;
+    expect(scope().members).to.have.length(1);
+    expect(scope().rules).to.deep.equal([]);
+    expect(scope().approve_changes).to.equal(false);
+    expect(
+      withReadMode(
+        { ...scope(), approve_changes: true },
+        'strict_read_only',
+        TOOLS
+      ).approve_changes
+    ).to.equal(false);
+  });
 
   it('walks the agent journey, shows the secret once with a copyable endpoint', async () => {
     const calls = stubApi();

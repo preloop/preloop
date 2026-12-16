@@ -207,7 +207,16 @@ class TestRequireApprovalSuccess:
 
     @pytest.mark.parametrize(
         "hold",
-        ["none", "sensitive", "gateway", "read_only", "async", "hidden", "registry"],
+        [
+            "none",
+            "sensitive",
+            "gateway",
+            "read_only",
+            "disabled_poll",
+            "async",
+            "hidden",
+            "registry",
+        ],
     )
     async def test_approval_granted_returns_true(
         self,
@@ -226,9 +235,9 @@ class TestRequireApprovalSuccess:
         from types import SimpleNamespace
         import json
 
-        inline = hold in {"sensitive", "hidden", "registry"}
+        inline = hold in {"disabled_poll", "sensitive", "hidden", "registry"}
         caller = UserContext("member", "account_123", "Member")
-        if hold in {"gateway", "read_only"}:
+        if hold in {"gateway", "read_only", "disabled_poll"}:
             caller.tool_surface = ToolSurface(
                 True,
                 hold == "read_only",
@@ -250,7 +259,7 @@ class TestRequireApprovalSuccess:
             "account_123", "test_tool", "fixture", "read", {"server_id": "server"}
         )
         mock_db = create_mock_db_session()
-        mock_db.run_sync.return_value = []
+        mock_db.run_sync.side_effect = lambda operation: operation(MagicMock())
         # Set up mock responses
         mock_config_result = AsyncMock()
         mock_config_result.scalars = MagicMock(
@@ -294,6 +303,14 @@ class TestRequireApprovalSuccess:
 
         with (
             patch(
+                "preloop.services.tool_set_access.builtin_enabled_for_replay",
+                return_value=hold != "disabled_poll",
+            ) as poll_enabled,
+            patch(
+                "preloop.models.crud.crud_account_halt.active_scopes",
+                return_value=set(),
+            ),
+            patch(
                 "preloop.services.dynamic_fastmcp._grant_dispatch_var",
                 return_value=None,
             ) as dispatch,
@@ -335,6 +352,13 @@ class TestRequireApprovalSuccess:
                 ),
             )
 
+        if hold == "disabled_poll":
+            poll_enabled.assert_called_once()
+            assert poll_enabled.call_args.args[1:] == (
+                "account_123",
+                "get_approval_status",
+                caller,
+            )
         park.assert_not_awaited()
         if hold == "registry":
             mock_approval_service.create_and_notify.assert_not_awaited()

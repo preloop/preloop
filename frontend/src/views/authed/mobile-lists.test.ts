@@ -51,6 +51,8 @@ describe('Mobile tools and execution lists', () => {
       const url = new URL(String(input), window.location.origin);
       let body: unknown = [];
       if (url.pathname.endsWith('/tools/summary')) body = tools;
+      if (url.pathname.endsWith('/tool-sets/mine'))
+        body = { can_manage: true, assignments: [] };
       if (url.pathname.endsWith('/features')) body = { features: {} };
       if (url.pathname.endsWith('/profile')) body = { is_superuser: true };
       if (url.pathname.endsWith('/flows/executions')) body = executions;

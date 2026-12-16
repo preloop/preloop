@@ -108,21 +108,30 @@ function matches(
   );
 }
 
+/** Own-request polling is independent of the tools selected for a set. */
+export function isApprovalPoller(tool: GrantTool): boolean {
+  return tool.source === 'builtin' && tool.name === 'get_approval_status';
+}
+
 /** Apply the read mode to a scope draft without touching the original. */
 export function withReadMode(
   scope: SetInput,
   mode: ReadMode,
   tools: GrantTool[]
 ): SetInput {
-  if (mode === 'strict_read_only') return { ...scope, read_only: true };
-  if (mode !== 'approve_changes') return { ...scope, read_only: false };
+  if (mode !== 'approve_changes')
+    return {
+      ...scope,
+      read_only: mode === 'strict_read_only',
+      approve_changes: false,
+    };
   const rules = [...(scope.rules ?? [])];
   for (const tool of tools) {
     if (
       tool.read_only_hint ||
       tool.code_inspection ||
       tool.missing_tool ||
-      (tool.source === 'builtin' && tool.name === 'get_approval_status')
+      isApprovalPoller(tool)
     )
       continue;
     const builtin = tool.source === 'builtin';
@@ -160,7 +169,10 @@ export function scopeDecisions(
 ): ToolDecision[] {
   return tools
     .filter(
-      (t) => !t.missing_tool && (t.source === 'mcp' || t.source === 'builtin')
+      (t) =>
+        !t.missing_tool &&
+        !isApprovalPoller(t) &&
+        (t.source === 'mcp' || t.source === 'builtin')
     )
     .map((tool) => {
       const server =
