@@ -156,6 +156,10 @@ export class InboxDiscovery extends LitElement {
         gap: var(--sl-spacing-small);
         margin-inline-start: auto;
       }
+      /* The review is the one decision path; it reads as the primary link. */
+      :host([compact]) .decide a {
+        font-weight: 600;
+      }
 
       @media (max-width: 767px), (pointer: coarse) {
         :host([compact]) .links a {
@@ -164,15 +168,20 @@ export class InboxDiscovery extends LitElement {
           min-height: 44px;
           min-width: 44px;
         }
+        /* The 44 px link line carries its own space above and below. */
+        :host([compact]) .actions {
+          margin-top: 0;
+        }
       }
-      @container (min-width: 52rem) {
+      /* Tablet and wider: the links sit beside the facts, never below. */
+      @container (min-width: 40rem) {
         :host([compact]) .actions {
           grid-column: 2;
           grid-row: 1 / span 2;
           align-self: center;
           justify-content: flex-end;
           margin-top: 0;
-          max-width: 24rem;
+          max-width: 16rem;
         }
       }
     `,
@@ -190,18 +199,28 @@ export class InboxDiscovery extends LitElement {
   private metaLine(evidence: DiscoveryEvidence): unknown {
     const kind = KIND_WORDS[evidence.extension_kind] ?? evidence.extension_kind;
     const agentWords = agentKindLabel(evidence.agent_kind);
+    const people = evidence.people
+      ? `${evidence.people} ${evidence.people === 1 ? 'person' : 'people'}`
+      : '';
+    const refs = evidence.device_refs?.length
+      ? evidence.device_refs.join(', ')
+      : '';
     const parts: unknown[] = [
       evidence.extension_kind === 'agent'
         ? `${kind} · ${evidence.name && evidence.name !== evidence.agent_kind ? evidence.name : agentWords}`
         : `${kind} for ${agentWords}`,
-      `Reported by ${plural(evidence.devices, 'device')}${
-        evidence.people
-          ? ` and ${evidence.people} ${evidence.people === 1 ? 'person' : 'people'}`
-          : ''
-      }`,
     ];
-    if (evidence.device_refs?.length)
-      parts.push(evidence.device_refs.join(', '));
+    if (this.compact)
+      // Home: the reporters said once, with the devices they name.
+      parts.push(
+        `${plural(evidence.devices, 'device')}${people ? ', ' + people : ''}${refs ? ': ' + refs : ''}`
+      );
+    else {
+      parts.push(
+        `Reported by ${plural(evidence.devices, 'device')}${people ? ' and ' + people : ''}`
+      );
+      if (refs) parts.push(refs);
+    }
     parts.push(
       evidence.versions?.length
         ? `Version ${evidence.versions.join(', ')}`
