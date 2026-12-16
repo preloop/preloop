@@ -1,4 +1,3 @@
-import { SessionCostAccess } from '../../../controllers/session-cost-access';
 import { isNewConsole } from '../../../utils/console-preferences';
 import { consoleHref, legacyConsolePath } from '../../../console-route-aliases';
 import {
@@ -1882,6 +1881,8 @@ export class AIModelDetailView extends LitElement {
       this.repriceNotice = null;
       this.repriceError = null;
       await this.loadPricing();
+      const handoff = this.spendHandoff(this.repriceSince, modelAlias);
+      if (handoff) Router.go(handoff);
     } catch (error) {
       this.pricingError =
         error instanceof Error ? error.message : 'Failed to save the price.';
@@ -3357,6 +3358,26 @@ export class AIModelDetailView extends LitElement {
         </div>
       </sl-card>
     `;
+  }
+
+  /**
+   * After a price is saved from Spend on the new console, return to the same
+   * Spend selection with the Apply to past usage review open. Null when the
+   * person did not come from Spend, or the rate only applies from tomorrow.
+   */
+  private spendHandoff(since: string | null, alias: string): string | null {
+    if (!isNewConsole() || !since) return null;
+    const back = new URLSearchParams(location.search).get('back');
+    if (!back?.startsWith('/console/')) return null;
+    const url = new URL(back, location.origin);
+    if (
+      url.origin !== location.origin ||
+      legacyConsolePath(url.pathname) !== '/console/cost/spend'
+    )
+      return null;
+    url.searchParams.set('reprice', since.slice(0, 10));
+    url.searchParams.set('reprice_model', alias);
+    return consoleHref(url.pathname + url.search + url.hash);
   }
 
   /** Only a model list or Spend can supply a pricing return link. */

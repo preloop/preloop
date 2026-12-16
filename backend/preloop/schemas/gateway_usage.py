@@ -353,6 +353,11 @@ class RuntimeSessionInteraction(BaseModel):
     #: ``meta_data.codex_upstream_websocket``, the account's, or the global
     #: ``CODEX_UPSTREAM_WEBSOCKET`` setting.
     ws_override_source: Optional[Literal["model", "account", "global"]] = None
+    #: Where the cost came from (``cost_source``): override, model_config,
+    #: provider, catalog, subscription, reconciled, imported or unpriced.
+    rate_source: Optional[str] = None
+    #: True when the request used tokens and no rate priced it.
+    unpriced: bool = False
     excerpt: str
     meta_data: dict = Field(default_factory=dict)
 

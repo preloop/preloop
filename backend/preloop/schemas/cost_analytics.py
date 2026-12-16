@@ -366,6 +366,14 @@ class RepriceRequest(BaseModel):
     end_date: datetime
     only_unpriced: bool = True
     dry_run: bool = False
+    preview_token: Optional[str] = Field(
+        default=None,
+        description=(
+            "Token of the preview this apply confirms. When given and the "
+            "rates, cost revision or dates changed since, the apply is refused "
+            "with 409 so the person reviews the change again."
+        ),
+    )
 
     @model_validator(mode="after")
     def validate_window(self) -> "RepriceRequest":
@@ -395,6 +403,10 @@ class RepriceResponse(BaseModel):
     cost_before: Optional[float] = None
     cost_after: Optional[float] = None
     dry_run: bool = False
+    preview_token: Optional[str] = Field(
+        default=None,
+        description="Returned by a dry run; send it back to apply that preview.",
+    )
 
 
 class RepriceJobResponse(RepriceResponse):

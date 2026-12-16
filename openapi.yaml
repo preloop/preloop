@@ -6704,6 +6704,23 @@ paths:
         description: False skips counting every match in the window (the slow part
           on a busy account); `total` is then null and `has_more` says whether another
           page exists.
+      - name: result
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - allowed
+            - failed
+            - rate_limited
+            - unpriced
+            type: string
+          - type: 'null'
+          description: Only allowed requests, failed requests (other than rate limits),
+            rate-limited requests, or successful requests with no price.
+          title: Result
+        description: Only allowed requests, failed requests (other than rate limits),
+          rate-limited requests, or successful requests with no price.
       responses:
         '200':
           description: Successful Response
@@ -6711,6 +6728,59 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AccountGatewayUsageSearchResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/account/gateway-usage/coverage:
+    get:
+      tags:
+      - Account
+      summary: Get Account Gateway Coverage
+      description: 'Requests, failures, rate limits and price coverage for a window.
+
+
+        Carries the models with no rate and where to fix each, so Gateway
+
+        traffic can name the gap in its header and put Fix price beside it.'
+      operationId: get_account_gateway_coverage_api_v1_account_gateway_usage_coverage_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: start_date
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Start Date
+      - name: end_date
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: End Date
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrafficCoverageResponse'
         '422':
           description: Validation Error
           content:
@@ -18266,29 +18336,6 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
-  /api/v1/console/inbox/count:
-    get:
-      tags:
-      - Console
-      summary: Read Waiting Count
-      description: Count the pending Inbox preview independently of its first page.
-      operationId: read_waiting_count_api_v1_console_inbox_count_get
-      responses:
-        '200':
-          description: Successful Response
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WaitingCount'
-        '401':
-          description: Invalid or expired credential
-        '403':
-          description: Operation or resource denied for restricted CI credentials
-        '503':
-          description: Credential verification unavailable
-      security:
-      - bearerAuth: []
-      x-restricted-ci: deny
   /api/v1/guide/me:
     get:
       tags:
@@ -23548,6 +23595,415 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WorkItemCostReport'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/cost/spend/series:
+    get:
+      tags:
+      - Cost Analytics
+      - Cost Analytics
+      summary: Get Spend Series
+      description: 'Cumulative daily spend over the window against a matching limit.
+
+
+        The limit line is the account-wide limit whose period is exactly the
+
+        window; unlike limits are never added, and with none the response says so.'
+      operationId: get_spend_series_api_v1_cost_spend_series_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: range
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - period
+            - 24h
+            - 7d
+            - 30d
+            - 1y
+            type: string
+          - type: 'null'
+          description: period (the budget period, default), 24h, 7d, 30d or 1y.
+          title: Range
+        description: period (the budget period, default), 24h, 7d, 30d or 1y.
+      - name: month
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^\d{4}-\d{2}$
+          - type: 'null'
+          description: One month, YYYY-MM.
+          title: Month
+        description: One month, YYYY-MM.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SpendSeriesResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/cost/spend/groups:
+    get:
+      tags:
+      - Cost Analytics
+      - Cost Analytics
+      summary: Get Spend Groups
+      description: 'Spend per person, agent, flow or model, largest estimate first.
+
+
+        Each usage id counts once. Unassigned usage is its own group so the
+
+        groups add up to the total. Groups whose amount is unknown are not ranked.'
+      operationId: get_spend_groups_api_v1_cost_spend_groups_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: dimension
+        in: query
+        required: false
+        schema:
+          enum:
+          - person
+          - agent
+          - flow
+          - model
+          type: string
+          default: person
+          title: Dimension
+      - name: range
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - period
+            - 24h
+            - 7d
+            - 30d
+            - 1y
+            type: string
+          - type: 'null'
+          description: period (the budget period, default), 24h, 7d, 30d or 1y.
+          title: Range
+        description: period (the budget period, default), 24h, 7d, 30d or 1y.
+      - name: month
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^\d{4}-\d{2}$
+          - type: 'null'
+          description: One month, YYYY-MM.
+          title: Month
+        description: One month, YYYY-MM.
+      - name: search
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 200
+          - type: 'null'
+          title: Search
+      - name: sort
+        in: query
+        required: false
+        schema:
+          enum:
+          - amount
+          - name
+          type: string
+          default: amount
+          title: Sort
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SpendGroupsResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/cost/spend/groups/count:
+    get:
+      tags:
+      - Cost Analytics
+      - Cost Analytics
+      summary: Count Spend Groups
+      description: Count the groups of a selection, independently of the page read.
+      operationId: count_spend_groups_api_v1_cost_spend_groups_count_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: dimension
+        in: query
+        required: false
+        schema:
+          enum:
+          - person
+          - agent
+          - flow
+          - model
+          type: string
+          default: person
+          title: Dimension
+      - name: range
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - period
+            - 24h
+            - 7d
+            - 30d
+            - 1y
+            type: string
+          - type: 'null'
+          description: period (the budget period, default), 24h, 7d, 30d or 1y.
+          title: Range
+        description: period (the budget period, default), 24h, 7d, 30d or 1y.
+      - name: month
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^\d{4}-\d{2}$
+          - type: 'null'
+          description: One month, YYYY-MM.
+          title: Month
+        description: One month, YYYY-MM.
+      - name: search
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 200
+          - type: 'null'
+          title: Search
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SpendGroupCount'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/cost/spend/work:
+    get:
+      tags:
+      - Cost Analytics
+      - Cost Analytics
+      summary: Get Spend Work
+      description: The runs, sessions and lone requests behind one group.
+      operationId: get_spend_work_api_v1_cost_spend_work_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: dimension
+        in: query
+        required: false
+        schema:
+          enum:
+          - person
+          - agent
+          - flow
+          - model
+          type: string
+          default: person
+          title: Dimension
+      - name: key
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          description: Group id; omit for unassigned work.
+          title: Key
+        description: Group id; omit for unassigned work.
+      - name: range
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - period
+            - 24h
+            - 7d
+            - 30d
+            - 1y
+            type: string
+          - type: 'null'
+          description: period (the budget period, default), 24h, 7d, 30d or 1y.
+          title: Range
+        description: period (the budget period, default), 24h, 7d, 30d or 1y.
+      - name: month
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^\d{4}-\d{2}$
+          - type: 'null'
+          description: One month, YYYY-MM.
+          title: Month
+        description: One month, YYYY-MM.
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 20
+          title: Limit
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SpendWorkResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/cost/spend/attention:
+    get:
+      tags:
+      - Cost Analytics
+      - Cost Analytics
+      summary: Get Spend Attention
+      description: Crossed budget thresholds and price gaps, as one notice.
+      operationId: get_spend_attention_api_v1_cost_spend_attention_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: range
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - period
+            - 24h
+            - 7d
+            - 30d
+            - 1y
+            type: string
+          - type: 'null'
+          description: period (the budget period, default), 24h, 7d, 30d or 1y.
+          title: Range
+        description: period (the budget period, default), 24h, 7d, 30d or 1y.
+      - name: month
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^\d{4}-\d{2}$
+          - type: 'null'
+          description: One month, YYYY-MM.
+          title: Month
+        description: One month, YYYY-MM.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SpendAttentionResponse'
         '422':
           description: Validation Error
           content:
@@ -46902,6 +47358,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -46937,6 +47394,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -46948,6 +47406,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -47030,6 +47489,7 @@ components:
       properties:
         audio:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -47046,6 +47506,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -47056,6 +47517,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -47066,6 +47528,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -47100,6 +47563,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -63259,6 +63723,15 @@ components:
             - global
           - type: 'null'
           title: Ws Override Source
+        rate_source:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Rate Source
+        unpriced:
+          type: boolean
+          title: Unpriced
+          default: false
         excerpt:
           type: string
           title: Excerpt
@@ -71439,7 +71912,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -71456,7 +71928,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -75808,6 +76279,14 @@ components:
           type: boolean
           title: Dry Run
           default: false
+        preview_token:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Preview Token
+          description: Token of the preview this apply confirms. When given and the
+            rates, cost revision or dates changed since, the apply is refused with
+            409 so the person reviews the change again.
       type: object
       required:
       - start_date
@@ -75867,6 +76346,12 @@ components:
           type: boolean
           title: Dry Run
           default: false
+        preview_token:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Preview Token
+          description: Returned by a dry run; send it back to apply that preview.
       type: object
       title: RepriceResponse
       description: 'Result of a repricing run (or async submission).
@@ -83837,6 +84322,228 @@ components:
       - model_identifier
       title: SpeechToTextResponse
       description: Transcript returned from a resolved STT model.
+    SpendAttentionResponse:
+      properties:
+        message:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Message
+        budgets:
+          items:
+            $ref: '#/components/schemas/SpendBudgetNotice'
+          type: array
+          title: Budgets
+        price_gaps:
+          items:
+            $ref: '#/components/schemas/SpendPriceGap'
+          type: array
+          title: Price Gaps
+      type: object
+      title: SpendAttentionResponse
+      description: Budget warnings and price gaps, combined into one sentence.
+    SpendBudgetNotice:
+      properties:
+        policy_id:
+          type: string
+          title: Policy Id
+        label:
+          type: string
+          title: Label
+        spent_usd:
+          type: number
+          title: Spent Usd
+        threshold_usd:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Threshold Usd
+        limit_usd:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Limit Usd
+        level:
+          type: string
+          enum:
+          - warning
+          - limit
+          title: Level
+        href:
+          type: string
+          title: Href
+      type: object
+      required:
+      - policy_id
+      - label
+      - spent_usd
+      - level
+      - href
+      title: SpendBudgetNotice
+      description: A budget whose threshold or limit the window has crossed.
+    SpendGroup:
+      properties:
+        key:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Key
+          description: Group id; null for unassigned work.
+        label:
+          type: string
+          title: Label
+        amount:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Amount
+          description: Priced estimate in USD; null when no request has a rate.
+        share:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Share
+          description: Fraction of the known total, 0 to 1.
+        trend:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Trend
+          description: Change versus the prior window, as a fraction.
+        trend_note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Trend Note
+        state:
+          type: string
+          enum:
+          - Actual
+          - Estimated
+          - Partial
+          - Unpriced
+          - Free
+          title: State
+        requests:
+          type: integer
+          title: Requests
+        unpriced:
+          type: integer
+          title: Unpriced
+        free:
+          type: integer
+          title: Free
+        ranked:
+          type: boolean
+          title: Ranked
+          description: False when the amount is unknown, so the row sorts last.
+        note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Note
+      type: object
+      required:
+      - key
+      - label
+      - amount
+      - state
+      - requests
+      - unpriced
+      - free
+      - ranked
+      title: SpendGroup
+      description: One person, agent, flow or model with its spend in the window.
+    SpendGroupCount:
+      properties:
+        dimension:
+          type: string
+          enum:
+          - person
+          - agent
+          - flow
+          - model
+          title: Dimension
+        count:
+          type: integer
+          title: Count
+      type: object
+      required:
+      - dimension
+      - count
+      title: SpendGroupCount
+      description: Number of groups matching the same selection, read on its own.
+    SpendGroupsResponse:
+      properties:
+        window:
+          $ref: '#/components/schemas/SpendWindow'
+        dimension:
+          type: string
+          enum:
+          - person
+          - agent
+          - flow
+          - model
+          title: Dimension
+        total_usd:
+          type: number
+          title: Total Usd
+        unpriced_requests:
+          type: integer
+          title: Unpriced Requests
+        groups:
+          items:
+            $ref: '#/components/schemas/SpendGroup'
+          type: array
+          title: Groups
+        offset:
+          type: integer
+          title: Offset
+        limit:
+          type: integer
+          title: Limit
+        has_more:
+          type: boolean
+          title: Has More
+      type: object
+      required:
+      - window
+      - dimension
+      - total_usd
+      - unpriced_requests
+      - groups
+      - offset
+      - limit
+      - has_more
+      title: SpendGroupsResponse
+      description: One page of groups, sorted by amount with a stable id tie-breaker.
+    SpendLimit:
+      properties:
+        policy_id:
+          type: string
+          title: Policy Id
+        period:
+          type: string
+          title: Period
+        limit_usd:
+          type: number
+          title: Limit Usd
+        threshold_usd:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Threshold Usd
+        label:
+          type: string
+          title: Label
+      type: object
+      required:
+      - policy_id
+      - period
+      - limit_usd
+      - label
+      title: SpendLimit
+      description: An account-wide dollar limit over exactly the selected window.
     SpendOutlierFindingResponse:
       properties:
         id:
@@ -84008,6 +84715,257 @@ components:
       type: object
       title: SpendOutlierSettingsResponse
       description: The account's thresholds; defaults when never configured.
+    SpendPoint:
+      properties:
+        date:
+          type: string
+          title: Date
+        amount:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Amount
+        cumulative:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Cumulative
+        requests:
+          type: integer
+          title: Requests
+          default: 0
+        unpriced:
+          type: integer
+          title: Unpriced
+          default: 0
+      type: object
+      required:
+      - date
+      title: SpendPoint
+      description: One day of the cumulative series. Future days carry no value.
+    SpendPriceGap:
+      properties:
+        model_alias:
+          type: string
+          title: Model Alias
+        ai_model_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ai Model Id
+        requests:
+          type: integer
+          title: Requests
+        first_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: First At
+        last_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last At
+        fix_href:
+          type: string
+          title: Fix Href
+      type: object
+      required:
+      - model_alias
+      - requests
+      - fix_href
+      title: SpendPriceGap
+      description: A model whose usage in the window has no rate.
+    SpendSeriesResponse:
+      properties:
+        window:
+          $ref: '#/components/schemas/SpendWindow'
+        points:
+          items:
+            $ref: '#/components/schemas/SpendPoint'
+          type: array
+          title: Points
+        total:
+          type: number
+          title: Total
+        unpriced_requests:
+          type: integer
+          title: Unpriced Requests
+        last_observed:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Last Observed
+        limit:
+          anyOf:
+          - $ref: '#/components/schemas/SpendLimit'
+          - type: 'null'
+        remaining_usd:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Remaining Usd
+        limit_note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Limit Note
+          description: Why no limit line is drawn, when none matches the window.
+      type: object
+      required:
+      - window
+      - points
+      - total
+      - unpriced_requests
+      title: SpendSeriesResponse
+      description: Cumulative priced spend over the window against a matching limit.
+    SpendWindow:
+      properties:
+        range:
+          type: string
+          enum:
+          - period
+          - 24h
+          - 7d
+          - 30d
+          - 1y
+          title: Range
+        start:
+          type: string
+          format: date-time
+          title: Start
+        end:
+          type: string
+          format: date-time
+          title: End
+        prior_start:
+          type: string
+          format: date-time
+          title: Prior Start
+        label:
+          type: string
+          title: Label
+          description: Human label, for example 'November'.
+        closed:
+          type: boolean
+          title: Closed
+          description: True when the window ended in the past.
+      type: object
+      required:
+      - range
+      - start
+      - end
+      - prior_start
+      - label
+      - closed
+      title: SpendWindow
+      description: The selected window and the equal prior window it is compared with.
+    SpendWorkResponse:
+      properties:
+        dimension:
+          type: string
+          enum:
+          - person
+          - agent
+          - flow
+          - model
+          title: Dimension
+        key:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Key
+        units:
+          items:
+            $ref: '#/components/schemas/SpendWorkUnit'
+          type: array
+          title: Units
+        total:
+          type: integer
+          title: Total
+        offset:
+          type: integer
+          title: Offset
+        limit:
+          type: integer
+          title: Limit
+      type: object
+      required:
+      - dimension
+      - key
+      - units
+      - total
+      - offset
+      - limit
+      title: SpendWorkResponse
+      description: The work behind one group, largest estimate first.
+    SpendWorkUnit:
+      properties:
+        kind:
+          type: string
+          enum:
+          - run
+          - session
+          - request
+          title: Kind
+        id:
+          type: string
+          title: Id
+        label:
+          type: string
+          title: Label
+        href:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Href
+        cost_href:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cost Href
+        flow_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Flow Id
+        flow_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Flow Name
+        amount:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Amount
+        requests:
+          type: integer
+          title: Requests
+        unpriced:
+          type: integer
+          title: Unpriced
+        retries:
+          type: integer
+          title: Retries
+        last_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last At
+      type: object
+      required:
+      - kind
+      - id
+      - label
+      - requests
+      - unpriced
+      - retries
+      title: SpendWorkUnit
+      description: A run, session or single request behind a group.
     StageView:
       properties:
         key:
@@ -87405,6 +88363,63 @@ components:
         on that account. Closing is never done by the report, so ``close`` only
 
         accepts ``deny``.'
+    TrafficCoverageResponse:
+      properties:
+        period_start:
+          type: string
+          format: date-time
+          title: Period Start
+        period_end:
+          type: string
+          format: date-time
+          title: Period End
+        requests:
+          type: integer
+          title: Requests
+        failed:
+          type: integer
+          title: Failed
+        rate_limited:
+          type: integer
+          title: Rate Limited
+        unpriced:
+          type: integer
+          title: Unpriced
+        unpriced_models:
+          type: integer
+          title: Unpriced Models
+        priced:
+          type: integer
+          title: Priced
+        actual:
+          type: integer
+          title: Actual
+        free:
+          type: integer
+          title: Free
+        price_gaps:
+          items:
+            $ref: '#/components/schemas/SpendPriceGap'
+          type: array
+          title: Price Gaps
+        headline:
+          type: string
+          title: Headline
+      type: object
+      required:
+      - period_start
+      - period_end
+      - requests
+      - failed
+      - rate_limited
+      - unpriced
+      - unpriced_models
+      - priced
+      - actual
+      - free
+      - headline
+      title: TrafficCoverageResponse
+      description: Request, failure, rate-limit and price coverage for a window.
     TransferredSpawn:
       properties:
         id:
@@ -87943,7 +88958,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

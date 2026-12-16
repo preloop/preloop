@@ -893,7 +893,6 @@ export class PoliciesView extends LitElement {
   connectedCallback() {
     super.connectedCallback();
     window.addEventListener('beforeunload', this._beforeUnload);
-    window.addEventListener('auth-change', this._onExportAuthChange);
     this._activeTab = this._linkedPanel(
       new URLSearchParams(window.location.search)
     );

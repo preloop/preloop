@@ -83,6 +83,7 @@ from preloop.schemas.attention import (
     AttentionDismissalUpsertRequest,
 )
 from preloop.schemas.resource_share import SharedResourceRead
+from preloop.schemas.spend import TrafficCoverageResponse
 from preloop.schemas.weekly_report import (
     WeeklyReportPreferences,
     WeeklyReportPreferencesUpdate,
@@ -1912,7 +1913,14 @@ def search_account_gateway_usage(
             "whether another page exists."
         ),
     ),
-) -> AccountGatewayUsageSearchResponse:
+    result: Optional[Literal["allowed", "failed", "rate_limited", "unpriced"]] = Query(
+        None,
+        description=(
+            "Only allowed requests, failed requests (other than rate limits), "
+            "rate-limited requests, or successful requests with no price."
+        ),
+    ),
+):
     """Search or list indexed gateway interactions for the current account."""
     session_scope = gateway_usage_scope(
         db, account, current_user, include_sessions=True
@@ -1933,6 +1941,42 @@ def search_account_gateway_usage(
         limit=limit,
         offset=offset,
         include_total=include_total,
+        result=result,
+    )
+
+
+@router.get(
+    "/account/gateway-usage/coverage",
+    response_model=TrafficCoverageResponse,
+)
+@heavy_route
+@require_permission("view_cost")
+def get_account_gateway_coverage(
+    account: Annotated[Account, Depends(get_account_for_user)],
+    current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+    start_date: Optional[datetime] = Query(None),
+    end_date: Optional[datetime] = Query(None),
+) -> TrafficCoverageResponse:
+    """Requests, failures, rate limits and price coverage for a window.
+
+    Carries the models with no rate and where to fix each, so Gateway
+    traffic can name the gap in its header and put Fix price beside it.
+    """
+    from preloop.services import work_cost
+    from preloop.services.analytics_history import restrict_history_window
+    from preloop.services.model_gateway_usage import normalize_usage_period
+
+    start, end = normalize_usage_period(start_date, end_date)
+    restricted_start, restricted_end = restrict_history_window(
+        db, account=account, start_date=start, end_date=end
+    )
+    assert restricted_start is not None and restricted_end is not None
+    return work_cost.traffic_coverage(
+        db,
+        account_id=str(account.id),
+        start=restricted_start,
+        end=restricted_end,
     )
 
 

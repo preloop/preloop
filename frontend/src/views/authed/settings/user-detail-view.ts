@@ -1,4 +1,3 @@
-import { SessionCostAccess } from '../../../controllers/session-cost-access';
 import { consoleHref } from '../../../console-route-aliases';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import type { TemplateResult } from 'lit';

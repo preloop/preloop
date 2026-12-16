@@ -117,12 +117,7 @@ export function observe({
   if (!shell) throw Error('missing shell');
   const navigation = () =>
     Array.from(
-      shell.shadowRoot
-        ?.querySelector('console-navigation')
-        ?.shadowRoot?.querySelectorAll<HTMLAnchorElement>(
-          '.static nav a[data-entry]'
-        ) ??
-        shell.shadowRoot?.querySelectorAll<HTMLAnchorElement>('nav a[href]') ??
+      shell.shadowRoot?.querySelectorAll<HTMLAnchorElement>('nav a[href]') ??
         [],
       (link) => link.pathname
     );
@@ -153,7 +148,7 @@ export function observe({
     const scope = root.shadowRoot ?? root;
     const matches = Array.from(scope.querySelectorAll(selector));
     for (const child of scope.querySelectorAll(
-      'view-header,data-table,tools-editor-component,preloop-session-observer,session-list-panel,console-skeleton,tool-list-item,console-route-skeleton,console-windowed-list,flow-windowed-list,sessions-collection,session-table'
+      'view-header,data-table,tools-editor-component,preloop-session-observer,session-list-panel,console-skeleton,tool-list-item,console-route-skeleton,console-windowed-list'
     )) {
       if (child.shadowRoot) matches.push(...find(child, selector));
     }
@@ -195,16 +190,11 @@ export function observe({
       css.opacity,
     ].join();
   };
-  // Activating a link in the phone drawer removes the entire panel. The
-  // disappearance of the visible panel is feedback even without a pressed frame.
-  const panel = target.closest('[data-console-panel]');
-  const drawer = panel && visible(panel) ? panel : null;
   const initial = pressed(target);
   const expanded = target.getAttribute('aria-expanded');
   function frame() {
     raf = requestAnimationFrame(frame);
     if (state.returning) return;
-    if (drawer && !drawer.isConnected) mark('feedback');
     if (
       !marked.has('feedback') &&
       visible(target) &&
@@ -216,13 +206,9 @@ export function observe({
     )
       mark('feedback');
     const leaf = shell!.querySelector(destination.leaf);
-    // The router fills the light-DOM outlet while importing a page. The
-    // shell's identity gate uses the same shape in its own shadow root.
-    const skeleton =
-      shell!.querySelector(':scope > console-route-skeleton') ??
-      shell!.shadowRoot?.querySelector(
-        'console-skeleton,console-route-skeleton,[data-route-skeleton]'
-      );
+    const skeleton = shell!.shadowRoot?.querySelector(
+      'console-skeleton,console-route-skeleton,[data-route-skeleton]'
+    );
     if (!leaf && !skeleton) return;
     if (
       !marked.has('paint') &&
@@ -307,20 +293,4 @@ export function observe({
       state.issues.push('existing navigation reordered');
     if (!marked.has('content')) state.issues.push('missing first visible fact');
   };
-}
-
-/** The flows API returns a count header with an empty body at limit zero. */
-export function readSize(resource: string, url: URL, total?: string): string {
-  const size =
-    url.searchParams.get('limit') ??
-    url.searchParams.get('page_size') ??
-    'unbounded';
-  if (
-    /^flows(\/summary)?$/.test(resource) &&
-    size === '0' &&
-    total &&
-    /^\d+$/.test(total)
-  )
-    return 'count';
-  return size;
 }

@@ -1,21 +1,5 @@
-import {
-  consoleSessionReady,
-  currentConsoleSession,
-} from '../../console-session';
-import { EditorSession } from '../../utils/editor-session';
-import { editorIdentity } from '../../utils/rule-editor-review';
-import { getConsoleAuthIdentity } from '../../utils/console-auth-identity';
 import { consoleHref, consolePanel } from '../../console-route-aliases';
-import {
-  getConsolePreferences,
-  isNewConsole,
-  subscribeConsolePreferences,
-} from '../../utils/console-preferences';
-import {
-  toolSetRequest,
-  type MemberAccess,
-  type ToolSet,
-} from '../../services/tool-sets';
+import { isNewConsole } from '../../utils/console-preferences';
 import '../../components/approval-readiness';
 import { REST_API_PREFIX } from '../../api-path';
 import { ConsoleStatus } from '../../controllers/console-status';
@@ -1066,7 +1050,6 @@ export class ToolsView extends LitElement {
   private _resolveInitialTab(): ToolsTab {
     this._tabFromMemory = false;
     const params = new URLSearchParams(window.location.search);
-    if (params.get('connect')) return 'mcp';
     const fromUrl =
       !isNewConsole() && location.pathname === '/console/tools'
         ? params.get('tab')
@@ -4842,29 +4825,6 @@ export class ToolsView extends LitElement {
   }
 
   render() {
-    const retry = this.setupError
-      ? html`<p role="alert">
-          ${this.setupError}
-          <sl-button
-            size="small"
-            ?loading=${this.loading || this.refreshing}
-            @click=${() => this.loadData()}
-            >Refresh tools</sl-button
-          >
-        </p>`
-      : nothing;
-    if (this.toolsDenied || (this.setupError && !this.hasLoadedTools))
-      return html`<view-header
-          headerText="Tools"
-          width="extra-wide"
-        ></view-header>
-        <div class="column-layout extra-wide">
-          <div class="main-column">${retry}</div>
-        </div>`;
-    const selected =
-      this.selectedToolSet?.enabled && !this.setupError
-        ? this.selectedToolSet
-        : null;
     const sets =
       consolePanel(location.pathname, new URLSearchParams(location.search)) ===
       'tool-sets';
@@ -5145,35 +5105,7 @@ export class ToolsView extends LitElement {
           }
           ${this._renderMcpSetup()}
           ${
-            !this.detailId && this.assignments.length
-              ? html` <section aria-label="Your tool sets">
-                  <strong>Your tool sets</strong>
-                  ${this.assignments.map((a) => html`<div>${a.name} · ${a.source === 'team' ? 'Team ' + a.label : 'Direct assignment'}${a.enabled ? '' : ' · Disabled'}</div>`)}
-                  <p>
-                    Only tools in every assigned set are available. Account
-                    rules and upstream permissions still apply.
-                  </p>
-                  ${
-                    this.can('view_tools')
-                      ? html`<sl-button
-                          size="small"
-                          data-catalogue
-                          aria-pressed=${this.fullCatalogue}
-                          @click=${() => {
-                            this.fullCatalogue = !this.fullCatalogue;
-                            this._clearFilters();
-                          }}
-                          >${this.fullCatalogue ? 'Show what you can call' : 'View full account catalogue'}</sl-button
-                        >`
-                      : nothing
-                  }
-                </section>`
-              : nothing
-          }
-          ${
-            !this.detailId &&
-            this.memberAccess?.can_manage &&
-            (!isNewConsole() || sets)
+            !this.detailId && (!isNewConsole() || sets)
               ? html`<div
                   id="mcp-setup-tool-sets"
                   tabindex="-1"
@@ -5230,7 +5162,7 @@ export class ToolsView extends LitElement {
                       servers you can access.
                     </p>`
                 : (sets && isNewConsole()) ||
-                    (this.selectedToolSet && this.activeTab !== 'clients')
+                    (this.toolSetSlug && this.activeTab !== 'clients')
                   ? nothing
                   : this._renderTabs()
           }

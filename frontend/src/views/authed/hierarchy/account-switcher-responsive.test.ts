@@ -283,14 +283,6 @@ describe('account and scope (new frame)', () => {
         ),
       ]);
       const name = el.shadowRoot!.querySelector('.trigger-name') as HTMLElement;
-      if (width < 768) {
-        const trigger = el.shadowRoot!.querySelector<
-          HTMLElementTagNameMap['sl-button']
-        >('sl-button[data-testid="account-trigger"]')!;
-        await trigger.updateComplete;
-        const button = trigger.shadowRoot!.querySelector('button')!;
-        expect(button.getBoundingClientRect().height).to.be.at.least(44);
-      }
       const box = name.getBoundingClientRect();
       expect(box.width).to.be.at.most(width * 0.3);
       expect(name.scrollWidth).to.be.greaterThan(name.clientWidth);

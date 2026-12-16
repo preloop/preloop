@@ -2259,20 +2259,15 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
               ${!this.workflow && !(d.mode === 'words' && d.proposedWorkflow) ? html`<p class="help">Choose an available approval workflow or a different decision.</p>` : nothing}
               ${this.sharedWorkflow ? html`<p class="help">Other conditions also use this rule’s workflow. Keep the original destination.</p>` : nothing}
               ${facts ? html`<p class="help">${facts.people} · ${facts.channel} · ${facts.limit}</p>` : nothing}
-              ${!this.model && !this.proposing ? html`<approval-intent-setting></approval-intent-setting>` : nothing}
-              ${
-                this.canWorkflows && !this.proposing
-                  ? html`<button class="link" @click=${this.openWorkflow}>
-                        Create workflow
-                      </button>
-                      <a
-                        href=${consoleHref('/console/tools?tab=workflows' + (this.workflow ? '&edit_workflow=' + encodeURIComponent(this.workflow.id) : ''))}
-                        target="_blank"
-                        rel="noopener"
-                        >Manage workflows ↗</a
-                      >`
-                  : nothing
-              }`
+              <button class="link" @click=${this.openWorkflow}>
+                Create workflow
+              </button>
+              <a
+                href=${consoleHref('/console/tools?tab=workflows' + (this.workflow ? '&edit_workflow=' + encodeURIComponent(this.workflow.id) : ''))}
+                target="_blank"
+                rel="noopener"
+                >Manage workflows ↗</a
+              >`
           : nothing
       }`;
   }

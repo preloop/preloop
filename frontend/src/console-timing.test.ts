@@ -1,11 +1,5 @@
 import { expect } from '@open-wc/testing';
-import {
-  readSize,
-  assess,
-  presentation,
-  type Sample,
-  type Tick,
-} from './console-timing';
+import { assess, presentation, type Sample, type Tick } from './console-timing';
 
 const exact: Sample = {
   paint: 100,
@@ -19,17 +13,6 @@ const exact: Sample = {
 };
 
 describe('local console timing gates', () => {
-  it('recognizes a separate Flows count without masking a missing total or an oversized page', () => {
-    const count = new URL('https://example.com/flows?limit=0');
-    expect(readSize('flows', count, '500')).to.equal('count');
-    expect(readSize('flows/summary', count, '0')).to.equal('count');
-    expect(readSize('flows', count)).to.equal('0');
-    expect(readSize('flows', count, 'unknown')).to.equal('0');
-    expect(readSize('other', count, '500')).to.equal('0');
-    count.searchParams.set('limit', '100');
-    expect(readSize('flows/summary', count, '500')).to.equal('100');
-  });
-
   it('uses nearest rank on useful content, with different cold and warm budgets', () => {
     const group = Array.from({ length: 30 }, () => ({ ...exact }));
     group[0].content = 1001;

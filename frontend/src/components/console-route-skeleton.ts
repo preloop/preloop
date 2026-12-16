@@ -1,7 +1,4 @@
-import {
-  focusConsoleHeading,
-  navigateConsoleOutlet,
-} from '../console-transition';
+import { navigateConsoleOutlet } from '../console-transition';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import type { LoadingRenderer } from '../router';
@@ -40,8 +37,9 @@ export class ConsoleRouteSkeleton extends LitElement {
   @property({ type: Boolean }) empty = false;
 
   focusHeading(): void {
-    const heading = this.renderRoot.querySelector('h1');
-    if (heading) focusConsoleHeading(heading);
+    this.renderRoot
+      .querySelector<HTMLElement>('h1')
+      ?.focus({ preventScroll: true });
   }
 
   render(): unknown {
@@ -50,13 +48,10 @@ export class ConsoleRouteSkeleton extends LitElement {
     return html`<section aria-busy=${this.busy && !this.retry}>
       <header>
         <div>
-          <h1 part="heading" tabindex="-1">${heading || skeletonStroke()}</h1>
+          <h1 tabindex="-1">${heading || skeletonStroke()}</h1>
           <div class="state">${state ?? skeletonStroke()}</div>
         </div>
-        <div class="actions">
-          <slot name="actions"></slot>
-          ${action ? html`<a class="primary" href=${action.href}>${action.label}</a>` : nothing}
-        </div>
+        ${action ? html`<a class="primary" href=${action.href}>${action.label}</a>` : nothing}
       </header>
       ${
         tabs?.length
@@ -74,16 +69,12 @@ export class ConsoleRouteSkeleton extends LitElement {
           : html`
               ${
                 !this.empty && (filters || columns || tools)
-                  ? html`<div part="toolbar" class="toolbar">
+                  ? html`<div class="toolbar">
                       <slot name="filters"
                         >${filters?.map((label) => html`<span class="placeholder" aria-hidden="true">${label}</span>`)}</slot
                       >
                       ${tools?.map((link) => html`<a class="tool" href=${link.href}>${link.label}</a>`)}
-                      <span
-                        part="count"
-                        class="count"
-                        role="status"
-                        data-skeleton-count
+                      <span class="count" role="status" data-skeleton-count
                         >${
                           this.count && (this.count.total || !this.busy)
                             ? this.count.matched === this.count.total
@@ -118,7 +109,6 @@ export class ConsoleRouteSkeleton extends LitElement {
         color: var(--console-body-color);
         --hit: 32px;
       }
-      .actions,
       header,
       nav,
       .toolbar {
@@ -126,9 +116,6 @@ export class ConsoleRouteSkeleton extends LitElement {
         align-items: center;
         gap: var(--sl-spacing-medium);
         flex-wrap: wrap;
-      }
-      .actions {
-        gap: var(--sl-spacing-small);
       }
       header {
         justify-content: space-between;
