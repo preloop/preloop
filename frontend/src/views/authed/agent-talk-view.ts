@@ -69,6 +69,7 @@ import {
   unifiedWebSocketManager,
 } from '../../services/unified-websocket-manager';
 import consoleStyles from '../../styles/console-styles.css?inline';
+import { currentConsoleSession } from '../../console-session';
 import type {
   AgentControlCommandResponse,
   FlowGatewayEvent,
@@ -223,7 +224,10 @@ export class AgentTalkView extends LitElement {
       );
   }
 
-  private sendConversationMessage = async (message: string): Promise<void> => {
+  private sendConversationMessage = async (
+    message: string,
+    source: 'typed' | 'voice' = 'typed'
+  ): Promise<void> => {
     if (
       message !== this.conversationRequestText ||
       !this.conversationRequestId
@@ -234,7 +238,11 @@ export class AgentTalkView extends LitElement {
     this.setConversation(
       await conversationRequest<FlowConversation>(
         `flow-conversations/${this.conversationId}/messages`,
-        { message, request_id: this.conversationRequestId }
+        {
+          message,
+          request_id: this.conversationRequestId,
+          input_source: source,
+        }
       )
     );
     this.conversationRequestId = null;
@@ -276,6 +284,32 @@ export class AgentTalkView extends LitElement {
       marker: null,
     };
   }
+
+  /**
+   * A Preloop agent thread in its session window: the same held cards and
+   * receipts as the panel, kept in step through the shared hints. Ordinary
+   * flow conversations get nothing here (the events read refuses them).
+   */
+  private get agentActivity(): boolean {
+    return !!currentConsoleSession()?.enabled;
+  }
+
+  private renderAgentActivity(thread: FlowConversation): unknown {
+    if (!this.agentActivity) return nothing;
+    void import('../../components/preloop-agent-panel');
+    return html`<preloop-agent-activity
+        conversation-id=${thread.id}
+        account=${currentConsoleSession()?.cache.scope.account ?? ''}
+      ></preloop-agent-activity>
+      <agent-dictation></agent-dictation>`;
+  }
+
+  private dictateConversation = async (): Promise<string | null> => {
+    await import('../../components/agent-dictation');
+    const dialog = this.renderRoot.querySelector('agent-dictation') as
+      (HTMLElement & { open(): Promise<string | null> }) | null;
+    return dialog ? dialog.open() : null;
+  };
 
   private renderConversation() {
     const thread = this.conversation;
@@ -349,8 +383,10 @@ export class AgentTalkView extends LitElement {
             </div>`
           : nothing
       }
+      ${this.renderAgentActivity(thread)}
       <talk-composer
         .sendMessage=${this.sendConversationMessage}
+        .dictate=${this.agentActivity ? this.dictateConversation : null}
         .transportDisabled=${!conversationCanSend(thread) || Boolean(this.error)}
         .transportPlaceholder=${conversationPlaceholder(thread)}
         .transportLabel=${thread.flow_name || 'the agent'}

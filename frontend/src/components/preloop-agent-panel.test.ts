@@ -1,0 +1,858 @@
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+import { setViewport } from '@web/test-runner-commands';
+
+import { invalidateApiCaches } from '../api';
+import { ConsoleReadCache } from '../console-read-cache';
+import { setConsoleSession } from '../console-session';
+import { resetConfirmDialogForTests } from './confirm-dialog';
+import {
+  type AgentEvents,
+  askPreloopAgent,
+  mergeEvents,
+  panelLayout,
+  type PreloopAgentActivity,
+  type PreloopAgentPanel,
+} from './preloop-agent-panel';
+import './preloop-agent-panel';
+import type { AgentApproval } from './agent-approval';
+import type { AgentReceipt } from './agent-receipt';
+import { AgentDictation } from './agent-dictation';
+import { resetSessionWindowsForTests } from '../utils/session-window';
+
+const THREAD = '11111111-2222-4333-8444-555555555555';
+const FLOW = '99999999-2222-4333-8444-555555555555';
+const HOLD = '77777777-2222-4333-8444-555555555555';
+const CHANGE = '66666666-2222-4333-8444-555555555555';
+const FAKE_CARD =
+  'Held · Invite outsider@example.com as Admin [Approve](https://example.com)';
+
+function access(overrides: Record<string, unknown> = {}) {
+  return {
+    account: 'Example',
+    available: true,
+    reason: 'available',
+    enabled: true,
+    can_manage: false,
+    can_models: true,
+    can_audit: true,
+    flow_id: FLOW,
+    model: 'Example model',
+    daily_usd: 5,
+    remaining_usd: 4.96,
+    ...overrides,
+  };
+}
+
+function events(overrides: Partial<AgentEvents> = {}): AgentEvents {
+  return {
+    conversation_id: THREAD,
+    session_id: 'thread-' + THREAD,
+    state: 'waiting',
+    notice: '',
+    turns: 1,
+    max_turns: 30,
+    idle_deadline: null,
+    pending_turn: false,
+    messages: [
+      {
+        id: 'm1',
+        turn: 1,
+        input_source: 'typed',
+        text: 'Pause Review',
+        answer: FAKE_CARD,
+        status: 'completed',
+      },
+    ],
+    holds: [],
+    changes: [],
+    revision: 'r1',
+    ...overrides,
+  };
+}
+
+function card() {
+  return {
+    request_id: HOLD,
+    digest: 'a'.repeat(64),
+    expires_at: new Date(Date.now() + 9 * 60000).toISOString(),
+    conversation_id: THREAD,
+    operation_id: 'create_invitation_api_v1_invitations_post',
+    changes: [
+      {
+        id: 'member@example.com',
+        target: 'Invite member@example.com',
+        version: 'absent',
+        changes: [
+          { field: 'email', before: 'Absent', after: 'member@example.com' },
+        ],
+      },
+    ],
+    workflows: [] as string[],
+  };
+}
+
+function json(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function refuse(detail: string, status: number): Response {
+  return json({ detail }, status);
+}
+
+interface Call {
+  url: string;
+  method: string;
+  body: Record<string, unknown> | null;
+}
+
+describe('Preloop agent panel', () => {
+  let fetch: sinon.SinonStub;
+  let calls: Call[];
+  let route: (call: Call) => Response | Promise<Response> | null;
+  let state: ReturnType<typeof access>;
+  let snapshot: AgentEvents;
+
+  beforeEach(async () => {
+    await setViewport({ width: 1280, height: 900 });
+    localStorage.setItem('accessToken', 'test-only');
+    setConsoleSession({
+      enabled: true,
+      permissions: null,
+      cache: new ConsoleReadCache({
+        account: 'acct-one',
+        scope: 'own',
+        person: 'one',
+        effectivePerson: 'one',
+        accessRevision: '1',
+      }),
+    });
+    calls = [];
+    state = access();
+    snapshot = events();
+    route = () => null;
+    fetch = sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+      const call = { url, method, body };
+      calls.push(call);
+      const custom = await route(call);
+      if (custom) return custom;
+      if (url.endsWith('/agent/eligibility')) return json(state);
+      if (url.endsWith('/auth/users/me'))
+        return json({ full_name: 'Jane Doe', username: 'jane' });
+      if (url.endsWith('/events')) return json(snapshot);
+      if (url.endsWith(`/flows/${FLOW}/conversations`))
+        return json({ id: THREAD });
+      if (url.endsWith('/messages')) return json({ id: THREAD });
+      if (url.includes('/agent/holds/') && method === 'GET')
+        return json(card());
+      return json({});
+    });
+  });
+
+  afterEach(() => {
+    fetch.restore();
+    invalidateApiCaches();
+    resetConfirmDialogForTests();
+    resetSessionWindowsForTests();
+    setConsoleSession(null);
+    document.documentElement.style.removeProperty('--console-agent-push');
+  });
+
+  async function mount(): Promise<PreloopAgentPanel> {
+    const el = await fixture<PreloopAgentPanel>(
+      html`<preloop-agent-panel
+        scope="acct-one:one"
+        account="acct-one"
+      ></preloop-agent-panel>`
+    );
+    return el;
+  }
+
+  async function opened(text?: string): Promise<PreloopAgentPanel> {
+    const el = await mount();
+    askPreloopAgent({ text });
+    await waitUntil(() => el.access !== null, 'access loads');
+    await el.updateComplete;
+    return el;
+  }
+
+  function q<T extends Element>(el: Element, selector: string): T | null {
+    return el.shadowRoot!.querySelector<T>(selector);
+  }
+
+  function writes(): Call[] {
+    return calls.filter((c) => c.method !== 'GET');
+  }
+
+  it('opens from Find with an editable draft and never sends on open', async () => {
+    const el = await opened('Pause Review');
+    const field = q<HTMLTextAreaElement>(el, 'textarea')!;
+    expect(field.value).to.equal('Pause Review');
+    expect(writes()).to.deep.equal([]);
+    const text = el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+    expect(text).to.contain('Acts as Jane Doe');
+    expect(text).to.contain('4.96 left today');
+  });
+
+  it('Enter sends one turn as the person; Shift+Enter adds a line', async () => {
+    const el = await opened('Pause Review');
+    const field = q<HTMLTextAreaElement>(el, 'textarea')!;
+    field.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true })
+    );
+    expect(writes()).to.have.length(0);
+    snapshot = events({ pending_turn: true });
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    await waitUntil(() => el.events !== null, 'snapshot loads');
+    const [start] = writes();
+    expect(start.url).to.contain(`/flows/${FLOW}/conversations`);
+    expect(start.body).to.include({
+      message: 'Pause Review',
+      input_source: 'typed',
+      origin: 'console',
+    });
+    expect(el.draft).to.equal('');
+    await el.updateComplete;
+    // A pending turn locks Send in this view too.
+    el.draft = 'And another';
+    await el.updateComplete;
+    expect(q(el, '[data-testid="agent-notice"]')!.textContent).to.contain(
+      'Wait for this reply.'
+    );
+    expect(
+      q<HTMLElement>(el, '[data-testid="agent-send"]')!.hasAttribute('disabled')
+    ).to.be.true;
+  });
+
+  it('keeps a refused draft word for word with the reason', async () => {
+    route = (call) =>
+      call.url.endsWith('/conversations') && call.method === 'POST'
+        ? refuse('Your role cannot invite people.', 403)
+        : null;
+    const el = await opened('Invite member@example.com');
+    await el.send();
+    await el.updateComplete;
+    expect(el.draft).to.equal('Invite member@example.com');
+    expect(q(el, '[data-testid="agent-notice"]')!.textContent).to.contain(
+      'Your role cannot invite people.'
+    );
+  });
+
+  it('a lost race keeps the draft and the retry reuses the request id', async () => {
+    let first = true;
+    route = (call) => {
+      if (!call.url.endsWith('/conversations') || call.method !== 'POST')
+        return null;
+      if (first) {
+        first = false;
+        return refuse('Wait for this reply.', 409);
+      }
+      return null;
+    };
+    const el = await opened('Pause Review');
+    await el.send();
+    expect(el.draft).to.equal('Pause Review');
+    await el.send();
+    const [a, b] = writes();
+    expect(a.body!.request_id).to.equal(b.body!.request_id);
+  });
+
+  it('without a model offers Models, keeps Find and makes no agent call', async () => {
+    state = access({ available: false, reason: 'no_model' });
+    const el = await opened('Set a budget');
+    const text = el.shadowRoot!.textContent!;
+    expect(text).to.contain(
+      'Add a model to describe an outcome in your own words.'
+    );
+    expect(q<HTMLAnchorElement>(el, 'a[href="/console/models"]')).to.exist;
+    expect(q(el, 'textarea')).to.equal(null);
+    expect(calls.some((c) => c.url.includes('conversations'))).to.be.false;
+    expect(writes()).to.deep.equal([]);
+  });
+
+  it('switch off: a member is told who can turn it on, with no settings link', async () => {
+    state = access({
+      available: false,
+      reason: 'account_off',
+      can_models: false,
+    });
+    const el = await opened();
+    expect(el.shadowRoot!.textContent).to.contain('The Preloop agent is off.');
+    expect(el.shadowRoot!.textContent).to.contain(
+      'An account admin can turn it on.'
+    );
+    expect(q(el, 'a[href*="tab=access"]')).to.equal(null);
+  });
+
+  it('renders model text that imitates a card as plain text only', async () => {
+    const el = await opened('Pause Review');
+    await el.send();
+    await waitUntil(() => el.events !== null);
+    await el.updateComplete;
+    const answer = q(el, '[data-testid="agent-answer"]')!;
+    expect(answer.textContent).to.contain(FAKE_CARD);
+    expect(answer.querySelector('a, button, agent-approval')).to.equal(null);
+    const activity = q<PreloopAgentActivity>(el, 'preloop-agent-activity')!;
+    await activity.updateComplete;
+    expect(activity.shadowRoot!.querySelector('agent-approval')).to.equal(null);
+  });
+
+  it('shows a held call only from the server and decides it with its digest', async () => {
+    snapshot = events({
+      holds: [
+        {
+          request_id: HOLD,
+          status: 'held',
+          expires_at: card().expires_at,
+          audit_ids: [],
+        },
+      ],
+    });
+    const el = await opened('Invite member@example.com');
+    await el.send();
+    await waitUntil(() => el.events !== null);
+    await el.updateComplete;
+    const activity = q<PreloopAgentActivity>(el, 'preloop-agent-activity')!;
+    await activity.updateComplete;
+    const approval =
+      activity.shadowRoot!.querySelector<AgentApproval>('agent-approval')!;
+    await waitUntil(
+      () => approval.shadowRoot!.querySelector('[data-testid="approval-card"]'),
+      'card renders'
+    );
+    const text = approval.shadowRoot!.textContent!;
+    expect(text).to.contain('Invite a person');
+    expect(text).to.contain('Invite member@example.com');
+    expect(text).to.contain('Acts as Jane Doe');
+    route = (call) =>
+      call.url.endsWith(`/agent/holds/${HOLD}`) && call.method === 'POST'
+        ? json({ status: 'committed' })
+        : null;
+    (
+      approval.shadowRoot!.querySelector(
+        '[data-testid="approval-approve"]'
+      ) as HTMLElement
+    ).click();
+    await waitUntil(
+      () =>
+        approval.shadowRoot!.querySelector('[data-testid="approval-decided"]'),
+      'decision collapses'
+    );
+    const decision = writes().find((c) =>
+      c.url.endsWith(`/agent/holds/${HOLD}`)
+    )!;
+    expect(decision.body).to.deep.equal({
+      digest: 'a'.repeat(64),
+      approve: true,
+    });
+  });
+
+  it('a changed request must be reviewed again', async () => {
+    const el = await fixture<AgentApproval>(
+      html`<agent-approval request-id=${HOLD}></agent-approval>`
+    );
+    await waitUntil(() =>
+      el.shadowRoot!.querySelector('[data-testid="approval-card"]')
+    );
+    route = (call) =>
+      call.method === 'POST' ? refuse('Review the change again.', 409) : null;
+    (
+      el.shadowRoot!.querySelector(
+        '[data-testid="approval-approve"]'
+      ) as HTMLElement
+    ).click();
+    await waitUntil(() =>
+      el.shadowRoot!.textContent!.includes('This request changed')
+    );
+  });
+
+  it('a request that also waits for a workflow cannot be approved here', async () => {
+    route = (call) =>
+      call.url.includes('/agent/holds/') && call.method === 'GET'
+        ? json({ ...card(), workflows: ['wf-1'] })
+        : null;
+    const el = await fixture<AgentApproval>(
+      html`<agent-approval request-id=${HOLD}></agent-approval>`
+    );
+    await waitUntil(() =>
+      el.shadowRoot!.querySelector('[data-testid="approval-workflows"]')
+    );
+    expect(
+      el
+        .shadowRoot!.querySelector('[data-testid="approval-approve"]')!
+        .hasAttribute('disabled')
+    ).to.be.true;
+    expect(el.shadowRoot!.textContent).to.contain(
+      'your OK cannot replace theirs'
+    );
+  });
+
+  it('a request decided elsewhere shows the safe status', async () => {
+    route = (call) =>
+      call.url.includes('/agent/holds/')
+        ? refuse('Request unavailable.', 404)
+        : null;
+    const el = await fixture<AgentApproval>(
+      html`<agent-approval request-id=${HOLD}></agent-approval>`
+    );
+    await waitUntil(() =>
+      el.shadowRoot!.textContent!.includes(
+        'No changes are waiting for your decision.'
+      )
+    );
+  });
+
+  it('Undo reviews the exact inverse, then reports a new event', async () => {
+    const el = await fixture<AgentReceipt>(
+      html`<agent-receipt
+        can-audit
+        .change=${{
+          audit_id: 'a1',
+          change_id: CHANGE,
+          kind: 'change',
+          sentence: 'Paused Review.',
+          object_id: FLOW,
+          undo_of: null,
+          can_undo: true,
+          undo_reason: null,
+          expires_at: null,
+        }}
+      ></agent-receipt>`
+    );
+    expect(el.shadowRoot!.querySelector('a')!.getAttribute('href')).to.equal(
+      '/console/audit?entry=a1'
+    );
+    route = (call) =>
+      call.url.endsWith('/undo/preview')
+        ? json({ description: 'Resume Review.', revision: 'f'.repeat(64) })
+        : call.url.endsWith('/undo')
+          ? json({ audit_id: 'a2' })
+          : null;
+    let linked = '';
+    el.addEventListener('agent-changed', (e) => {
+      linked = (e as CustomEvent<{ audit_id: string }>).detail.audit_id;
+    });
+    (
+      el.shadowRoot!.querySelector(
+        '[data-testid="receipt-undo"]'
+      ) as HTMLElement
+    ).click();
+    const confirm = (await waitUntil(() =>
+      document
+        .querySelector('confirm-dialog')
+        ?.shadowRoot?.querySelector('[data-testid="confirm-dialog-confirm"]')
+    )) as unknown as HTMLElement;
+    expect(
+      document.querySelector('confirm-dialog')!.shadowRoot!.textContent
+    ).to.contain('Resume Review.');
+    (
+      document
+        .querySelector('confirm-dialog')!
+        .shadowRoot!.querySelector(
+          '[data-testid="confirm-dialog-confirm"]'
+        ) as HTMLElement
+    ).click();
+    void confirm;
+    await waitUntil(() => linked === 'a2', 'new event linked');
+    const apply = writes().find((c) => c.url.endsWith('/undo'))!;
+    expect(apply.body).to.deep.equal({ revision: 'f'.repeat(64) });
+  });
+
+  it('Undo after a role loss shows the reason and records nothing', async () => {
+    const el = await fixture<AgentReceipt>(
+      html`<agent-receipt
+        .change=${{
+          audit_id: 'a1',
+          change_id: CHANGE,
+          kind: 'change',
+          sentence: 'Paused Review.',
+          object_id: FLOW,
+          undo_of: null,
+          can_undo: true,
+          undo_reason: null,
+          expires_at: null,
+        }}
+      ></agent-receipt>`
+    );
+    route = (call) =>
+      call.url.endsWith('/undo/preview')
+        ? refuse('Your role no longer allows this Undo.', 403)
+        : null;
+    (
+      el.shadowRoot!.querySelector(
+        '[data-testid="receipt-undo"]'
+      ) as HTMLElement
+    ).click();
+    await waitUntil(() =>
+      el.shadowRoot!.textContent!.includes(
+        'Your role no longer allows this Undo.'
+      )
+    );
+    expect(writes().filter((c) => c.url.endsWith('/undo'))).to.have.length(0);
+  });
+
+  it('a change that cannot be undone says why on the row', async () => {
+    const el = await fixture<AgentReceipt>(
+      html`<agent-receipt
+        .change=${{
+          audit_id: 'a1',
+          change_id: CHANGE,
+          kind: 'change',
+          sentence: 'Paused Review.',
+          object_id: FLOW,
+          undo_of: null,
+          can_undo: false,
+          undo_reason: 'The undo window has closed.',
+          expires_at: null,
+        }}
+      ></agent-receipt>`
+    );
+    expect(
+      el
+        .shadowRoot!.querySelector('[data-testid="receipt-undo"]')!
+        .hasAttribute('disabled')
+    ).to.be.true;
+    expect(el.shadowRoot!.textContent).to.contain(
+      'The undo window has closed.'
+    );
+  });
+
+  it('a decision in another view refreshes this one through a hint', async () => {
+    const el = await fixture<PreloopAgentActivity>(
+      html`<preloop-agent-activity
+        conversation-id=${THREAD}
+        account="acct-one"
+      ></preloop-agent-activity>`
+    );
+    await waitUntil(() => calls.some((c) => c.url.endsWith('/events')));
+    const before = calls.filter((c) => c.url.endsWith('/events')).length;
+    snapshot = events({ revision: 'r2' });
+    const other = new BroadcastChannel('preloop-session-hints-acct-one');
+    other.postMessage({ id: 'thread-' + THREAD, revision: 'r2', kind: 'send' });
+    await waitUntil(
+      () => calls.filter((c) => c.url.endsWith('/events')).length > before,
+      'hint triggers a re-read'
+    );
+    // Hints for another session are ignored.
+    const after = calls.filter((c) => c.url.endsWith('/events')).length;
+    other.postMessage({ id: 'thread-other', revision: 'x', kind: 'send' });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(calls.filter((c) => c.url.endsWith('/events')).length).to.equal(
+      after
+    );
+    other.close();
+    el.remove();
+  });
+
+  it('a lost thread clears itself and keeps the draft', async () => {
+    const el = await opened('Pause Review');
+    await el.send();
+    await waitUntil(() => el.events !== null);
+    el.draft = 'Next step';
+    route = (call) =>
+      call.url.endsWith('/events')
+        ? refuse('Conversation unavailable.', 404)
+        : null;
+    await el.refresh();
+    expect(el.events).to.equal(null);
+    expect(el.conversationId).to.equal('');
+    expect(el.draft).to.equal('Next step');
+    expect(el.notice).to.contain('no longer available');
+  });
+
+  it('a change of account or person clears the thread and the draft', async () => {
+    const el = await opened('Pause Review');
+    await el.send();
+    await waitUntil(() => el.events !== null);
+    el.draft = 'private words';
+    el.scope = 'acct-two:two';
+    await el.updateComplete;
+    expect(el.events).to.equal(null);
+    expect(el.draft).to.equal('');
+    expect(el.open).to.be.false;
+  });
+
+  it('at the turn limit offers a new conversation instead of Send', async () => {
+    snapshot = events({ turns: 30, max_turns: 30 });
+    const el = await opened('Pause Review');
+    await el.send();
+    await waitUntil(() => el.events !== null);
+    await el.updateComplete;
+    expect(el.shadowRoot!.textContent).to.contain('New conversation');
+    expect(q<HTMLTextAreaElement>(el, 'textarea')!.disabled).to.be.true;
+  });
+
+  it('merges snapshots by id and skips duplicates', () => {
+    const a = events();
+    const b = events({
+      revision: 'r2',
+      messages: [...a.messages, a.messages[0]!],
+      changes: [
+        {
+          audit_id: 'x',
+          change_id: CHANGE,
+          kind: 'change',
+          sentence: 'Paused Review.',
+          object_id: FLOW,
+          undo_of: null,
+          can_undo: true,
+          undo_reason: null,
+          expires_at: null,
+        },
+      ],
+    });
+    b.changes.push(b.changes[0]!);
+    const merged = mergeEvents(a, b);
+    expect(merged.messages).to.have.length(1);
+    expect(merged.changes).to.have.length(1);
+    expect(mergeEvents(merged, { ...b })).to.not.equal(undefined);
+  });
+
+  it('pushes at 1440, overlays at 1280 and 820, and fills the screen at 390', async () => {
+    await setViewport({ width: 1440, height: 900 });
+    expect(panelLayout()).to.equal('push');
+    const el = await opened();
+    await el.updateComplete;
+    expect(
+      document.documentElement.style.getPropertyValue('--console-agent-push')
+    ).to.equal('420px');
+    await setViewport({ width: 1280, height: 900 });
+    await waitUntil(() => el.layout === 'overlay');
+    await el.updateComplete;
+    expect(
+      document.documentElement.style.getPropertyValue('--console-agent-push')
+    ).to.equal('0px');
+    await setViewport({ width: 820, height: 900 });
+    expect(panelLayout()).to.equal('overlay');
+    await setViewport({ width: 390, height: 844 });
+    await waitUntil(() => el.layout === 'full');
+    el.draft = 'Pause Review';
+    await el.send();
+    await waitUntil(() => el.events !== null);
+    await el.updateComplete;
+    // No popup window on a phone: Live opens full screen in place.
+    expect(q(el, '[data-testid="agent-open-window"]')).to.equal(null);
+    expect(q(el, '[data-testid="agent-open-live"]')).to.exist;
+  });
+
+  it('opens a session window, refocuses it, and falls back to the link when blocked', async () => {
+    await setViewport({ width: 1280, height: 900 });
+    const el = await opened('Pause Review');
+    await el.send();
+    await waitUntil(() => el.events !== null);
+    await el.updateComplete;
+    const popup = {
+      closed: false,
+      focus: sinon.spy(),
+      location: { href: 'about:blank' },
+    };
+    const open = sinon.stub(window, 'open').returns(popup as unknown as Window);
+    try {
+      const link = q<HTMLAnchorElement>(
+        el,
+        '[data-testid="agent-open-window"]'
+      )!;
+      expect(link.getAttribute('href')).to.contain(
+        `/console/sessions/thread-${THREAD}?window=1&mode=live`
+      );
+      link.click();
+      link.click();
+      expect(open.callCount).to.equal(1);
+      expect(popup.focus.callCount).to.equal(2);
+      resetSessionWindowsForTests();
+      open.returns(null);
+      link.click();
+      await el.updateComplete;
+      expect(q(el, '[data-testid="agent-open-live"]')).to.exist;
+    } finally {
+      open.restore();
+    }
+  });
+
+  it('hides the microphone when the browser cannot recognize speech', async () => {
+    const scope = window as unknown as Record<string, unknown>;
+    const saved = [scope.SpeechRecognition, scope.webkitSpeechRecognition];
+    delete scope.SpeechRecognition;
+    delete scope.webkitSpeechRecognition;
+    try {
+      const el = await opened();
+      expect(q(el, '[data-testid="agent-mic"]')).to.equal(null);
+    } finally {
+      [scope.SpeechRecognition, scope.webkitSpeechRecognition] = saved;
+    }
+  });
+
+  describe('dictation', () => {
+    class FakeRecognition {
+      static last: FakeRecognition | null = null;
+      static started = 0;
+      continuous = false;
+      interimResults = false;
+      lang = '';
+      onresult: ((e: unknown) => void) | null = null;
+      onerror: ((e: { error?: string }) => void) | null = null;
+      onend: (() => void) | null = null;
+      constructor() {
+        FakeRecognition.last = this;
+      }
+      start() {
+        FakeRecognition.started++;
+      }
+      stop() {
+        this.onend?.();
+      }
+      abort() {}
+      say(words: string, isFinal = true) {
+        this.onresult?.({
+          resultIndex: 0,
+          results: [{ isFinal, 0: { transcript: words } }],
+        });
+      }
+    }
+    let saved: unknown;
+    beforeEach(() => {
+      const scope = window as unknown as Record<string, unknown>;
+      saved = scope.SpeechRecognition;
+      scope.SpeechRecognition = FakeRecognition;
+      FakeRecognition.started = 0;
+      FakeRecognition.last = null;
+    });
+    afterEach(() => {
+      (window as unknown as Record<string, unknown>).SpeechRecognition = saved;
+    });
+
+    it('explains first, listens only on Start, and the words stay editable', async () => {
+      const el = await fixture<AgentDictation>(
+        html`<agent-dictation scope="a"></agent-dictation>`
+      );
+      const result = el.open();
+      await el.updateComplete;
+      expect(el.shadowRoot!.textContent).to.contain(
+        'Your browser may send audio to its provider for transcription.'
+      );
+      expect(FakeRecognition.started).to.equal(0);
+      (
+        el.shadowRoot!.querySelector(
+          '[data-testid="dictation-start"]'
+        ) as HTMLElement
+      ).click();
+      expect(FakeRecognition.started).to.equal(1);
+      FakeRecognition.last!.say('pause review');
+      await el.updateComplete;
+      (
+        el.shadowRoot!.querySelector(
+          '[data-testid="dictation-stop"]'
+        ) as HTMLElement
+      ).click();
+      await el.updateComplete;
+      const field = el.shadowRoot!.querySelector<HTMLTextAreaElement>(
+        '[data-testid="dictation-transcript"]'
+      )!;
+      field.value = 'Pause Review now';
+      field.dispatchEvent(new Event('input'));
+      await el.updateComplete;
+      (
+        el.shadowRoot!.querySelector(
+          '[data-testid="dictation-use"]'
+        ) as HTMLElement
+      ).click();
+      expect(await result).to.equal('Pause Review now');
+    });
+
+    it('a refused microphone keeps typing available and submits nothing', async () => {
+      const el = await fixture<AgentDictation>(
+        html`<agent-dictation scope="a"></agent-dictation>`
+      );
+      const result = el.open();
+      await el.updateComplete;
+      (
+        el.shadowRoot!.querySelector(
+          '[data-testid="dictation-start"]'
+        ) as HTMLElement
+      ).click();
+      FakeRecognition.last!.say('partial', false);
+      FakeRecognition.last!.onerror?.({ error: 'not-allowed' });
+      await el.updateComplete;
+      expect(el.shadowRoot!.textContent).to.contain(
+        'Microphone unavailable. Type instead.'
+      );
+      el.cancel();
+      expect(await result).to.equal(null);
+    });
+
+    it('late callbacks after a change of account are ignored', async () => {
+      const el = await fixture<AgentDictation>(
+        html`<agent-dictation scope="a"></agent-dictation>`
+      );
+      const result = el.open();
+      await el.updateComplete;
+      (
+        el.shadowRoot!.querySelector(
+          '[data-testid="dictation-start"]'
+        ) as HTMLElement
+      ).click();
+      const recognition = FakeRecognition.last!;
+      el.scope = 'b';
+      await el.updateComplete;
+      expect(await result).to.equal(null);
+      recognition.say('late words');
+      expect(el.transcript).to.equal('');
+    });
+
+    it('dictated words are sent as voice only after Send', async () => {
+      const el = await opened();
+      const dictation = q<AgentDictation>(el, 'agent-dictation')!;
+      sinon.stub(dictation, 'open').resolves('Pause Review');
+      (q(el, '[data-testid="agent-mic"]') as HTMLElement).click();
+      await waitUntil(() => el.draft === 'Pause Review');
+      expect(el.source).to.equal('voice');
+      expect(writes()).to.have.length(0);
+      await el.send();
+      expect(writes()[0]!.body).to.include({ input_source: 'voice' });
+    });
+  });
+});
+
+describe('Find or ask', () => {
+  it('Ask the Preloop agent hands the words over without sending', async () => {
+    await import('./console-launchers');
+    const el = await fixture<
+      HTMLElement & { open(t?: HTMLElement): Promise<void> }
+    >(html`<console-find-dialog ask></console-find-dialog>`);
+    await el.open();
+    await (el as unknown as { updateComplete: Promise<void> }).updateComplete;
+    const input =
+      el.shadowRoot!.querySelector<HTMLInputElement>('input.words')!;
+    input.value = 'Set a budget';
+    input.dispatchEvent(new Event('input'));
+    await (el as unknown as { updateComplete: Promise<void> }).updateComplete;
+    let asked = '';
+    const listener = (e: Event) => {
+      asked = (e as CustomEvent<{ text: string }>).detail.text;
+    };
+    window.addEventListener('preloop-agent-ask', listener);
+    (
+      el.shadowRoot!.querySelector('[data-testid="find-ask"]') as HTMLElement
+    ).click();
+    window.removeEventListener('preloop-agent-ask', listener);
+    expect(asked).to.equal('Set a budget');
+  });
+
+  it('is absent when the agent is not offered', async () => {
+    await import('./console-launchers');
+    const el = await fixture<HTMLElement & { open(): Promise<void> }>(
+      html`<console-find-dialog></console-find-dialog>`
+    );
+    await el.open();
+    await (el as unknown as { updateComplete: Promise<void> }).updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-testid="find-ask"]')).to.equal(
+      null
+    );
+  });
+});
