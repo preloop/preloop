@@ -520,6 +520,17 @@ def _approval_entry(
         "execution_id": row.execution_id,
         "own": own,
     }
+    inspection = rule_context.get("sql_inspection") or rule_context.get(
+        "code_inspection"
+    )
+    evidence["arguments_complete"] = isinstance(row.tool_args, dict) and not (
+        sealed
+        or is_reference_record(arguments)
+        or rule_context.get("reference_only")
+        or rule_context.get("tool_args_redacted")
+    )
+    if isinstance(inspection, dict) and arguments and evidence["arguments_complete"]:
+        evidence["inspection"] = inspection
     eligible = (
         state == WAITING
         and not own

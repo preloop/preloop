@@ -48,6 +48,7 @@ function approval(i: number, extra: Partial<InboxRow> = {}): InboxRow {
     evidence: {
       request_id: `req-${i}`,
       can_approve: true,
+      arguments_complete: true,
       agent: 'Example agent',
       tool: 'stripe_create_refund',
       server: 'Stripe',
@@ -195,14 +196,15 @@ describe('Inbox, the routed queue', () => {
     const view = await mount('/console/inbox/approvals', search);
     await ready(view);
     expect(document.title).to.match(/^Inbox/);
-    const tool = root(view).querySelector<HTMLSelectElement>(
-      '[aria-label="Tool"]'
-    )!;
-    await waitUntil(() => tool?.options.length === 3);
+    const tool = root(view).querySelector(
+      'sl-select[aria-label="Tool"]'
+    ) as HTMLElementTagNameMap['sl-select'];
+    await waitUntil(() => tool?.querySelectorAll('sl-option').length === 3);
     expect(tool.value).to.equal('export');
     expect(
-      root(view).querySelector<HTMLSelectElement>('[aria-label="Status"]')!
-        .value
+      root(view).querySelector<HTMLElementTagNameMap['sl-select']>(
+        '[aria-label="Status"]'
+      )!.value
     ).to.equal('declined');
     for (const path of ['/console/inbox', '/console/inbox/count']) {
       const params = requests.find((u) =>
@@ -450,6 +452,7 @@ describe('Inbox, the routed queue', () => {
       const positions = () => {
         const link = approvals() as HTMLElement;
         return [
+          root(view).querySelector<HTMLElement>('.header-actions')!.offsetLeft,
           link.offsetLeft,
           link.offsetTop,
           root(view).querySelector<HTMLElement>('nav.tabs')!.offsetTop,
@@ -540,6 +543,11 @@ describe('Inbox, the routed queue', () => {
           root(back).activeElement?.closest('article')?.dataset.id ===
           'approval:req-2'
       );
+      expect(
+        root(back).activeElement?.shadowRoot?.activeElement?.matches(
+          '[data-case]'
+        )
+      ).to.equal(true);
       pages = () =>
         json({ scope: 'other', items: [approval(99)], next_cursor: null });
       const other = await mount('/console/inbox', '?q=other');
@@ -550,6 +558,211 @@ describe('Inbox, the routed queue', () => {
     } finally {
       history.replaceState(old, '');
       setConsoleSession(null);
+    }
+  });
+
+  it('returns to the exact nested failure link, leaving the URL and row identity private', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'current',
+      account: 'team',
+      person: 'member',
+      effectivePerson: 'member',
+      accessRevision: '1',
+    });
+    setConsoleSession({ enabled: true, cache, permissions: null });
+    const old = history.state;
+    try {
+      pages = () => json({ items: [failure], next_cursor: null });
+      const first = await mount();
+      await ready(first);
+      const notice = root(first).querySelector('inbox-notice')!;
+      await notice.updateComplete;
+      const link = notice.shadowRoot!.querySelector<HTMLAnchorElement>(
+        'a[href="/console/flows/flow-1"]'
+      )!;
+      link.addEventListener('click', (event) => event.preventDefault());
+      link.focus();
+      link.click();
+      expect(JSON.stringify(history.state)).not.to.contain('flow-1');
+      first.remove();
+      const back = await mount();
+      await waitUntil(
+        () =>
+          root(back).activeElement?.shadowRoot?.activeElement?.getAttribute(
+            'href'
+          ) === '/console/flows/flow-1'
+      );
+    } finally {
+      history.replaceState(old, '');
+      setConsoleSession(null);
+    }
+  });
+
+  it('lets a keyboard user move on before a delayed return read finishes', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'one',
+      account: 'team',
+      person: 'member',
+      effectivePerson: 'member',
+      accessRevision: '1',
+    });
+    setConsoleSession({ enabled: true, cache, permissions: null });
+    const old = history.state;
+    try {
+      const first = await mount();
+      await ready(first);
+      const link = root(first)
+        .querySelector('inbox-decision')!
+        .shadowRoot!.querySelector<HTMLAnchorElement>('[data-case]')!;
+      link.addEventListener('click', (event) => event.preventDefault());
+      link.click();
+      first.remove();
+      cache.invalidate('console.inbox');
+      let finish!: (value: Response) => void;
+      const delayed = new Promise<Response>((resolve) => (finish = resolve));
+      pages = () => delayed;
+      const back = await mount();
+      const input =
+        root(back).querySelector<HTMLInputElement>('input[type=search]')!;
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }));
+      input.focus();
+      finish(json({ items: [approval(1)], next_cursor: null }));
+      await ready(back);
+      await nextFrame();
+      expect(root(back).activeElement === input).to.be.true;
+    } finally {
+      history.replaceState(old, '');
+      setConsoleSession(null);
+    }
+  });
+
+  it('keeps the classic all-tools sentinel separate from an exact tool name', () => {
+    const query = '?status=decided&tool=all';
+    expect(inboxFilters('/console/approvals', query).tool).to.equal(undefined);
+    expect(inboxFilters('/console/inbox/approvals', query).tool).to.equal(
+      'all'
+    );
+  });
+
+  it('opens the Decided alias without turning decided into a status filter', () => {
+    for (const path of ['/console/approvals', '/console/inbox/approvals']) {
+      const f = inboxFilters(path, '?status=decided&q=notes&tool=write');
+      expect(f.state).to.equal('decided');
+      expect(f.status).to.equal(undefined);
+      expect(f.tool).to.equal('write');
+      expect(f.q).to.equal('notes');
+      expect(
+        inboxFilters(path, '?status=decided&state=waiting').state
+      ).to.equal('waiting');
+      expect(inboxFilters(path, '?status=pending').state).to.equal('waiting');
+    }
+  });
+
+  it('does not claim a filter miss while the empty approvals count is pending', async () => {
+    let finish!: (value: Response) => void;
+    fetchStub
+      .withArgs(sinon.match(/inbox\/count$/))
+      .returns(new Promise<Response>((resolve) => (finish = resolve)));
+    pages = () => json({ items: [], next_cursor: null });
+    const view = await mount('/console/inbox/approvals');
+    await waitUntil(() => view['pager']?.ready);
+    await view.updateComplete;
+    expect(root(view).querySelector('[data-skeleton-row]')).to.exist;
+    expect(root(view).querySelector('.empty')).not.to.exist;
+    finish(json({ waiting: 0, decided: 5, mine: 0, by_kind: {} }));
+    await ready(view);
+    expect(root(view).querySelector('.empty')!.textContent).to.contain(
+      'Requests for you'
+    );
+  });
+
+  it('distinguishes no waiting approvals from other work and no matches', async () => {
+    counts = {
+      ...counts,
+      waiting: 11,
+      by_kind: { approvals: 0, failures: 11 },
+    };
+    pages = () => json({ items: [], next_cursor: null });
+    const view = await mount('/console/inbox/approvals');
+    await ready(view);
+    expect(root(view).querySelector('.state')!.textContent).to.contain(
+      'No approvals to decide.'
+    );
+    expect(root(view).querySelector('.empty')!.textContent).to.contain(
+      '11 other items'
+    );
+    expect(root(view).querySelector('.empty a')!.getAttribute('href')).to.equal(
+      '/console/inbox'
+    );
+    expect(root(view).querySelector('header sl-button[variant=primary]')).not.to
+      .exist;
+    const search = await mount('/console/inbox/approvals', '?q=notes');
+    await ready(search);
+    expect(root(search).querySelector('.empty')!.textContent).to.include(
+      'Clear filters'
+    );
+    expect(root(search).querySelector('.state')!.textContent).not.to.include(
+      '11 waiting'
+    );
+  });
+
+  it('opens only a named decision, including changes to the same history view', async () => {
+    pages = () =>
+      json({
+        items: [1, 2].map((n) =>
+          approval(n, { state: 'decided', eligible: false })
+        ),
+        next_cursor: null,
+      });
+    const view = await mount(
+      '/console/inbox',
+      '?state=decided&item=approval%3Areq-2'
+    );
+    await ready(view);
+    const open = () =>
+      root(view).querySelector('.row[aria-expanded=true]')?.closest('article')
+        ?.dataset.id;
+    expect(open()).to.equal('approval:req-2');
+    view.location = {
+      pathname: '/console/inbox',
+      search: '?state=decided&item=approval%3Areq-1',
+    };
+    await view.updateComplete;
+    expect(open()).to.equal('approval:req-1');
+    view.location = { pathname: '/console/inbox', search: '?state=decided' };
+    await view.updateComplete;
+    expect(open()).to.equal(undefined);
+  });
+
+  it('keeps the first phone row in reach and opens the full set of filters', async () => {
+    await setViewport({ width: 390, height: 844 });
+    try {
+      const view = await mount('/console/inbox', '?state=decided');
+      await ready(view);
+      await nextFrame();
+      expect(root(view).querySelector('select')).not.to.exist;
+      const toggle = root(view).querySelector<HTMLElement>(
+        '.filters [aria-expanded]'
+      )!;
+      expect(toggle.offsetHeight).to.be.at.least(44);
+      expect(
+        root(view).querySelector('article')!.getBoundingClientRect().top -
+          view.getBoundingClientRect().top
+      ).to.be.lessThan(300);
+      toggle.click();
+      await view.updateComplete;
+      expect(root(view).querySelectorAll('sl-select')).to.have.length(4);
+      const kind = root(view).querySelector(
+        'sl-select[aria-label=Kind]'
+      ) as HTMLElement & { value: string };
+      expect(kind.offsetHeight).to.be.at.least(44);
+      kind.value = 'approvals';
+      kind.dispatchEvent(new Event('sl-change'));
+      await view.updateComplete;
+      expect(location.pathname).to.equal('/console/inbox/approvals');
+    } finally {
+      history.replaceState(null, '', '/');
+      await setViewport({ width: 1280, height: 800 });
     }
   });
 
@@ -610,6 +823,11 @@ describe('Inbox, the routed queue', () => {
     expect(
       root(view).querySelector('sl-button[variant="primary"]')!.textContent
     ).to.contain('Open latest');
+    expect(root(view).querySelector('inbox-decision')).not.to.exist;
+    root(view)
+      .querySelector<HTMLElement>('header sl-button[variant=primary]')!
+      .click();
+    await view.updateComplete;
     const decision = root(view).querySelector('inbox-decision')!;
     await decision.updateComplete;
     const links = Array.from(decision.shadowRoot!.querySelectorAll('a')).map(
@@ -1038,6 +1256,9 @@ describe('Inbox, the routed queue', () => {
             }),
             approval(3, { evidence: { ...approval(3).evidence, own: true } }),
             approval(4, { evidence: { request_id: 'unverified' } }),
+            approval(6, {
+              evidence: { ...approval(6).evidence, arguments_complete: false },
+            }),
             {
               ...discovery(5),
               evidence: {
@@ -1078,8 +1299,12 @@ describe('Inbox, the routed queue', () => {
           .click();
         await waitUntil(() => document.querySelector('confirm-dialog'));
         cache.dispose();
-        await confirmYes();
         await nextFrame();
+        expect(
+          document
+            .querySelector('confirm-dialog')!
+            .shadowRoot!.querySelector('inbox-decision')
+        ).not.to.exist;
         expect(requests.some((url) => url.pathname.endsWith('/decide-batch')))
           .to.be.false;
       } finally {
@@ -1123,6 +1348,20 @@ describe('Inbox, the routed queue', () => {
         root(view).querySelectorAll<HTMLElement>('.bulk sl-button')
       ).find((b) => b.textContent!.replace(/\s+/g, ' ').includes('Approve 2'))!;
       approve.click();
+      await waitUntil(() =>
+        document
+          .querySelector('confirm-dialog')
+          ?.shadowRoot?.querySelector('inbox-decision')
+      );
+      const previews = document
+        .querySelector('confirm-dialog')!
+        .shadowRoot!.querySelectorAll('inbox-decision');
+      expect(previews).to.have.length(2);
+      for (const preview of previews) {
+        await preview.updateComplete;
+        expect(preview.shadowRoot!.textContent).to.contain('amount: 24000');
+        expect(preview.shadowRoot!.querySelector('sl-button')).not.to.exist;
+      }
       await confirmYes();
       await waitUntil(() => root(view).querySelector('.bulk-result'));
       expect(batch).to.deep.equal({

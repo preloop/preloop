@@ -3,7 +3,11 @@ import { personalAccessRequest } from './access-request-route';
 import type { Route, RouterLocation, RouterCommands } from './router';
 import type { CapabilityRoute } from './lazy-routes';
 import type { Capability } from './capabilities';
-import { consoleSwitchState, isNewConsole } from './utils/console-preferences';
+import {
+  classicInboxTarget,
+  consoleSwitchState,
+  isNewConsole,
+} from './utils/console-preferences';
 import { legacySessionReader } from './utils/runtime-session-route';
 
 /**
@@ -434,6 +438,29 @@ export function consoleHref(href: string): string {
     if (match) return substitute(alias.path, reverse.keys, match) + rest;
   }
   return href;
+}
+
+/** New-only pages fall back to their classic host after identity resolves. */
+export function classicConsoleTarget(
+  pathname: string,
+  search: string,
+  canViewUsers: boolean
+): string | undefined {
+  switch (normalizePath(pathname)) {
+    case '/console/inbox':
+      return classicInboxTarget(search);
+    case '/console/inbox/approvals':
+      // The alias already has a classic leaf. Redirect only if access changed.
+      return classicInboxTarget(search, true) === '/console/inbox'
+        ? '/console/inbox'
+        : undefined;
+    case '/console/start':
+    case '/console/plan':
+      return '/console';
+    case '/console/people/roles':
+    case '/console/settings/roles':
+      return canViewUsers ? '/console/settings/users' : '/console';
+  }
 }
 
 /** Canonicalize directory bookmarks after the frame and route gates resolve. */

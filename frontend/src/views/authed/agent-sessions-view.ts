@@ -1,6 +1,7 @@
 import '../../components/builtin-agent-settings';
 import { consoleSessionReady } from '../../console-session';
 import { consoleHref } from '../../console-route-aliases';
+import { pageTitle } from '../../utils/page-title';
 import { isNewConsole } from '../../utils/console-preferences';
 import '../../components/view-header';
 /**
@@ -131,14 +132,10 @@ export class AgentSessionsView extends LitElement {
     `,
   ];
 
-  connectedCallback(): void {
-    super.connectedCallback();
-    if (window.location.pathname === '/console/agent') {
-      void consoleSessionReady().then(() => {
-        if (this.isConnected) this.requestUpdate();
-      });
-    } else void this.load();
-  }
+  private readonly route = new SessionsRoute(this, () => {
+    document.title = pageTitle('Resume conversations');
+    void this.load();
+  });
 
   protected override updated(): void {
     // The classic heading doesn't use view-header, including after a switch.

@@ -167,7 +167,7 @@ export class InboxSummary extends LitElement {
       [role='alert'] {
         color: var(--sl-color-danger-700);
       }
-      @media (max-width: 767px) {
+      @media (max-width: 767px), (pointer: coarse) {
         summary,
         li sl-button {
           min-height: 44px;
@@ -282,7 +282,7 @@ export class InboxSummary extends LitElement {
         >${formatCount(value)}</strong
       >`;
     const facts: unknown[] = [
-      html`${count(stats.total)} requests`,
+      html`${count(stats.total)} requests across the account`,
       html`${count(Math.max(0, stats.approved - (stats.auto_approved_by_bypass || 0)))}
       approved`,
       html`${count(stats.declined)} denied`,

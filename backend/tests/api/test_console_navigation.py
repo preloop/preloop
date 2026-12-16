@@ -558,6 +558,68 @@ def test_find_access_preview(
     assert full["permission_revision"] != member["permission_revision"]
 
 
+def test_find_matches_the_visible_flow_list(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    features: dict[str, bool],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Search the same account presets and shares as the default list."""
+    from preloop.models.crud import crud_account, crud_flow
+
+    other = crud_account.create(db_session, obj_in={"organization_name": "Other"})
+    preset = _seed(db_session, test_user, "flow")
+    preset.name = "Review package"
+    preset.is_preset = True
+    hidden = _seed(db_session, test_user, "flow")
+    hidden.name = "Review internal"
+    hidden.builtin_agent = True
+    retired = _seed(db_session, test_user, "flow")
+    retired.name = "Review archived"
+    retired.retired_at = datetime.now(UTC)
+    shared = _seed(db_session, test_user, "flow")
+    shared.name = "Review shared"
+    shared.account_id = other.id
+    denied = _seed(db_session, test_user, "flow")
+    denied.name = "Review private"
+    denied.account_id = other.id
+    db_session.flush()
+
+    def shares(db: Session, account_id: Any, resource_type: str) -> list[Any]:
+        if (
+            str(account_id) == str(test_user.account_id)
+            and resource_type == account_hooks.VISIBLE_FLOW
+        ):
+            return [shared.id]
+        return []
+
+    monkeypatch.setattr(account_hooks, "extra_visible_ids", shares)
+    listed = crud_flow.get_multi(
+        db_session,
+        account_id=str(test_user.account_id),
+        include_shared=True,
+        include_retired=False,
+        name_query="Review",
+    )
+    assert {row.id for row in listed} == {preset.id, shared.id}
+    scope = client.get(NAV).json()["scope"]
+
+    def find(query: str) -> list[str]:
+        response = client.post(
+            "/api/v1/console/search",
+            json={"scope": scope, "query": query, "kinds": ["flow"]},
+        )
+        assert response.status_code == 200
+        return [row["id"] for row in response.json()]
+
+    assert set(find("Review")) == {str(row.id) for row in listed}
+    for row in listed:
+        assert find(str(row.name)) == [str(row.id)]
+    monkeypatch.setattr(account_hooks, "extra_visible_ids", lambda *_: [])
+    assert find(shared.name) == []
+
+
 def test_find_exact_and_authorized_page(
     client: TestClient,
     db_session: Session,

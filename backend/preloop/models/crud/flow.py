@@ -13,7 +13,7 @@ from sqlalchemy.orm import Query, Session, joinedload, load_only
 
 from preloop.models import models, schemas
 from .base import CRUDBase
-from .flow_list import FlowListQuery
+from .flow_list import FlowListQuery, listing_scope
 from .name_search import NameSearch
 
 
@@ -619,25 +619,19 @@ class CRUDFlow(CRUDBase[models.Flow]):
                 # model_health reads the credential state from the secret.
                 .options(self._health_secret_option()),
             )
-        if account_id and hasattr(self.model, "account_id"):
-            shared_ids: list[Any] = []
-            if include_shared:
-                from preloop.plugins.account_hooks import (
-                    VISIBLE_FLOW,
-                    extra_visible_ids,
+        if account_id:
+            query = query.filter(
+                listing_scope(
+                    db,
+                    account_id,
+                    include_shared=include_shared,
+                    include_retired=include_retired,
                 )
-
-                shared_ids = extra_visible_ids(db, account_id, VISIBLE_FLOW)
-            if shared_ids:
-                query = query.filter(
-                    or_(
-                        self.model.account_id == account_id,
-                        self.model.id.in_(shared_ids),
-                    )
-                )
-            else:
-                query = query.filter(self.model.account_id == account_id)
-
+            )
+        else:
+            query = query.filter(self.model.builtin_agent.is_(False))
+            if not include_retired:
+                query = query.filter(self.model.retired_at.is_(None))
         if name_query:
             name = NameSearch(self.model.name, name_query)
             query = query.filter(name.matches)
@@ -674,24 +668,14 @@ class CRUDFlow(CRUDBase[models.Flow]):
         Returns:
             The number of matching flows before authorizer filtering.
         """
-        query: Query = db.query(func.count(self.model.id))
-        shared_ids: list[Any] = []
-        if include_shared:
-            from preloop.plugins.account_hooks import (
-                VISIBLE_FLOW,
-                extra_visible_ids,
+        query: Query = db.query(func.count(self.model.id)).filter(
+            listing_scope(
+                db,
+                account_id,
+                include_shared=include_shared,
+                include_retired=include_retired,
             )
-
-            shared_ids = extra_visible_ids(db, account_id, VISIBLE_FLOW)
-        if shared_ids:
-            query = query.filter(
-                or_(
-                    self.model.account_id == account_id,
-                    self.model.id.in_(shared_ids),
-                )
-            )
-        else:
-            query = query.filter(self.model.account_id == account_id)
+        )
         if name_query:
             query = query.filter(NameSearch(self.model.name, name_query).matches)
         if catalogue:

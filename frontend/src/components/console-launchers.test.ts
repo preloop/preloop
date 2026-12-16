@@ -472,6 +472,37 @@ describe('console-find-dialog', () => {
     );
   }
 
+  it('offers configured Help without contacting support or searching sessions', async () => {
+    const saved = (window as any).BRAND_CONFIG;
+    const open = sinon.stub(window, 'open');
+    try {
+      (window as any).BRAND_CONFIG = { docs_url: 'https://example.com/docs' };
+      const el = await render();
+      el.sessionSearch = sinon.stub().resolves([]);
+      await el.open();
+      await type(el, 'help');
+      expect(options(el)[0].textContent).to.contain('Help');
+      expect(
+        el.shadowRoot!.querySelector('footer .primary')?.textContent?.trim()
+      ).to.equal('Open');
+      key(el, 'Enter');
+      expect(
+        open.calledOnceWith('https://example.com/docs', '_blank', 'noopener')
+      ).to.be.true;
+      expect((el.sessionSearch as sinon.SinonStub).called).to.be.false;
+      for (const config of [{}, { docs_url: 'data:text/plain,example' }]) {
+        (window as any).BRAND_CONFIG = config;
+        await el.open();
+        await type(el, 'help');
+        expect(options(el)).to.be.empty;
+        el.close();
+      }
+    } finally {
+      open.restore();
+      (window as any).BRAND_CONFIG = saved;
+    }
+  });
+
   it('only includes session titles for explicitly submitted words', async () => {
     const el = await render();
     let finish!: (rows: FindResult[]) => void;
@@ -633,6 +664,27 @@ describe('console-find-dialog', () => {
       new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true })
     );
     expect(el.isOpen).to.equal(false);
+  });
+
+  it('opens from a nested filter that consumes keys and returns focus to it', async () => {
+    const el = await render();
+    const host = await fixture<HTMLElement>(html`<div></div>`);
+    const field = document.createElement('input');
+    host.attachShadow({ mode: 'open' }).append(field);
+    field.addEventListener('keydown', (event) => event.stopPropagation());
+    field.focus();
+    field.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'k',
+        ctrlKey: true,
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await waitUntil(() => el.isOpen);
+    await el.updateComplete;
+    el.close();
+    expect(host.shadowRoot!.activeElement).to.equal(field);
   });
 
   it('opens the same dialog from focus() (Cmd/Ctrl+K and the phone bar)', async () => {
@@ -1364,6 +1416,21 @@ describe('launchers in the console shell', () => {
     );
     await waitUntil(() => findIn(el)!.isOpen, 'Find did not open');
     findIn(el)!.close();
+  });
+
+  it('keeps focus on Inbox when the previous page finishes after the phone bar takes focus', async () => {
+    await setViewport({ width: 390, height: 844 });
+    const el = await mount(true);
+    const bar = el.shadowRoot!.querySelector('console-bottom-bar')!;
+    await bar.updateComplete;
+    const link = bar.shadowRoot!.querySelector<HTMLAnchorElement>(
+      'a[href="/console/inbox"]'
+    )!;
+    const shell = el as HTMLElement & { _pendingFocusPath: string | null };
+    shell._pendingFocusPath = location.pathname;
+    link.focus();
+    expect(bar.shadowRoot!.activeElement === link).to.be.true;
+    expect(shell._pendingFocusPath).to.equal(null);
   });
 
   it('opens the same Find from the phone bar', async () => {

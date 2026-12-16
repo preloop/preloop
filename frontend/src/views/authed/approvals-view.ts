@@ -19,7 +19,6 @@ import {
 import { customElement, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { LOCATION_CHANGED, Router } from '../../router';
-import { isNewConsole } from '../../utils/console-preferences';
 import {
   AuthedElement,
   fetchWithAuth,
@@ -1487,7 +1486,12 @@ export class ApprovalsView extends AuthedElement {
   private filterSearchTimer: number | null = null;
   private readFilterLocation(): void {
     const params = new URLSearchParams(window.location.search);
-    this.statusFilter = ApprovalsView.normalizeStatus(params.get('status'));
+    const status = params.get('status')?.trim().toLowerCase();
+    const tab = params.get('state') ?? params.get('tab');
+    const history = tab ? tab === 'decided' : status === 'decided';
+    this.statusFilter = ApprovalsView.normalizeStatus(
+      status && status !== 'decided' ? status : history ? 'decided' : null
+    );
     this.toolFilter = params.get('tool') ?? 'all';
     this.searchQuery = params.get('q') ?? '';
   }
@@ -1506,7 +1510,11 @@ export class ApprovalsView extends AuthedElement {
     this.reloadFromFirstPage();
   };
   private syncFilterLocation(): void {
+    const params = new URLSearchParams(location.search);
     replaceListFilters({
+      // A chosen status supersedes an incoming unified tab on reload.
+      ...(params.get('state') === 'decided' && { state: '' }),
+      ...(params.get('tab') === 'decided' && { tab: '' }),
       // The default is left out of the URL; "all" has to be spelled out.
       status:
         this.statusFilter === ApprovalsView.DEFAULT_STATUS
@@ -1956,11 +1964,7 @@ export class ApprovalsView extends AuthedElement {
             >
               <sl-option value="all">All statuses</sl-option>
               <sl-option value="pending">Pending</sl-option>
-              ${
-                isNewConsole() || this.statusFilter === 'decided'
-                  ? html`<sl-option value="decided">Decided</sl-option>`
-                  : nothing
-              }
+              ${this.statusFilter === 'decided' ? html`<sl-option value="decided">Decided</sl-option>` : nothing}
               <sl-option value="approved">Approved</sl-option>
               <sl-option value="declined">Denied</sl-option>
               <sl-option value="expired">Timed out</sl-option>

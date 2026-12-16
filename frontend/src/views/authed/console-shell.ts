@@ -1752,12 +1752,17 @@ export class ConsoleShell extends LitElement {
       remountList = true;
     // A frame-only page (the rollout plan) is not found until then.
     if (next && home === 'not-found-view') remountList = true;
-    const leaveSetup =
-      !next && (home === 'start-view' || home === 'rollout-plan');
-    if (leaveSetup) {
-      this._currentPath = '/console';
-      this._currentSearch = '';
-    }
+    // Re-resolve frame-specific leaves with their original query and hash.
+    // The parent guard owns classic fallbacks on cold loads and switches alike.
+    if (
+      (!next &&
+        (home === 'roles-view' ||
+          home === 'start-view' ||
+          home === 'rollout-plan')) ||
+      home === 'inbox-view' ||
+      (next && (home === 'attention-view' || home === 'approvals-view'))
+    )
+      remountList = true;
     if (this._permissionsLoaded && this._currentPath === '/console/sessions') {
       const url = new URL(window.location.href);
       const conversations =
@@ -1780,8 +1785,7 @@ export class ConsoleShell extends LitElement {
     this._refreshSession();
     if (next) this._loadNavigation();
     // Regenerate frame-dependent links without disconnecting the view.
-    if (leaveSetup) void router.render('/console', { history: 'replace' });
-    else if (remountList)
+    if (remountList)
       void router.render(
         window.location.pathname +
           window.location.search +
@@ -1969,6 +1973,11 @@ export class ConsoleShell extends LitElement {
   private _findTarget?: string;
   private _pendingFocusPath: string | null = null;
   private _initialListFocus = false;
+
+  /** A delayed heading must not take Enter away from a newly focused link. */
+  private _onBarFocus = (): void => {
+    this._pendingFocusPath = null;
+  };
 
   private _focusedHeading: HTMLElement | null = null;
   private _focusedPath = '';
@@ -3017,6 +3026,7 @@ export class ConsoleShell extends LitElement {
           ${
             this._newFrame && !this._windowMode
               ? html`<console-bottom-bar
+                  @focusin=${this._onBarFocus}
                   .owner=${navOwner(this._currentPath, this._currentSearch)}
                   .waiting=${inboxTotal() ?? 0}
                   @console-nav-open=${this._openDrawer}
