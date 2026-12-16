@@ -705,17 +705,18 @@ describe('LitApp routing', () => {
     expect(
       shell.shadowRoot!.querySelector('.frame-account')?.textContent?.trim()
     ).to.equal('Example');
+    // An unpositioned alias lets the case choose Replay for ended recordings.
+    // Keep an explicit mode, the active range and the fragment on either path.
     for (const path of ['sessions', 'runtime-sessions']) {
-      await router.render(
-        '/console/' + path + '/example?range=last-7#selected',
-        { history: 'push' }
-      );
-      expect(location.pathname + location.search + location.hash).to.equal(
-        path === 'sessions'
-          ? '/console/sessions/example?range=last-7#selected'
-          : '/console/sessions/example?range=last-7&mode=live#selected'
-      );
-      expect(main.querySelector('session-case-view')).to.exist;
+      for (const mode of ['', '&mode=live', '&mode=replay', '&mode=optimize']) {
+        const suffix = '/example?range=last-7' + mode + '#selected';
+        await router.render('/console/' + path + suffix, { history: 'push' });
+        expect(location.pathname + location.search + location.hash).to.equal(
+          '/console/sessions' + suffix
+        );
+        expect(main.querySelector('session-case-view')).to.exist;
+        expect(main.querySelector('console-shell')).to.equal(shell);
+      }
     }
     await router.render('/console/sessions?view=continue');
     expect(main.querySelector('agent-sessions-view')).to.exist;

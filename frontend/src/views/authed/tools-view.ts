@@ -1,3 +1,4 @@
+import { useToolsDirectory } from '../../components/tools-route';
 import '../../components/rule-directory';
 import { focusFormTitle, type FormRequest } from '../../services/console-form';
 import { consoleHref, consolePanel } from '../../console-route-aliases';
@@ -632,28 +633,10 @@ export class ToolsView extends LitElement {
     this.resolving = false;
     const session = currentConsoleSession();
     const params = new URLSearchParams(location.search);
-    const panel = consolePanel(location.pathname, params);
-    const complexFilters = [
-      'mcp_server',
-      'mcp_rule',
-      'mcp_status',
-      'mcp_workflow',
-      'native_rule',
-      'native_agent',
-    ].some((key) => params.getAll(key).length > 1);
     const modern =
-      !complexFilters &&
       session?.enabled &&
       isNewConsole() &&
-      (!panel ||
-        panel === 'mcp' ||
-        panel === 'tool-sets' ||
-        panel === 'workflows' ||
-        panel === 'native' ||
-        panel === 'clients') &&
-      !['access', 'mcp'].includes(params.get('setup') || '') &&
-      params.get('editor') !== 'advanced' &&
-      params.get('mcp_server') !== 'preloop';
+      useToolsDirectory(location.pathname, params);
     if (modern) {
       if (this.initialized) {
         this.initialized = false;
