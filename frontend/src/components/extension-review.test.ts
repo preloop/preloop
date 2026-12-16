@@ -13,6 +13,7 @@ import {
   path,
   inventory,
   delivery,
+  loadEvidence,
   type Installation,
   type Key,
 } from './extension-evidence';
@@ -536,6 +537,31 @@ describe('Grouped extension decisions', () => {
     expect(
       delivery({ ...r, current: false, delivery: 'not_delivered' })
     ).to.equal('Write failed');
+  });
+  it('labels an administrator receipt and never reads a missing source as not loaded', () => {
+    const r = {
+      current: true,
+      delivery: 'delivered',
+      receipt_source: 'manual',
+    } as Installation;
+    expect(delivery(r)).to.equal('Current settings, reported manually');
+    expect(delivery({ ...r, receipt_source: 'runner' })).to.equal(
+      'Current settings'
+    );
+    const installed = { load_state: 'enabled' } as Installation;
+    expect(
+      loadEvidence({ ...installed, load_evidence: 'unavailable' })
+    ).to.equal('Authenticated load evidence unavailable');
+    expect(loadEvidence({ ...installed, load_evidence: 'none' })).to.equal(
+      'Installed but not loaded at this observation'
+    );
+    expect(
+      loadEvidence({
+        ...installed,
+        load_evidence: 'linked',
+        direct: '2026-01-03T00:00:00Z',
+      })
+    ).to.contain('Direct load');
   });
   it('keeps content collection behind its own permission and shows the deletion consequence before any write', async () => {
     const settings = '/api/v1/account/extension-content/settings';

@@ -4,6 +4,7 @@ import json
 import unicodedata
 from datetime import datetime
 from typing import Annotated, Literal, Self
+from uuid import UUID
 
 from pydantic import (
     AfterValidator,
@@ -240,6 +241,7 @@ class DeliveryReport(StrictModel):
     policy_revision_hash: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
     reason: Annotated[str, Field(max_length=500)] | None = None
     target_path: Annotated[str, Field(max_length=500)] | None = None
+    observed_at: datetime | None = None
 
 
 class DeviceDelivery(DeliveryReport):
@@ -249,6 +251,30 @@ class DeviceDelivery(DeliveryReport):
     reported_at: datetime
     current: bool = False
     organization_block_reported: bool = False
+
+
+class DeviceReceipt(StrictModel):
+    """One kept delivery result; it records written settings, never use."""
+
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+    id: UUID
+    workstation_fingerprint: str
+    source: Literal["runner", "manual"]
+    platform: str
+    result: DeliveryState
+    policy_revision_hash: str | None = None
+    reason: str | None = None
+    observed_at: datetime
+    received_at: datetime
+    current: bool = False
+
+
+class ReceiptPage(StrictModel):
+    """One page of receipts with a total independent of the page."""
+
+    items: list[DeviceReceipt]
+    total: int
+    next_cursor: str | None = None
 
 
 class DeliverySummary(StrictModel):
