@@ -1002,6 +1002,7 @@ def _access_query(
 ) -> Any:
     """Read the current outbox event under today's reviewer authority."""
     from preloop.models.crud import tool_sets
+    from preloop.services import builtin_conversation as agent
     from preloop.services.member_scope import can_view_others_work
 
     if not user.is_active or vars(user).get("_auth_api_key") is not None:
@@ -1021,6 +1022,12 @@ def _access_query(
         .join(person, person.id == u.person_id)
         .filter(r.account_id == user.account_id)
     )
+    if (
+        not agent.instance_enabled()
+        or not agent.personal(user)
+        or not agent.new_console(db, user)
+    ):
+        query = query.filter(r.agent_access.is_(False))
     if state == WAITING:
         if (
             not access.view_approvals
@@ -1100,7 +1107,11 @@ def _access_rows(
                 state=state,
                 decided_at=None if waiting else row.updated_at,
                 title=f"{name} asks for {row.tool_name}" if waiting else result,
-                detail="Review the original refusal."
+                detail=(
+                    "Review access to the Preloop agent."
+                    if row.agent_access
+                    else "Review the original refusal."
+                )
                 if waiting
                 else "Open your request for details.",
                 evidence=dict(
@@ -1108,7 +1119,8 @@ def _access_rows(
                     person=name if waiting else "You",
                     requested=row.tool_name if waiting else None,
                     reason=row.reason if waiting else None,
-                    refused_case_id=str(row.case_id),
+                    agent_access=row.agent_access,
+                    refused_case_id=None if row.agent_access else str(row.case_id),
                     state=row.state,
                 ),
             )

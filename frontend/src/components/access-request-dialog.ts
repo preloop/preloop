@@ -24,6 +24,7 @@ import './console-windowed-list';
 
 export interface AccessLaunch {
   ask?: string;
+  agent?: boolean;
   status?: string;
   request?: string;
   decline?: boolean;
@@ -55,12 +56,14 @@ export function accessLaunch(search: string): AccessLaunch | null {
 }
 
 interface Receipt {
+  agent_access?: boolean;
   id: string;
   state: string;
-  case_id: string;
+  case_id: string | null;
   decision_reason?: string;
 }
 interface Own {
+  revision?: string;
   tool?: string;
   server?: string;
   case_id?: string;
@@ -70,6 +73,7 @@ interface Own {
   request?: Receipt;
 }
 interface Review {
+  agent_access?: boolean;
   revision: string;
   name: string;
   current: string;
@@ -263,6 +267,10 @@ export class AccessRequestDialog extends LitElement {
   private timer?: number;
   private retry?: () => Promise<void>;
 
+  private get asking(): boolean {
+    return !!(this.launch.agent || this.launch.ask);
+  }
+
   connectedCallback(): void {
     super.connectedCallback();
     this.release = currentConsoleSession()?.cache.onDispose(() => {
@@ -280,7 +288,7 @@ export class AccessRequestDialog extends LitElement {
     this.decline = !!this.launch.decline;
     this.step = this.launch.status
       ? 'verify'
-      : this.launch.ask
+      : this.asking
         ? 'ask'
         : this.launch.request
           ? 'review'
@@ -289,6 +297,14 @@ export class AccessRequestDialog extends LitElement {
             : 'subject';
     void this.run(this.load);
   }
+  protected async firstUpdated(): Promise<void> {
+    // An initially open Shoelace dialog skips its initial focus event.
+    if (!this.launch.agent) return;
+    const dialog = this.renderRoot.querySelector('sl-dialog')!;
+    await dialog.updateComplete;
+    if (this.isConnected) await dialog.show();
+  }
+
   disconnectedCallback(): void {
     this.release?.();
     clearTimeout(this.timer);
@@ -314,10 +330,12 @@ export class AccessRequestDialog extends LitElement {
     } catch (error) {
       if (controller.signal.aborted) return;
       this.denied =
-        error instanceof ApiError && [401, 403].includes(error.status);
+        error instanceof ApiError &&
+        ([401, 403].includes(error.status) ||
+          (this.launch.agent === true && error.status === 404));
       if (this.denied) {
         this.review = undefined;
-        this.own = undefined;
+        this.own = this.receipt = undefined;
         this.reason = '';
       }
       const conflict = error instanceof ApiError && error.status === 409;
@@ -333,7 +351,7 @@ export class AccessRequestDialog extends LitElement {
         this.fresh = false;
       }
       this.retry =
-        this.launch.ask || this.launch.request || this.step !== 'review'
+        this.asking || this.launch.request || this.step !== 'review'
           ? this.load
           : this.compare;
     } finally {
@@ -353,12 +371,29 @@ export class AccessRequestDialog extends LitElement {
         this.receipt = result;
         this.step = 'verify';
       }
-    } else if (this.launch.ask) {
+    } else if (this.asking) {
       const result = await accessRead<Own>(
-        '/me/effective-access?case_id=' + encodeURIComponent(this.launch.ask),
+        this.launch.agent
+          ? '/agent/access-request'
+          : '/me/effective-access?case_id=' +
+              encodeURIComponent(this.launch.ask!),
         signal
       );
       if (signal.aborted) return;
+      if (this.launch.agent) {
+        this.step = 'ask';
+        this.receipt = undefined;
+        if (
+          !result.revision ||
+          !result.tool ||
+          (result.request &&
+            (!result.request.agent_access ||
+              !result.request.id ||
+              result.request.case_id ||
+              result.request.state !== 'pending'))
+        )
+          throw new Error();
+      }
       this.own = result;
       if (result.request && result.request.state !== 'withdrawn') {
         this.receipt = result.request;
@@ -447,7 +482,31 @@ export class AccessRequestDialog extends LitElement {
   private async save(): Promise<void> {
     const signal = this.controller.signal;
     let receipt: Receipt | undefined;
-    if (this.launch.ask) {
+    if (this.launch.agent) {
+      const sent = await accessRead<Receipt>(
+        '/agent/access-request',
+        signal,
+        'POST',
+        {
+          revision: this.own!.revision,
+          reason: this.reason.trim(),
+        }
+      );
+      if (signal.aborted) return;
+      const verified = await accessRead<Own>('/agent/access-request', signal);
+      if (
+        !sent.id ||
+        !sent.agent_access ||
+        sent.case_id !== null ||
+        verified.request?.case_id !== null ||
+        sent.state !== 'pending' ||
+        verified.request?.id !== sent.id ||
+        !verified.request.agent_access ||
+        verified.request.state !== sent.state
+      )
+        throw new ApiError('Could not verify yet. Check again.', 502);
+      receipt = verified.request;
+    } else if (this.launch.ask) {
       receipt = await accessRead('/access-requests', signal, 'POST', {
         target: this.launch.ask,
         reason: this.reason.trim(),
@@ -465,6 +524,15 @@ export class AccessRequestDialog extends LitElement {
           ...(this.decline ? { reason: this.reason.trim() } : {}),
         }
       );
+      if (
+        this.review?.agent_access &&
+        (!receipt ||
+          receipt.id !== this.launch.request ||
+          !receipt.agent_access ||
+          receipt.state !== (this.decline ? 'declined' : 'granted') ||
+          receipt.case_id !== null)
+      )
+        throw new ApiError('Could not verify yet. Check again.', 502);
     } else {
       const saved = await accessRead<Review>(
         '/access-bindings',
@@ -488,6 +556,14 @@ export class AccessRequestDialog extends LitElement {
       'POST'
     );
     if (!signal.aborted) {
+      if (
+        this.receipt?.agent_access &&
+        (!result.agent_access ||
+          result.id !== this.receipt.id ||
+          result.state !== 'withdrawn' ||
+          result.case_id !== null)
+      )
+        throw new ApiError('Could not verify yet. Check again.', 502);
       this.receipt = result;
       accessChanged();
     }
@@ -497,37 +573,53 @@ export class AccessRequestDialog extends LitElement {
       this.step = 'tools';
       void this.run(this.load);
     } else if (this.step === 'tools') void this.run(this.compare);
-    else if (this.step === 'ask') this.step = 'review';
-    else if (this.step === 'review') void this.run(this.save, true);
+    else if (this.step === 'ask') {
+      this.step = 'review';
+      void this.updateComplete.then(() =>
+        this.renderRoot.querySelector<HTMLElement>('.title')?.focus()
+      );
+    } else if (this.step === 'review') void this.run(this.save, true);
     else void this.renderRoot.querySelector('sl-dialog')?.hide();
   }
   private back(): void {
     this.error = '';
     this.review = undefined;
     this.fresh = false;
-    this.step = this.launch.ask
+    this.step = this.asking
       ? 'ask'
       : this.step === 'tools'
         ? 'subject'
         : 'tools';
     if (this.step !== 'ask') void this.run(this.load);
+    else
+      void this.updateComplete.then(() =>
+        this.renderRoot.querySelector('textarea')?.focus()
+      );
   }
   private get canContinue(): boolean {
     if (this.busy || this.denied || this.error) return false;
     if (this.step === 'subject') return !!this.selected;
     if (this.step === 'tools') return !!this.binding;
     if (this.step === 'verify') return true;
-    if (this.launch.ask) return !!this.reason.trim() && !!this.own?.tool;
+    if (this.asking)
+      return (
+        !!this.reason.trim() &&
+        !!this.own?.tool &&
+        (!this.launch.agent || !!this.own.revision)
+      );
     return (
       !!this.review &&
       (this.decline
         ? !!this.reason.trim()
-        : this.fresh && this.review.can_grant !== false)
+        : this.fresh &&
+          (this.review.agent_access
+            ? this.review.can_grant === true
+            : this.review.can_grant !== false))
     );
   }
   private reasonField(): unknown {
     return html`<label
-      >${this.decline ? 'Reason for declining' : 'Why do you need this tool?'}<textarea
+      >${this.decline ? 'Reason for declining' : this.launch.agent ? 'Why do you need the Preloop agent?' : 'Why do you need this tool?'}<textarea
         maxlength="500"
         rows="3"
         required
@@ -559,11 +651,26 @@ export class AccessRequestDialog extends LitElement {
         </p>
         ${this.receipt?.decision_reason ? html`<p>${this.receipt.decision_reason}</p>` : nothing}
         <p>
-          ${this.receipt ? 'The original call has not been run again.' : 'The saved selection was checked. Other limits and rules still apply.'}
+          ${this.receipt?.agent_access ? 'No conversation was started.' : this.receipt ? 'The original call has not been run again.' : 'The saved selection was checked. Other limits and rules still apply.'}
         </p>
         ${this.receipt?.state === 'pending' ? html`<sl-button size="small" ?disabled=${this.busy} @click=${() => this.run(this.withdraw, true)}>Withdraw</sl-button>` : nothing}
-        ${this.receipt ? html`<a href=${'/console/approvals/' + this.receipt.case_id}>Open refused case</a>` : nothing}`;
+        ${this.receipt?.case_id ? html`<a href=${'/console/approvals/' + this.receipt.case_id}>Open refused case</a>` : nothing}`;
     }
+    if (this.launch.agent)
+      return html`<p>
+          Ask an account admin to review your access to the
+          <strong>Preloop agent</strong>.
+        </p>
+        ${
+          this.step === 'ask'
+            ? this.reasonField()
+            : html`<h3>Your reason</h3>
+                <p>${this.reason.trim()}</p>`
+        }
+        <p class="meta">
+          Only your request and reason go to Inbox. Your conversation and draft
+          stay private. Sending this request leaves your access unchanged.
+        </p>`;
     if (this.launch.ask && !this.own?.tool)
       return html`<p>Open one of your refused calls to request access.</p>
         <a href="/console/inbox">Open Inbox</a>`;
@@ -690,7 +797,7 @@ export class AccessRequestDialog extends LitElement {
               ${r.tool}${r.server ? ' on ' + r.server : ''}.
             </p>
             <p>${r.reason}</p>
-            <a href=${'/console/approvals/' + r.case_id}>Open refused case</a>`
+            ${r.agent_access ? html`<p>${r.message}</p>` : html`<a href=${'/console/approvals/' + r.case_id}>Open refused case</a>`}`
         : nothing
     }
     ${
@@ -701,20 +808,26 @@ export class AccessRequestDialog extends LitElement {
             </p>
             ${this.reasonField()}`
         : html`
-            <p>
-              ${r.message || r.name + ' · ' + r.current + ' → ' + r.proposed}
-            </p>
-            ${this.affected(r)}
+            ${
+              r.agent_access
+                ? nothing
+                : html`<p>
+                    ${r.message || r.name + ' · ' + r.current + ' → ' + r.proposed}
+                  </p>`
+            }
+            ${r.agent_access ? nothing : this.affected(r)}
             ${
               this.launch.request
                 ? html`${
-                      r.after && r.before
-                        ? html`<p>
-                              ${outcomeLabel(r.before.outcome)} →
-                              ${r.can_grant ? outcomeLabel(r.after.outcome) : 'Refused'}
-                            </p>
-                            ${r.can_grant ? html`<what-this-allows .subjectName=${r.name} .assign=${true} .allowCustom=${false} .samples=${[{ tool_id: 'requested', tool_name: r.tool, server_name: r.server, reason: 'recent', read_only: false, preview: r.after }]}></what-this-allows>` : nothing}`
-                        : html`<p>Cannot tell yet. No access will change.</p>`
+                      r.agent_access
+                        ? nothing
+                        : r.after && r.before
+                          ? html`<p>
+                                ${outcomeLabel(r.before.outcome)} →
+                                ${r.can_grant ? outcomeLabel(r.after.outcome) : 'Refused'}
+                              </p>
+                              ${r.can_grant ? html`<what-this-allows .subjectName=${r.name} .assign=${true} .allowCustom=${false} .samples=${[{ tool_id: 'requested', tool_name: r.tool, server_name: r.server, reason: 'recent', read_only: false, preview: r.after }]}></what-this-allows>` : nothing}`
+                          : html`<p>Cannot tell yet. No access will change.</p>`
                     }
                     <sl-button
                       size="small"
@@ -742,7 +855,7 @@ export class AccessRequestDialog extends LitElement {
   render(): unknown {
     const title = this.launch.status
       ? 'My access request'
-      : this.launch.ask
+      : this.asking
         ? 'Ask for access'
         : this.decline
           ? 'Decline request'
@@ -750,12 +863,14 @@ export class AccessRequestDialog extends LitElement {
             ? 'Revoke tool access'
             : this.binding === 'clear'
               ? 'Remove direct limit'
-              : 'Give access';
+              : this.review?.agent_access
+                ? 'Confirm access'
+                : 'Give access';
     const label =
       this.step === 'verify'
         ? 'Done'
         : this.step === 'review'
-          ? this.launch.ask
+          ? this.asking
             ? 'Send request'
             : title
           : this.step === 'subject'
@@ -764,7 +879,7 @@ export class AccessRequestDialog extends LitElement {
     const back =
       (this.step === 'review' && !this.launch.request && !this.launch.revoke) ||
       (this.step === 'tools' && !this.launch.subject);
-    const steps = this.launch.ask
+    const steps = this.asking
       ? ['ask', 'review', 'verify']
       : this.launch.status
         ? ['verify']
@@ -774,7 +889,7 @@ export class AccessRequestDialog extends LitElement {
             ? ['tools', 'review', 'verify']
             : ['subject', 'tools', 'review', 'verify'];
     return html`<sl-dialog
-      open
+      ?open=${!this.launch.agent}
       label=${title}
       @sl-initial-focus=${(e: Event) => {
         e.preventDefault();

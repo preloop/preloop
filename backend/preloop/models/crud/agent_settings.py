@@ -147,12 +147,12 @@ def close_holds(db: Session, thread: models.FlowConversation) -> None:
     )
 
 
-def deny(db: Session, hold: models.AgentHold) -> None:
+def deny(db: Session, hold: models.AgentHold, reason: str | None = None) -> UUID:
     """Persist a single owner refusal without dispatching to any handler."""
     from .audit_log import crud_audit_log
 
     hold.status = "cancelled"
-    crud_audit_log.log_action(
+    event = crud_audit_log.log_action(
         db,
         account_id=hold.account_id,
         user_id=hold.user_id,
@@ -162,10 +162,16 @@ def deny(db: Session, hold: models.AgentHold) -> None:
         resource_type="management",
         resource_id=str(hold.request_id),
         status="success",
-        details={"conversation_id": hold.payload["conversation_id"]},
+        details={
+            "conversation_id": hold.payload["conversation_id"],
+            "request_id": str(hold.request_id),
+            "decision": "declined",
+            "reason": reason,
+        },
         commit=False,
     )
     db.commit()
+    return event.id
 
 
 def cancel(

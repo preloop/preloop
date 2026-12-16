@@ -16,7 +16,15 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
 from preloop.models import models
-from preloop.models.crud import action_receipt, agent_hold, flow_conversation
+from preloop.models.crud import (
+    access_request,
+    action_receipt,
+    agent_hold,
+    flow_conversation,
+    tool_sets,
+)
+from preloop.api.endpoints.access_requests import Reason, _status
+from preloop.api.endpoints.tool_sets import _translate_errors
 from preloop.models.db.session import get_db_session
 from preloop.services import action_inverse
 from preloop.services import builtin_conversation as agent
@@ -76,6 +84,7 @@ class PanelEvents(BaseModel):
     pending_turn: bool
     messages: list[PanelMessage]
     holds: list[PanelHold]
+    review_scope: str | None = None
     changes: list[PanelChange]
     revision: str
 
@@ -100,6 +109,9 @@ class UndoReceipt(BaseModel):
 
     audit_id: UUID
     change_id: UUID
+    undo_of: UUID
+    undo_of_audit_id: UUID
+    revision: str
     conversation_id: UUID | None
 
 
@@ -218,6 +230,22 @@ def conversation_events(
         )
         for row in agent_hold.conversation_decisions(db, thread, offset=0, limit=50)
     ]
+    # Discard open reviews when either operation or preview rights change,
+    # even if the owner can still read this conversation's history.
+    review_scope = None
+    if any(h.status == "held" for h in holds):
+        from preloop.services.agent_holds import digest as review_digest
+
+        review_scope = review_digest(
+            [
+                state["revision"],
+                state["available"],
+                state["can_invite"],
+                state["can_pause"],
+                state["can_audit"],
+                tool_sets.can_manage(db, current_user),
+            ]
+        )
     changes = _changes(db, current_user, thread)
     snapshot = PanelEvents(
         conversation_id=thread.id,
@@ -230,6 +258,7 @@ def conversation_events(
         pending_turn=any(m.status == "pending" for m in messages),
         messages=messages,
         holds=holds,
+        review_scope=review_scope,
         changes=changes,
         revision="",
     )
@@ -283,8 +312,85 @@ def apply_undo(
     except action_inverse.UndoRefusedError as exc:
         db.rollback()
         raise _undo_error(exc) from exc
+    details = event.details or {}
+    if (
+        event.account_id != current_user.account_id
+        or event.user_id != current_user.id
+        or event.action != "management_undo"
+        or event.status != "success"
+        or event.change_id != action_receipt.undo_id(change_id)
+        or details.get("undo_of") != str(change_id)
+        or not details.get("undo_of_audit_id")
+    ):
+        raise HTTPException(502, "Could not verify yet. Check again.")
     return UndoReceipt(
         audit_id=event.id,
-        change_id=event.change_id or action_receipt.undo_id(change_id),
+        change_id=event.change_id,
+        undo_of=change_id,
+        undo_of_audit_id=details["undo_of_audit_id"],
+        revision=body.revision,
         conversation_id=event.conversation_id,
     )
+
+
+class AgentAccessAsk(BaseModel):
+    """Ask about the current member's own refusal without sharing the draft."""
+
+    model_config = ConfigDict(extra="forbid")
+    revision: str = Field(pattern="^[0-9a-f]{64}$")
+    reason: Reason
+
+
+def _refusal(db: Session, user: models.User) -> dict[str, Any]:
+    """Only membership and role refusals can go to an administrator."""
+    state = _visible(db, user)
+    if state["reason"] not in {"rollout", "no_access"}:
+        raise HTTPException(409, "Access changed. Check availability again.")
+    state["revision"] = access_request.agent_revision(
+        db, user, state["revision"], state["reason"]
+    )
+    return state
+
+
+@router.get("/access-request")
+def agent_access_status(
+    response: Response,
+    authorization: str = Header(default=""),
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> dict[str, Any]:
+    """Read the current refusal and any existing request, including after a timeout."""
+    agent.human(current_user, authorization)
+    response.headers["Cache-Control"] = "private, no-store"
+    with _translate_errors(db):
+        user = access_request.member(db, current_user.account_id, current_user.id)
+        state = _refusal(db, user)
+        row = access_request.pending_agent(db, user)
+        return dict(
+            revision=state["revision"],
+            tool="Preloop agent",
+            request=_status(row) if row else None,
+        )
+
+
+@router.post("/access-request")
+def ask_agent_access(
+    body: AgentAccessAsk,
+    authorization: str = Header(default=""),
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> dict[str, Any]:
+    """Send only the reviewed reason to the existing access Inbox."""
+    agent.human(current_user, authorization)
+    with _translate_errors(db):
+        access_request.lock_account(db, current_user.account_id)
+        user = access_request.member(
+            db, current_user.account_id, current_user.id, lock=True
+        )
+        state = _refusal(db, user)
+        if state["revision"] != body.revision:
+            raise HTTPException(409, "Access changed. Check availability again.")
+        row = access_request.submit_agent(db, user, state["reason"], body.reason)
+        receipt = _status(row)
+        db.commit()
+        return receipt

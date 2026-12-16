@@ -9,6 +9,7 @@
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 
+import { currentConsoleSession } from '../console-session';
 import { recordRead } from '../views/authed/record-list';
 import { confirmDialog } from './confirm-dialog';
 import { statusBadge } from '../utils/status-badge';
@@ -28,12 +29,44 @@ export interface AgentChange {
 /** Undo can be refused with a reason; this keeps the server's sentence. */
 export const VERIFY_LATER = 'Could not verify yet. Check again.';
 
+/** Apply once and accept only the inverse of the event that was reviewed. */
+export async function applyReviewedUndo(
+  changeId: string,
+  auditId: string,
+  conversationId: string | null,
+  revision: string
+): Promise<string> {
+  const receipt = await recordRead<{
+    audit_id: string;
+    change_id: string;
+    undo_of: string;
+    undo_of_audit_id: string;
+    conversation_id: string | null;
+    revision: string;
+  }>('/agent/changes/' + encodeURIComponent(changeId) + '/undo', undefined, {
+    revision,
+  });
+  if (
+    !receipt.audit_id ||
+    receipt.audit_id === auditId ||
+    !receipt.change_id ||
+    receipt.change_id === changeId ||
+    receipt.undo_of !== changeId ||
+    receipt.undo_of_audit_id !== auditId ||
+    receipt.conversation_id !== conversationId ||
+    receipt.revision !== revision
+  )
+    throw Error(VERIFY_LATER);
+  return receipt.audit_id;
+}
+
 export function auditHref(auditId: string): string {
   return '/console/audit?entry=' + encodeURIComponent(auditId);
 }
 
 @customElement('agent-receipt')
 export class AgentReceipt extends LitElement {
+  @property({ attribute: 'conversation-id' }) conversationId = '';
   @property({ attribute: false }) change: AgentChange | null = null;
   /** The person may read the Audit log. */
   @property({ type: Boolean, attribute: 'can-audit' }) canAudit = false;
@@ -95,6 +128,15 @@ export class AgentReceipt extends LitElement {
   private async undo(): Promise<void> {
     const change = this.change;
     if (!change?.change_id || this.pending || !change.can_undo) return;
+    const conversation = this.conversationId;
+    const cache = currentConsoleSession()?.cache;
+    const current = (): boolean =>
+      this.isConnected &&
+      !cache?.disposed &&
+      this.conversationId === conversation &&
+      this.change?.audit_id === change.audit_id &&
+      this.change?.change_id === change.change_id &&
+      this.change.can_undo;
     this.pending = true;
     this.refusal = '';
     const path =
@@ -104,7 +146,9 @@ export class AgentReceipt extends LitElement {
         description: string;
         revision: string;
       }>(path + '/preview', undefined, {});
-      if (!review.description || !review.revision) throw Error(VERIFY_LATER);
+      if (!current()) return;
+      if (!review.description || !/^[a-f0-9]{64}$/.test(review.revision))
+        throw Error(VERIFY_LATER);
       const ok = await confirmDialog({
         title: 'Undo',
         message: review.description,
@@ -112,20 +156,24 @@ export class AgentReceipt extends LitElement {
         confirmLabel: 'Undo',
         variant: 'danger',
       });
-      if (!ok) return;
-      const receipt = await recordRead<{ audit_id: string }>(path, undefined, {
-        revision: review.revision,
-      });
-      if (!receipt.audit_id) throw Error(VERIFY_LATER);
+      if (!ok || !current()) return;
+      const auditId = await applyReviewedUndo(
+        change.change_id,
+        change.audit_id,
+        conversation || null,
+        review.revision
+      );
+      if (!current()) return;
       this.dispatchEvent(
         new CustomEvent('agent-changed', {
-          detail: { audit_id: receipt.audit_id },
+          detail: { audit_id: auditId },
           bubbles: true,
           composed: true,
         })
       );
     } catch (error) {
-      this.refusal = error instanceof Error ? error.message : VERIFY_LATER;
+      if (current())
+        this.refusal = error instanceof Error ? error.message : VERIFY_LATER;
     } finally {
       this.pending = false;
     }

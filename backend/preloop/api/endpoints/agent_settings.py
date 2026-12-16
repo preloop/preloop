@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
+from preloop.api.endpoints import agent_review, effective_access
 from preloop.models import models
 from preloop.models.crud import agent_hold, agent_reservation, flow_conversation
 from preloop.models.crud import agent_settings as crud
@@ -19,7 +20,7 @@ from preloop.models.db.session import get_db_session
 from preloop.services import agent_holds
 from preloop.services import builtin_conversation as agent
 from preloop.services.builtin_management import release
-from preloop.utils.permissions import require_permission
+from preloop.utils.permissions import _check_authorizer, require_permission
 
 router = APIRouter(prefix="/agent", tags=["Preloop agent"])
 
@@ -148,30 +149,42 @@ class AgentDecision(BaseModel):
     model_config = ConfigDict(extra="forbid")
     digest: str = Field(pattern="^[0-9a-f]{64}$")
     approve: StrictBool
+    revision: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
+    reason: str | None = Field(default=None, max_length=500)
 
 
 def pending(
     db: Session, user: models.User, request_id: UUID, *, lock: bool = False
-) -> models.AgentHold:
+) -> tuple[models.AgentHold, bool]:
     """Scope a consent card to its actual requester and active account."""
     hold = agent_hold.get(db, user.account_id, user.id, request_id, lock=lock)
+    state = agent.eligibility(db, user)
     if (
         not hold
         or hold.status != "held"
         or hold.payload.get("agent_id") != agent.AGENT
         or not hold.payload.get("runtime_key_id")
-        or not agent.eligibility(db, user)["available"]
+        or not state["available"]
     ):
         raise HTTPException(404, "Request unavailable.")
+    if not (
+        hold.payload.get("operation_id") == agent_review.INVITE
+        and state["can_invite"]
+        or hold.payload.get("operation_id") == agent_review.PAUSE
+        and state["can_pause"]
+    ):
+        raise HTTPException(403, "You cannot review this change.")
+    _check_authorizer("view_owner_consent", {"current_user": user, "db": db})
     try:
         agent_holds.check_frozen(hold, hold.payload)
     except ToolError as exc:
         raise HTTPException(409, "This request expired or changed.") from exc
-    return hold
+    return hold, state["can_audit"]
 
 
 @router.get("/holds/{request_id}")
 def read_agent_hold(
+    request: Request,
     request_id: UUID,
     response: Response,
     authorization: str = Header(default=""),
@@ -179,10 +192,16 @@ def read_agent_hold(
     current_user: models.User = Depends(get_current_active_user),
 ) -> dict[str, Any]:
     """Render a trusted card independently of assistant text or tool output."""
-    agent.human(current_user, authorization)
+    proof = agent.human(current_user, authorization)
     response.headers["Cache-Control"] = "private, no-store"
-    hold = pending(db, current_user, request_id)
+    hold, can_audit = pending(db, current_user, request_id)
+    review = agent_review.review(
+        db, current_user, hold, agent_review.bridge_for(request), proof
+    )
     return dict(
+        **review,
+        actor=current_user.full_name or current_user.username,
+        can_audit=can_audit,
         request_id=request_id,
         digest=hold.digest,
         expires_at=hold.expires_at,
@@ -191,6 +210,43 @@ def read_agent_hold(
             for key in ("conversation_id", "changes", "workflows", "operation_id")
         },
     )
+
+
+@router.post("/holds/{request_id}/preview")
+def preview_agent_hold(
+    request: Request,
+    request_id: UUID,
+    body: agent_review.Example,
+    response: Response,
+    authorization: str = Header(default=""),
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> effective_access.PreviewView:
+    """Test one schema-checked example against only this live proposal."""
+    proof = agent.human(current_user, authorization)
+    response.headers["Cache-Control"] = "private, no-store"
+    hold, _ = pending(db, current_user, request_id)
+    if not hmac.compare_digest(hold.digest, body.digest):
+        raise HTTPException(409, agent_review.CHANGED)
+    review = agent_review.review(
+        db, current_user, hold, agent_review.bridge_for(request), proof
+    )
+    draft = review["preview"]
+    if not draft:
+        raise HTTPException(403, "You cannot test this call.")
+    if not hmac.compare_digest(review["revision"], body.revision):
+        raise HTTPException(409, agent_review.CHANGED)
+    try:
+        payload = effective_access.PreviewRequest(
+            subject=draft["subject"],
+            invitee=draft["invitee"],
+            tool_id=body.tool_id,
+            arguments=body.arguments,
+            schema_revision=body.schema_revision,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, "Check the example arguments.") from exc
+    return effective_access.preview(payload, current_user, db)
 
 
 @router.post("/holds/{request_id}")
@@ -204,23 +260,56 @@ def decide_agent_hold(
 ) -> dict[str, Any]:
     """Apply one reviewed request or close it without another model turn."""
     proof = agent.human(current_user, authorization)
-    hold = pending(db, current_user, request_id, lock=not body.approve)
+    hold, _ = pending(db, current_user, request_id, lock=not body.approve)
     if not hmac.compare_digest(hold.digest, body.digest):
         raise HTTPException(409, "Review the change again.")
-    if not body.approve:
-        crud.deny(db, hold)
-        return {"status": "cancelled"}
-    bridge = getattr(
-        getattr(request.app.state, "dynamic_mcp", None), "management_bridge", None
+    if hold.payload.get("consent") is not True:
+        raise HTTPException(403, "You are not a decider for this request.")
+    if not body.revision:
+        raise HTTPException(409, agent_review.CHANGED)
+    bridge = agent_review.bridge_for(request)
+
+    def verify(session: Session, actor: models.User, row: models.AgentHold) -> None:
+        """Check the same decision again under the handler's mutation lock."""
+        current = agent_review.review(session, actor, row, bridge, proof)
+        if not current["can_decide"]:
+            raise HTTPException(403, "You are not a decider for this request.")
+        if current["revision"] != body.revision or (
+            body.approve and not current["can_approve"]
+        ):
+            raise HTTPException(409, agent_review.CHANGED)
+
+    verify(db, current_user, hold)
+    receipt = dict(
+        request_id=request_id,
+        conversation_id=hold.payload["conversation_id"],
+        digest=hold.digest,
+        revision=body.revision,
     )
-    if not bridge or hold.payload["workflows"]:
-        raise HTTPException(409, "This request needs additional authorization.")
+    if not body.approve:
+        event_id = crud.deny(db, hold, (body.reason or "").strip() or None)
+        return dict(
+            **receipt,
+            status="cancelled",
+            decision="denied",
+            receipts=[],
+            audit_id=event_id,
+        )
+    if body.reason or hold.payload["workflows"]:
+        raise HTTPException(409, agent_review.CHANGED)
     try:
-        return release(bridge, hold, proof, db)
+        result = release(bridge, hold, proof, db, verify)
     except (ToolError, LookupError) as exc:
         raise HTTPException(
             409, "Access or the request changed. Review it again."
         ) from exc
+    try:
+        receipts = agent_hold.committed_receipts(db, hold)
+        if result.get("status") != "committed" or result.get("receipts") != receipts:
+            raise ValueError("Missing receipt")
+    except (ValueError, LookupError) as exc:
+        raise HTTPException(502, "Could not verify yet. Check again.") from exc
+    return dict(**receipt, status="committed", decision="approved", receipts=receipts)
 
 
 class ConversationSpend(BaseModel):
