@@ -14,6 +14,38 @@ describe('AuditView', () => {
   let wsConnectStub: sinon.SinonStub;
   let wsCallback: ((message: any) => void) | null = null;
 
+  it('names the upstream member, service or missing assignment in the row and details', () => {
+    const view = document.createElement('audit-view') as any;
+    const container = document.createElement('div');
+    view._userMap.set('reader', { username: 'Reader' });
+    for (const [identity, label] of [
+      [{ mode: 'member', user_id: 'reader' }, 'Reader'],
+      [{ mode: 'service', connection_id: '123456789' }, 'Service 12345678'],
+      [
+        { mode: 'per_member', state: 'assignment_required' },
+        'None · assignment required',
+      ],
+    ] as const) {
+      const details = { tool_name: 'lookup', upstream_identity: identity };
+      render(
+        view._renderGroup({
+          outcome: 'executed',
+          primary_event: {
+            id: 'e',
+            action: 'tool_call',
+            timestamp: new Date().toISOString(),
+            details,
+          },
+          sub_events: [],
+        }),
+        container
+      );
+      expect(container.textContent).to.contain('Upstream · ' + label);
+      render(view._renderEventDetails(details), container);
+      expect(container.textContent).to.contain('Upstream identity');
+      expect(container.textContent).to.contain(label);
+    }
+  });
   it('shows visible inspected requests above the stored arguments', () => {
     const view = document.createElement('audit-view') as any;
     const container = document.createElement('div');

@@ -5,6 +5,7 @@ import {
   humanizePermission,
   isRbacActive,
   PermissionError,
+  permissionErrorFromResponse,
 } from './permissions';
 
 describe('permissions helpers', () => {
@@ -26,6 +27,16 @@ describe('permissions helpers', () => {
     expect(hasAnyPermission(permissions, ['manage_budgets'])).to.equal(false);
   });
 
+  it('explains denied tool edits without permission identifiers', async () => {
+    const error = await permissionErrorFromResponse(
+      Response.json(
+        { detail: 'Insufficient permissions. Required: edit_mcp_servers' },
+        { status: 403 }
+      )
+    );
+    expect(error.requiredPermission).to.equal('edit_mcp_servers');
+    expect(error.message).to.include('edit MCP servers');
+  });
   it('humanizes permission names', () => {
     expect(humanizePermission('view_audit_logs')).to.equal('View Audit Logs');
   });

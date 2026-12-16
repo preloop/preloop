@@ -33,6 +33,7 @@ export class ToolListItem extends LitElement {
     {};
   @property({ type: Boolean }) detailView = false;
   @property({ type: Boolean }) expanded = false;
+  @property({ type: Boolean }) sharedServer = false;
   @property({ type: Boolean }) readOnly = false;
   @property({ type: String }) mode: 'global' | 'scoped' = 'global';
   @property({ type: Boolean }) rulesInherited = false;
@@ -665,6 +666,7 @@ export class ToolListItem extends LitElement {
                 .tool=${{ ...this.tool, access_rules: this.accessRules }}
                 .workflows=${this.policies}
                 .readOnly=${this.readOnly}
+                .sharedServer=${this.sharedServer}
                 .mcpDefault=${this.mcpDefault}
                 .nativeDefault=${this.accountAsksByDefault}
               ></tool-rule-ladder>`

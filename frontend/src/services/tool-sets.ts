@@ -7,6 +7,7 @@ export interface SetMember {
 }
 
 export interface SetRule extends SetMember {
+  preset?: 'code_writes' | 'code_no_delete' | null;
   decision: 'allow' | 'deny' | 'require_approval';
 }
 
@@ -33,6 +34,7 @@ export interface SetInput {
   include_builtins: boolean;
   members: SetMember[];
   read_only?: boolean;
+  approve_changes?: boolean;
   rules?: SetRule[];
 }
 
@@ -75,4 +77,15 @@ export async function toolSetRequest(
     );
   }
   return response.status === 204 ? undefined : response.json();
+}
+
+export interface MemberAccess {
+  can_manage: boolean;
+  assignments: {
+    source: 'member' | 'team';
+    name: string;
+    label: string;
+    slug: string;
+    enabled: boolean;
+  }[];
 }

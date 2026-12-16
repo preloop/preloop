@@ -491,6 +491,7 @@ async def require_approval(
                         tool_source,
                         mcp_server_id,
                         upstream_name,
+                        arguments,
                     )
                     if not allowed:
                         return (

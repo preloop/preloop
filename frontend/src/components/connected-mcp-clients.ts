@@ -113,12 +113,16 @@ export class ConnectedMcpClients extends LitElement {
                         </th>
                         <td>${client.user_name}</td>
                         <td>
+                          ${client.tool_set_id ? html`<div>Client · ${this.sets?.find((s) => s.id === client.tool_set_id)?.name ?? client.tool_set_name ?? 'Assigned set'}</div>` : nothing}
+                          ${client.inherited_tool_sets?.map((set) => html`<div>${set.source === 'team' ? 'Team ' + set.label : 'Member'} · ${set.name}</div>`)}
                           <tool-set-binding
+                            .emptyLabel=${client.inherited_tool_sets?.length ? 'Use inherited sets' : 'No direct assignment'}
                             .sets=${this.sets}
                             .value=${client.tool_set_id || ''}
                             .path=${'/clients/' + encodeURIComponent(client.user_id) + '/' + encodeURIComponent(client.client_id)}
                             @binding-changed=${(event: CustomEvent<string>) => {
                               client.tool_set_id = event.detail || null;
+                              this.requestUpdate();
                             }}
                           ></tool-set-binding>
                         </td>

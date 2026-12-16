@@ -228,6 +228,42 @@ async def test_05_code(stack: Stack) -> None:
     assert len(stack.fake.calls) == 3
 
 
+async def test_inspected_set_ceiling(stack: Stack) -> None:
+    """Reject writes and uncertain code without an approval, even under a rule."""
+    sid = await stack.add("u3")
+    await stack.rule("u3", "execute", code=True)
+    scope = dict(
+        name="Review",
+        slug="review",
+        include_builtins=False,
+        read_only=True,
+        members=[{"mcp_server_id": sid}],
+    )
+    group = await stack.api("tool-sets", scope)
+    await stack.api(
+        "tool-sets/keys/" + stack.owner.key_id,
+        {"tool_set_id": group["id"]},
+        method="PUT",
+    )
+    assert {"execute", "get_approval_status"} <= await stack.names()
+    await stack.allowed(
+        "u3", "execute", {"code": 'async () => fetch("/items")'}, "none"
+    )
+    for code in ('async () => fetch("/items",{method:"POST"})', "unknown()"):
+        assert "denied" in await stack.call("execute", {"code": code})
+    assert not await stack.api("approval-requests")
+    assert len(stack.fake.calls) == 1
+    await stack.api(
+        "tool-sets/" + group["id"],
+        dict(scope, read_only=False, approve_changes=True),
+        method="PUT",
+    )
+    rid, task = await stack.held("execute", {"code": "unknown()"})
+    await stack.decide(rid, False)
+    await task
+    assert len(stack.fake.calls) == 1
+
+
 async def test_06_query(stack: Stack) -> None:
     """Two URLs on the same host must retain separate catalogues."""
     await stack.require_editor()
@@ -283,8 +319,8 @@ async def test_07_tool_sets(stack: Stack) -> None:
     await stack.api(
         "tool-sets/keys/" + stack.owner.key_id, {"tool_set_id": set_id}, method="PUT"
     )
-    assert await stack.names() == {"echo"}
-    assert await stack.names(endpoint="/sets/s1") == {"echo"}
+    assert await stack.names() == {"echo", "get_approval_status"}
+    assert await stack.names(endpoint="/sets/s1") == {"echo", "get_approval_status"}
     with pytest.raises(MCPError) as error:
         await stack.names(endpoint="/sets/other")
     assert error.value.code == -32004
@@ -491,6 +527,13 @@ async def test_09_excluded_member(stack: Stack) -> None:
     await stack.api(
         "tool-sets/principals/users/" + b.id, {"tool_set_id": group["id"]}, method="PUT"
     )
+    access = await stack.api("tool-sets/mine", token=b.session)
+    assert [(a["slug"], a["source"]) for a in access["assignments"]] == [
+        ("s1", "member")
+    ]
+    summary = await stack.api("tools/summary", token=b.session)
+    available = {row["name"] for row in summary if row["in_tool_sets"]}
+    assert available == await stack.names(b.key)
     start = len(stack.fake.requests)
     result = await stack.call("who", {"text": "after"}, b.key)
     assert "tool_set_denied" in result
@@ -500,6 +543,40 @@ async def test_09_excluded_member(stack: Stack) -> None:
     assert not stack.fake.requests[start:] and len(stack.fake.calls) == 1
 
 
+async def test_agent_polls_own_approval(stack: Stack) -> None:
+    """Two credentials for one agent cannot retrieve each other's decisions."""
+    sid = await stack.add("u1")
+    await stack.rule(workflow={"async_approval_enabled": True})
+    group = await stack.api(
+        "tool-sets",
+        dict(
+            name="Reports",
+            slug="reports",
+            members=[dict(mcp_server_id=sid, tool_name="echo")],
+            include_builtins=False,
+        ),
+    )
+    agent = await stack.api(
+        "agents",
+        dict(
+            display_name="Worker", owner_user_id=stack.owner.id, tool_set_id=group["id"]
+        ),
+    )
+    path = f"agents/{agent['id']}/credentials"
+    key = (await stack.api(path, {"name": "First"}))["token"]
+    other = (await stack.api(path, {"name": "Second"}))["token"]
+    assert await stack.names(key) == {"echo", "get_approval_status"}
+    rid, task = await stack.held("echo", {"text": "approve"}, key)
+    assert rid in await asyncio.wait_for(task, 10)
+    args = {"request_id": rid}
+    assert "pending" in await stack.call("get_approval_status", args, key)
+    assert "access denied" in await stack.call("get_approval_status", args, other)
+    await stack.decide(rid, True)
+    assert "approved" in await stack.call("get_approval_status", args, key)
+    assert "access denied" in await stack.call("get_approval_status", args, other)
+    assert len(stack.fake.calls) == 1
+
+
 async def test_10_restart(stack: Stack, restart_api: Callable[[], None]) -> None:
     """Replay once, then prove exclusions and revoked grants prevent stale approvals."""
     await stack.require("tool-sets/callers")
@@ -507,12 +584,11 @@ async def test_10_restart(stack: Stack, restart_api: Callable[[], None]) -> None
     b = await stack.member()
     await stack.sign_in(b, "Bob")
     await stack.rule("u2", "who", workflow={"async_approval_enabled": True})
-    poll = {"tool_name": "get_approval_status"}
     config = {
         "name": "S1",
         "slug": "s1",
         "include_builtins": False,
-        "members": [poll, {"mcp_server_id": sid}],
+        "members": [{"mcp_server_id": sid}],
     }
     group = await stack.api("tool-sets", config)
     await stack.api(
@@ -524,13 +600,18 @@ async def test_10_restart(stack: Stack, restart_api: Callable[[], None]) -> None
         rid, task = await stack.held("who", {"text": case}, b.key)
         assert rid in await asyncio.wait_for(task, 10)
         await stack.audit("who", "pending_approval", args={"text": case})
+        assert "access denied" in await stack.call(
+            "get_approval_status", {"request_id": rid}
+        )
         pending[case] = rid
     await asyncio.to_thread(restart_api)
     for case, rid in pending.items():
         await stack.decide(rid, True)
         if case == "restricted":
             await stack.api(
-                "tool-sets/" + group["id"], dict(config, members=[poll]), method="PUT"
+                "tool-sets/" + group["id"],
+                dict(config, members=[], read_only=True),
+                method="PUT",
             )
         if case == "revoked":
             await stack.api("tool-sets/" + group["id"], config, method="PUT")

@@ -10381,6 +10381,29 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/tool-sets/mine:
+    get:
+      tags:
+      - Tool sets
+      summary: Member Access
+      description: Describe direct and inherited sets for this membership only.
+      operationId: member_access_api_v1_tool_sets_mine_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberAccess'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/tool-sets:
     get:
       tags:
@@ -45032,6 +45055,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -45067,6 +45091,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -45078,6 +45103,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -45160,6 +45186,7 @@ components:
       properties:
         audio:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -45176,6 +45203,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -45186,6 +45214,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -45196,6 +45225,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -45230,6 +45260,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -49592,9 +49623,19 @@ components:
             format: uuid
           - type: 'null'
           title: Tool Set Id
+        tool_set_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Set Name
         tool_calls:
           type: integer
           title: Tool Calls
+        inherited_tool_sets:
+          items:
+            $ref: '#/components/schemas/InheritedSet'
+          type: array
+          title: Inherited Tool Sets
       type: object
       required:
       - client_id
@@ -63207,6 +63248,24 @@ components:
         budget figures — so gateway-metered and imported spend cannot be
 
         silently mixed.'
+    InheritedSet:
+      properties:
+        source:
+          type: string
+          title: Source
+        label:
+          type: string
+          title: Label
+        name:
+          type: string
+          title: Name
+      type: object
+      required:
+      - source
+      - label
+      - name
+      title: InheritedSet
+      description: A set that applies to a client through its member or teams.
     IntervalSchedule:
       properties:
         timezone:
@@ -66864,6 +66923,48 @@ components:
       title: Member
       description: Use a null tool name for a whole server and a null server for a
         built-in.
+    MemberAccess:
+      properties:
+        can_manage:
+          type: boolean
+          title: Can Manage
+        assignments:
+          items:
+            $ref: '#/components/schemas/MemberAssignment'
+          type: array
+          title: Assignments
+      type: object
+      required:
+      - can_manage
+      - assignments
+      title: MemberAccess
+      description: Own assignments, without the account directory or management fields.
+    MemberAssignment:
+      properties:
+        source:
+          type: string
+          title: Source
+        label:
+          type: string
+          title: Label
+        name:
+          type: string
+          title: Name
+        slug:
+          type: string
+          title: Slug
+        enabled:
+          type: boolean
+          title: Enabled
+      type: object
+      required:
+      - source
+      - label
+      - name
+      - slug
+      - enabled
+      title: MemberAssignment
+      description: Public description of one source of the signed-in member's ceiling.
     MemberMachineCredential:
       properties:
         api_key_id:
@@ -68980,7 +69081,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -68997,7 +69097,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -79191,6 +79290,10 @@ components:
           type: boolean
           title: Read Only
           default: false
+        approve_changes:
+          type: boolean
+          title: Approve Changes
+          default: false
         rules:
           items:
             $ref: '#/components/schemas/SetRule'
@@ -79222,6 +79325,14 @@ components:
           - deny
           - require_approval
           title: Decision
+        preset:
+          anyOf:
+          - type: string
+            enum:
+            - code_writes
+            - code_no_delete
+          - type: 'null'
+          title: Preset
       type: object
       required:
       - tool_name
@@ -79262,6 +79373,10 @@ components:
         read_only:
           type: boolean
           title: Read Only
+          default: false
+        approve_changes:
+          type: boolean
+          title: Approve Changes
           default: false
         rules:
           items:
@@ -82826,6 +82941,15 @@ components:
         only, and the full catalogue is several times larger.'
     ToolSummaryResponse:
       properties:
+        code_inspection:
+          type: boolean
+          title: Code Inspection
+          default: false
+        in_tool_sets:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: In Tool Sets
         missing_tool:
           type: boolean
           title: Missing Tool
@@ -83945,7 +84069,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

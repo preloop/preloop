@@ -226,7 +226,7 @@ class TestRequireApprovalSuccess:
         from types import SimpleNamespace
         import json
 
-        inline = hold not in {"none", "async"}
+        inline = hold in {"sensitive", "hidden", "registry"}
         caller = UserContext("member", "account_123", "Member")
         if hold in {"gateway", "read_only"}:
             caller.tool_surface = ToolSurface(
@@ -250,6 +250,7 @@ class TestRequireApprovalSuccess:
             "account_123", "test_tool", "fixture", "read", {"server_id": "server"}
         )
         mock_db = create_mock_db_session()
+        mock_db.run_sync.return_value = []
         # Set up mock responses
         mock_config_result = AsyncMock()
         mock_config_result.scalars = MagicMock(
@@ -264,7 +265,9 @@ class TestRequireApprovalSuccess:
             return_value=approval_workflow
         )
 
-        approval_request.status = "pending" if hold == "async" else "approved"
+        approval_request.status = (
+            "pending" if hold in {"async", "gateway", "read_only"} else "approved"
+        )
         approval_request.approver_comment = "Looks good"
 
         mock_approval_result = AsyncMock()
@@ -341,6 +344,12 @@ class TestRequireApprovalSuccess:
             "rule_context"
         ]
         assert context.get("original_call_only", False) is inline
+        if hold in {"gateway", "read_only"}:
+            assert not approved
+            assert context["tool_set_caller"] == caller.set_approval_caller()
+            assert context["mcp_execution"] == "poll"
+            assert "get_approval_status" in json.loads(error)["message"]
+            return
         if hold == "async":
             assert not approved
             payload = json.loads(error)

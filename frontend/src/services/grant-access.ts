@@ -34,6 +34,10 @@ export interface GrantTool {
   missing_tool?: boolean;
   is_enabled?: boolean;
   read_only_hint?: boolean;
+  code_inspection?: boolean;
+  free_form_code?: boolean;
+  shadowed?: boolean;
+  is_supported?: boolean;
   access_rules?: { action: string; is_enabled: boolean }[];
   approval_workflow_id?: string | null;
 }
@@ -114,7 +118,13 @@ export function withReadMode(
   if (mode !== 'approve_changes') return { ...scope, read_only: false };
   const rules = [...(scope.rules ?? [])];
   for (const tool of tools) {
-    if (tool.read_only_hint || tool.missing_tool) continue;
+    if (
+      tool.read_only_hint ||
+      tool.code_inspection ||
+      tool.missing_tool ||
+      (tool.source === 'builtin' && tool.name === 'get_approval_status')
+    )
+      continue;
     const builtin = tool.source === 'builtin';
     if (!builtin && (tool.source !== 'mcp' || !tool.upstream_name)) continue;
     const selected =
@@ -136,7 +146,7 @@ export function withReadMode(
       continue;
     rules.push({ ...id, decision: 'require_approval' });
   }
-  return { ...scope, read_only: false, rules };
+  return { ...scope, read_only: false, approve_changes: true, rules };
 }
 
 /**
@@ -186,12 +196,34 @@ export function scopeDecisions(
           source: 'Disabled in All tools',
           restriction: 'deny' as const,
         };
-      if (scope.read_only && !tool.read_only_hint)
+      if (tool.shadowed || tool.is_supported === false)
+        return {
+          ...base,
+          included: false,
+          source: tool.shadowed
+            ? 'Hidden by a name conflict'
+            : 'Unavailable in All tools',
+          restriction: 'deny' as const,
+        };
+      if (scope.read_only && !tool.read_only_hint && !tool.code_inspection)
         return {
           ...base,
           included: false,
           source: 'Strict read-only excludes writes',
           restriction: 'deny' as const,
+        };
+      if (
+        scope.approve_changes &&
+        !tool.read_only_hint &&
+        rule?.decision !== 'deny'
+      )
+        return {
+          ...base,
+          included: true,
+          source: tool.code_inspection
+            ? 'Inspected reads run'
+            : 'Changes need approval',
+          restriction: 'require_approval' as const,
         };
       if (rule)
         return {

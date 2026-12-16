@@ -1,3 +1,4 @@
+import { hasPermission, type UserPermissions } from '../permissions';
 import { openRuleEditor } from '../utils/rule-motion';
 import { LitElement, html, css, nothing } from 'lit';
 import { ruleActionMeta } from '../utils/rule-actions';
@@ -57,6 +58,8 @@ class FrameResizeObserver extends ResizeObserver {
 provideResizeObserver(FrameResizeObserver);
 
 export type ToolWithRules = Omit<Tool, 'access_rules'> & {
+  in_tool_sets?: boolean | null;
+  code_inspection?: boolean;
   access_rules?: AccessRuleSummary[];
 };
 
@@ -122,6 +125,10 @@ const GROUP_TOOL_LIMIT = 25;
 
 @customElement('tools-editor-component')
 export class ToolsEditorComponent extends LitElement {
+  @property({ attribute: false }) permissions: UserPermissions;
+  private can(permission: string): boolean {
+    return hasPermission(this.permissions, permission);
+  }
   @property({ attribute: false }) mcpDefault: McpDefault | null = null;
   /** Server-wide access messages computed before any search/filter is applied. */
   @property({ attribute: false }) serverAccess: Record<string, string> = {};
@@ -1197,7 +1204,7 @@ export class ToolsEditorComponent extends LitElement {
       </p>
       ${server.status === 'error' ? html`<p class="problem">${server.last_error || 'Preloop could not reach this server. Check its address and authentication, then refresh its tools.'}</p>` : nothing}
       ${
-        readOnly
+        readOnly || !this.can('edit_mcp_servers')
           ? nothing
           : html`
               ${
@@ -1224,7 +1231,9 @@ export class ToolsEditorComponent extends LitElement {
   private _renderGroupActions(group: ToolGroup, readOnly: boolean) {
     const server = group.server;
     return html` ${
-      group.type === 'imported' && this.mode === 'global'
+      group.type === 'imported' &&
+      this.mode === 'global' &&
+      this.can('delete_mcp_servers')
         ? html`<div
             class="section-actions"
             @click=${(e: Event) => e.stopPropagation()}
@@ -1242,7 +1251,16 @@ export class ToolsEditorComponent extends LitElement {
         : ''
     }
     ${
-      group.type === 'mcp' && server && this.mode === 'global' && !readOnly
+      group.type === 'mcp' &&
+      server &&
+      this.mode === 'global' &&
+      !readOnly &&
+      [
+        'edit_mcp_servers',
+        'manage_mcp_servers',
+        'delete_mcp_servers',
+        'manage_tools',
+      ].some((p) => this.can(p))
         ? html`
             <div
               class="section-actions"
@@ -1270,7 +1288,7 @@ export class ToolsEditorComponent extends LitElement {
                       : nothing
                   }
                   ${
-                    server.auth_type === 'oauth'
+                    this.can('edit_mcp_servers') && server.auth_type === 'oauth'
                       ? html`
                           <sl-menu-item
                             data-testid="oauth-connect"
@@ -1293,36 +1311,56 @@ export class ToolsEditorComponent extends LitElement {
                         `
                       : ''
                   }
-                  <sl-menu-item
-                    data-action="refresh"
-                    aria-label="Refresh tools"
-                    @click=${() => this.dispatchEvent(new CustomEvent('scan-server', { detail: group.id }))}
-                    >Refresh tools</sl-menu-item
-                  >
-                  <sl-menu-item
-                    data-action="suggest"
-                    data-testid="suggest-server-rules"
-                    @click=${() => this.dispatchEvent(new CustomEvent('suggest-rules', { detail: group.id }))}
-                    >Write rules for multiple tools</sl-menu-item
-                  >
-                  <sl-menu-item
-                    data-action="edit"
-                    aria-label=${`Edit server ${group.name}`}
-                    @click=${() => this.dispatchEvent(new CustomEvent('edit-server', { detail: server }))}
-                    >Edit server</sl-menu-item
-                  >
-                  <sl-menu-item
-                    data-action="add-rule"
-                    @click=${(e: Event) => openRuleEditor(e.currentTarget as HTMLElement, undefined, undefined, { server: server.id })}
-                    >Add a rule</sl-menu-item
-                  >
-                  <sl-divider></sl-divider>
-                  <sl-menu-item
-                    data-action="delete"
-                    aria-label=${`Delete server ${group.name}`}
-                    @click=${() => void this._confirmDeleteServer(group)}
-                    >Delete server</sl-menu-item
-                  >
+                  ${
+                    this.can('manage_mcp_servers')
+                      ? html`<sl-menu-item
+                          data-action="refresh"
+                          aria-label="Refresh tools"
+                          @click=${() => this.dispatchEvent(new CustomEvent('scan-server', { detail: group.id }))}
+                          >Refresh tools</sl-menu-item
+                        >`
+                      : nothing
+                  }
+                  ${
+                    this.can('manage_tools')
+                      ? html`<sl-menu-item
+                          data-action="suggest"
+                          data-testid="suggest-server-rules"
+                          @click=${() => this.dispatchEvent(new CustomEvent('suggest-rules', { detail: group.id }))}
+                          >Write rules for multiple tools</sl-menu-item
+                        >`
+                      : nothing
+                  }
+                  ${
+                    this.can('edit_mcp_servers')
+                      ? html`<sl-menu-item
+                          data-action="edit"
+                          aria-label=${`Edit server ${group.name}`}
+                          @click=${() => this.dispatchEvent(new CustomEvent('edit-server', { detail: server }))}
+                          >Edit server</sl-menu-item
+                        >`
+                      : nothing
+                  }
+                  ${
+                    this.can('manage_tools')
+                      ? html`<sl-menu-item
+                          data-action="add-rule"
+                          @click=${(e: Event) => openRuleEditor(e.currentTarget as HTMLElement, undefined, undefined, { server: server.id })}
+                          >Add a rule</sl-menu-item
+                        >`
+                      : nothing
+                  }
+                  ${
+                    this.can('delete_mcp_servers')
+                      ? html`<sl-divider></sl-divider>
+                          <sl-menu-item
+                            data-action="delete"
+                            aria-label=${`Delete server ${group.name}`}
+                            @click=${() => void this._confirmDeleteServer(group)}
+                            >Delete server</sl-menu-item
+                          >`
+                      : nothing
+                  }
                 </sl-menu>
               </sl-dropdown>
             </div>
@@ -1358,7 +1396,8 @@ export class ToolsEditorComponent extends LitElement {
             rank === DESCRIPTION_ONLY_RANK ? 'mentioned in description' : ''
           }
           .mode=${this.mode}
-          .readOnly=${readOnly}
+          .sharedServer=${readOnly}
+          .readOnly=${readOnly || (this.mode === 'global' && !this.can('manage_tools'))}
           .tool=${{ ...tool, is_enabled: toolIsEnabled }}
           .usageStat=${this.toolStats[tool.name] || null}
           .accessRules=${rules}
@@ -1419,7 +1458,10 @@ export class ToolsEditorComponent extends LitElement {
                 >
                   No tools${this.filterText ? ' matching filter' : ''}.
                   ${
-                    group.type === 'mcp' && this.mode === 'global' && !readOnly
+                    group.type === 'mcp' &&
+                    this.mode === 'global' &&
+                    !readOnly &&
+                    this.can('manage_mcp_servers')
                       ? html`<sl-button
                           size="small"
                           variant="text"

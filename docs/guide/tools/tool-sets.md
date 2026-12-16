@@ -5,21 +5,38 @@ A tool set groups tools from selected servers and can add its own rules. A suppo
 ## Choose a tool set
 
 1. Open **Tools**. The **Tool set** switcher starts at **All tools**, the account endpoint.
-2. Choose **+ New tool set**. Enter a name, optionally select **Read-only**, and pick whole servers. The name supplies an endpoint slug, which you can edit under **Tool set settings**.
-3. Choose **Create tool set**. Search the catalogue to include or exclude individual tools, review inherited account rules, and add tool set rules. Choose **Save changes**.
+2. Choose **+ New tool set**. Enter a name, optionally select **Read-only**, and pick individual tools or whole servers. The name supplies an endpoint slug, which you can edit under **Tool set settings**.
+3. Review the count and expand **Excluded tools** to see why a selection is unavailable. Choose **Create tool set**.
 4. Choose **Connect an agent** to copy the selected tool set’s setup command or URL. For example, the Support tool set is available at `https://example.com/mcp/v1/sets/support`.
 
 ## Add rules to a tool set
 
-Select **Read-only** to include only tools whose server explicitly advertises
-`readOnlyHint: true`. A missing hint excludes the tool. A later scan updates
-the read-only selection. Choose **Deny** or **Require approval** beside a tool
-to tighten access for the tool set. **Allow within tool set** keeps account-wide approval
-and denial rules in force. A tool set approval uses the account’s default workflow
-when the account has no stricter rule. Calls requiring approval are blocked
-when no workflow is available. If the tool set excludes or gates
-`get_approval_status`, keep the original MCP call open. It waits for the
-decision and rechecks access before running the approved operation.
+**Read-only** requires a positive server read-only hint. A search tool without
+one is excluded. On an execute tool with a configured inspection profile,
+Preloop checks the submitted code before each call. Only verified reads pass.
+Writes and uncertain code are refused even if an account rule would ask for
+approval. A later scan updates the selection.
+
+**Reads run, changes need approval** allows hinted reads and verified code
+reads through the set. Other calls need approval, including newly discovered
+tools on a selected server. For an individual execute tool, you can also deny
+deletes and require approval for other writes. Without an inspection profile,
+conditional presets require approval for every call.
+
+Account rules still apply. A set uses the default workflow when there is no
+stricter account rule. Without a workflow, a call that needs approval is blocked.
+Every enabled set includes `get_approval_status` for the caller’s own held calls.
+It checks ownership before returning status or results and rechecks access
+before replay. Starting a new request with `ask_user` or `request_approval`
+requires access to that tool.
+
+## See your assignments
+
+**What you can call** shows the intersection of direct and team assignments.
+**View full account catalogue** shows the other tools your role can see.
+**Connect an agent** includes the selected endpoint. When several sets apply,
+using any one of their URLs still enforces the intersection. **Connected
+clients** lists the member and team assignments alongside any client binding.
 
 Policy YAML includes the `tool_sets` section. Members and rules refer to
 servers by name and tools by upstream name. Import updates matching slugs

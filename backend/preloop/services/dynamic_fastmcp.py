@@ -2753,7 +2753,7 @@ async def proxied_tool_wrapper({params_str}):
     if snapshot is None:
         return _wrapper_tool_error("Access denied: no active MCP server provides this tool", status="refused")
 
-    if denial := await self._tool_set_refusal(user_context, tool_name, snapshot):
+    if denial := await self._tool_set_refusal(user_context, tool_name, snapshot,arguments=arguments):
         return _wrapper_tool_error(denial, status="refused")
     from preloop.services.dynamic_fastmcp import _approved_mcp_route, _approved_identity
     approved_route = _approved_mcp_route.get()
@@ -3604,11 +3604,13 @@ async def proxied_tool_wrapper({params_str}):
             set_details = {}
             set_action = "allow"
             if user_context.tool_surface is not None:
-                set_action, set_name, set_rule = user_context.tool_surface.decision(
+                set_action, set_name, set_rule = await asyncio.to_thread(
+                    user_context.tool_surface.decision,
                     uuid.UUID(snapshot.client_config["server_id"])
                     if snapshot
                     else None,
                     snapshot.upstream_name if snapshot else name,
+                    upstream_arguments if upstream_arguments is not None else arguments,
                 )
                 set_details = {
                     "tool_set": set_name,
@@ -5118,6 +5120,7 @@ async def proxied_tool_wrapper({params_str}):
         snapshot: GrantDispatchSnapshot | None = None,
         *,
         consider_builtin: bool = False,
+        arguments: dict[str, Any] | None = None,
     ) -> str | None:
         """Check the current owner before policy and the concrete upstream before dispatch."""
         surface = getattr(caller, "tool_surface", None)
@@ -5129,8 +5132,12 @@ async def proxied_tool_wrapper({params_str}):
             and any(tool["name"] == name for tool in BUILTIN_TOOLS)
         ):
             return None
-        if snapshot is not None and surface.allows(
-            uuid.UUID(snapshot.client_config["server_id"]), snapshot.upstream_name
+        if (
+            snapshot is not None
+            and arguments is None
+            and surface.allows(
+                uuid.UUID(snapshot.client_config["server_id"]), snapshot.upstream_name
+            )
         ):
             return None
 
@@ -5148,7 +5155,9 @@ async def proxied_tool_wrapper({params_str}):
                     if server:
                         server_id = server.id
                         upstream = _upstream_tool_name(server.tool_prefix, name)
-                decision, set_name, rule = surface.decision(server_id, upstream)
+                decision, set_name, rule = surface.decision(
+                    server_id, upstream, arguments
+                )
                 if decision != "deny" and (
                     server_id or any(tool["name"] == name for tool in BUILTIN_TOOLS)
                 ):
