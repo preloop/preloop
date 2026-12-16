@@ -246,7 +246,9 @@ export class SessionNewDialog extends LitElement {
       label="New session"
       ?open=${this.open}
       @sl-after-hide=${(event: Event) => {
-        if (event.target === event.currentTarget) this.hide();
+        if (event.target !== event.currentTarget) return;
+        this.hide();
+        this.dispatchEvent(new Event('session-new-closed'));
       }}
     >
       ${this.open ? this.renderBody() : nothing}

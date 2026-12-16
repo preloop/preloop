@@ -7205,10 +7205,12 @@ export async function runPresetOnTarget(body: {
 }
 
 export async function getRunners(
-  purpose?: 'sessions'
+  purpose?: 'sessions',
+  signal?: AbortSignal
 ): Promise<RunnerRecord[]> {
   const response = await fetchWithAuth(
-    REST_API_PREFIX + '/runners' + (purpose ? '?purpose=sessions' : '')
+    REST_API_PREFIX + '/runners' + (purpose ? '?purpose=sessions' : ''),
+    signal ? { signal } : undefined
   );
   if (!response.ok) {
     throw new Error('Failed to fetch runners');

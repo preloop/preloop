@@ -18,7 +18,12 @@ import {
 } from '../services/action-catalogue';
 import type { SessionReads } from '../session-reader-data';
 import { consolePage } from './console-page';
-import { runtimeSessionPathRedirect } from '../utils/runtime-session-route';
+import {
+  openSessionWindow,
+  sessionCaseHref,
+  sessionEntryMode,
+  type SessionMode,
+} from '../utils/session-window';
 import type { Membership } from '../hierarchy-api';
 import type { SupportAssistant } from './support-assistant';
 import type { NavAccess, NavEntry } from './console-navigation';
@@ -93,6 +98,7 @@ export interface FindResult {
   group?: string;
   /** Canonical session id (runtime id or `thread-` alias) for Open in window. */
   runtimeSessionId?: string;
+  sessionMode?: SessionMode;
   /** Leading phrases that select an action (`invite`). */
   phrases?: readonly string[];
   /** Other authorized names, e.g. a person's username. */
@@ -256,6 +262,16 @@ export function pageResults(
   }
   return [...rows.values()];
 }
+
+export const NEW_SESSION_ACTION: FindResult = {
+  kind: 'action',
+  id: 'session.start',
+  label: 'New session',
+  detail: 'Sessions · Choose a runner and workspace',
+  icon: 'plus-circle',
+  href: '/console/sessions?dialog=new-session',
+  phrases: ['start a session', 'start session'],
+};
 
 const SUPPORT_ACTION: FindResult = {
   kind: 'action',
@@ -636,14 +652,6 @@ const searchSessionNames: ObjectSearch = async (query, signal) => {
     });
 };
 
-/** The available name searches are independent. Keep successful matches
- * and a retry when a sibling read fails. */
-class PartialSearch extends Error {
-  constructor(readonly matches: FindResult[]) {
-    super('Some matches are unavailable.');
-  }
-}
-
 /** Keep transcripts out of Find and open only the exact returned target. */
 export async function searchSessions(
   reads: SessionReads,
@@ -661,13 +669,14 @@ export async function searchSessions(
       include_snippet_text: false,
     }).fresh;
     const matches = page.items.flatMap((row) => {
-      const href = row.runtime_session_id
-        ? sessionHref(row.runtime_session_id)
-        : row.conversation_id &&
-          '/console/flow-conversations/' +
-            encodeURIComponent(row.conversation_id) +
-            '/talk';
-      if (!href) return [];
+      // The canonical id: the runtime session, or the hosted thread alias.
+      // Both open the case and both get Open in window.
+      const canonical =
+        row.runtime_session_id ||
+        (row.conversation_id ? 'thread-' + row.conversation_id : '');
+      if (!canonical) return [];
+      const sessionMode = sessionEntryMode(row);
+      const href = sessionCaseHref(canonical, { mode: sessionMode });
       const date = new Date(row.last_activity_at || row.started_at);
       const time = Number.isFinite(date.valueOf())
         ? date.toLocaleString(undefined, {
@@ -691,7 +700,8 @@ export async function searchSessions(
           kind: 'object' as const,
           group: 'Sessions',
           id: 'session:' + row.id,
-          runtimeSessionId: row.runtime_session_id || undefined,
+          runtimeSessionId: canonical,
+          sessionMode,
           label: row.display_title,
           detail,
           aliases: [
@@ -936,13 +946,19 @@ export class ConsoleFindDialog extends LitElement {
   }
 
   private get _availableActions(): FindResult[] {
-    return this._canOpenSupport
-      ? [...this.actions, SUPPORT_ACTION]
-      : this.actions;
+    const rows = [...this.actions];
+    if (this._canOpenSupport) rows.push(SUPPORT_ACTION);
+    if (this.sessionSearch && this.canStartSession)
+      rows.push(NEW_SESSION_ACTION);
+    return rows;
   }
 
   /** Server name search for this person, or none. */
   @property({ attribute: false }) search: ObjectSearch | null = null;
+  /** A separate, audited read. Only an explicit request may send words here. */
+  @property({ attribute: false }) sessionSearch: ObjectSearch | null = null;
+  @property({ attribute: false }) canStartSession = false;
+  @property() account = '';
   /** Account and identity; a change drops matches of the previous one. */
   @property() scope = '';
   /** Offer Ask the Preloop agent; the panel explains when it cannot answer. */
@@ -955,6 +971,10 @@ export class ConsoleFindDialog extends LitElement {
   @state() private _objects: FindResult[] = [];
   @state() private _searching = false;
   @state() private _searchFailed = false;
+  @state() private _sessions: FindResult[] = [];
+  @state() private _sessionStatus: 'idle' | 'pending' | 'done' | 'failed' =
+    'idle';
+  private _sessionController?: AbortController;
 
   @query('dialog') private _dialog?: HTMLDialogElement;
   @query('input.words') private _input?: HTMLInputElement;
@@ -1075,6 +1095,15 @@ export class ConsoleFindDialog extends LitElement {
       }
       .field:focus-within {
         border-color: var(--sl-color-primary-600);
+      }
+      .session-scope {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-top: 8px;
+      }
+      .search-sessions {
+        flex: none;
       }
       [role='listbox'] {
         margin-top: 4px;
@@ -1204,7 +1233,12 @@ export class ConsoleFindDialog extends LitElement {
   };
 
   protected override willUpdate(changed: Map<string, unknown>): void {
-    if (changed.has('scope') && changed.get('scope') !== undefined) {
+    if (
+      (changed.has('scope') && changed.get('scope') !== undefined) ||
+      (changed.has('sessionSearch') &&
+        !this.sessionSearch &&
+        changed.get('sessionSearch'))
+    ) {
       // Another account: nothing typed or found for the last one stays.
       clearFindCache();
       this._cancelSearch();
@@ -1216,6 +1250,10 @@ export class ConsoleFindDialog extends LitElement {
   }
 
   private _cancelSearch(): void {
+    this._sessionController?.abort();
+    this._sessionController = undefined;
+    this._sessions = [];
+    this._sessionStatus = 'idle';
     clearTimeout(this._timer);
     this._timer = undefined;
     this._controller?.abort();
@@ -1224,14 +1262,68 @@ export class ConsoleFindDialog extends LitElement {
     this._searching = false;
   }
 
+  private get _searchWords(): string {
+    const q = normalizeFindText(this._query);
+    return q.length > 256 || q.includes('@') || /^invite(?: |$)/u.test(q)
+      ? ''
+      : q;
+  }
+
+  private get _canSearchSessions(): boolean {
+    return this._sessionStatus === 'idle' || this._sessionStatus === 'failed';
+  }
+
+  private renderSessionSearch(): unknown {
+    if (!this.sessionSearch) return nothing;
+    const note = {
+      idle: 'Session searches are logged.',
+      pending: 'Searching session titles…',
+      failed: 'Session search failed. Try again.',
+      done: this._sessions.length
+        ? 'Session matches included.'
+        : 'No matching sessions.',
+    };
+    return html`<div class="session-scope">
+      <button
+        class="button search-sessions"
+        type="button"
+        aria-describedby="${this._uid}-session-note"
+        ?disabled=${!this._searchWords || !this._canSearchSessions}
+        @click=${this._searchSessions}
+      >
+        Search sessions
+      </button>
+      <span class="meta" role="status" id="${this._uid}-session-note"
+        >${note[this._sessionStatus]}</span
+      >
+    </div>`;
+  }
+
+  private async _searchSessions(): Promise<void> {
+    const q = this._searchWords;
+    if (!this.sessionSearch || !q || !this._canSearchSessions) return;
+    this._input?.focus();
+    const controller = new AbortController();
+    this._sessionController = controller;
+    this._sessionStatus = 'pending';
+    try {
+      const rows = await this.sessionSearch(q, controller.signal);
+      if (controller.signal.aborted) return;
+      this._sessions = rows;
+      this._sessionStatus = 'done';
+    } catch {
+      if (!controller.signal.aborted) this._sessionStatus = 'failed';
+    }
+  }
+
   private _onInput(value: string): void {
     this._query = value;
     this._moved = false;
     this._active = 0;
     this._searchFailed = false;
     this._cancelSearch();
-    const q = normalizeFindText(value);
-    if (!q || !this.search || q.length > 200) {
+    const q = this._searchWords;
+    if (!q || !this.search) {
       this._objects = [];
       return;
     }
@@ -1257,10 +1349,10 @@ export class ConsoleFindDialog extends LitElement {
       cachePut(key, rows);
       this._replaceObjects(rows);
       this._searchFailed = false;
-    } catch (error) {
+    } catch {
       if (generation !== this._generation) return;
-      objectCache.delete(key);
-      this._objects = error instanceof PartialSearch ? error.matches : [];
+      this._objects = [];
+      clearFindCache();
       this._searchFailed = true;
     } finally {
       if (generation === this._generation) {
@@ -1295,7 +1387,12 @@ export class ConsoleFindDialog extends LitElement {
   }
 
   private _retry(): void {
-    this._onInput(this._query);
+    // Retrying object discovery must never repeat an audited session read.
+    const q = this._searchWords;
+    if (!q || !this.search) return;
+    this._searching = true;
+    this._searchFailed = false;
+    void this._runSearch(q, `${this.scope}\u0000${q}`);
     this._input?.focus();
   }
 
@@ -1363,12 +1460,10 @@ export class ConsoleFindDialog extends LitElement {
 
   render() {
     const groups = this._open
-      ? findGroups(
-          this._query,
-          this.pages,
-          this._availableActions,
-          this._objects
-        )
+      ? findGroups(this._query, this.pages, this._availableActions, [
+          ...this._objects,
+          ...this._sessions,
+        ])
       : [];
     const flat = groups.flatMap((group) => group.results);
     const chosen = this._chosen;
@@ -1386,27 +1481,15 @@ export class ConsoleFindDialog extends LitElement {
     const listId = `${this._uid}-list`;
     const optionId = (i: number) => `${this._uid}-opt-${i}`;
     const count = flat.length;
-    const kinds = ['pages'];
-    if (
-      this.search &&
-      this.pages.some((page) => page.href === '/console/agents')
-    )
-      kinds.push('agents');
-    if (
-      this.search &&
-      this.pages.some((page) => page.href === '/console/flows')
-    )
-      kinds.push('flows');
-    if (
-      this.search &&
-      this.pages.some((page) => page.href === '/console/sessions')
-    )
-      kinds.push('sessions');
-    if (this.actions.length) kinds.push('actions');
-    const last = kinds.pop();
-    const prompt = kinds.length
-      ? `Find ${kinds.join(', ')} and ${last}`
-      : 'Find pages';
+    const hasActions = this._availableActions.length > 0;
+    const prompt =
+      this.search || this.sessionSearch
+        ? hasActions
+          ? 'Find a page, object or action'
+          : 'Find a page or object'
+        : hasActions
+          ? 'Find a page or action'
+          : 'Find a page';
     return html`${this._renderTrigger()}
       <dialog
         aria-labelledby="${this._uid}-title"
@@ -1455,6 +1538,7 @@ export class ConsoleFindDialog extends LitElement {
                       @keydown=${(e: KeyboardEvent) => this._onKeydown(e, flat, activeIndex)}
                     />
                   </div>
+                  ${this.renderSessionSearch()}
                   <div id=${listId} role="listbox" aria-label="Results">
                     ${groups.map(
                       (group) =>
@@ -1543,6 +1627,7 @@ export class ConsoleFindDialog extends LitElement {
                     hasQuery &&
                     !count &&
                     !this._searching &&
+                    this._sessionStatus === 'idle' &&
                     !this._searchFailed
                       ? html`<p class="meta">No matches. Try another name.</p>`
                       : nothing
@@ -1578,6 +1663,32 @@ export class ConsoleFindDialog extends LitElement {
                   >
                     Cancel
                   </button>
+                  ${
+                    sessionId && this.account
+                      ? html`<a
+                          class="button session-window"
+                          href=${sessionCaseHref(sessionId, { mode: active.sessionMode })}
+                          @click=${(event: MouseEvent) => {
+                            const outcome = openSessionWindow(
+                              event,
+                              this.account,
+                              sessionId,
+                              { mode: active.sessionMode }
+                            );
+                            if (outcome === 'window' || outcome === 'tab')
+                              this.close();
+                            else if (
+                              outcome === 'link' ||
+                              outcome === 'narrow'
+                            ) {
+                              event.preventDefault();
+                              this._choose(active);
+                            }
+                          }}
+                          >Open in window</a
+                        >`
+                      : nothing
+                  }
                   <button
                     class="button primary"
                     type="button"

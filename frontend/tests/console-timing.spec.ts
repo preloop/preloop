@@ -606,6 +606,147 @@ async function measure(
   }
 }
 
+test('Runs restores the exact focused row and offset after page 50 on the rail', async ({
+  browser,
+}) => {
+  const storageState = await signIn(browser, 'northwind-scale', 'new');
+  const context = await browser.newContext({
+    baseURL,
+    storageState,
+    hasTouch: true,
+    reducedMotion: 'reduce',
+    viewport: { width: 820, height: 900 },
+  });
+  try {
+    await localOnly(context);
+    const page = await context.newPage();
+    const path = '/console/runs?group=flow&range=30d&q=flow#work';
+    await page.goto(path);
+    const runs = page.locator('console-runs-page');
+    await runs.locator('.group button.toggle').first().press('Enter');
+    const more = runs.locator('[data-more="members"]');
+    await more.waitFor();
+    await expect(runs.locator('.group-tools .grow')).toContainText('50 of ');
+    // Keep focus away from the paging control until page 50. Scrolling
+    // it into view earlier also activates automatic paging.
+    for (let i = 1; i < 50; i++) {
+      await more.evaluate((button: HTMLButtonElement) => button.click());
+      await expect(runs.locator('.group-tools .grow')).toContainText(
+        ((i + 1) * 50).toLocaleString('en-US') + ' of '
+      );
+    }
+    await more.focus();
+    const rows = runs.locator('.member a.case');
+    await expect
+      .poll(() =>
+        rows
+          .last()
+          .evaluate((el) =>
+            Number(el.closest('[aria-posinset]')?.getAttribute('aria-posinset'))
+          )
+      )
+      .toBeGreaterThan(2495);
+    const mounted = await rows.count();
+    expect(mounted).toBeLessThan(100);
+    const target = rows.nth(Math.floor(mounted / 2));
+    await target.focus();
+    const focused = runs.locator('.member a.case:focus');
+    const href = await focused.getAttribute('href');
+    const body = page.locator('console-shell .main-content').first();
+    const offset = await body.evaluate((el) => el.scrollTop);
+    expect(offset).toBeGreaterThan(0);
+    await page.keyboard.press('Enter');
+    await page.locator('flow-execution-view work-case').first().waitFor();
+    await page.goBack();
+    await expect(page).toHaveURL(new URL(path, baseURL).href);
+    await expect(focused).toHaveAttribute('href', href!);
+    await expect
+      .poll(() => body.evaluate((el) => el.scrollTop))
+      .toEqual(offset);
+  } finally {
+    await context.close();
+  }
+});
+
+test('Sessions keeps page 50 ordered and restores the focused row on Back', async ({
+  browser,
+}) => {
+  const storageState = await signIn(browser, 'northwind-scale', 'new');
+  const context = await browser.newContext({
+    baseURL,
+    storageState,
+    viewport: { width: 1440, height: 900 },
+  });
+  try {
+    await localOnly(context);
+    const page = await context.newPage();
+    await page.goto('/console/sessions');
+    const list = page.locator('session-table');
+    const body = list.locator('tbody');
+    const count = page.locator('sessions-collection .count');
+    for (let i = 1; i <= 50; i++) {
+      await expect(count).toContainText(
+        (i * 50).toLocaleString('en-US') + ' of '
+      );
+      if (i < 50) await body.evaluate((el) => (el.scrollTop = el.scrollHeight));
+    }
+    const summary = await list.evaluate((el) => {
+      const { rows } =
+        el as import('../src/components/session-table').SessionTable;
+      return {
+        distinct: new Set(rows.map((row) => row.id)).size,
+        ordered: rows.every((row, i) => {
+          if (!i) return true;
+          const previous = rows[i - 1];
+          if ((previous.state === 'live') !== (row.state === 'live'))
+            return previous.state === 'live';
+          const elapsed =
+            Date.parse(previous.last_activity_at) -
+            Date.parse(row.last_activity_at);
+          return elapsed > 0 || (elapsed === 0 && previous.id > row.id);
+        }),
+      };
+    });
+    expect(summary).toEqual({ distinct: 2500, ordered: true });
+    expect(await list.locator('tr.data').count()).toBeLessThan(100);
+    await body.evaluate(
+      (el) => (el.scrollTop = el.scrollHeight - el.clientHeight)
+    );
+    // The rendered window can change between focus and Enter. Pin a row
+    // on page 50 and activate the actual keyboard focus.
+    const { target, replay } = await list.evaluate((el) => {
+      const row = (el as import('../src/components/session-table').SessionTable)
+        .rows[2495];
+      return {
+        target: row.id,
+        replay: row.state === 'ended' && !!row.runtime_session_id,
+      };
+    });
+    const link = list.locator(`tr[data-id="${target}"] .subject`);
+    await link.focus();
+    await expect(link).toBeFocused();
+    const href = await link.getAttribute('href');
+    const offset = await body.evaluate((el) => el.scrollTop);
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(new URL(href!, baseURL).href);
+    await expect(
+      page.locator('session-case-view [role=tab][aria-selected=true]')
+    ).toHaveText(replay ? 'Replay' : 'Live');
+    await expect(
+      page.locator(
+        replay
+          ? 'session-case-view preloop-session-observer'
+          : 'session-case-view session-live-transcript'
+      )
+    ).toBeVisible();
+    await page.goBack();
+    await expect(list.locator('.subject:focus')).toHaveAttribute('href', href!);
+    expect(await body.evaluate((el) => el.scrollTop)).toBeCloseTo(offset, 0);
+  } finally {
+    await context.close();
+  }
+});
+
 test('classic Inbox uses the populated strip after Home replaces its temporary link', async ({
   page,
 }) => {
