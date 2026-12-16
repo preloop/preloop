@@ -647,6 +647,67 @@ describe('AgentDetailView in the new console', () => {
     ).to.equal('Activity');
   });
 
+  it('raises no late page error when Notes closes before its box renders', async () => {
+    const errors: unknown[] = [];
+    const onError = (event: ErrorEvent) => errors.push(event.error);
+    const onRejection = (event: PromiseRejectionEvent) =>
+      errors.push(event.reason);
+    window.addEventListener('error', onError);
+    window.addEventListener('unhandledrejection', onRejection);
+    // Hold the live-session read so the person leaves while the box waits.
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    fetchStub.callsFake(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).includes('/operator-notes/session-targets')) {
+          await held;
+          return new Response(JSON.stringify({ sessions: [], total: 0 }), {
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return route(input, init);
+      }
+    );
+    const openNotes = (el: AgentDetailView) =>
+      $(el, '[data-testid="agent-more"]')!
+        .closest('sl-dropdown')!
+        .dispatchEvent(
+          new CustomEvent('sl-select', {
+            detail: { item: { value: 'panel:notes' } },
+          })
+        );
+    try {
+      const el = await mount();
+      await waitUntil(() => $(el, '[data-testid="agent-more"]'));
+      openNotes(el);
+      await waitUntil(() => $(el, 'agent-notes-tab'), 'notes open');
+      ($(el, '.ap-panel-head button') as HTMLButtonElement).click();
+      await el.updateComplete;
+      expect($(el, 'agent-notes-tab')).to.equal(null);
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(errors).to.deep.equal([]);
+      // Activity keeps the page; nothing inside the closed tab took focus.
+      expect(
+        $(el, '[role="tab"][aria-selected="true"]')!.textContent!.trim()
+      ).to.equal('Activity');
+
+      // Opened and kept, focus lands on the box once the read settles.
+      openNotes(el);
+      await waitUntil(
+        () =>
+          $(el, 'agent-notes-tab')?.shadowRoot?.activeElement?.tagName ===
+          'OPERATOR-NOTE-COMPOSER',
+        'composer focus'
+      );
+      expect(errors).to.deep.equal([]);
+    } finally {
+      release();
+      window.removeEventListener('error', onError);
+      window.removeEventListener('unhandledrejection', onRejection);
+    }
+  });
+
   it('keeps Cursor guidance in Rules and More', async () => {
     world.agent = agent({
       agent_kind: 'cursor',
