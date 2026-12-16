@@ -165,7 +165,8 @@ export class HomeMap extends LitElement {
         font-size: var(--console-text-h1);
         font-weight: 600;
       }
-      h1:focus {
+      h1[tabindex='-1']:focus,
+      h1[tabindex='-1']:focus-visible {
         outline: none;
       }
       .state,
@@ -367,6 +368,10 @@ export class HomeMap extends LitElement {
         padding: 8px 14px;
         border-bottom: 1px solid var(--console-hairline);
         overflow-wrap: anywhere;
+      }
+      td:nth-child(2) {
+        overflow-wrap: normal;
+        white-space: nowrap;
       }
       th {
         font-weight: 500;
