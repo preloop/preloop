@@ -119,7 +119,7 @@ function ranked(query: string, rows: readonly FindResult[]): FindResult[] {
 }
 
 /**
- * Exact object names lead, followed by pages, other objects and actions.
+ * Exact titles and names lead, followed by other pages, objects and actions.
  * An empty query lists only the permitted pages.
  */
 export function findGroups(
@@ -154,9 +154,18 @@ export function findGroups(
     rows.push(match);
     groups.set(label, rows);
   }
+  // A page named exactly like an object keeps its keyboard shortcut.
+  // An alias or a partial title should never displace a named object.
+  const pageMatches = ranked(q, pages);
+  const titles = exact.length
+    ? pageMatches.filter((page) => normalizeFindText(page.label) === q)
+    : [];
   return [
-    { label: 'Exact matches', results: exact },
-    { label: 'Pages', results: ranked(query, pages) },
+    { label: 'Exact matches', results: [...titles, ...exact] },
+    {
+      label: 'Pages',
+      results: pageMatches.filter((page) => !titles.includes(page)),
+    },
     ...Array.from(groups, ([label, results]) => ({ label, results })),
     { label: 'Actions', results: ranked(query, actions) },
   ].filter((group) => group.results.length > 0);
