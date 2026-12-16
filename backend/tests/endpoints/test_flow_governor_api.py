@@ -295,3 +295,154 @@ def test_presets_are_never_governed(client, db_session, project) -> None:
     flow.is_preset = True
     db_session.commit()
     assert crud_flow.get_governed(db_session, account_id=flow.account_id) == []
+
+
+def test_scoped_preview_and_inbox(
+    client: Any,
+    db_session: Any,
+    project: Any,
+    reader: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Page after visibility and limit escalations to live overdue holds."""
+    from datetime import UTC, datetime, timedelta
+
+    from preloop.models.crud import console_inbox
+    from preloop.plugins import account_hooks
+
+    reader["r"].prs = [pr(n, author=BOT) for n in (1, 2, 3)]
+    flows = [_governed_flow(client, project) for _ in range(3)]
+    hidden = flows[0]["id"]
+
+    def visible(db: Any, user: Any, kind: str, rows: Any) -> list[Any]:
+        return [r for r in rows if str(r.id) != hidden]
+
+    monkeypatch.setattr(account_hooks, "get_authorizer", lambda: object())
+    monkeypatch.setattr(account_hooks, "filter_viewable", visible)
+    monkeypatch.setattr(module, "filter_viewable", visible)
+    assert client.put(URL, json=POLICY).is_success
+    assert client.get(URL + "/flows/count").json()["total"] == 2
+    from preloop.services import member_scope
+    from uuid import uuid4
+
+    with monkeypatch.context() as restriction:
+        restriction.setattr(member_scope, "own_work_user_id", lambda *_: uuid4())
+        assert client.get(URL + "/flows/count").json()["total"] == 0
+        assert client.get(URL + "/flows").json()["flows"] == []
+        assert (
+            client.post(URL + "/evaluate", json={"flow_id": flows[1]["id"]}).status_code
+            == 404
+        )
+    params = {"policy": POLICY, "limit": 1, "revision": 1}
+    first = client.post(URL + "/evaluate", json=params).json()
+    assert len(first["flows"]) == 1
+    second = client.post(
+        URL + "/evaluate", json={**params, "after": first["next_after"]}
+    ).json()
+    assert {r["flow_id"] for r in first["flows"] + second["flows"]} == {
+        f["id"] for f in flows[1:]
+    }
+    assert second["next_after"] is None
+    assert (
+        client.post(URL + "/evaluate", json={**params, "revision": 0}).status_code
+        == 412
+    )
+    for i, flow in enumerate(flows):
+        crud_flow_execution.record_precheck_skip(
+            db_session,
+            flow_id=flow["id"],
+            reason="held",
+            summary="Held",
+            now=datetime.now(UTC) - timedelta(hours=8 if i < 2 else 1),
+            trigger_event_details={
+                "payload": {
+                    "precheck": {
+                        "reason": "held",
+                        "governor": {"held_by": "bot_pr_cap", "policy_revision": 1},
+                    }
+                }
+            },
+        )
+    held = client.get(URL + "/flows", params={"held": True}).json()["flows"]
+    assert len(held) == 2
+    [link] = [row["inbox_id"] for row in held if row["inbox_id"]]
+    assert link == "governor-hold:" + flows[1]["id"]
+    assert client.get(URL + "?summary=true").json()["active_holds"] == []
+    from preloop.models.crud import crud_user
+
+    target = crud_flow.get(db_session, id=flows[1]["id"])
+    user = crud_user.get(db_session, id=target.created_by_user_id)
+    access = console_inbox.InboxAccess(view_flows=True)
+
+    def entries() -> list[Any]:
+        return console_inbox.read_page(
+            db_session,
+            user,
+            access,
+            state="waiting",
+            kind="limits",
+            search="flow governor",
+            since=None,
+            cursor=None,
+            limit=50,
+        )[0]
+
+    assert [row["id"] for row in entries()] == [link]
+    assert (
+        console_inbox.read_counts(
+            db_session, user, access, search="flow governor", since=None
+        )["waiting"]
+        == 1
+    )
+    from preloop.models.crud.attention_dismissal import crud_attention_dismissal
+
+    crud_attention_dismissal.upsert(
+        db_session,
+        account_id=user.account_id,
+        item_id=link,
+        fingerprint=entries()[0]["fingerprint"],
+        reason="dismissed",
+        dismissed_by_user_id=user.id,
+    )
+    assert entries() == []
+    assert not any(
+        row["inbox_id"] for row in client.get(URL + "/flows?held=true").json()["flows"]
+    )
+    assert crud_attention_dismissal.delete_by_item(
+        db_session, account_id=user.account_id, item_id=link
+    )
+    assert [row["id"] for row in entries()] == [link]
+    assert client.put(URL, json={**POLICY, "escalate_after_hours": None}).is_success
+    assert entries() == []
+
+
+def test_cached_revision_cannot_overwrite_another_save(db_engine: Any) -> None:
+    """An old SQLAlchemy identity must not survive the row lock."""
+    from sqlalchemy.orm import Session
+    from preloop.models import models
+    from preloop.models.crud import crud_account, crud_flow_governor_policy as policy
+    from preloop.models.crud.flow_governor_policy import GovernorRevisionConflictError
+
+    with Session(db_engine, expire_on_commit=False) as one, Session(db_engine) as two:
+        account = crud_account.create(one, obj_in={"organization_name": "Example"})
+        try:
+
+            def save(db: Session, expected: int) -> models.FlowGovernorPolicy:
+                return policy.replace(
+                    db,
+                    account_id=account.id,
+                    enabled=False,
+                    rules=[],
+                    escalate_after_hours=None,
+                    expected_revision=expected,
+                )
+
+            first = save(one, 0)
+            assert save(two, 1).revision == 2
+            with pytest.raises(GovernorRevisionConflictError):
+                save(one, first.revision)
+            assert first.revision == 2
+        finally:
+            one.rollback()
+            one.delete(account)
+            one.commit()

@@ -12969,6 +12969,14 @@ paths:
       operationId: read_flow_governor_api_v1_flow_governor_get
       security:
       - bearerAuth: []
+      parameters:
+      - name: summary
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Summary
       responses:
         '200':
           description: Successful Response
@@ -12976,6 +12984,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FlowGovernorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
         '401':
           description: Invalid or expired credential
         '403':
@@ -12995,6 +13009,13 @@ paths:
       security:
       - bearerAuth: []
       parameters:
+      - name: summary
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Summary
       - name: If-Match
         in: header
         required: false
@@ -13028,6 +13049,139 @@ paths:
           description: If-Match named another revision; nothing changed.
         '422':
           description: A rule is not valid.
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/flow-governor/flows/count:
+    get:
+      tags:
+      - flows
+      summary: Count Participants
+      description: Count covered flows and live holds without reading tracker state.
+      operationId: count_participants_api_v1_flow_governor_flows_count_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+          default: ''
+          title: Q
+      - name: held
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Held
+      - name: flow_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Flow Id
+      - name: execute
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Execute
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GovernorParticipantCounts'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/flow-governor/flows:
+    get:
+      tags:
+      - flows
+      summary: List Participants
+      description: Show participating flows, the latest hold receipt and overdue links.
+      operationId: list_participants_api_v1_flow_governor_flows_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+          default: ''
+          title: Q
+      - name: held
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Held
+      - name: flow_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Flow Id
+      - name: after
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: After
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GovernorParticipantPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
         '401':
           description: Invalid or expired credential
         '403':
@@ -33931,13 +34085,13 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
-  /api/v1/flow-change-proposals:
+  /api/v1/flow-change-proposals/count:
     get:
       tags:
       - Flows
-      summary: List Proposals
-      description: List reviewable changes and decisions in the signed-in account.
-      operationId: list_proposals_api_v1_flow_change_proposals_get
+      summary: Count Proposals
+      description: Count visible proposals and distinct targets independently of paging.
+      operationId: count_proposals_api_v1_flow_change_proposals_count_get
       security:
       - bearerAuth: []
       parameters:
@@ -33955,6 +34109,251 @@ paths:
             type: string
           - type: 'null'
           title: Status
+      - name: flow_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Flow Id
+      - name: since
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Since
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+          default: ''
+          title: Q
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProposalCounts'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/flow-change-proposals/targets:
+    get:
+      tags:
+      - Flows
+      summary: Proposal Targets
+      description: Group by target inside the current search and time window.
+      operationId: proposal_targets_api_v1_flow_change_proposals_targets_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: after
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: After
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - pending
+            - accepted
+            - rejected
+            - applied
+            - stale
+            type: string
+          - type: 'null'
+          title: Status
+      - name: flow_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Flow Id
+      - name: since
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Since
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+          default: ''
+          title: Q
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProposalTargetPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/flow-change-proposals/summaries:
+    get:
+      tags:
+      - Flows
+      summary: Proposal Summaries
+      description: Leave long diffs and citations for a fresh read of the selected
+        digest.
+      operationId: proposal_summaries_api_v1_flow_change_proposals_summaries_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: after
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: After
+      - name: order
+        in: query
+        required: false
+        schema:
+          enum:
+          - pending
+          - newest
+          - oldest
+          - flow
+          type: string
+          default: pending
+          title: Order
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - pending
+            - accepted
+            - rejected
+            - applied
+            - stale
+            type: string
+          - type: 'null'
+          title: Status
+      - name: flow_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Flow Id
+      - name: since
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Since
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+          default: ''
+          title: Q
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProposalSummaryPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/flow-change-proposals:
+    get:
+      tags:
+      - Flows
+      summary: List Proposals
+      description: List reviewable changes and decisions in the signed-in account.
+      operationId: list_proposals_api_v1_flow_change_proposals_get
+      security:
+      - bearerAuth: []
+      parameters:
       - name: after
         in: query
         required: false
@@ -33973,6 +34372,46 @@ paths:
           minimum: 1
           default: 20
           title: Limit
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - pending
+            - accepted
+            - rejected
+            - applied
+            - stale
+            type: string
+          - type: 'null'
+          title: Status
+      - name: flow_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Flow Id
+      - name: since
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Since
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+          default: ''
+          title: Q
       responses:
         '200':
           description: Successful Response
@@ -77382,6 +77821,29 @@ components:
           - type: 'null'
           title: Flow Id
           description: One flow; omitted means every flow that obeys the governor.
+        after:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: After
+        limit:
+          type: integer
+          maximum: 100.0
+          minimum: 1.0
+          title: Limit
+          default: 100
+        revision:
+          anyOf:
+          - type: integer
+            minimum: 0.0
+          - type: 'null'
+          title: Revision
+        q:
+          type: string
+          maxLength: 200
+          title: Q
+          default: ''
         policy:
           anyOf:
           - $ref: '#/components/schemas/FlowGovernorPolicyDocument'
@@ -77396,6 +77858,12 @@ components:
         policy_revision:
           type: integer
           title: Policy Revision
+        next_after:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Next After
         flows:
           items:
             $ref: '#/components/schemas/GovernorFlowResult'
@@ -77404,8 +77872,8 @@ components:
         truncated:
           type: boolean
           title: Truncated
-          description: More governed flows exist than one dry run evaluates (100);
-            evaluate the rest by flow_id.
+          description: More flows remain. Pass next_after as after with the same draft
+            and revision to evaluate the next page.
           default: false
       type: object
       required:
@@ -77461,6 +77929,83 @@ components:
       - action
       title: GovernorFlowResult
       description: Whether one flow would be held right now.
+    GovernorParticipant:
+      properties:
+        flow_id:
+          type: string
+          format: uuid
+          title: Flow Id
+        flow_name:
+          type: string
+          title: Flow Name
+        execution_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Execution Id
+        held_since:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Held Since
+        governor:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Governor
+        inbox_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Inbox Id
+      type: object
+      required:
+      - flow_id
+      - flow_name
+      title: GovernorParticipant
+      description: One visible flow, including a case and Inbox link only for a live
+        hold.
+    GovernorParticipantCounts:
+      properties:
+        total:
+          type: integer
+          title: Total
+        held:
+          type: integer
+          title: Held
+        matched:
+          type: integer
+          title: Matched
+      type: object
+      required:
+      - total
+      - held
+      - matched
+      title: GovernorParticipantCounts
+      description: Participating, currently waiting and matching flows in the caller's
+        scope.
+    GovernorParticipantPage:
+      properties:
+        flows:
+          items:
+            $ref: '#/components/schemas/GovernorParticipant'
+          type: array
+          title: Flows
+        next_after:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Next After
+      type: object
+      required:
+      - flows
+      - next_after
+      title: GovernorParticipantPage
+      description: Flow names and hold receipts ordered by name and id.
     GrantSample:
       properties:
         available:
@@ -78691,6 +79236,31 @@ components:
           - applied
           - stale
           title: Status
+        current_revision:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Current Revision
+        source_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Source Name
+        source_revision:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Source Revision
+        can_apply:
+          type: boolean
+          title: Can Apply
+          default: false
+        samples:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Samples
         flow_name:
           anyOf:
           - type: string
@@ -88639,6 +89209,33 @@ components:
       type: object
       title: ProofRequest
       description: Exactly one authenticator or recovery proof.
+    ProposalCounts:
+      properties:
+        total:
+          type: integer
+          title: Total
+        matched:
+          type: integer
+          title: Matched
+        pending:
+          type: integer
+          title: Pending
+        targets:
+          type: integer
+          title: Targets
+        matched_targets:
+          type: integer
+          title: Matched Targets
+      additionalProperties: false
+      type: object
+      required:
+      - total
+      - matched
+      - pending
+      - targets
+      - matched_targets
+      title: ProposalCounts
+      description: Visible totals with and without the selected filters.
     ProposalDocument:
       properties:
         project_id:
@@ -88748,6 +89345,109 @@ components:
       - next_after
       title: ProposalPage
       description: One bounded page of proposals visible to the operator.
+    ProposalSummary:
+      properties:
+        digest:
+          type: string
+          title: Digest
+        flow_id:
+          type: string
+          format: uuid
+          title: Flow Id
+        flow_name:
+          type: string
+          title: Flow Name
+        reason:
+          type: string
+          title: Reason
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        status:
+          type: string
+          enum:
+          - pending
+          - accepted
+          - rejected
+          - applied
+          - stale
+          title: Status
+      additionalProperties: false
+      type: object
+      required:
+      - digest
+      - flow_id
+      - flow_name
+      - reason
+      - created_at
+      - status
+      title: ProposalSummary
+      description: Signed document identity and the fields needed by a collapsed row.
+    ProposalSummaryPage:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/ProposalSummary'
+          type: array
+          title: Items
+        next_after:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Next After
+      additionalProperties: false
+      type: object
+      required:
+      - items
+      - next_after
+      title: ProposalSummaryPage
+      description: A bounded page ordered by the chosen field and a unique tie breaker.
+    ProposalTarget:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        flow_name:
+          type: string
+          title: Flow Name
+        matched:
+          type: integer
+          title: Matched
+        pending:
+          type: integer
+          title: Pending
+      additionalProperties: false
+      type: object
+      required:
+      - id
+      - flow_name
+      - matched
+      - pending
+      title: ProposalTarget
+      description: The proposals matching one authorized target in the current window.
+    ProposalTargetPage:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/ProposalTarget'
+          type: array
+          title: Items
+        next_after:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Next After
+      additionalProperties: false
+      type: object
+      required:
+      - items
+      - next_after
+      title: ProposalTargetPage
+      description: A bounded page of matching targets ordered by name and id.
     ProviderSeatRead:
       properties:
         id:

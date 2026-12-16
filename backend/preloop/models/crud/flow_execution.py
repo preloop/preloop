@@ -1092,19 +1092,19 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         Returns:
             Execution ids as strings.
         """
-        rows = (
-            db.query(FlowExecution.id)
-            .join(Flow, Flow.id == FlowExecution.flow_id)
-            .filter(
-                FlowExecution.flow_id == flow_id,
-                Flow.account_id == account_id,
-                FlowExecution.start_time >= since,
+        run = models.FlowExecution
+        recent: Select[Any] = (
+            select(run.id)
+            .join(models.Flow, models.Flow.id == run.flow_id)
+            .where(
+                run.flow_id == flow_id,
+                models.Flow.account_id == account_id,
+                run.start_time >= literal(since),
             )
-            .order_by(FlowExecution.start_time.desc(), FlowExecution.id.desc())
+            .order_by(run.start_time.desc(), run.id.desc())
             .limit(limit)
-            .all()
         )
-        return [str(row[0]) for row in rows]
+        return [str(key) for key in db.scalars(recent)]
 
     def purge_workspace_snapshots(self, db: Session, *, cutoff: Any) -> int:
         """Release terminal and orphaned snapshots; recent active runs retain state."""

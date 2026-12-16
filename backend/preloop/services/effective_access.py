@@ -444,9 +444,7 @@ def preview_access(
     assign_proposal: bool = False,
     private_copy: bool = False,
     invitee: Invitee | None = None,
-    preview_scoped: list[dict[str, Any]] | None = None,
-    preview_rules: tuple[models.ToolConfiguration, list[models.ToolAccessRule]]
-    | None = None,
+    flow: FlowScope | None = None,
 ) -> Preview:
     """Explain the decision a live call would get, without side effects.
 
@@ -848,12 +846,13 @@ def preview_access(
         route = _workflow_route(db, account_id, workflow_id)
     return Preview(
         outcome=outcome,
-        scope="proposed"
-        if preview_rules is not None
-        or preview_scoped is not None
-        or applied
-        or invitee_sources is not None
-        else "saved",
+        scope=(
+            "proposed"
+            if applied
+            or invitee_sources is not None
+            or (flow is not None and flow.proposed)
+            else "saved"
+        ),
         controlling=controlling,
         stages=stages,
         assignments=assignments,

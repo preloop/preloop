@@ -1272,22 +1272,31 @@ export class InboxView extends LitElement {
     const matched = this.counts
       ? matchedCount(this.counts, this.filters)
       : undefined;
+    const hold =
+      this.filters.q.startsWith('governor-hold:') &&
+      this.filters.q === this.linkedItem();
     return html`<div class="filters">
-      <input
-        type="search"
-        aria-label="Search Inbox"
-        placeholder="Search Inbox"
-        maxlength="200"
-        .value=${this.filters.q}
-        @input=${(event: Event) => {
-          const value = (event.target as HTMLInputElement).value;
-          clearTimeout(this.searchTimer);
-          this.searchTimer = window.setTimeout(
-            () => this.set('q', value.trim()),
-            250
-          );
-        }}
-      />
+      ${
+        hold
+          ? html`<sl-button size="small" @click=${() => this.set('q', '')}
+              >Show all holds and limits</sl-button
+            >`
+          : html`<input
+              type="search"
+              aria-label="Search Inbox"
+              placeholder="Search Inbox"
+              maxlength="200"
+              .value=${this.filters.q}
+              @input=${(event: Event) => {
+                const value = (event.target as HTMLInputElement).value;
+                clearTimeout(this.searchTimer);
+                this.searchTimer = window.setTimeout(
+                  () => this.set('q', value.trim()),
+                  250
+                );
+              }}
+            />`
+      }
       <select
         aria-label="Kind"
         @change=${(event: Event) =>
