@@ -506,22 +506,9 @@ export class UpstreamConnections extends LitElement {
     const guards = { signal, isCurrent: current };
     if (scroll) this.loading = true;
     try {
-      if (!current()) return;
-      if (!scroll && this.sourceKeyId) await this.checkKey(guards);
-      if (!current()) return;
-      const all: Connection[] = await request('', 'GET', undefined, guards);
-      if (!current()) return;
-      const eligible =
-        this.inventory &&
-        new Set(
-          this.inventory
-            .filter(
-              (server) =>
-                personalServer(server) &&
-                knownState(server.member_connection_state)
-            )
-            .map((server) => server.id)
-        );
+      const all: Connection[] = await request(
+        this.serverId ? '?server_id=' + encodeURIComponent(this.serverId) : ''
+      );
       const rows = all.filter(
         (r) =>
           (!eligible || eligible.has(r.server_id)) &&

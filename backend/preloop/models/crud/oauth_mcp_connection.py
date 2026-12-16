@@ -77,6 +77,12 @@ def list_connections(
     db: Session, *, account_id: UUID, user_id: UUID | None
 ) -> list[dict[str, Any]]:
     """List pairs with a usable access or refresh token, including older grants."""
+    query = connection_query(account_id=account_id, user_id=user_id)
+    return [dict(row) for row in db.execute(query).mappings()]
+
+
+def connection_query(*, account_id: UUID, user_id: UUID | None) -> Any:
+    """Share the exact usable and disconnected grant predicate with paged lists."""
     now = int(time.time())
 
     def active(token: Any) -> Any:
@@ -137,7 +143,7 @@ def list_connections(
             usage.updated_at.desc().nullslast(), grants.c.client_id, grants.c.user_id
         )
     )
-    return [dict(row) for row in db.execute(query).mappings()]
+    return query
 
 
 def revoke_connection(

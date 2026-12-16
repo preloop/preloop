@@ -155,25 +155,29 @@ const journeys = (frame: Frame): Journey[] => {
       name: 'Tools',
       link: 'a[href="/console/tools"]',
       leaf: 'tools-view',
-      useful: '.server-link',
-      list: '.server-card',
-      api: /^tools(\/summary)?$/,
+      useful: modern ? 'table[aria-label="Servers"] .name a' : '.server-link',
+      list: modern ? 'table[aria-label="Servers"] tr.data' : '.server-card',
+      api: modern ? /^mcp-servers\/inventory$/ : /^tools(\/summary)?$/,
     },
     {
       name: 'Server tools',
       source: '/tools',
-      link: '.server-link',
+      link: modern ? 'table[aria-label="Servers"] .name a' : '.server-link',
       leaf: 'tools-view',
-      useful: '.tool-name',
-      list: 'tool-list-item',
+      useful: modern ? 'table[aria-label="Tools"] .name a' : '.tool-name',
+      list: modern ? 'table[aria-label="Tools"] tr.data' : 'tool-list-item',
       inline: true,
     },
     {
       name: 'Tool detail',
       source: '/tools',
-      link: 'tool-list-item .expand-toggle',
+      link: modern
+        ? 'table[aria-label="Tools"] tr.data .action button'
+        : 'tool-list-item .expand-toggle',
       leaf: 'tools-view',
-      useful: '.tool-content code',
+      useful: modern
+        ? 'inspect-tool tool-list-item,.fields tool-list-item'
+        : '.tool-content code',
       inline: true,
     },
     {
@@ -346,7 +350,9 @@ async function prime(page: Page, journey: Journey) {
   const link = await control(page, journey);
   await link.tap();
   await page.locator(journey.leaf).locator(journey.useful).first().waitFor();
-  if (
+  if (journey.name === 'Tool detail' && journey.link.includes('aria-label'))
+    await page.keyboard.press('Escape');
+  else if (
     (journey.name === 'Audit detail' &&
       journey.link.includes('expand-toggle')) ||
     journey.name === 'Tool detail'
@@ -395,7 +401,10 @@ async function measure(
   await page.goto('/console' + (journey.source ?? '/settings/profile'));
   await page.locator('console-shell').waitFor();
   if (journey.name === 'Tool detail')
-    await page.locator('.server-link').first().tap();
+    await page
+      .locator('.server-link,table[aria-label="Servers"] .name a')
+      .first()
+      .tap();
   const reads: { at: number; size: string }[] = [];
   const started = Date.now();
   page.on('response', (response) => {
@@ -405,6 +414,26 @@ async function measure(
     const resource = url.pathname
       .replace(/^\/api\/v1\//, '')
       .replace(/\/$/, '');
+    if (
+      resource === 'sessions/query' &&
+      journey.api?.test(resource) &&
+      response.ok() &&
+      response.request().method() === 'POST'
+    ) {
+      // Record only page size and count intent. Never retain search words.
+      const { limit, count_only } = response.request().postDataJSON();
+      reads.push({ at, size: count_only ? 'count' : String(limit) });
+      return;
+    }
+    if (
+      resource === 'mcp-servers/inventory' &&
+      journey.api?.test(resource) &&
+      response.ok() &&
+      url.searchParams.get('count') === 'true'
+    ) {
+      reads.push({ at, size: 'count' });
+      return;
+    }
     const scopedRead =
       /^(audit-logs\/events|artifacts\/records)\/(page|count)$/.test(
         resource
