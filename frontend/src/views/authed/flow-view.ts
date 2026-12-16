@@ -82,6 +82,7 @@ import '../../components/resource-actions.ts';
 import type { ResourceAction } from '../../components/resource-actions.ts';
 import { actionsFor } from '../../actions';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
+import { isNewConsole } from '../../utils/console-preferences';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import type { Flow } from '../../types';
 import { consoleDialogStyles } from '../../styles/console-dialog';
@@ -773,13 +774,80 @@ export class FlowView extends LitElement {
         name: this.flow?.name,
         is_enabled: !!this.flow?.is_enabled,
         ci_only: this.isCiOnlyReview,
+        retired_at: this.flow?.retired_at ?? null,
       },
       {
         onRun: () => void this.testRun(),
         onToggleEnabled: () => void this.toggleFlowEnabled(),
         onDelete: () => void this.deleteFlow(),
+        // Retirement is part of the new console. A flow already retired
+        // can be restored from either frame, so nobody is stuck with it.
+        onRetire: isNewConsole() ? () => void this.retireFlow() : undefined,
+        onRestore: () => void this.restoreFlow(),
       }
     );
+  }
+
+  /**
+   * Retire this flow: nothing starts it any more, manual runs and retries
+   * included, and its runs stay. The server refuses while another flow
+   * depends on it and when the flow changed since this page read it.
+   */
+  private async retireFlow(): Promise<void> {
+    if (!this.flowId || this.flow?.retired_at) return;
+    const confirmed = await confirmDialog({
+      title: 'Retire flow',
+      message: `Retire "${this.flow?.name || 'this flow'}"?`,
+      detail:
+        'Nothing starts it any more, manual runs included. Runs in progress finish and its history stays. Restore returns it paused.',
+      confirmLabel: 'Retire flow',
+      variant: 'primary',
+    });
+    if (!confirmed) return;
+    await this.applyLifecycle('retire');
+  }
+
+  /** Restore a retired flow. It comes back paused and needs its own Resume. */
+  private async restoreFlow(): Promise<void> {
+    if (!this.flowId || !this.flow?.retired_at) return;
+    await this.applyLifecycle('restore');
+  }
+
+  private async applyLifecycle(action: 'retire' | 'restore'): Promise<void> {
+    const id = this.flowId;
+    if (!id) return;
+    try {
+      const { retireFlow, restoreFlow } = await import('../../run-groups-api');
+      const revision = this.flow?.revision ?? null;
+      const result =
+        action === 'retire'
+          ? await retireFlow(id, revision)
+          : await restoreFlow(id, revision);
+      if (id !== this.flowId) return;
+      this.flow = {
+        ...this.flow,
+        is_enabled: result.is_enabled,
+        retired_at: result.retired_at,
+      };
+      showToast(
+        action === 'retire'
+          ? 'Flow retired. Its history stays.'
+          : 'Flow restored. It stays paused until you resume it.',
+        'success'
+      );
+      // Re-read so the revision and schedule state match the server.
+      const fresh = await getFlow(id).catch(() => null);
+      if (fresh && id === this.flowId) this.flow = fresh;
+    } catch (error) {
+      showToast(
+        error instanceof Error && error.message
+          ? error.message
+          : action === 'retire'
+            ? 'Could not retire this flow.'
+            : 'Could not restore this flow.',
+        'danger'
+      );
+    }
   }
 
   /** Deletes the flow this page is showing, then goes back to the list. */
@@ -1342,6 +1410,15 @@ export class FlowView extends LitElement {
       </view-header>
       <div class="column-layout wide">
         <div class="main-column">
+          ${
+            this.flow.retired_at
+              ? html`<sl-alert variant="neutral" open data-retired>
+                  <sl-icon slot="icon" name="archive"></sl-icon>
+                  This flow is retired. Nothing starts it, manual runs included,
+                  and its history stays. Restore returns it paused.
+                </sl-alert>`
+              : nothing
+          }
           ${this.renderReferenceDataWarning()} ${this.renderConfigWarnings()}
           ${this.renderSummaryStrip()}
           ${(this.flow.agent_config?.interactive as { enabled?: boolean } | undefined)?.enabled ? html`<flow-conversation-list .flowId=${this.flowId || ''}></flow-conversation-list>` : nothing}
@@ -1371,11 +1448,13 @@ export class FlowView extends LitElement {
                 ? html`<p>
                     No executions yet.
                     ${
-                      !this.flow.is_enabled
-                        ? 'Choose Resume before starting a run.'
-                        : this.isCiOnlyReview
-                          ? 'Runs start from this flow’s CI identity.'
-                          : 'Run now starts one.'
+                      this.flow.retired_at
+                        ? 'Restore it, then Resume, before starting a run.'
+                        : !this.flow.is_enabled
+                          ? 'Choose Resume before starting a run.'
+                          : this.isCiOnlyReview
+                            ? 'Runs start from this flow’s CI identity.'
+                            : 'Run now starts one.'
                     }
                   </p>`
                 : html`
@@ -1564,7 +1643,7 @@ export class FlowView extends LitElement {
                   class="chip"
                   pill
                   variant=${this.flow.is_enabled ? 'success' : 'neutral'}
-                  >${this.flow.is_enabled ? 'Enabled' : 'Paused'}</sl-badge
+                  >${this.flow.retired_at ? 'Retired' : this.flow.is_enabled ? 'Enabled' : 'Paused'}</sl-badge
                 ></span
               >
 

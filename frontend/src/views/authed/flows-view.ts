@@ -1,6 +1,17 @@
 import type SlDialog from '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import { PagedFlows, rangeStartDate, type FlowQuery } from './paged-flows';
 import './flow-windowed-list';
+import { FLOW_GROUP_RESOURCES, FLOW_GROUPINGS } from './grouped-flows';
+import './grouped-flows';
+import type {
+  FlowFilters as GroupedFlowFilters,
+  FlowGroupBy,
+  FlowItem,
+  WorkAction,
+} from '../../run-groups-api';
+import type { ConsoleCount } from '../../console-paging';
+import type { WorkSelectionDialog } from '../../components/work-selection';
+import '../../components/work-selection';
 import { renderHeaderColumnPicker, renderListHeaders } from '../../table';
 import {
   flowListSession,
@@ -269,7 +280,7 @@ export type FlowRange = 'day' | 'week' | 'month' | 'year';
  *   run behind it. It was created and never wired up.
  * - `enabled`: everything else.
  */
-export type FlowStatus = 'enabled' | 'paused' | 'draft';
+export type FlowStatus = 'enabled' | 'paused' | 'draft' | 'retired';
 
 export type FlowStatusFilter = FlowStatus | 'failing';
 
@@ -324,17 +335,36 @@ function flowActionResource(row: FlowListRow): FlowActionResource {
   return {
     id: row.id,
     name: row.name,
-    is_enabled: row.status !== 'paused',
+    is_enabled: row.status !== 'paused' && row.status !== 'retired',
+    retired_at: row.source?.retired_at ?? null,
     ci_only:
       row.source?.ci_only === true ||
       row.source?.git_clone_config?.publication_mode === 'read_only',
   };
 }
 
+const GROUPING_KEY = 'preloop.console.flows.group';
+
+/** The person's last grouping on this device; ungrouped by default. */
+function readGrouping(): FlowGroupBy | '' {
+  try {
+    const value = localStorage.getItem(GROUPING_KEY);
+    return value === 'preset' ||
+      value === 'tracker' ||
+      value === 'pool' ||
+      value === 'state'
+      ? value
+      : '';
+  } catch {
+    return '';
+  }
+}
+
 const FLOW_STATUS_LABELS: Record<FlowStatus, string> = {
   enabled: 'Enabled',
   paused: 'Paused',
   draft: 'Draft',
+  retired: 'Retired',
 };
 
 /** Soft chips only: a paused flow is a state, not an outcome (DESIGN.md). */
@@ -342,9 +372,11 @@ const FLOW_STATUS_VARIANTS: Record<FlowStatus, 'success' | 'neutral'> = {
   enabled: 'success',
   paused: 'neutral',
   draft: 'neutral',
+  retired: 'neutral',
 };
 
 export function flowStatusOf(flow: Flow): FlowStatus {
+  if (flow.retired_at) return 'retired';
   if (flow.is_enabled === false) return 'paused';
   if (
     flow.trigger_event_source === 'schedule' &&
@@ -709,10 +741,19 @@ export class FlowsView extends LitElement {
         .row-link:focus-visible {
           text-decoration: underline;
         }
+        .group-filter {
+          min-width: 11.5rem;
+        }
+        .grouped-note {
+          margin: 0 0 var(--sl-spacing-small);
+          font-size: var(--console-text-meta);
+          color: var(--console-meta-color);
+        }
         /* The filter selects are named for a screen reader; the toolbar has
          no room to print the label. */
         .preset-filter::part(form-control-label),
-        .status-filter::part(form-control-label) {
+        .status-filter::part(form-control-label),
+        .group-filter::part(form-control-label) {
           position: absolute;
           width: 1px;
           height: 1px;
@@ -1106,6 +1147,9 @@ export class FlowsView extends LitElement {
   @state() private phoneCards = false;
   @state() private detailId?: string;
   @state() private presetDialog = false;
+  /** Grouping of the new console's list; empty for the ungrouped table. */
+  @state() private groupBy: FlowGroupBy | '' = readGrouping();
+  @state() private groupCount?: ConsoleCount;
 
   async connectedCallback(): Promise<void> {
     super.connectedCallback();
@@ -1962,6 +2006,12 @@ export class FlowsView extends LitElement {
       onRun: () => void this.triggerRun(row),
       onToggleEnabled: () => void this.toggleFlowEnabled(row),
       onDelete: () => void this.deleteFlowHandler(row),
+      onRetire: this.paged
+        ? () => this.openLifecycle('retire', [row])
+        : undefined,
+      onRestore: this.paged
+        ? () => this.openLifecycle('restore', [row])
+        : undefined,
     }).filter((action) => this.permitted(action.id));
   }
 
@@ -2058,7 +2108,20 @@ export class FlowsView extends LitElement {
         onDelete: () => {},
       })
     );
-    return intersectActions(sets)
+    const lifecycle: BulkAction[] = [];
+    const picked = this.selection.selectedItems;
+    if (this.paged && picked.length && this.permitted('retire')) {
+      // Both go through the selection review, which freezes the list.
+      if (picked.every((row) => row.status === 'retired'))
+        lifecycle.push({
+          id: 'restore',
+          label: 'Restore',
+          icon: 'arrow-counterclockwise',
+        });
+      else if (picked.every((row) => row.status !== 'retired'))
+        lifecycle.push({ id: 'retire', label: 'Retire', icon: 'archive' });
+    }
+    const shared: BulkAction[] = intersectActions(sets)
       .filter(
         (action) =>
           action.id in FLOW_BULK_ACTION_IDS && this.permitted(action.id)
@@ -2072,6 +2135,127 @@ export class FlowsView extends LitElement {
           ? 'warning'
           : action.variant) as BulkAction['variant'],
       }));
+    return [...shared, ...lifecycle];
+  }
+
+  /**
+   * Retire or restore through the selection review: the server freezes the
+   * exact flows and revisions, then reports a receipt for each.
+   */
+  private openLifecycle(
+    action: Extract<WorkAction, 'retire' | 'restore'>,
+    rows: FlowListRow[]
+  ): void {
+    const dialog = this.renderRoot.querySelector<WorkSelectionDialog>(
+      'work-selection-dialog.flat'
+    );
+    if (!dialog || !rows.length) return;
+    const ids = rows.map((row) => row.id);
+    const request = (target = ids) => ({
+      kind: 'flow' as const,
+      action,
+      scope: { type: 'ids' as const, ids: target },
+      exclude_ids: [],
+    });
+    const many = rows.length !== 1;
+    dialog.open({
+      kind: 'flow',
+      action,
+      title: `${action === 'retire' ? 'Retire' : 'Restore'} ${many ? 'flows' : 'flow'}`,
+      verb: action === 'retire' ? 'Retire' : 'Restore',
+      noun: { one: 'flow', many: 'flows' },
+      sentence:
+        action === 'retire'
+          ? 'Nothing starts them any more, manual runs and retries included. Runs in progress finish, their history stays, and Restore returns them paused.'
+          : 'They return paused and start again only after Resume.',
+      scopes: [
+        {
+          id: 'ids',
+          label: many ? `${rows.length} selected flows` : rows[0].name,
+          count: rows.length,
+          names: rows.map((row) => row.name),
+          request: () => request(),
+        },
+      ],
+      receipts: {
+        applied: action === 'retire' ? 'Retired' : 'Restored, paused',
+        already: 'Already in this state',
+        blocked: 'Blocked',
+      },
+      retry: (target) => request(target),
+      done: (progress) => {
+        if (!progress.counts.applied) return;
+        this.selection.clear();
+        this.invalidateGrouped();
+        this.paged?.invalidate();
+      },
+    });
+  }
+
+  private invalidateGrouped(): void {
+    this.consoleSession?.cache.invalidate(...FLOW_GROUP_RESOURCES);
+  }
+
+  /** The grouped body reads the filters its endpoint understands. */
+  private get groupedFilters(): GroupedFlowFilters {
+    const states = this.filters.statuses;
+    const state =
+      states.length === 1 &&
+      (states[0] === 'enabled' ||
+        states[0] === 'paused' ||
+        states[0] === 'retired')
+        ? states[0]
+        : undefined;
+    return {
+      search: this.filters.query.trim() || undefined,
+      state,
+    };
+  }
+
+  /** Filters the grouped body cannot apply, named so nothing hides silently. */
+  private get ungroupedOnlyFilters(): string[] {
+    const names: string[] = [];
+    if (this.filters.presets.length) names.push('type');
+    const states = this.filters.statuses;
+    if (
+      states.length > 1 ||
+      states.some((value) => value === 'draft' || value === 'failing')
+    )
+      names.push('status');
+    return names;
+  }
+
+  private setGrouping(value: FlowGroupBy | ''): void {
+    this.groupBy = value;
+    this.groupCount = undefined;
+    this.selection.clear();
+    try {
+      if (value) localStorage.setItem(GROUPING_KEY, value);
+      else localStorage.removeItem(GROUPING_KEY);
+    } catch {
+      // Private mode: the choice lasts for this visit.
+    }
+  }
+
+  private renderGroupSelect(): unknown {
+    return html`<sl-select
+      class="group-filter"
+      size="small"
+      label="Group flows"
+      .value=${this.groupBy || 'none'}
+      @sl-change=${(event: Event) => {
+        const value = (event.target as HTMLElement & { value: string }).value;
+        this.setGrouping(value === 'none' ? '' : (value as FlowGroupBy));
+      }}
+    >
+      <sl-option value="none">No grouping</sl-option>
+      ${FLOW_GROUPINGS.map(
+        ([by, label]) =>
+          html`<sl-option value=${by}
+            >Group by ${label.toLowerCase()}</sl-option
+          >`
+      )}
+    </sl-select>`;
   }
 
   private renderSelectCheckbox(row: FlowListRow) {
@@ -2108,6 +2292,10 @@ export class FlowsView extends LitElement {
 
   private async handleBulkAction(actionId: string): Promise<void> {
     if (!this.bulkActions.some((action) => action.id === actionId)) return;
+    if (actionId === 'retire' || actionId === 'restore') {
+      this.openLifecycle(actionId, this.selection.selectedItems);
+      return;
+    }
     const connection = this.connection;
     const rows = this.selection.selectedItems;
     if (rows.length === 0) return;
@@ -2303,12 +2491,14 @@ export class FlowsView extends LitElement {
     const headers = renderListHeaders(this.table);
     const headerIds = this.table.headers.map((header) => header.column.id);
     const detail = this.pageRows.find((row) => row.id === this.detailId);
+    const grouped = this.groupBy !== '';
+    const ungroupedOnly = grouped ? this.ungroupedOnlyFilters : [];
     return html`<console-route-skeleton
         class="paged"
         .shape=${{ ...shape, columns: undefined, tools: undefined, filters: [] }}
-        .busy=${!pager.ready && !pager.pageFailed}
-        .empty=${empty && !this.hasActiveFilters}
-        .count=${pager.count}
+        .busy=${grouped ? !this.groupCount : !pager.ready && !pager.pageFailed}
+        .empty=${grouped ? false : empty && !this.hasActiveFilters}
+        .count=${grouped ? this.groupCount : pager.count}
       >
         <div class="page-actions" slot="actions">
           <sl-button
@@ -2342,7 +2532,7 @@ export class FlowsView extends LitElement {
               : nothing
           }
           ${
-            this.phone || cards || this.paneWidth < 940
+            !grouped && (this.phone || cards || this.paneWidth < 940)
               ? html` <label class="flow-sort"
                   >Sort by
                   <select
@@ -2389,52 +2579,82 @@ export class FlowsView extends LitElement {
             : nothing
         }
         ${
-          empty
-            ? this.hasActiveFilters
-              ? html`<p>No matching flows.</p>
-                  <sl-button
-                    @click=${() => {
-                      this.filters = { ...EMPTY_FLOW_FILTERS };
-                    }}
-                    >Clear filters</sl-button
-                  >`
-              : html`<h2>No flows yet</h2>
-                  <p>Flows run agents when an event happens.</p>`
-            : pager.ready || !pager.pageFailed
-              ? html` <flow-windowed-list
-                  style=${'--flow-columns:' + grid}
-                  .loading=${!pager.ready}
-                  .phone=${this.phone}
-                  .cards=${cards}
-                  .compact=${this.table.density === 'compact'}
-                  .count=${pager.count}
-                  .rows=${this.pageRows}
-                  .header=${html`
-                    <th class="check" scope="col">
-                      <list-select-checkbox
-                        label="Select loaded flows"
-                        ?checked=${this.selection.allSelected}
-                        ?indeterminate=${this.selection.someSelected}
-                        ?disabled=${this.selection.busy || !this.selection.order.length}
-                        @selection-toggle=${this.selection.handleToggleEvent}
-                      ></list-select-checkbox>
-                    </th>
-                    ${columns.map((column) => headers[headerIds.indexOf(column.id)])}
-                    <th scope="col" class="action">
-                      ${renderHeaderColumnPicker(this.table)}
-                    </th>
-                  `}
-                  .activate=${(row: FlowListRow, event: MouseEvent | KeyboardEvent) => this.handleRowClick(event, row)}
-                  .select=${(id: string, range: boolean) => this.selection.toggle(id, range)}
-                  .selected=${(id: string) => this.selection.isSelected(id)}
-                  .present=${(row: FlowListRow) => this.presentFlow(row, paged, columns, cards)}
-                  .more=${pager.hasMore}
-                  .fetching=${pager.loading}
-                  @load-more=${() => pager.loadMore()}
-                ></flow-windowed-list>`
-              : nothing
+          grouped
+            ? html`${
+                  ungroupedOnly.length
+                    ? html`<p class="grouped-note" role="note">
+                        ${`Groups apply search and one state. The ${ungroupedOnly.join(' and ')} ${ungroupedOnly.length > 1 ? 'filters apply' : 'filter applies'} to the ungrouped list.`}
+                      </p>`
+                    : nothing
+                }
+                <console-flow-groups
+                  .session=${this.consoleSession}
+                  .by=${this.groupBy as FlowGroupBy}
+                  .filters=${this.groupedFilters}
+                  .triggerLabel=${(flow: FlowItem) =>
+                    flow.trigger_event_source === 'manual'
+                      ? 'Manual'
+                      : flowTriggerSummary(
+                          flow as unknown as Flow,
+                          this.trackerNames
+                        ).label}
+                  @flow-count=${(
+                    event: CustomEvent<ConsoleCount | undefined>
+                  ) => {
+                    this.groupCount = event.detail;
+                  }}
+                  @flows-changed=${() => this.paged?.invalidate()}
+                  @clear-filters=${() => {
+                    this.filters = { ...EMPTY_FLOW_FILTERS };
+                  }}
+                ></console-flow-groups>`
+            : empty
+              ? this.hasActiveFilters
+                ? html`<p>No matching flows.</p>
+                    <sl-button
+                      @click=${() => {
+                        this.filters = { ...EMPTY_FLOW_FILTERS };
+                      }}
+                      >Clear filters</sl-button
+                    >`
+                : html`<h2>No flows yet</h2>
+                    <p>Flows run agents when an event happens.</p>`
+              : pager.ready || !pager.pageFailed
+                ? html` <flow-windowed-list
+                    style=${'--flow-columns:' + grid}
+                    .loading=${!pager.ready}
+                    .phone=${this.phone}
+                    .cards=${cards}
+                    .compact=${this.table.density === 'compact'}
+                    .count=${pager.count}
+                    .rows=${this.pageRows}
+                    .header=${html`
+                      <th class="check" scope="col">
+                        <list-select-checkbox
+                          label="Select loaded flows"
+                          ?checked=${this.selection.allSelected}
+                          ?indeterminate=${this.selection.someSelected}
+                          ?disabled=${this.selection.busy || !this.selection.order.length}
+                          @selection-toggle=${this.selection.handleToggleEvent}
+                        ></list-select-checkbox>
+                      </th>
+                      ${columns.map((column) => headers[headerIds.indexOf(column.id)])}
+                      <th scope="col" class="action">
+                        ${renderHeaderColumnPicker(this.table)}
+                      </th>
+                    `}
+                    .activate=${(row: FlowListRow, event: MouseEvent | KeyboardEvent) => this.handleRowClick(event, row)}
+                    .select=${(id: string, range: boolean) => this.selection.toggle(id, range)}
+                    .selected=${(id: string) => this.selection.isSelected(id)}
+                    .present=${(row: FlowListRow) => this.presentFlow(row, paged, columns, cards)}
+                    .more=${pager.hasMore}
+                    .fetching=${pager.loading}
+                    @load-more=${() => pager.loadMore()}
+                  ></flow-windowed-list>`
+                : nothing
         }
       </console-route-skeleton>
+      <work-selection-dialog class="flat"></work-selection-dialog>
       ${
         this.presetDialog
           ? html`<sl-dialog
@@ -2900,6 +3120,11 @@ export class FlowsView extends LitElement {
         <sl-option value="enabled">Enabled</sl-option>
         <sl-option value="paused">Paused</sl-option>
         <sl-option value="draft">Draft</sl-option>
+        ${
+          this.paged
+            ? html`<sl-option value="retired">Retired</sl-option>`
+            : nothing
+        }
         <!-- The count behind this is the page range, like the Failed
                column, so the option says which window it means. -->
         <sl-option value="failing"
@@ -2924,6 +3149,7 @@ export class FlowsView extends LitElement {
           else void this.loadRangeStats();
         }}
       ></time-range-select>
+      ${this.paged ? this.renderGroupSelect() : nothing}
     `;
   }
 
@@ -2935,7 +3161,7 @@ export class FlowsView extends LitElement {
         searchPlaceholder="Search flows"
         toggleLabel="Flows view"
         .view=${this.currentView}
-        .views=${this.paged && this.phone ? [] : ['list', 'cards']}
+        .views=${this.paged && (this.phone || this.groupBy) ? [] : ['list', 'cards']}
         ?selecting=${this.selection.count > 0}
         @search-change=${this.handleSearchChange}
         @view-change=${this.handleViewChange}

@@ -392,9 +392,34 @@ def test_summary_catalogue_filters_leave_retired_flows_out(
         rows = {row["name"]: row for row in everything.json()}
         assert everything.headers["X-Total-Count"] == "6"
         assert rows[retired.name]["retired_at"] is not None
+        # A retired flow is also paused, but its state reads Retired.
         retired_paused = client.get(
             path, params={**params, "include_retired": "true", "status": "paused"}
         )
-        assert [row["name"] for row in retired_paused.json()] == [retired.name]
+        assert [row["name"] for row in retired_paused.json()] == []
+        retired_only = client.get(path, params={**params, "status": "retired"})
+        assert [row["name"] for row in retired_only.json()] == [retired.name]
     finally:
         account_hooks.register_authorizer(authorizer)
+
+
+def test_summary_retired_status_lists_only_retired_flows(
+    client: TestClient, db_session: Session, account_flows: list[models.Flow]
+) -> None:
+    """The retired status is the "Retired" scope: those flows and their count."""
+    retired = account_flows[:2]
+    for flow in retired:
+        crud.crud_flow.set_lifecycle(db_session, flow=flow, retired=True)
+    path = "/api/v1/flows/summary"
+    page = client.get(path, params={"status": "retired", "sort": "flow"})
+    assert page.status_code == 200, page.text
+    assert sorted(row["name"] for row in page.json()) == sorted(
+        flow.name for flow in retired
+    )
+    assert page.headers["X-Total-Count"] == "2"
+    count = client.get(path, params={"status": "retired", "limit": 0})
+    assert count.headers["X-Total-Count"] == "2"
+    paused = client.get(path, params={"status": "paused"})
+    assert paused.headers["X-Total-Count"] == "0"
+    mixed = client.get(path, params={"status": ["retired", "enabled"]})
+    assert mixed.headers["X-Total-Count"] == "6"

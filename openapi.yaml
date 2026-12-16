@@ -27056,7 +27056,11 @@ paths:
 
         matching flows the caller can see. Use limit=0 for the independent count.
 
-        Repeat sort for secondary keys and prefix a key with - for descending.'
+        Repeat sort for secondary keys and prefix a key with - for descending.
+
+        Asking for the ``retired`` status lists retired flows without
+
+        ``include_retired``; every other status leaves them out by default.'
       operationId: read_flow_summaries_api_v1_flows_summary_get
       security:
       - bearerAuth: []
@@ -27136,6 +27140,7 @@ paths:
               - paused
               - draft
               - failing
+              - retired
               type: string
           - type: 'null'
           title: Status

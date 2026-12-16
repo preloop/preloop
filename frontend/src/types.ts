@@ -141,6 +141,8 @@ export interface Flow {
    * flow was loaded.
    */
   revision?: number;
+  /** Set once retired; restoring clears it and leaves the flow paused. */
+  retired_at?: string | null;
   name?: string;
   description?: string;
   icon?: string;

@@ -81,6 +81,7 @@ class FlowListQuery:
                 failed=func.coalesce(stats.c.failed, 0),
                 last_run=stats.c.last_run,
                 status=case(
+                    (flow.retired_at.isnot(None), "retired"),
                     (flow.is_enabled.is_(False), "paused"),
                     (
                         and_(

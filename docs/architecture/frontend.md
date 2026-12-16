@@ -246,6 +246,15 @@ phase 2.
   account, scope, impersonation and permissions. Changing any of these
   replaces the cache. A token refresh only drops its saved reads. Sign-out or
   a new identity disposes it.
+- On Flows the new frame keeps the full table (search, type, status, range,
+  sorting, columns, density, cards, selection) and adds a grouping choice
+  (`src/views/authed/grouped-flows.ts`). Grouped by preset, tracker, runner
+  pool or state, groups start closed with counts from `/flows/groups` and
+  `/flows/count`, and open in place with their own cursor. Retired flows are
+  listed only when the Retired status is chosen. Pausing, resuming, retiring
+  or restoring many flows goes through a work selection
+  (`src/components/work-selection.ts`): the server freezes the exact list
+  first, then reports one receipt per flow.
 
 ### Tools Page (`src/views/authed/tools-view.ts`)
 

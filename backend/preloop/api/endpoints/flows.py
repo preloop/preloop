@@ -1159,7 +1159,7 @@ def read_flow_summaries(
         list[uuid.UUID | Literal["custom"]] | None, Query(alias="type")
     ] = None,
     statuses: Annotated[
-        list[Literal["enabled", "paused", "draft", "failing"]] | None,
+        list[Literal["enabled", "paused", "draft", "failing", "retired"]] | None,
         Query(alias="status"),
     ] = None,
     sort: Annotated[
@@ -1182,7 +1182,11 @@ def read_flow_summaries(
     Visibility is applied before paging and ``X-Total-Count`` carries how many
     matching flows the caller can see. Use limit=0 for the independent count.
     Repeat sort for secondary keys and prefix a key with - for descending.
+    Asking for the ``retired`` status lists retired flows without
+    ``include_retired``; every other status leaves them out by default.
     """
+    if statuses and "retired" in statuses:
+        include_retired = True
     catalogue = None
     if search.strip() or types or statuses or sort:
         if stats_since is None:
