@@ -392,6 +392,7 @@
   "GET /api/v1/runner-notices": "deny",
   "GET /api/v1/runners": "deny",
   "GET /api/v1/runners/count": "deny",
+  "GET /api/v1/runners/default-pool/impact": "deny",
   "GET /api/v1/runners/fleet-summary": "deny",
   "GET /api/v1/runners/groups": "deny",
   "GET /api/v1/runners/groups/{by}/{key}/runners": "deny",

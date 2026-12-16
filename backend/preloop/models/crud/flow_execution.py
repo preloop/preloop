@@ -6371,6 +6371,34 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             )
         return query.order_by(FlowExecution.start_time.asc()).all()
 
+    #: Statuses of runs that wait for a runner and have not started yet.
+    WAITING_FOR_RUNNER_STATUSES = ("PENDING", "QUEUED", "INITIALIZING")
+
+    def count_waiting_by_flow(
+        self, db: Session, *, flow_ids: List[Any]
+    ) -> Dict[str, int]:
+        """Runs of these flows that have not started on a runner yet.
+
+        Args:
+            db: Database session.
+            flow_ids: Flows to count; an empty list reads nothing.
+
+        Returns:
+            Waiting run count by flow id (string), only for flows with some.
+        """
+        if not flow_ids:
+            return {}
+        rows = (
+            db.query(FlowExecution.flow_id, func.count(FlowExecution.id))
+            .filter(
+                FlowExecution.flow_id.in_(flow_ids),
+                FlowExecution.status.in_(self.WAITING_FOR_RUNNER_STATUSES),
+            )
+            .group_by(FlowExecution.flow_id)
+            .all()
+        )
+        return {str(flow_id): int(count) for flow_id, count in rows}
+
     def run_groups(
         self,
         db: Session,

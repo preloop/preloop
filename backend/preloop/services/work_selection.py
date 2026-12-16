@@ -144,6 +144,7 @@ def _query_ids(db: Session, user: Any, kind: str, scope: Any) -> List[Any]:
             pool=filters.get("pool"),
             owner_id=filters.get("owner_id"),
             include_retired=_as_bool(filters.get("include_retired"), False),
+            availability=filters.get("availability"),
         ),
     )
     if group is not None:

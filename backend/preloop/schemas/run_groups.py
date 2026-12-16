@@ -12,6 +12,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from preloop.models.schemas.flow_runner import RunnerResponse
+
 
 def encode_cursor(value: Dict[str, Any]) -> str:
     """Encode a page position as an opaque URL-safe string.
@@ -218,6 +220,10 @@ class RunnerGroup(BaseModel):
     paused: int
     available: int
     retired: int
+    #: Enabled flows routed to this pool (pool grouping only).
+    flows: int = 0
+    #: Distinct runner owners in the group.
+    owners: int = 0
 
 
 class RunnerGroupPage(BaseModel):
@@ -254,6 +260,9 @@ class RunnerGroupMember(BaseModel):
     labels: List[str]
     is_owner: bool
     revision: int = 1
+    #: The full runner record the legacy Runners page shows (inventory,
+    #: grants, executions, discovery), so an open row needs no second read.
+    record: Optional[RunnerResponse] = None
 
 
 class RunnerGroupMemberPage(BaseModel):
@@ -264,17 +273,90 @@ class RunnerGroupMemberPage(BaseModel):
 
 
 class RunnerImpactFlow(BaseModel):
-    """An enabled flow whose runs would route to this runner."""
+    """An enabled flow whose runs route to this runner's pool.
+
+    ``effect`` says what the previewed change does to it: ``moves`` (another
+    runner takes its runs), ``waits`` (no other runner now; runs wait),
+    ``stranded`` (no other runner at all), ``allowed``, ``asks`` (the owner
+    is asked per run), ``refused`` or ``unchanged``.
+    """
 
     id: UUID
     name: str
     pool: str
     other_eligible_runners: int
+    other_accepting_runners: int = 0
+    queued: int = 0
+    always_allowed: bool = False
+    effect: str = "unchanged"
+
+
+class RunnerImpactCapacity(BaseModel):
+    """Configured, reported and effective slots, now and as proposed."""
+
+    configured: int
+    reported: Optional[int] = None
+    effective: int
+    proposed: Optional[int] = None
+    proposed_effective: Optional[int] = None
+
+
+class RunnerImpactConsent(BaseModel):
+    """Current and proposed consent and standing per-flow allowances."""
+
+    current: str
+    proposed: Optional[str] = None
+    always_allowed: int = 0
 
 
 class RunnerImpact(BaseModel):
-    """What changing this runner's consent, capacity or pool would touch."""
+    """What a retire, pause, consent or concurrency change would touch.
+
+    ``revision`` is the runner revision the preview read; send it back as
+    ``expected_revision`` so a change made since is refused. ``blockers``
+    stop the change (``last_eligible_runner``); ``warnings`` name what to
+    check first (``running_work``, ``queued_work``, ``active_sessions``,
+    ``heartbeat_lost``, ``heartbeat_never``, ``reported_below_limit``,
+    ``grants_unused``). Flows the viewer cannot see are only counted in
+    ``hidden_flows``.
+    """
 
     runner_id: UUID
+    revision: int = 1
+    change: str = "retire"
     flows: List[RunnerImpactFlow]
+    hidden_flows: int = 0
     only_runner_for: int
+    running: int = 0
+    queued: int = 0
+    active_sessions: int = 0
+    heartbeat: str = "never"
+    last_heartbeat: Optional[datetime] = None
+    capacity: Optional[RunnerImpactCapacity] = None
+    consent: Optional[RunnerImpactConsent] = None
+    blockers: List[str] = []
+    warnings: List[str] = []
+
+
+class DefaultPoolImpactFlow(BaseModel):
+    """An enabled flow that names no pool and follows the account default."""
+
+    id: UUID
+    name: str
+    queued: int = 0
+
+
+class DefaultPoolImpact(BaseModel):
+    """Flows and runners a change of the account default pool touches."""
+
+    current: str
+    current_label: str
+    proposed: str
+    proposed_label: str
+    flows: List[DefaultPoolImpactFlow]
+    hidden_flows: int = 0
+    runners: int
+    accepting_runners: int
+    queued: int = 0
+    warnings: List[str] = []
+    unchanged: bool = False

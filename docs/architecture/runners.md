@@ -121,6 +121,12 @@ heartbeat's session frames go out.
 
 Runner registration and heartbeats report `docker_available` from a five-second `docker ps` probe. Container leases require that capability, including explicitly pinned runners. The CRUD layer excludes paused runners from selection and slot claims; leasing rechecks scheduling preferences after locking the row. Capability tags are derived from the current daemon result and enabled, signed-in harness inventory alongside custom labels. `accept_untagged` defaults to false and `paused` defaults to false; console scheduling edits persist independently of the process's registration and heartbeat. Automatic routing uses hosted compute when no private runner accepts the job.
 
+## Runner change impact
+
+Before a runner change applies, the new console reads what it would touch (#3257). `GET /runners/{id}/impact?change=retire|pause|consent|concurrency` (with `consent` or `concurrency` for those changes) lists the enabled flows routed to the runner's pools, what the change does to each (another runner takes it, it waits, no other runner, runs, asks the owner, refused), the runs held and waiting, live remote sessions, the heartbeat (`recent`, `lost`, `never`) and configured, reported and effective slots. It names only flows the viewer may see and counts the rest. `blockers` holds `last_eligible_runner` when retiring would strand a flow; `warnings` names what to check first. `GET /runners/default-pool/impact?pool=` lists the flows that follow the account default and the runners serving the proposed pool. Both are reads under `view_flows`.
+
+Each runner impact carries the runner `revision`. The consent, scheduling, concurrency and single retirement writes accept it as `expected_revision` and answer 409 `runner_changed` when it has moved since. Creating or revoking a standing flow grant moves the revision too, since it changes what "Ask me" admits. Owner checks on each write are unchanged.
+
 ## Remote session workspaces
 
 Cursor remote sessions require host consent and the Preloop approval hooks. The host creates a chat with `cursor-agent create-chat` and uses `--resume` for each turn, with the same authorized workspace policy and process cancellation as Copilot sessions.

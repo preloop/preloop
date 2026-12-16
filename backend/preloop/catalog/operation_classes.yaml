@@ -1748,3 +1748,5 @@
   get_model_directory_api_v1_ai_models_directory_get
 - R GET /api/v1/budget/directory
   budget_directory_api_v1_budget_directory_get
+- R GET /api/v1/runners/default-pool/impact
+  read_default_pool_impact_api_v1_runners_default_pool_impact_get

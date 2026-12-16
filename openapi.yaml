@@ -34499,6 +34499,15 @@ paths:
           type: boolean
           default: false
           title: Include Retired
+      - name: availability
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^(available|busy|unknown)$
+          - type: 'null'
+          title: Availability
       responses:
         '200':
           description: Successful Response
@@ -34570,6 +34579,15 @@ paths:
           type: boolean
           default: false
           title: Include Retired
+      - name: availability
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^(available|busy|unknown)$
+          - type: 'null'
+          title: Availability
       responses:
         '200':
           description: Successful Response
@@ -34629,6 +34647,13 @@ paths:
           minimum: 1
           default: 50
           title: Limit
+      - name: detail
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Detail
       - name: search
         in: query
         required: false
@@ -34670,6 +34695,15 @@ paths:
           type: boolean
           default: false
           title: Include Retired
+      - name: availability
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^(available|busy|unknown)$
+          - type: 'null'
+          title: Availability
       responses:
         '200':
           description: Successful Response
@@ -34712,6 +34746,11 @@ paths:
           type: string
           format: uuid
           title: Runner Id
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Body_retire_runner_api_v1_runners__runner_id__retire_post'
       responses:
         '200':
           description: Successful Response
@@ -34732,17 +34771,66 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/runners/default-pool/impact:
+    get:
+      tags:
+      - Runners
+      summary: Read Default Pool Impact
+      description: 'Flows that follow the account default and the runners of ``pool``.
+
+
+        Read before changing the default runner pool; changing it still needs
+
+        ``manage_account`` on the account settings write.'
+      operationId: read_default_pool_impact_api_v1_runners_default_pool_impact_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: pool
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Pool
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DefaultPoolImpact'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/runners/{runner_id}/impact:
     get:
       tags:
       - Runners
       summary: Read Runner Impact
-      description: 'Enabled flows routed to this runner''s pools, before a consent,
-        capacity
+      description: 'What a retire, pause, consent or concurrency change would touch.
 
-        or pool change; ``other_eligible_runners`` 0 means this runner is the only
 
-        one.'
+        Names the enabled visible flows routed to this runner''s pools and what
+
+        the change does to each, counts flows the viewer cannot see, and reports
+
+        held and waiting work, live sessions, the heartbeat and capacity. The
+
+        returned ``revision`` is what the change endpoints accept as
+
+        ``expected_revision``.'
       operationId: read_runner_impact_api_v1_runners__runner_id__impact_get
       security:
       - bearerAuth: []
@@ -34754,6 +34842,33 @@ paths:
           type: string
           format: uuid
           title: Runner Id
+      - name: change
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^(retire|pause|consent|concurrency)$
+          default: retire
+          title: Change
+      - name: consent
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^(always|ask_me|never)$
+          - type: 'null'
+          title: Consent
+      - name: concurrency
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+            maximum: 32
+            minimum: 1
+          - type: 'null'
+          title: Concurrency
       responses:
         '200':
           description: Successful Response
@@ -52573,6 +52688,16 @@ components:
       - username
       - password
       title: Body_login_form_api_v1_auth_token_post
+    Body_retire_runner_api_v1_runners__runner_id__retire_post:
+      properties:
+        expected_revision:
+          anyOf:
+          - type: integer
+            minimum: 1.0
+          - type: 'null'
+          title: Expected Revision
+      type: object
+      title: Body_retire_runner_api_v1_runners__runner_id__retire_post
     Body_search_account_runtime_session_identity_api_v1_runtime_sessions_post:
       properties:
         query:
@@ -59584,6 +59709,79 @@ components:
       - type
       title: DefaultBranchCiCheck
       description: The combined check state of a branch head.
+    DefaultPoolImpact:
+      properties:
+        current:
+          type: string
+          title: Current
+        current_label:
+          type: string
+          title: Current Label
+        proposed:
+          type: string
+          title: Proposed
+        proposed_label:
+          type: string
+          title: Proposed Label
+        flows:
+          items:
+            $ref: '#/components/schemas/DefaultPoolImpactFlow'
+          type: array
+          title: Flows
+        hidden_flows:
+          type: integer
+          title: Hidden Flows
+          default: 0
+        runners:
+          type: integer
+          title: Runners
+        accepting_runners:
+          type: integer
+          title: Accepting Runners
+        queued:
+          type: integer
+          title: Queued
+          default: 0
+        warnings:
+          items:
+            type: string
+          type: array
+          title: Warnings
+          default: []
+        unchanged:
+          type: boolean
+          title: Unchanged
+          default: false
+      type: object
+      required:
+      - current
+      - current_label
+      - proposed
+      - proposed_label
+      - flows
+      - runners
+      - accepting_runners
+      title: DefaultPoolImpact
+      description: Flows and runners a change of the account default pool touches.
+    DefaultPoolImpactFlow:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          type: string
+          title: Name
+        queued:
+          type: integer
+          title: Queued
+          default: 0
+      type: object
+      required:
+      - id
+      - name
+      title: DefaultPoolImpactFlow
+      description: An enabled flow that names no pool and follows the account default.
     DeliveryPreview:
       properties:
         state:
@@ -84722,6 +84920,12 @@ components:
           maximum: 32.0
           minimum: 1.0
           title: Concurrency
+        expected_revision:
+          anyOf:
+          - type: integer
+            minimum: 1.0
+          - type: 'null'
+          title: Expected Revision
       type: object
       required:
       - concurrency
@@ -84736,6 +84940,12 @@ components:
           - ask_me
           - never
           title: Flow Execution Consent
+        expected_revision:
+          anyOf:
+          - type: integer
+            minimum: 1.0
+          - type: 'null'
+          title: Expected Revision
       type: object
       required:
       - flow_execution_consent
@@ -84926,6 +85136,14 @@ components:
         retired:
           type: integer
           title: Retired
+        flows:
+          type: integer
+          title: Flows
+          default: 0
+        owners:
+          type: integer
+          title: Owners
+          default: 0
       type: object
       required:
       - key
@@ -85005,6 +85223,10 @@ components:
           type: integer
           title: Revision
           default: 1
+        record:
+          anyOf:
+          - $ref: '#/components/schemas/RunnerResponse'
+          - type: 'null'
       type: object
       required:
       - id
@@ -85059,21 +85281,138 @@ components:
           type: string
           format: uuid
           title: Runner Id
+        revision:
+          type: integer
+          title: Revision
+          default: 1
+        change:
+          type: string
+          title: Change
+          default: retire
         flows:
           items:
             $ref: '#/components/schemas/RunnerImpactFlow'
           type: array
           title: Flows
+        hidden_flows:
+          type: integer
+          title: Hidden Flows
+          default: 0
         only_runner_for:
           type: integer
           title: Only Runner For
+        running:
+          type: integer
+          title: Running
+          default: 0
+        queued:
+          type: integer
+          title: Queued
+          default: 0
+        active_sessions:
+          type: integer
+          title: Active Sessions
+          default: 0
+        heartbeat:
+          type: string
+          title: Heartbeat
+          default: never
+        last_heartbeat:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Heartbeat
+        capacity:
+          anyOf:
+          - $ref: '#/components/schemas/RunnerImpactCapacity'
+          - type: 'null'
+        consent:
+          anyOf:
+          - $ref: '#/components/schemas/RunnerImpactConsent'
+          - type: 'null'
+        blockers:
+          items:
+            type: string
+          type: array
+          title: Blockers
+          default: []
+        warnings:
+          items:
+            type: string
+          type: array
+          title: Warnings
+          default: []
       type: object
       required:
       - runner_id
       - flows
       - only_runner_for
       title: RunnerImpact
-      description: What changing this runner's consent, capacity or pool would touch.
+      description: 'What a retire, pause, consent or concurrency change would touch.
+
+
+        ``revision`` is the runner revision the preview read; send it back as
+
+        ``expected_revision`` so a change made since is refused. ``blockers``
+
+        stop the change (``last_eligible_runner``); ``warnings`` name what to
+
+        check first (``running_work``, ``queued_work``, ``active_sessions``,
+
+        ``heartbeat_lost``, ``heartbeat_never``, ``reported_below_limit``,
+
+        ``grants_unused``). Flows the viewer cannot see are only counted in
+
+        ``hidden_flows``.'
+    RunnerImpactCapacity:
+      properties:
+        configured:
+          type: integer
+          title: Configured
+        reported:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Reported
+        effective:
+          type: integer
+          title: Effective
+        proposed:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Proposed
+        proposed_effective:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Proposed Effective
+      type: object
+      required:
+      - configured
+      - effective
+      title: RunnerImpactCapacity
+      description: Configured, reported and effective slots, now and as proposed.
+    RunnerImpactConsent:
+      properties:
+        current:
+          type: string
+          title: Current
+        proposed:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Proposed
+        always_allowed:
+          type: integer
+          title: Always Allowed
+          default: 0
+      type: object
+      required:
+      - current
+      title: RunnerImpactConsent
+      description: Current and proposed consent and standing per-flow allowances.
     RunnerImpactFlow:
       properties:
         id:
@@ -85089,6 +85428,22 @@ components:
         other_eligible_runners:
           type: integer
           title: Other Eligible Runners
+        other_accepting_runners:
+          type: integer
+          title: Other Accepting Runners
+          default: 0
+        queued:
+          type: integer
+          title: Queued
+          default: 0
+        always_allowed:
+          type: boolean
+          title: Always Allowed
+          default: false
+        effect:
+          type: string
+          title: Effect
+          default: unchanged
       type: object
       required:
       - id
@@ -85096,7 +85451,16 @@ components:
       - pool
       - other_eligible_runners
       title: RunnerImpactFlow
-      description: An enabled flow whose runs would route to this runner.
+      description: 'An enabled flow whose runs route to this runner''s pool.
+
+
+        ``effect`` says what the previewed change does to it: ``moves`` (another
+
+        runner takes its runs), ``waits`` (no other runner now; runs wait),
+
+        ``stranded`` (no other runner at all), ``allowed``, ``asks`` (the owner
+
+        is asked per run), ``refused`` or ``unchanged``.'
     RunnerPolicy:
       properties:
         requirement:
@@ -85644,6 +86008,12 @@ components:
           - type: boolean
           - type: 'null'
           title: Accept Untagged
+        expected_revision:
+          anyOf:
+          - type: integer
+            minimum: 1.0
+          - type: 'null'
+          title: Expected Revision
       type: object
       title: RunnerSchedulingUpdate
       description: Control new work without interrupting running jobs.
