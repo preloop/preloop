@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -263,3 +264,49 @@ def test_key_ceiling_and_owner_recheck(
     assert (
         client.get(path + "?kind=key&state=revoked&count=true").json()["matched"] == 1
     )
+
+
+def test_personal_signin_without_directory_permissions(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A signed-in member can choose only assigned sets and personal apps."""
+    from preloop.api.endpoints import connected_mcp_clients
+    from preloop.models.crud import agent_directory, tool_sets
+
+    inventory(db_session, test_user, 4)
+    monkeypatch.setattr(
+        connected_mcp_clients, "viewer_is_account_admin", lambda *_: False
+    )
+    monkeypatch.setattr(agent_directory, "user_holds_permission", lambda *_: False)
+    monkeypatch.setattr(tool_sets, "can_manage", lambda *_: False)
+    assigned, hidden = [
+        CRUDBase(models.ToolSet).create(
+            db_session,
+            obj_in=dict(account_id=test_user.account_id, slug=slug, name=slug),
+        )
+        for slug in ("assigned", "unassigned")
+    ]
+    team = CRUDBase(models.Team).create(
+        db_session,
+        obj_in=dict(
+            account_id=test_user.account_id, name="Support", tool_set_id=assigned.id
+        ),
+    )
+    CRUDBase(models.TeamMembership).create(
+        db_session, obj_in=dict(team_id=team.id, user_id=test_user.id)
+    )
+    path = "/api/v1/agents/connections"
+    assert client.get(path + "?own=true&kind=key").json()["items"] == []
+    setup = path + "/setup"
+    response = client.get(setup)
+    assert response.status_code == 200
+    assert response.json()["member"] == str(test_user.id)
+    assert [row["id"] for row in response.json()["sets"]] == [str(assigned.id)]
+    assert client.get(setup, params={"selection": str(hidden.id)}).status_code == 404
+    assert client.get(setup, params={"selection": str(assigned.id)}).status_code == 200
+    monkeypatch.setattr(test_user, "_auth_api_key", object(), raising=False)
+    assert client.get(setup).status_code == 403
+    assert client.get(path + "?own=true").status_code == 403

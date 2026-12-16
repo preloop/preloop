@@ -1,6 +1,8 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
 import { invalidateApiCaches } from '../../api';
 import type { ConsoleMap, MapNode } from '../../console-map-api';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
@@ -205,6 +207,7 @@ describe('Home > Map', () => {
   });
 
   afterEach(() => {
+    setConsoleSession(null);
     sinon.restore();
     localStorage.clear();
     invalidateApiCaches();
@@ -313,6 +316,35 @@ describe('Home > Map', () => {
       `?node=${encodeURIComponent(node('agent', 3).id)}`
     );
     expect(view.shadowRoot!.querySelector('map-node')).to.exist;
+  });
+
+  it('clears the drawer and account when the authorized scope is replaced', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'own',
+      person: 'p',
+      effectivePerson: 'p',
+      account: 'account',
+      accessRevision: 'one',
+    });
+    setConsoleSession({ enabled: true, permissions: [], cache });
+    const view = await mount(
+      '?node=' + encodeURIComponent(node('agent', 3).id)
+    );
+    const root = view.shadowRoot!;
+    await waitUntil(
+      () =>
+        root.querySelector('map-node') &&
+        root.textContent?.includes('Example Co')
+    );
+    cache.dispose();
+    await view.updateComplete;
+    expect(
+      root.querySelectorAll('map-node, [data-node], .menu').length
+    ).to.equal(0);
+    expect(root.textContent).not.to.contain('Example Co');
+    const before = requests.length;
+    await view.read();
+    expect(requests).to.have.length(before);
   });
 
   it('groups hundreds of flows and drills in with one click without moving other lanes', async () => {

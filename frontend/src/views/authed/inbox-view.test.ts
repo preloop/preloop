@@ -447,9 +447,17 @@ describe('Inbox, the routed queue', () => {
     const links = Array.from(decision.shadowRoot!.querySelectorAll('a')).map(
       (a) => a.textContent!.trim()
     );
+    expect(
+      decision
+        .shadowRoot!.querySelector('a[href^="/console/rule-editor"]')!
+        .getAttribute('href')
+    ).to.equal(
+      '/console/rule-editor?from_approval=' +
+        encodeURIComponent(approval(1).evidence.request_id)
+    );
     expect(links).to.include.members([
       'Open case',
-      'Create a rule from this call',
+      'Rule from this call',
       'Audit log',
     ]);
     expect(

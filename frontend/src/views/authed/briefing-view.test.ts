@@ -361,6 +361,88 @@ describe('Home in the new frame', () => {
     expect(go.called).to.be.false;
   });
 
+  for (const enabled of [true, false]) {
+    it(
+      'limits personal sign-in to an active member in the new frame (enabled=' +
+        enabled +
+        ')',
+      async () => {
+        read = outcomes({ landing: 'member', can_edit: false });
+        const cache = new ConsoleReadCache({
+          scope: 'own',
+          person: 'p',
+          effectivePerson: 'p',
+          account: 'acct',
+          accessRevision: 'one',
+        });
+        setConsoleSession({ enabled, cache, permissions: [] });
+        const fetch = window.fetch as sinon.SinonStub;
+        fetch
+          .withArgs(sinon.match(/agents\/connections\/setup/))
+          .callsFake(async () =>
+            json({
+              member: 'self',
+              sets: [],
+              bound: null,
+              slug: null,
+              servers: [],
+            })
+          );
+        fetch
+          .withArgs(sinon.match(/agents\/connections[?]/))
+          .callsFake(async () =>
+            json({ items: [], total: 0, next_cursor: null })
+          );
+        const view = await mount();
+        const root = view.shadowRoot!;
+        await waitUntil(() => root.querySelector('member-home'));
+        const launch = root.querySelector<HTMLButtonElement>('[data-connect]');
+        expect(!!launch).to.equal(enabled);
+        const dialog = () => root.querySelector('connect-agent');
+        if (!enabled) {
+          view.onAfterEnter({
+            searchParams: new URLSearchParams('dialog=connect'),
+          });
+          await view.updateComplete;
+          expect(dialog()).to.equal(null);
+          return;
+        }
+        launch!.click();
+        await waitUntil(() =>
+          dialog()?.shadowRoot?.textContent?.includes(
+            'Current inherited access'
+          )
+        );
+        expect(
+          dialog()!.shadowRoot!.querySelector('option[value=key]')
+        ).to.equal(null);
+        const reads = fetch
+          .getCalls()
+          .filter((c) => String(c.args[0]).includes('/agents/'));
+        expect(reads.some((c) => String(c.args[0]).includes('own=true'))).to.be
+          .true;
+        expect(
+          reads.every(
+            (c) =>
+              String(c.args[0]).includes('/agents/connections') &&
+              (c.args[1]?.method ?? 'GET') === 'GET'
+          )
+        ).to.be.true;
+        view.onAfterEnter({ searchParams: new URLSearchParams() });
+        await view.updateComplete;
+        expect(dialog()).to.equal(null);
+        view.onAfterEnter({
+          searchParams: new URLSearchParams('dialog=connect'),
+        });
+        await waitUntil(() => dialog());
+        cache.dispose();
+        await view.updateComplete;
+        expect(dialog()).to.equal(null);
+        expect(root.textContent).to.contain('Your access changed');
+      }
+    );
+  }
+
   it('sends a new owner to Start only from a bare Home link', () => {
     const at = (pathname: string, search = '', hash = '') => ({
       pathname,

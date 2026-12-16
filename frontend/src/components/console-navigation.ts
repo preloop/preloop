@@ -479,7 +479,7 @@ export function navigationFoot(access: NavAccess): NavEntry[] {
 }
 
 const OWNERS: ReadonlyArray<[RegExp, NavEntryId]> = [
-  [/^\/console(\/(start|plan))?$/, 'home'],
+  [/^\/console(\/(start|plan|map))?$/, 'home'],
   [/^\/console\/(attention|approvals|approval)(\/|$)/, 'inbox'],
   // A Talk page continues a conversation: Sessions owns it.
   [/^\/console\/agents\/[^/]+\/talk$/, 'sessions'],

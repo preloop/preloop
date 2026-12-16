@@ -409,7 +409,7 @@ export function catalogueActions(
   members = false
 ): AddAction[] {
   if (!catalogue) return [];
-  return forms.flatMap((form) => {
+  const actions: AddAction[] = forms.flatMap((form) => {
     const action = resolveAction(catalogue, form.id);
     if (!action?.addable) return [];
     return [
@@ -429,6 +429,23 @@ export function catalogueActions(
       },
     ];
   });
+  // Personal setup makes no credential grant and needs no directory access.
+  const personal = resolveAction(catalogue, 'connection.signin');
+  if (
+    personal?.addable &&
+    !actions.some((item) => item.id === 'agent.connect')
+  ) {
+    actions.push({
+      id: personal.id,
+      label: personal.title,
+      phrases: personal.phrases,
+      place: 'Home',
+      icon: 'plug',
+      consequence: 'Check your own sign-in and available tools.',
+      href: '/console?dialog=connect',
+    });
+  }
+  return actions;
 }
 
 /** Role assignment is a Find action, outside the creation menu. */

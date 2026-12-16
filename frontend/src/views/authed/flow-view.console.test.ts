@@ -159,6 +159,16 @@ describe('FlowView in the new console', () => {
     );
   });
 
+  it('does not present the live flow as an earlier proposal revision', async () => {
+    fetch = stubApi();
+    const el = await mount('?revision=3');
+    await waitUntil(() =>
+      text(q(el, '.flow-page')).includes('Revision 3 is unavailable')
+    );
+    expect(q(el, '.flow-page a[href="/console/flows/flow-1"]')).to.exist;
+    expect(q(el, '[data-testid="flow-state"]')).to.equal(null);
+  });
+
   it('states name, state, trigger and runner with one primary', async () => {
     fetch = stubApi();
     const el = await mount();

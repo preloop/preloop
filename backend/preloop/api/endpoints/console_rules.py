@@ -992,7 +992,7 @@ def check_routing(
 
 
 @router.post("/routing")
-async def review_routing(
+def review_routing(
     change: RoutingChange, db: Database, current_user: User
 ) -> dict[str, Any]:
     """Preview without delivery, then recheck and use the standard workflow APIs."""
@@ -1000,11 +1000,10 @@ async def review_routing(
         create_approval_workflow,
         update_approval_workflow,
     )
-    from preloop.api.loop_safety import run_db_off_loop
+    from preloop.tools.utils import run_async
 
-    account, route = await run_db_off_loop(
-        lambda: check_routing(db, current_user, change)
-    )
+    # Keep both the review and the synchronous workflow writes on the worker.
+    account, route = check_routing(db, current_user, change)
     if not change.revision:
         return route
     if change.revision != route["revision"]:
@@ -1012,23 +1011,27 @@ async def review_routing(
             409, "Reviewers, routing or dependent rules changed. Review again."
         )
     if change.workflow_id:
-        saved = await update_approval_workflow(
-            workflow_id=change.workflow_id,
-            workflow_update=change.settings,
-            account=account,
-            current_user=current_user,
-            db=db,
+        saved = run_async(
+            update_approval_workflow(
+                workflow_id=change.workflow_id,
+                workflow_update=change.settings,
+                account=account,
+                current_user=current_user,
+                db=db,
+            )
         )
     else:
-        saved = await create_approval_workflow(
-            workflow_data=ApprovalWorkflowCreate.model_validate(
-                {
-                    "approval_type": "standard",
-                    **change.settings.model_dump(exclude_unset=True),
-                }
-            ),
-            account=account,
-            current_user=current_user,
-            db=db,
+        saved = run_async(
+            create_approval_workflow(
+                workflow_data=ApprovalWorkflowCreate.model_validate(
+                    {
+                        "approval_type": "standard",
+                        **change.settings.model_dump(exclude_unset=True),
+                    }
+                ),
+                account=account,
+                current_user=current_user,
+                db=db,
+            )
         )
     return dict(saved.model_dump())

@@ -181,7 +181,7 @@ describe('Preloop agent panel', () => {
       if (custom) return custom;
       if (url.endsWith('/agent/eligibility')) return json(state);
       if (url.endsWith('/auth/users/me'))
-        return json({ full_name: 'Jane Doe', username: 'jane' });
+        return json({ full_name: 'Example member', username: 'member' });
       if (url.endsWith('/events')) return json(snapshot);
       if (url.endsWith(`/flows/${FLOW}/conversations`))
         return json({ id: THREAD });
@@ -233,7 +233,7 @@ describe('Preloop agent panel', () => {
     expect(field.value).to.equal('Pause Review');
     expect(writes()).to.deep.equal([]);
     const text = el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
-    expect(text).to.contain('Acts as Jane Doe');
+    expect(text).to.contain('Acts as Example member');
     expect(text).to.contain('4.96 left today');
   });
 

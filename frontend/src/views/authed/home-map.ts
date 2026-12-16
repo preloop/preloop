@@ -120,6 +120,7 @@ export function gapsSentence(map: ConsoleMap | undefined): string {
 export class HomeMap extends LitElement {
   @state() private map?: ConsoleMap;
   @state() private failed = false;
+  @state() private scopeLost = false;
   @state() private loading = true;
   @state() private filters: MapFilters = { ...DEFAULT_FILTERS };
   @state() private evidence: MapEdge['evidence'] | '' = '';
@@ -472,7 +473,16 @@ export class HomeMap extends LitElement {
       this.cleanup.push(
         cache.onDispose(() => {
           this.abort.abort();
+          this.scopeLost = true;
           this.map = undefined;
+          this.account = this.selected = this.addFor = '';
+          this.extra.clear();
+          this.cursors.clear();
+          this.extraEdges = [];
+          this.slots.clear();
+          this.addActions = [];
+          this.lines = [];
+          this.origin = undefined;
         })
       );
     const nav = (): void => {
@@ -485,7 +495,7 @@ export class HomeMap extends LitElement {
     void getAccountDetails()
       .then((details: { organization_name?: string | null }) => {
         const name = details?.organization_name?.trim();
-        if (name && this.isConnected) this.account = name;
+        if (name && this.isConnected && !cache?.disposed) this.account = name;
       })
       .catch(() => undefined);
   }
@@ -515,6 +525,7 @@ export class HomeMap extends LitElement {
 
   /** Read view, selection and filters from the address. */
   private readUrl(fromHistory = false): void {
+    if (this.scopeLost) return;
     const params = new URLSearchParams(location.search);
     const previous = this.filters;
     this.filters = filtersFromUrl(location.search);
@@ -540,6 +551,7 @@ export class HomeMap extends LitElement {
   }
 
   async read(): Promise<void> {
+    if (this.scopeLost) return;
     this.abort.abort();
     const abort = (this.abort = new AbortController());
     const { hit, refresh } = readMap(
@@ -653,6 +665,7 @@ export class HomeMap extends LitElement {
     expanded.add(kind);
     this.expanded = expanded;
     if (!cursor) return;
+    const { signal } = this.abort;
     const scope = currentConsoleSession()?.cache.scope.scope ?? '';
     try {
       const page = await fetchKindPage(
@@ -660,8 +673,9 @@ export class HomeMap extends LitElement {
         cursor,
         this.serverFilters(),
         scope,
-        this.abort.signal
+        signal
       );
+      if (signal.aborted || this.cursors.get(kind) !== cursor) return;
       const extra = new Map(this.extra);
       extra.set(kind, [...(extra.get(kind) ?? []), ...page.nodes]);
       this.extra = extra;
@@ -673,8 +687,9 @@ export class HomeMap extends LitElement {
         page.nodes.map((n) => n.id),
         this.serverFilters(),
         scope,
-        this.abort.signal
+        signal
       );
+      if (signal.aborted) return;
       this.extraEdges = [...this.extraEdges, ...edges];
     } catch {
       // The group keeps what it has; the button stays to try again.
@@ -783,7 +798,12 @@ export class HomeMap extends LitElement {
     }
     const same =
       lines.length === this.lines.length &&
-      lines.every((l, i) => l.d === this.lines[i].d);
+      lines.every(
+        (l, i) =>
+          l.d === this.lines[i].d &&
+          l.sign === this.lines[i].sign &&
+          l.evidence === this.lines[i].evidence
+      );
     if (!same) this.lines = lines;
   }
 
@@ -1219,6 +1239,10 @@ export class HomeMap extends LitElement {
   }
 
   render() {
+    if (this.scopeLost)
+      return html`<p role="status">
+        Your access changed. <a href="/console">Return to Home</a>
+      </p>`;
     const known = this.selected
       ? (allNodes(this.map).find((n) => n.id === this.selected) ??
         [...this.extra.values()].flat().find((n) => n.id === this.selected))

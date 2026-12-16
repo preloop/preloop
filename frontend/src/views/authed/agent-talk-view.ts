@@ -288,10 +288,13 @@ export class AgentTalkView extends LitElement {
   /**
    * A Preloop agent thread in its session window: the same held cards and
    * receipts as the panel, kept in step through the shared hints. Ordinary
-   * flow conversations get nothing here (the events read refuses them).
+   * flow conversations use their own transcript without reading agent events.
    */
   private get agentActivity(): boolean {
-    return !!currentConsoleSession()?.enabled;
+    return (
+      !!currentConsoleSession()?.enabled &&
+      this.conversation?.builtin_agent === true
+    );
   }
 
   private renderAgentActivity(thread: FlowConversation): unknown {
@@ -300,8 +303,11 @@ export class AgentTalkView extends LitElement {
     return html`<preloop-agent-activity
         conversation-id=${thread.id}
         account=${currentConsoleSession()?.cache.scope.account ?? ''}
+        person=${currentConsoleSession()?.cache.scope.effectivePerson ?? ''}
       ></preloop-agent-activity>
-      <agent-dictation></agent-dictation>`;
+      <agent-dictation
+        scope=${JSON.stringify([currentConsoleSession()?.cache.scope, thread.id])}
+      ></agent-dictation>`;
   }
 
   private dictateConversation = async (): Promise<string | null> => {

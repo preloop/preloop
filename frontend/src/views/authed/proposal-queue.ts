@@ -371,6 +371,18 @@ export class ProposalQueue extends LitElement {
         >${p.status === 'applied' ? html`Applied to <a href=${'/console/flows/' + p.document.flow_id + '?revision=' + revision}>${p.flow_name} · Revision ${revision}</a>` : p.status === 'rejected' ? 'Rejected. The flow was unchanged.' : 'Stale. The flow was unchanged.'}
         ${p.decided_at ? stamp(p.decided_at) : nothing}</strong
       >
+      ${
+        p.status === 'applied' &&
+        p.current_revision != null &&
+        revision !== p.current_revision
+          ? html`<p>
+              This receipt records an earlier revision.
+              <a href=${'/console/flows/' + p.document.flow_id}
+                >Open current flow</a
+              >
+            </p>`
+          : nothing
+      }
       <p>Decision note · ${p.note ?? 'No note recorded'}</p>
       ${this.notes.has(p.digest) ? html`<label>Your unsent note<textarea readonly .value=${this.notes.get(p.digest)!}></textarea></label>` : nothing}
     </div>`;

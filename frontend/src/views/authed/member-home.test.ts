@@ -73,6 +73,9 @@ describe('Member Home', () => {
     );
     const rail = view.shadowRoot!.querySelector('outcome-rail')!;
     await rail.updateComplete;
+    expect(
+      rail.shadowRoot!.querySelector('.step a')!.getAttribute('href')
+    ).to.equal('/console?dialog=connect');
     const names = [...rail.shadowRoot!.querySelectorAll('.step')].map(
       (row) => row.querySelector(':scope > div > div:first-child')!.textContent
     );

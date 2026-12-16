@@ -16,6 +16,7 @@ import {
   type ConsolePlan,
   type Landing,
 } from '../../console-plan-api';
+import { focusFormTitle } from '../../services/console-form';
 import { currentConsoleSession } from '../../console-session';
 import { enterConsolePage } from '../../console-transition';
 import { Router, router } from '../../router';
@@ -87,6 +88,8 @@ export class BriefingView extends LitElement {
     updatedAt: null,
     fleetMap: null,
   };
+  @state() private connecting = false;
+  private setup?: AbortController;
   @state() private scopeLost = false;
   @state() private beside = false;
   private abort = new AbortController();
@@ -129,6 +132,31 @@ export class BriefingView extends LitElement {
         font-size: var(--console-text-meta);
         color: var(--console-meta-color);
         overflow-wrap: anywhere;
+      }
+      nav.tabs {
+        display: flex;
+        gap: var(--sl-spacing-large);
+        margin: var(--sl-spacing-large) 0 var(--sl-spacing-medium);
+        border-bottom: 1px solid var(--console-hairline);
+      }
+      nav.tabs a {
+        padding: var(--sl-spacing-x-small) 0;
+        color: var(--console-meta-color);
+        text-decoration: none;
+        border-bottom: 2px solid transparent;
+        margin-bottom: -1px;
+      }
+      nav.tabs a[aria-current='page'] {
+        color: var(--sl-color-neutral-1000);
+        border-bottom-color: var(--sl-color-primary-600);
+      }
+      button.start {
+        background: none;
+        border: 0;
+        font: inherit;
+        cursor: pointer;
+        color: var(--sl-color-primary-600);
+        min-height: var(--target, 44px);
       }
       .stack {
         margin-top: var(--sl-spacing-large);
@@ -200,6 +228,8 @@ export class BriefingView extends LitElement {
       this.cleanup.push(
         cache.onDispose(() => {
           this.abort.abort();
+          this.setup?.abort();
+          this.connecting = false;
           this.scopeLost = true;
           this.plan = undefined;
           this.outcomes = undefined;
@@ -239,12 +269,58 @@ export class BriefingView extends LitElement {
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this.abort.abort();
+    this.setup?.abort();
     for (const release of this.cleanup.splice(0)) release();
   }
 
   /** Query-only moves reuse this Home, including history traversal. */
   onAfterEnter(route: Pick<RouterLocation, 'searchParams'>): void {
     this.activeOutcome = route.searchParams.get('outcome');
+    if (route.searchParams.get('dialog') === 'connect') void this.openSetup();
+    else {
+      this.setup?.abort();
+      this.connecting = false;
+    }
+  }
+
+  /** Open the same personal setup from Home, Add or Find without loading Tools. */
+  private async openSetup(): Promise<void> {
+    const session = currentConsoleSession();
+    if (!session?.enabled || this.scopeLost || this.connecting) return;
+    this.setup?.abort();
+    this.setup = new AbortController();
+    const { signal } = this.setup;
+    await import('./connect-agent');
+    if (
+      !this.isConnected ||
+      signal.aborted ||
+      session.cache.disposed ||
+      !currentConsoleSession()?.enabled
+    )
+      return;
+    this.connecting = true;
+    await focusFormTitle(this, signal, 'connect-agent');
+  }
+
+  private async closeSetup(): Promise<void> {
+    this.setup?.abort();
+    this.connecting = false;
+    const url = new URL(location.href);
+    if (url.searchParams.get('dialog') === 'connect') {
+      url.searchParams.delete('dialog');
+      history.replaceState(history.state, '', url);
+    }
+    await this.updateComplete;
+    if (!this.isConnected || this.scopeLost) return;
+    const target =
+      this.renderRoot.querySelector<HTMLElement>('[data-connect]') ??
+      this.renderRoot
+        .querySelector('member-home')
+        ?.shadowRoot?.querySelector('outcome-rail')
+        ?.shadowRoot?.querySelector<HTMLElement>(
+          'a[href="/console?dialog=connect"]'
+        );
+    (target ?? this.renderRoot.querySelector('h1'))?.focus();
   }
 
   protected firstUpdated(): void {
@@ -381,11 +457,26 @@ export class BriefingView extends LitElement {
         Your access changed. <a href="/console">Return to Home</a>
       </p>`;
     const editor = this.outcomes?.can_edit ?? this.plan?.can_edit ?? false;
-    const fleetMap = this.header.fleetMap;
+    const session = currentConsoleSession();
+    const setupStep = this.plan?.personal?.steps.some(
+      (step) => step.key === 'connect' && step.state === 'todo'
+    );
+    const fleetMap = this.member ? null : this.header.fleetMap;
     return html`<div class="page">
       <div class="head">
         <h1 tabindex="-1">Home</h1>
         <div class="head-actions">
+          ${
+            this.member && session?.enabled && !setupStep
+              ? html`<button
+                  class="start"
+                  data-connect
+                  @click=${this.openSetup}
+                >
+                  Connect an agent
+                </button>`
+              : nothing
+          }
           ${
             fleetMap
               ? html`<fleet-map-launcher
@@ -417,6 +508,15 @@ export class BriefingView extends LitElement {
             : nothing
         }
       </div>
+      ${
+        getNavigation()?.children.home?.includes('map')
+          ? html`<nav class="tabs" aria-label="Home">
+              <a href="/console" aria-current="page">Briefing</a>
+              <a href="/console/map">Map</a>
+            </nav>`
+          : nothing
+      }
+      ${this.connecting && session?.enabled && !session.cache.disposed ? html`<connect-agent .session=${session} @setup-close=${this.closeSetup}></connect-agent>` : nothing}
       <div class="stack">
         ${
           this.member

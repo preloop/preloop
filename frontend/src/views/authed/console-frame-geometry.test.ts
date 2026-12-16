@@ -2,7 +2,7 @@ import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { setViewport } from '@web/test-runner-commands';
 
-import { invalidateApiCaches } from '../../api';
+import { getUserProfile, invalidateApiCaches } from '../../api';
 import { LOCATION_CHANGED } from '../../router';
 import {
   navOwner,
@@ -13,6 +13,7 @@ import {
 import {
   getConsolePreferences,
   isNewConsole,
+  loadNavigation,
   setConsoleFramesAvailable,
   setNewConsole,
 } from '../../utils/console-preferences';
@@ -193,6 +194,7 @@ describe('console navigation tree', () => {
 
   it('marks the same owner for both path sets', () => {
     const pairs: Array<[string, string, string]> = [
+      ['/console', '/console/map', 'home'],
       ['/console/policies', '/console/rules', 'rules'],
       ['/console/ai-models/m-1', '/console/models/m-1', 'models'],
       ['/console/settings/users', '/console/people', 'people'],
@@ -1607,6 +1609,179 @@ describe('console frame in the shell', () => {
       .false;
   });
 
+  describe('same-person permission refresh', () => {
+    let el: ConsoleShell;
+    let clock: sinon.SinonFakeTimers;
+    let profileRead: sinon.SinonStub;
+    const profile = {
+      id: 'member-1',
+      account_id: 'account-1',
+      person_id: 'person-1',
+      permissions: ['view_policies'],
+    };
+
+    beforeEach(async () => {
+      choice = true;
+      history.replaceState({}, '', '/console/rules?tab=active');
+      profileRead = fetchStub.withArgs(sinon.match(/auth\/users\/me$/));
+      profileRead.callsFake(async () => json(profile));
+      el = await mount();
+      profileRead.resetHistory();
+      clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+        shouldClearNativeTimers: true,
+      });
+    });
+
+    afterEach(() => clock.restore());
+
+    async function refresh(): Promise<void> {
+      window.dispatchEvent(
+        new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
+      );
+      // Join the same in-flight read so the response has been decoded.
+      await getUserProfile().catch(() => null);
+      await clock.tickAsync(0);
+      await el.updateComplete;
+    }
+
+    it('keeps the active page through a 503 and applies a revocation on retry', async () => {
+      const session = currentConsoleSession()!;
+      const frame = nav(el);
+      const child = el.firstElementChild;
+      profileRead.onFirstCall().resolves(new Response(null, { status: 503 }));
+      profileRead
+        .onSecondCall()
+        .resolves(json({ ...profile, permissions: [] }));
+      await refresh();
+      expect(profileRead.callCount).to.equal(1);
+      expect(currentConsoleSession()?.cache === session.cache).to.be.true;
+      expect(session.cache.disposed).to.be.false;
+      expect(currentConsoleSession()?.permissions).to.eql(['view_policies']);
+      expect(nav(el)).to.equal(frame);
+      expect(nav(el).owner).to.equal('rules');
+      expect(el.firstElementChild).to.equal(child);
+      expect(el.shadowRoot!.querySelector('slot:not([name])')).to.exist;
+      expect(location.pathname + location.search).to.equal(
+        '/console/rules?tab=active'
+      );
+
+      await clock.tickAsync(1000);
+      expect(profileRead.callCount).to.equal(2);
+      await getUserProfile();
+      await el.updateComplete;
+      expect(session.cache.disposed).to.be.true;
+      expect(currentConsoleSession()?.permissions).to.eql([]);
+      expect(el.shadowRoot!.querySelector('permission-denied')).to.exist;
+    });
+
+    it('bounds transport retries and accepts the next refresh', async () => {
+      const first = currentConsoleSession()!;
+      profileRead.rejects(new TypeError('Network unavailable'));
+      await refresh();
+      await clock.tickAsync(60000);
+      expect(profileRead.callCount).to.equal(2);
+      expect(currentConsoleSession()?.cache === first.cache).to.be.true;
+      profileRead.callsFake(async () => json({ ...profile, permissions: [] }));
+      await refresh();
+      expect(first.cache.disposed).to.be.true;
+    });
+
+    for (const [reason, response] of [
+      [
+        'unauthorized',
+        () => new Response('{"error":"unauthorized"}', { status: 401 }),
+      ],
+      ['forbidden', () => new Response(null, { status: 403 })],
+      [
+        'different account',
+        () => json({ ...profile, account_id: 'account-2' }),
+      ],
+      ['different membership', () => json({ ...profile, id: 'member-2' })],
+      ['different person', () => json({ ...profile, person_id: 'person-2' })],
+      ['missing identity', () => json({})],
+      ['malformed response', () => new Response('{')],
+    ] as const) {
+      it(`fails closed without retry on ${reason}`, async () => {
+        const first = currentConsoleSession()!;
+        profileRead.callsFake(async () => response());
+        await refresh();
+        await clock.tickAsync(5000);
+        expect(profileRead.callCount).to.equal(1);
+        expect(first.cache.disposed).to.be.true;
+        expect(currentConsoleSession() === null).to.be.true;
+        expect(el.shadowRoot!.querySelector('permission-denied')).to.exist;
+      });
+    }
+
+    it('keeps access withdrawn when a new permission revision cannot be read', async () => {
+      const first = currentConsoleSession()!;
+      const mask = await consoleApi('/api/v1/console/navigation')!.json();
+      fetchStub
+        .withArgs(sinon.match(/console\/navigation$/))
+        .callsFake(async () => json({ ...mask, permission_revision: 'p2' }));
+      profileRead.rejects(new TypeError('Network unavailable'));
+      await loadNavigation();
+      await clock.tickAsync(5000);
+      expect(first.cache.disposed).to.be.true;
+      expect(currentConsoleSession() === null).to.be.true;
+      expect(el.shadowRoot!.querySelector('permission-denied')).to.exist;
+    });
+
+    it('cancels the scheduled read on sign-out', async () => {
+      profileRead.rejects(new TypeError('Network unavailable'));
+      await refresh();
+      localStorage.removeItem('accessToken');
+      window.dispatchEvent(new Event('auth-change'));
+      await clock.tickAsync(5000);
+      expect(profileRead.callCount).to.equal(1);
+      expect(currentConsoleSession() === null).to.be.true;
+      expect(el.firstElementChild).to.be.null;
+    });
+
+    for (const boundary of ['revocation', 'disconnect', 'sign-out', 'switch']) {
+      it(`ignores an in-flight retry after ${boundary}`, async () => {
+        let finish!: (response: Response) => void;
+        const pending = new Promise<Response>((resolve) => (finish = resolve));
+        profileRead.onFirstCall().resolves(new Response(null, { status: 502 }));
+        profileRead.onSecondCall().returns(pending);
+        await refresh();
+        await clock.tickAsync(1000);
+        expect(profileRead.callCount).to.equal(2);
+
+        const late = getUserProfile();
+        if (boundary === 'revocation') await setConsoleFramesAvailable(false);
+        else if (boundary === 'disconnect') el.remove();
+        else {
+          if (boundary === 'sign-out') localStorage.removeItem('accessToken');
+          else
+            profileRead.callsFake(async () =>
+              json({
+                ...profile,
+                id: 'member-2',
+                account_id: 'account-2',
+                permissions: [],
+              })
+            );
+          window.dispatchEvent(new Event('auth-change'));
+        }
+        if (boundary === 'switch') await getUserProfile();
+        await clock.tickAsync(0);
+        finish(json(profile));
+        await late;
+        await clock.tickAsync(0);
+        if (boundary === 'switch') {
+          expect(currentConsoleSession()?.cache.scope.account).to.equal(
+            'account-2'
+          );
+          expect(currentConsoleSession()?.permissions).to.eql([]);
+        } else {
+          expect(currentConsoleSession() === null).to.be.true;
+        }
+      });
+    }
+  });
+
   it('drops the old cache and forbidden destinations on a permission recheck', async () => {
     choice = true;
     const el = await mount();
@@ -1614,6 +1789,7 @@ describe('console frame in the shell', () => {
     fetchStub.withArgs(sinon.match(/auth\/users\/me$/)).callsFake(async () =>
       json({
         id: 'member-1',
+        person_id: 'person-1',
         account_id: 'account-1',
         permissions: ['view_agents'],
       })

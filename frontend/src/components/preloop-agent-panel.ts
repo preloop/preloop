@@ -247,7 +247,8 @@ export class PreloopAgentActivity extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
-    this.connect();
+    // The first update connects once all host attributes have been applied.
+    if (this.hasUpdated) this.connect();
   }
 
   disconnectedCallback(): void {
@@ -255,10 +256,15 @@ export class PreloopAgentActivity extends LitElement {
     super.disconnectedCallback();
   }
 
-  protected updated(changed: PropertyValues<this>): void {
-    if (changed.has('conversationId') || changed.has('account')) {
+  protected willUpdate(changed: PropertyValues<this>): void {
+    if (
+      changed.has('conversationId') ||
+      changed.has('account') ||
+      changed.has('person')
+    ) {
       this.disconnect();
       this.own = null;
+      this.error = '';
       this.connect();
     }
   }

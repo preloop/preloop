@@ -1506,7 +1506,7 @@ def test_pending_list_expires_past_deadline_rows(db_engine) -> None:
         db_engine, expires_at=expired_at
     )
     try:
-        user = MagicMock()
+        user = MagicMock(id=uuid.uuid4())
         user.account_id = owner
         user.id = uuid.uuid4()
         with Session(db_engine) as db:
