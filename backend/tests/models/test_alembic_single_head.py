@@ -944,6 +944,7 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "agent_access_request",
         "console_proposal_backfill",
         "action_plan",
+        "agent_access",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name

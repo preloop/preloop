@@ -178,6 +178,7 @@ def read_page(
     *,
     subject: str | None = None,
     scope: ReaderScope | None = None,
+    include_opening: bool = True,
 ) -> SessionPage:
     """Pin the ordering epoch, never the reader's rights, in a signed cursor."""
     scope = scope or reader_scope(db, user)
@@ -221,7 +222,9 @@ def read_page(
             settings.security.secret_key,
             algorithm="HS256",
         )
-    facts = session_collection.page_facts(db, scope, rows)
+    facts = session_collection.page_facts(
+        db, scope, rows, include_opening=include_opening
+    )
     if request.find_scope is not None:
         for fact in facts.values():
             fact.pop("prompt", None)

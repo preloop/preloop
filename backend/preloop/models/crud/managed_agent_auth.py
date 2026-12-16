@@ -73,6 +73,25 @@ def authenticate(
         or str(context.get("managed_agent_id")) != str(agent.id)
     ):
         return None
+    if "agent_access" in context:
+        # A detached or substituted key cannot fall back to an unscoped agent.
+        access = models.AgentAccess
+        receipt = db.scalar(
+            select(access).where(
+                access.account_id == account_id,
+                access.agent_id == agent.id,
+                access.credential_id == credential.id,
+                access.tool_set_id == key.tool_set_id,
+            )
+        )
+        if (
+            not key.tool_set_id
+            or agent.tool_set_id != key.tool_set_id
+            or not receipt
+            or str(receipt.id) != context["agent_access"]
+            or key.scopes != ["mcp:read", "mcp:write"]
+        ):
+            return None
     # Scopes remain credential-bound; runtime adapters apply their own route,
     # resource, tool and model policies after this identity check.
     if touch:

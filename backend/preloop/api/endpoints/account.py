@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 from typing import Annotated, Any, Literal, Optional
 
+from preloop.api.endpoints import agent_access
 from preloop.services.agent_offboard_flows import offboard_flows
 from preloop.services.fleet_findings import evaluate_fleet_findings
 from preloop.schemas.ai_model import (
@@ -262,6 +263,7 @@ from preloop.services.agent_control_dispatch import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+router.include_router(agent_access.router)
 public_router = APIRouter()  # Public endpoints (no auth required)
 
 AGENT_CONTROL_INPUT_MODES = ["text", "voice_transcript"]
@@ -2286,9 +2288,11 @@ def _require_managed_agent_view(
 class AgentRangeTotals(BaseModel):
     """Range facts of one agent beside its windowed usage aggregate."""
 
-    tool_calls: int
-    held: int
-    denied: int
+    sessions: int | None
+    tool_calls: int | None
+    held: int | None
+    denied: int | None
+    estimated_cost: float | None = None
     last_seen: Optional[datetime] = None
 
 
@@ -2297,6 +2301,7 @@ class AgentRecentCase(BaseModel):
 
     id: str
     kind: Literal["approval"] = "approval"
+    api_key_id: UUID | None = None
     tool_name: str
     server_name: Optional[str] = None
     summary: Optional[str] = None
@@ -2317,6 +2322,7 @@ class AgentActivityResponse(BaseModel):
     """
 
     totals: AgentRangeTotals
+    case_count: int | None = None
     cases: list[AgentRecentCase] = Field(default_factory=list)
     cases_visible: bool = True
     next_cursor: Optional[str] = None
@@ -2336,6 +2342,7 @@ def _case_cursor(value: Optional[str]) -> Optional[tuple[datetime, UUID]]:
 @router.get("/agents/{agent_id}/activity", response_model=AgentActivityResponse)
 @require_permission("view_agents")
 def read_agent_activity(
+    request: Request,
     agent_id: str,
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
@@ -2344,6 +2351,8 @@ def read_agent_activity(
     end_date: Optional[datetime] = Query(None),
     limit: int = Query(10, ge=1, le=50),
     cursor: Optional[str] = Query(None),
+    credential_id: UUID | None = None,
+    count_only: bool = False,
     case_status: Optional[
         Literal["pending", "approved", "declined", "expired", "cancelled"]
     ] = Query(None),
@@ -2360,6 +2369,9 @@ def read_agent_activity(
         limit: Cases per page.
         cursor: ``next_cursor`` of the previous page.
         case_status: Keep only cases in this state.
+        request: Verified console operator context.
+        credential_id: Filter cases by this agent credential.
+        count_only: Include totals without loading a case page.
 
     Returns:
         The facts and a page of cases. Cases name an approver only when the
@@ -2401,15 +2413,34 @@ def read_agent_activity(
     owned = ownership.sessions_by_principal.get(
         (agent_row.session_source_type, agent_row.session_source_id), []
     )
+    from preloop.models.crud import console_preference
+
+    operator = getattr(request.state, "impersonated_by", None)
+    frame = console_preference.get(
+        db, current_user, UUID(str(operator)) if operator else None
+    ).frame
+    enhanced = bool(frame and frame.new_console)
+    if (credential_id or count_only) and not enhanced:
+        raise HTTPException(404, "Open the new console to filter this view.")
+    scope = reader_scope(db, current_user) if sessions_visible else None
     facts = agent_activity.range_facts(
         db,
+        include_key_calls=enhanced,
         account_id=account.id,
         agent_id=agent_uuid,
-        session_ids=owned,
+        scope=scope,
+        cases_visible=cases_visible,
         since=since,
         until=until,
     )
+    cost = None
+    if enhanced and scope and _agent_fact_allowed(db, current_user, "view_cost"):
+        from preloop.models.crud import session_collection
+
+        cost = session_collection.agent_range_cost(db, scope, agent_uuid, since, until)
     totals = AgentRangeTotals(
+        estimated_cost=cost,
+        sessions=facts.sessions,
         tool_calls=facts.tool_calls,
         held=facts.held,
         denied=facts.denied,
@@ -2431,7 +2462,11 @@ def read_agent_activity(
         limit=limit,
         before=_case_cursor(cursor),
         status=case_status,
+        credential_id=credential_id,
+        count_only=count_only,
     )
+    if isinstance(rows, int):
+        return AgentActivityResponse(totals=totals, case_count=rows)
     more = len(rows) > limit
     rows = rows[:limit]
     voters: list[Any] = []
@@ -2467,6 +2502,7 @@ def read_agent_activity(
         cases.append(
             AgentRecentCase(
                 id=str(row.id),
+                api_key_id=row.api_key_id if enhanced else None,
                 tool_name=row.tool_name,
                 server_name=row.server_name,
                 summary=row.summary,
@@ -3744,6 +3780,17 @@ async def update_account_managed_agent(
     if agent is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Managed agent not found"
+        )
+    if update.access_revision is not None:
+        if "owner_user_id" in update.model_fields_set and not update.owner_user_id:
+            raise HTTPException(422, "Choose an owner.")
+        agent_access.check_update(
+            request,
+            db,
+            current_user,
+            agent,
+            update.access_revision,
+            update.owner_user_id,
         )
     if update.offboard_flows is not None:
         if update.lifecycle_action not in {None, "decommission"}:
