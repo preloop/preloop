@@ -7,6 +7,14 @@
  * position kept. New turns arrive through watermark deltas while the page is
  * visible; a reset refetches the window.
  *
+ * At most MAX_MOUNTED_TURNS stay mounted. Paging past the cap drops the far
+ * end and keeps a cursor to it, so every turn stays reachable: "Earlier
+ * turns" and "Later turns" reload what was dropped, and "Jump to latest"
+ * rereads the latest window when the newest turns are not mounted.
+ *
+ * A hosted thread (`conversationId`) reads the same window from its
+ * conversation; its cursors are turn numbers instead of event ids.
+ *
  * Following: at the bottom the transcript follows new turns. Scrolling up or
  * focusing an older turn pauses it. New turns then only raise the unread
  * count, and "Jump to latest" (or reaching the bottom) resumes. Arrivals never
@@ -24,6 +32,7 @@ import {
   SessionReadError,
   type ReaderTurn,
   type TurnPosition,
+  type TurnTarget,
   type TurnWindow,
 } from '../session-reader-api';
 
@@ -67,6 +76,11 @@ export function turnFacts(turn: ReaderTurn): string {
   return [time, turn.model || 'Model not reported', metered].join(' · ');
 }
 
+/** The reader's cursor for a turn: its number in a thread, else its id. */
+export function turnCursor(turn: ReaderTurn, hosted: boolean): string {
+  return hosted && turn.turn !== null ? String(turn.turn) : turn.id;
+}
+
 /** Merge a delta into the window by id, keeping time order. */
 export function mergeTurns(
   current: readonly ReaderTurn[],
@@ -90,6 +104,8 @@ export function mergeTurns(
 export class SessionLiveTranscript extends LitElement {
   /** Runtime session id whose turns are read. */
   @property() sessionId = '';
+  /** Hosted thread whose turns are read, when there is no runtime session. */
+  @property() conversationId = '';
   /** Open around this turn instead of at the latest reply. */
   @property() turnId: string | null = null;
   @property() agentName = '';
@@ -104,6 +120,9 @@ export class SessionLiveTranscript extends LitElement {
   @state() private following = true;
   @state() private unread = 0;
   @state() private nextBefore: string | null = null;
+  /** Newer turns were dropped (or never read): the cursor past the last. */
+  @state() private nextAfter: string | null = null;
+  @state() private loadingLater = false;
   @state() private loadingEarlier = false;
   @state() private announcement = '';
 
@@ -210,6 +229,15 @@ export class SessionLiveTranscript extends LitElement {
         border-radius: 999px;
         padding: 4px 12px;
       }
+      .later {
+        font: inherit;
+        color: var(--sl-color-primary-600);
+        background: none;
+        border: none;
+        cursor: pointer;
+        min-height: 32px;
+        padding: 8px 0;
+      }
       .notice {
         padding: 16px 0;
         color: var(--console-meta-color);
@@ -236,6 +264,7 @@ export class SessionLiveTranscript extends LitElement {
       }
       @media (max-width: 767px), (pointer: coarse) {
         .bar button,
+        .later,
         .jump {
           min-height: 44px;
         }
@@ -256,20 +285,39 @@ export class SessionLiveTranscript extends LitElement {
   }
 
   protected willUpdate(changed: Map<string, unknown>): void {
-    if (changed.has('sessionId') || changed.has('turnId')) void this.load();
+    if (
+      changed.has('sessionId') ||
+      changed.has('conversationId') ||
+      changed.has('turnId')
+    )
+      void this.load();
   }
 
   private get scroller(): HTMLElement | null {
     return this.renderRoot.querySelector('.scroller');
   }
 
-  private target(): { runtime_session_id: string } {
-    return { runtime_session_id: this.sessionId };
+  private get hosted(): boolean {
+    return !this.sessionId && !!this.conversationId;
+  }
+
+  private get key(): string {
+    return this.sessionId || 'thread-' + this.conversationId;
+  }
+
+  private target(): TurnTarget {
+    return this.hosted
+      ? { conversation_id: this.conversationId }
+      : { runtime_session_id: this.sessionId };
+  }
+
+  private cursor(turn: ReaderTurn): string {
+    return turnCursor(turn, this.hosted);
   }
 
   /** The window on entry: cached first, then the server's answer. */
   private async load(): Promise<void> {
-    if (!this.sessionId) return;
+    if (!this.sessionId && !this.conversationId) return;
     this.stopPolling();
     this.reads?.abort();
     const reads = new AbortController();
@@ -286,7 +334,7 @@ export class SessionLiveTranscript extends LitElement {
     let refresh: Promise<TurnWindow>;
     if (cache && !cache.disposed && !position) {
       const hit = cache.read<TurnWindow>(
-        { resource: 'session.turns', filters: { id: this.sessionId } },
+        { resource: 'session.turns', filters: { id: this.key } },
         read,
         reads.signal
       );
@@ -319,8 +367,11 @@ export class SessionLiveTranscript extends LitElement {
     this.total = window.total;
     this.watermark = window.watermark;
     this.nextBefore = window.next_before;
+    this.nextAfter = window.next_after;
+    if (window.items.length > MAX_MOUNTED_TURNS)
+      this.nextBefore = this.cursor(this.turns[0]!);
     this.loading = false;
-    if (replace && this.turnId) this.following = false;
+    if (replace && (this.turnId || this.nextAfter)) this.following = false;
     void this.updateComplete.then(() =>
       this.settle(() => {
         if (this.turnId) this.revealTurn(this.turnId);
@@ -355,7 +406,11 @@ export class SessionLiveTranscript extends LitElement {
 
   private poll(): void {
     this.stopPolling();
-    if (document.visibilityState !== 'visible' || !this.sessionId) return;
+    if (
+      document.visibilityState !== 'visible' ||
+      (!this.sessionId && !this.conversationId)
+    )
+      return;
     this.timer = window.setTimeout(() => void this.delta(), LIVE_POLL_MS);
   }
 
@@ -388,8 +443,20 @@ export class SessionLiveTranscript extends LitElement {
 
   /** New and updated turns: patch in place, never move the reader. */
   public arrive(items: readonly ReaderTurn[]): void {
+    if (this.nextAfter) {
+      // The newest turns are not mounted: patch what is, count the rest.
+      // Appending past the gap would hide the turns in between.
+      const mounted = new Set(this.turns.map((turn) => turn.id));
+      const known = items.filter((turn) => mounted.has(turn.id));
+      if (known.length) this.turns = mergeTurns(this.turns, known).turns;
+      this.unread += items.length - known.length;
+      return;
+    }
     const { turns, added } = mergeTurns(this.turns, items);
     this.turns = turns.slice(-MAX_MOUNTED_TURNS);
+    if (turns.length > MAX_MOUNTED_TURNS)
+      // The oldest mounted turns were dropped: Earlier turns reloads them.
+      this.nextBefore = this.cursor(this.turns[0]!);
     const replies = items.filter((turn) => turn.answer).length;
     if (replies)
       this.announcement =
@@ -409,8 +476,13 @@ export class SessionLiveTranscript extends LitElement {
         before: this.nextBefore,
       });
       const { turns } = mergeTurns(this.turns, window.items);
-      // Keep the oldest page the reader asked for; drop the newest instead.
+      // Keep the oldest page the reader asked for; drop the newest instead,
+      // and remember where they start so Later turns can bring them back.
       this.turns = turns.slice(0, MAX_MOUNTED_TURNS);
+      if (turns.length > MAX_MOUNTED_TURNS) {
+        this.nextAfter = this.cursor(this.turns[this.turns.length - 1]!);
+        this.following = false;
+      }
       this.nextBefore = window.next_before;
       await this.updateComplete;
       // Compensate the prepended height so the reader stays where they were.
@@ -425,12 +497,35 @@ export class SessionLiveTranscript extends LitElement {
     }
   }
 
+  /** Read the turns after the last mounted one, dropping the oldest. */
+  private async later(): Promise<void> {
+    if (!this.nextAfter || this.loadingLater) return;
+    this.loadingLater = true;
+    const generation = this.generation;
+    try {
+      const window = await readSessionTurns(this.target(), {
+        after: this.nextAfter,
+      });
+      if (generation !== this.generation) return;
+      const { turns } = mergeTurns(this.turns, window.items);
+      this.turns = turns.slice(-MAX_MOUNTED_TURNS);
+      if (turns.length > MAX_MOUNTED_TURNS)
+        this.nextBefore = this.cursor(this.turns[0]!);
+      this.nextAfter = window.next_after;
+      if (!this.nextAfter) this.unread = 0;
+    } catch {
+      if (generation === this.generation) this.failed = true;
+    } finally {
+      this.loadingLater = false;
+    }
+  }
+
   private onScroll(): void {
     const scroller = this.scroller;
     if (!scroller || this.settling) return;
     const atBottom =
       scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 24;
-    if (atBottom && !this.following) {
+    if (atBottom && !this.following && !this.nextAfter) {
       this.following = true;
       this.unread = 0;
     } else if (!atBottom && this.following) this.following = false;
@@ -442,6 +537,12 @@ export class SessionLiveTranscript extends LitElement {
     this.unread = 0;
     if (this.turnId) {
       this.turnId = null;
+      return;
+    }
+    if (this.nextAfter) {
+      // The latest turns are not mounted: read the latest window again.
+      this.nextAfter = null;
+      void this.load();
       return;
     }
     this.settle(() => this.toBottom());
@@ -568,12 +669,25 @@ export class SessionLiveTranscript extends LitElement {
                     This session has no recorded turns yet.
                   </p>`
                 : html`<ol>
-                    ${repeat(
-                      this.turns,
-                      (turn) => turn.id,
-                      (turn) => this.renderTurn(turn)
-                    )}
-                  </ol>`
+                      ${repeat(
+                        this.turns,
+                        (turn) => turn.id,
+                        (turn) => this.renderTurn(turn)
+                      )}
+                    </ol>
+                    ${
+                      this.nextAfter
+                        ? html`<button
+                            type="button"
+                            class="later"
+                            data-testid="later-turns"
+                            ?disabled=${this.loadingLater}
+                            @click=${() => void this.later()}
+                          >
+                            Later turns
+                          </button>`
+                        : nothing
+                    }`
         }
         ${
           !this.following

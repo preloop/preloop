@@ -7,6 +7,15 @@
  * reader underneath is the existing observer in single-session mode: it
  * reads the authorized detail and a bounded turn window, never the list.
  *
+ * A hosted flow thread (`thread-<conversation>`) opens here too, in Live:
+ * the same bounded transcript read from the conversation, the composer
+ * sending through the conversation's owner admission and request id, and
+ * no takeover. Replay and Optimize need a recorded runtime session, so an
+ * unbound thread offers Live only.
+ *
+ * "In this case" holds Asked by, Rules evaluated, Result, Cost and Record
+ * from one scoped read, beside the case's links.
+ *
  * The same page opens as an independent window (`?window=1`): the shell
  * drops its bars and this case draws a compact header. Every copy of one
  * session keeps its own follow position, draft, unread count and mode, and
@@ -24,6 +33,8 @@ import '../../components/work-case';
 import '../../components/preloop-session-observer';
 import '../../components/talk-composer';
 import '../../components/session-live-transcript';
+import '../../components/session-case-blocks';
+import '../../components/session-new-dialog';
 import type { CaseLink } from '../../work-case-api';
 import type { ChipTone, CaseTab } from '../../components/work-case';
 import {
@@ -31,10 +42,19 @@ import {
   currentConsoleSession,
 } from '../../console-session';
 import {
+  readSessionCase,
   resolveSession,
   SessionReadError,
+  type SessionCase,
   type SessionRow,
 } from '../../session-reader-api';
+import {
+  conversationCanSend,
+  conversationLabel,
+  conversationPlaceholder,
+  conversationRequest,
+  type FlowConversation,
+} from '../../utils/flow-conversations';
 import { getAccountAgent, getFeatures } from '../../api';
 import { hasPermission } from '../../permissions';
 import { Router } from '../../router';
@@ -79,14 +99,66 @@ type Composer = HTMLElement & {
 
 type Observer = HTMLElement & { toggleReplayPlayback(): boolean };
 
-/** Live, Replay, Optimize, in that order; Optimize only when enabled. */
-export function sessionTabs(optimize: boolean): CaseTab[] {
-  const tabs: CaseTab[] = [
-    { id: 'live', label: 'Live' },
-    { id: 'replay', label: 'Replay' },
-  ];
+/**
+ * Live, Replay, Optimize, in that order; Optimize only when enabled. A hosted
+ * thread without a recorded runtime session has Live only.
+ */
+export function sessionTabs(optimize: boolean, hosted = false): CaseTab[] {
+  const tabs: CaseTab[] = [{ id: 'live', label: 'Live' }];
+  if (hosted) return tabs;
+  tabs.push({ id: 'replay', label: 'Replay' });
   if (optimize) tabs.push({ id: 'optimize', label: 'Optimize' });
   return tabs;
+}
+
+/** A hosted thread that has no runtime session (yet). */
+export function isHostedThread(row: SessionRow | null): boolean {
+  return !!row && !row.runtime_session_id && !!row.conversation_id;
+}
+
+/** Read-only reason for a hosted thread, or '' when this person may send. */
+export function hostedReadOnlyReason(
+  row: SessionRow,
+  permissions: string[] | null,
+  thread: FlowConversation | null
+): string {
+  if (!hasPermission(permissions, 'execute_flows'))
+    return 'You can read this conversation. Sending needs permission to run flows.';
+  if (!row.control.owner)
+    return 'Only the person who started this conversation can send in it.';
+  if (
+    row.state === 'ended' ||
+    thread?.state === 'ended' ||
+    thread?.state === 'failed'
+  )
+    return 'This conversation has ended. Start a new conversation from the flow.';
+  if (thread && !thread.can_write)
+    return 'Only the person who started this conversation can send in it.';
+  return '';
+}
+
+/** Hosted facts: state, remaining turns and the idle deadline. */
+export function hostedFacts(
+  row: SessionRow,
+  thread: FlowConversation | null
+): string[] {
+  const facts: string[] = [];
+  if (thread) facts.push(conversationLabel(thread));
+  if (thread) facts.push(thread.turns + ' of ' + thread.max_turns + ' turns');
+  else if (row.control.remaining_turns !== null)
+    facts.push(row.control.remaining_turns + ' turns left');
+  return facts;
+}
+
+/** A light read of a thread's state: the header without its messages. */
+export function readThreadState(
+  conversationId: string
+): Promise<FlowConversation> {
+  return conversationRequest<FlowConversation>(
+    'flow-conversations/' +
+      encodeURIComponent(conversationId) +
+      '?after_turn=2147483647'
+  );
 }
 
 const STATE_TONE: Record<SessionRow['state'], ChipTone> = {
@@ -197,7 +269,7 @@ export function sessionLinks(row: SessionRow): CaseLink[] {
   return links;
 }
 
-/** A hosted thread keeps its reader until the case adopts hosted modes. */
+/** With the new console off, a hosted thread keeps today's Talk reader. */
 export function hostedTalkPath(id: string, search: string): string | null {
   const thread = /^thread-([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})$/i.exec(
     id
@@ -233,6 +305,18 @@ export class SessionCaseView extends LitElement {
   @state() private controlError = '';
   @state() private narrow = false;
   @state() private ready = false;
+  @state() private caseData: SessionCase | null = null;
+  @state() private caseFailed = false;
+  /** The hosted thread's state, for its composer and facts. */
+  @state() private thread: FlowConversation | null = null;
+  @state() private threadError = '';
+  @state() private ending = false;
+  private threadRequestId: string | null = null;
+  private threadRequestText = '';
+  private threadTimer: number | null = null;
+  private caseFor = '';
+  /** The thread alias of a bound session, so its hints reach this copy. */
+  private aliasSync: SessionSync | null = null;
 
   private get composer(): Composer | null {
     return this.renderRoot.querySelector('talk-composer') as Composer | null;
@@ -381,6 +465,14 @@ export class SessionCaseView extends LitElement {
     this.sentHere = false;
     this.controlError = '';
     this.composeFocused = false;
+    this.caseData = null;
+    this.caseFailed = false;
+    this.caseFor = '';
+    this.thread = null;
+    this.threadError = '';
+    this.ending = false;
+    this.threadRequestId = null;
+    this.threadRequestText = '';
   }
 
   private stopReads(): void {
@@ -389,6 +481,10 @@ export class SessionCaseView extends LitElement {
     this.reads = null;
     this.sync?.close();
     this.sync = null;
+    this.aliasSync?.close();
+    this.aliasSync = null;
+    if (this.threadTimer !== null) window.clearTimeout(this.threadTimer);
+    this.threadTimer = null;
   }
 
   /** Switch off, hosted thread or a real session case. */
@@ -397,13 +493,9 @@ export class SessionCaseView extends LitElement {
     const session = currentConsoleSession();
     if (!session?.enabled) {
       await replaceRoute(
-        legacySessionReader(this.sessionId, location.search, location.hash)
+        hostedTalkPath(this.sessionId, location.search) ??
+          legacySessionReader(this.sessionId, location.search, location.hash)
       );
-      return;
-    }
-    const hosted = hostedTalkPath(this.sessionId, location.search);
-    if (hosted) {
-      await replaceRoute(hosted);
       return;
     }
     this.sync?.close();
@@ -469,13 +561,6 @@ export class SessionCaseView extends LitElement {
   }
 
   private apply(row: SessionRow): void {
-    if (!row.runtime_session_id && row.conversation_id) {
-      void replaceRoute(
-        hostedTalkPath('thread-' + row.conversation_id, location.search) ??
-          '/console/sessions'
-      );
-      return;
-    }
     if (this.row?.agent_id !== row.agent_id) {
       this.agentFor = '';
       this.agent = null;
@@ -487,7 +572,164 @@ export class SessionCaseView extends LitElement {
     if (row.control.controller === 'you' || row.control.controller === 'other')
       this.claimed = false;
     document.title = pageTitle(sessionDocumentTitle(row, row.agent_name, ''));
-    void this.loadAgent(row);
+    this.watchAlias(row);
+    this.loadCase(row);
+    if (isHostedThread(row)) {
+      if (this.query.mode !== 'live') this.selectMode('live');
+      void this.loadThread(row);
+      void this.focusOnAdmission();
+    } else void this.loadAgent(row);
+  }
+
+  /**
+   * A session bound from a hosted thread also listens on the thread alias,
+   * where the agent panel posts its send and release hints.
+   */
+  private watchAlias(row: SessionRow): void {
+    const alias = row.conversation_id ? 'thread-' + row.conversation_id : '';
+    const account = currentConsoleSession()?.cache.scope.account ?? '';
+    if (!alias || alias === this.sessionId || !account) {
+      this.aliasSync?.close();
+      this.aliasSync = null;
+      return;
+    }
+    if (this.aliasSync) return;
+    this.aliasSync = new SessionSync(
+      account,
+      alias,
+      (hint) => this.onHint(hint),
+      () => undefined
+    );
+  }
+
+  /** The "In this case" blocks: cached first, then the server's answer. */
+  private loadCase(row: SessionRow): void {
+    const session = currentConsoleSession();
+    if (!session || this.caseFor === row.id) return;
+    this.caseFor = row.id;
+    this.caseFailed = false;
+    const generation = this.generation;
+    const id = this.sessionId;
+    let read;
+    try {
+      read = session.cache.read<SessionCase>(
+        { resource: 'session.case', filters: { id } },
+        (signal) => readSessionCase(id, signal),
+        this.reads?.signal
+      );
+    } catch {
+      return;
+    }
+    if (read.hit) this.caseData = read.hit.value;
+    read.refresh.then(
+      (data) => {
+        if (generation === this.generation) this.caseData = data;
+      },
+      () => {
+        // Access is decided by the summary read; a failed case read only
+        // marks the blocks, so the transcript stays readable.
+        if (generation === this.generation) this.caseFailed = true;
+      }
+    );
+  }
+
+  private retryCase(): void {
+    if (!this.row) return;
+    currentConsoleSession()?.cache.invalidate('session.case');
+    this.caseFor = '';
+    this.loadCase(this.row);
+  }
+
+  /** Thread state for the composer: polled only while busy and visible. */
+  private async loadThread(row: SessionRow): Promise<void> {
+    const conversation = row.conversation_id;
+    if (!conversation) return;
+    const generation = this.generation;
+    if (this.threadTimer !== null) window.clearTimeout(this.threadTimer);
+    this.threadTimer = null;
+    try {
+      const thread = await readThreadState(conversation);
+      if (generation !== this.generation) return;
+      this.thread = thread;
+      this.threadError = '';
+      if (
+        (thread.state === 'starting' || thread.state === 'working') &&
+        document.visibilityState === 'visible'
+      )
+        this.threadTimer = window.setTimeout(() => {
+          if (this.row) void this.loadThread(this.row);
+        }, 2000);
+    } catch (error) {
+      if (generation !== this.generation) return;
+      const status = (error as { status?: number } | null)?.status;
+      if (status === 403 || status === 404) this.loseAccess();
+    }
+  }
+
+  /** Send to a hosted thread with one request id per message text. */
+  private sendToThread = async (
+    message: string,
+    source?: string
+  ): Promise<void> => {
+    const row = this.row;
+    if (!row?.conversation_id) return;
+    if (message !== this.threadRequestText || !this.threadRequestId) {
+      this.threadRequestId = crypto.randomUUID();
+      this.threadRequestText = message;
+    }
+    const generation = this.generation;
+    const thread = await conversationRequest<FlowConversation>(
+      'flow-conversations/' +
+        encodeURIComponent(row.conversation_id) +
+        '/messages',
+      {
+        message,
+        request_id: this.threadRequestId,
+        ...(source === 'voice' ? { input_source: 'voice' } : {}),
+      }
+    );
+    this.threadRequestId = null;
+    if (generation !== this.generation) return;
+    this.thread = thread;
+    this.post('send');
+    this.refresh();
+    void this.transcript?.delta();
+    void this.loadThread(row);
+  };
+
+  private async endThread(): Promise<void> {
+    const row = this.row;
+    if (!row?.conversation_id || this.ending) return;
+    if (
+      !window.confirm(
+        'End this conversation? The agent stops and no more turns can be sent.'
+      )
+    )
+      return;
+    this.ending = true;
+    this.controlError = '';
+    try {
+      this.thread = await conversationRequest<FlowConversation>(
+        'flow-conversations/' +
+          encodeURIComponent(row.conversation_id) +
+          '/end',
+        {}
+      );
+      this.post('release');
+      this.refresh();
+    } catch (error) {
+      this.controlError =
+        error instanceof Error
+          ? error.message
+          : 'Could not end the conversation.';
+    } finally {
+      this.ending = false;
+    }
+  }
+
+  private get transcript(): (HTMLElement & { delta(): Promise<void> }) | null {
+    return this.renderRoot.querySelector('session-live-transcript') as
+      (HTMLElement & { delta(): Promise<void> }) | null;
   }
 
   private agentFor = '';
@@ -548,6 +790,8 @@ export class SessionCaseView extends LitElement {
     this.stopReads();
     this.row = null;
     this.agent = null;
+    this.caseData = null;
+    this.thread = null;
     this.noAccess = true;
     this.loading = false;
     document.title = pageTitle(NO_ACCESS);
@@ -556,6 +800,8 @@ export class SessionCaseView extends LitElement {
   private refresh(): void {
     if (this.noAccess || !this.sessionId) return;
     currentConsoleSession()?.cache.invalidate('session.summary');
+    currentConsoleSession()?.cache.invalidate('session.case');
+    this.caseFor = '';
     this.load();
   }
 
@@ -635,8 +881,18 @@ export class SessionCaseView extends LitElement {
     );
   }
 
+  private get hosted(): boolean {
+    return isHostedThread(this.row);
+  }
+
   private get reason(): string {
     if (!this.row) return '';
+    if (this.hosted)
+      return hostedReadOnlyReason(
+        this.row,
+        currentConsoleSession()?.permissions ?? null,
+        this.thread
+      );
     return readOnlyReason(
       this.row,
       currentConsoleSession()?.permissions ?? null,
@@ -646,7 +902,8 @@ export class SessionCaseView extends LitElement {
 
   /** Header-only Release for the holder, in every mode. */
   private get holder(): boolean {
-    if (!this.row || !this.agent || this.reason) return false;
+    // Hosted threads have no takeover, so no Release.
+    if (!this.row || this.hosted || !this.agent || this.reason) return false;
     // A claim that succeeded before a failed send still shows Release.
     return this.row.control.can_release || this.claimed;
   }
@@ -753,16 +1010,21 @@ export class SessionCaseView extends LitElement {
             >Sessions</sl-menu-item
           >
           ${
-            row?.agent_id && this.agent
+            this.canStartSession
               ? html`<sl-menu-item
                   data-testid="case-new-session"
-                  @click=${() =>
-                    Router.go(
-                      '/console/agents/' +
-                        encodeURIComponent(row.agent_id!) +
-                        '/talk'
-                    )}
+                  @click=${() => this.newSessionDialog?.show()}
                   >New session</sl-menu-item
+                >`
+              : nothing
+          }
+          ${
+            this.hosted && row && !this.reason
+              ? html`<sl-menu-item
+                  data-testid="case-end-conversation"
+                  ?disabled=${this.ending}
+                  @click=${() => void this.endThread()}
+                  >End conversation</sl-menu-item
                 >`
               : nothing
           }
@@ -771,10 +1033,81 @@ export class SessionCaseView extends LitElement {
     </div>`;
   }
 
+  /** New session needs control of a managed agent; opening writes nothing. */
+  private get canStartSession(): boolean {
+    return hasPermission(
+      currentConsoleSession()?.permissions ?? null,
+      'control_managed_agent'
+    );
+  }
+
+  private get newSessionDialog(): (HTMLElement & { show(): void }) | null {
+    return this.renderRoot.querySelector('session-new-dialog') as
+      (HTMLElement & { show(): void }) | null;
+  }
+
+  private onSessionStarted = (event: Event): void => {
+    const id = (event as CustomEvent<{ sessionId: string }>).detail.sessionId;
+    Router.go(sessionCaseHref(id, { mode: 'live', popup: this.query.window }));
+  };
+
+  /** Hosted Live: the thread's turns, its composer and the agent's activity. */
+  private renderHosted(row: SessionRow): unknown {
+    const reason = this.reason;
+    const thread = this.thread;
+    const account = currentConsoleSession()?.cache.scope.account ?? '';
+    const permissions = currentConsoleSession()?.permissions ?? null;
+    return html`<session-live-transcript
+        .conversationId=${row.conversation_id!}
+        .turnId=${this.query.turn}
+        .agentName=${row.agent_name || thread?.flow_name || 'Agent'}
+      ></session-live-transcript>
+      <preloop-agent-activity
+        data-testid="hosted-activity"
+        conversation-id=${row.conversation_id!}
+        account=${account}
+        ?can-audit=${hasPermission(permissions, 'view_audit_logs')}
+      ></preloop-agent-activity>
+      ${
+        reason
+          ? html`<p
+              id="read-only-reason"
+              class="reason"
+              tabindex="-1"
+              data-testid="read-only-reason"
+            >
+              ${reason}
+            </p>`
+          : html`<div class="dock" data-testid="case-dock">
+              <talk-composer
+                docked
+                .sendMessage=${this.sendToThread}
+                .transportDisabled=${!!thread && !conversationCanSend(thread)}
+                .transportPlaceholder=${thread ? conversationPlaceholder(thread) : ''}
+                .transportLabel=${thread?.flow_name || row.agent_name || 'the agent'}
+                .transportNotice=${''}
+                .sessionSubject=${sessionTitle(row)}
+                sourceContext=${new URLSearchParams(location.search).get('source') || 'session-case'}
+              ></talk-composer>
+              ${
+                this.threadError
+                  ? html`<p class="control-error" role="alert">
+                      ${this.threadError}
+                    </p>`
+                  : nothing
+              }
+            </div>`
+      }`;
+  }
+
   private renderReader(): unknown {
     const row = this.row;
     const reason = this.reason;
     const live = this.query.mode === 'live';
+    if (row && this.hosted)
+      return html`<div class="reader" slot="reader">
+        ${this.renderHosted(row)}
+      </div>`;
     const showNotice =
       !row?.control.herdr &&
       !this.claimed &&
@@ -880,28 +1213,66 @@ export class SessionCaseView extends LitElement {
   render(): unknown {
     const row = this.row;
     return html`<work-case
-      kind="session"
-      crumb="Sessions"
-      crumbHref="/console/sessions"
-      ?compact=${this.query.window}
-      .heading=${row ? sessionTitle(row) : ''}
-      .chip=${row ? stateLabels[row.state] : ''}
-      .chipTone=${row ? STATE_TONE[row.state] : ''}
-      .facts=${row ? sessionFacts(row) : []}
-      .links=${row ? sessionLinks(row) : []}
-      .tabs=${sessionTabs(this.optimize)}
-      .tab=${this.query.mode}
-      .loading=${this.loading}
-      .error=${this.error}
-      .empty=${row && row.turn_count === 0 ? EMPTY_SESSION : ''}
-      .noAccess=${this.noAccess ? NO_ACCESS : ''}
-      .retry=${() => this.refresh()}
-      @case-tab=${(event: CustomEvent<{ tab: SessionMode }>) =>
-        this.selectMode(event.detail.tab)}
-    >
-      ${this.noAccess ? nothing : this.renderActions()}
-      ${this.noAccess ? nothing : this.renderReader()}
-    </work-case>`;
+        kind="session"
+        crumb="Sessions"
+        crumbHref="/console/sessions"
+        ?compact=${this.query.window}
+        .heading=${row ? sessionTitle(row) : ''}
+        .chip=${row ? stateLabels[row.state] : ''}
+        .chipTone=${row ? STATE_TONE[row.state] : ''}
+        .facts=${
+          row
+            ? this.hosted
+              ? [
+                  ...sessionFacts(row).slice(0, -1),
+                  ...hostedFacts(row, this.thread),
+                ]
+              : sessionFacts(row)
+            : []
+        }
+        .links=${row ? sessionLinks(row) : []}
+        .record=${this.caseData?.record}
+        .tabs=${sessionTabs(this.optimize, this.hosted)}
+        .tab=${this.query.mode}
+        .loading=${this.loading}
+        .error=${this.error}
+        .empty=${
+          // Live's transcript owns its empty state: control history can be
+          // there even when no prompt was counted.
+          row &&
+          row.turn_count === 0 &&
+          !this.hosted &&
+          this.query.mode !== 'live'
+            ? EMPTY_SESSION
+            : ''
+        }
+        .noAccess=${this.noAccess ? NO_ACCESS : ''}
+        .retry=${() => this.refresh()}
+        @case-tab=${(event: CustomEvent<{ tab: SessionMode }>) =>
+          this.selectMode(event.detail.tab)}
+      >
+        ${this.noAccess ? nothing : this.renderActions()}
+        ${this.noAccess ? nothing : this.renderReader()}
+        ${
+          this.noAccess
+            ? nothing
+            : html`<session-case-blocks
+                slot="side"
+                .data=${this.caseData}
+                .loading=${this.loading || (!this.caseData && !this.caseFailed)}
+                .failed=${this.caseFailed}
+                .retry=${() => this.retryCase()}
+              ></session-case-blocks>`
+        }
+      </work-case>
+      ${
+        this.canStartSession
+          ? html`<session-new-dialog
+              .agentId=${row?.agent_id ?? ''}
+              @session-started=${this.onSessionStarted}
+            ></session-new-dialog>`
+          : nothing
+      }`;
   }
 }
 
