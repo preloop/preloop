@@ -650,7 +650,7 @@ export class ApprovalsView extends AuthedElement {
       this.choosing = true;
       const unified = await unifiedInboxChosen();
       if (!this.isConnected) return;
-      if (unified) await import('./inbox-view');
+      if (unified) await import('../../components/inbox-pins');
       this.choosing = false;
       this.unified = unified;
       if (unified) return;

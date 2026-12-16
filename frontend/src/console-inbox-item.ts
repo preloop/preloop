@@ -307,6 +307,15 @@ export function inboxWaiting(): number | undefined {
     : Math.max(0, published + pendingDelta);
 }
 
+/**
+ * Publish a waiting count another view read fresh from the same count call,
+ * so Home and the badge never show different numbers for one scope.
+ */
+export function publishInboxCount(count: number): void {
+  bindCount();
+  publish(count);
+}
+
 /** Re-read the routed waiting count and publish it to the badge. */
 export async function refreshInboxCount(): Promise<number | undefined> {
   const scope = bindCount();
