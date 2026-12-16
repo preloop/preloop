@@ -228,6 +228,43 @@ def _reject_managed_publication_decision(
     raise HTTPException(status_code=403, detail="managed_credential_cannot_decide")
 
 
+async def _freeze_decision_evidence(
+    db: Session,
+    updated: ApprovalRequest,
+    current_user: User,
+    decision: str,
+    channel: str,
+) -> None:
+    """Keep the redacted rule snapshot and this vote with the request.
+
+    Runs after the vote committed. A failure here never undoes the vote: the
+    case reads the live rule context and says the snapshot is missing.
+    """
+    from preloop.models.crud import crud_work_case
+
+    def write() -> None:
+        try:
+            crud_work_case.record_decision_evidence(
+                db,
+                account_id=current_user.account_id,
+                request_id=updated.id,
+                actor_id=current_user.id,
+                decision=decision,
+                channel=channel,
+                at=datetime.now(timezone.utc),
+            )
+            db.commit()
+        except Exception as exc:  # noqa: BLE001 - evidence is best effort
+            db.rollback()
+            logger.warning(
+                "Decision evidence not stored for %s: %s",
+                updated.id,
+                type(exc).__name__,
+            )
+
+    await run_db_off_loop(write)
+
+
 async def _async_db_session() -> AsyncGenerator[AsyncSession, None]:
     """Yield an async session for handlers that must not block the event loop.
 
@@ -1021,6 +1058,13 @@ async def approve_request(
             raise HTTPException(status_code=500, detail="Failed to approve request")
 
         await _advance_security_maintenance(db, updated)
+        await _freeze_decision_evidence(
+            db,
+            updated,
+            current_user,
+            "approved",
+            _decision_channel(request, current_user),
+        )
         scope = decision.scope
         await run_db_off_loop(
             lambda: _remember_scope(db, updated, scope, current_user.id)
@@ -1113,6 +1157,13 @@ async def decline_request(
             raise HTTPException(status_code=500, detail="Failed to decline request")
 
         await _advance_security_maintenance(db, updated)
+        await _freeze_decision_evidence(
+            db,
+            updated,
+            current_user,
+            "declined",
+            _decision_channel(request, current_user),
+        )
 
         # Name the agent, key, session and flow run on the async session the
         # handler already holds (the sync request session would block the
@@ -1241,6 +1292,13 @@ async def decide_request(
             raise HTTPException(status_code=500, detail="Failed to process decision")
 
         await _advance_security_maintenance(db, updated)
+        await _freeze_decision_evidence(
+            db,
+            updated,
+            current_user,
+            "approved" if decision.approved else "declined",
+            _decision_channel(request, current_user),
+        )
 
         # Name the agent, key, session and flow run on the async session the
         # handler already holds (the sync request session would block the

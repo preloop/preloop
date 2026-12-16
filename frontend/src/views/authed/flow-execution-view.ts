@@ -1,4 +1,7 @@
 import { isNewConsole } from '../../utils/console-preferences';
+import '../../components/work-case';
+import type { CaseStep, CaseTab, ChipTone } from '../../components/work-case';
+import { invalidateCase, readRunCase, type RunCase } from '../../work-case-api';
 import { consoleHref } from '../../console-route-aliases';
 import { ExecutionSequence } from '../../utils/execution-sequence';
 import { repeat } from 'lit/directives/repeat.js';
@@ -57,7 +60,9 @@ import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import '../../components/resource-actions.ts';
 import '../../components/operator-note-composer.ts';
 import {
+  executionCaseSentence,
   executionSubjectCss,
+  executionSubjectUrl,
   isSubjectFallback,
   renderExecutionSubject,
 } from '../../utils/execution-subject';
@@ -517,6 +522,76 @@ export class FlowExecutionView extends LitElement {
     css`
       :host {
         display: block;
+      }
+      /* New console run case: parts slotted into work-case. */
+      .case-stroke {
+        display: inline-block;
+        width: 12em;
+        height: 0.8em;
+        border-radius: 4px;
+        background: var(--sl-color-neutral-200);
+      }
+      .case-side {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        background: var(--console-surface);
+        border: var(--console-card-border);
+        border-radius: var(--console-card-radius);
+        padding: 16px 18px;
+      }
+      .case-side-buttons {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .case-attempts {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .case-attempt {
+        font-size: var(--console-text-meta);
+        min-height: 28px;
+        display: flex;
+        align-items: center;
+        gap: 4px;
+      }
+      .case-attempt[aria-current='page'] {
+        font-weight: 600;
+        color: inherit;
+        text-decoration: none;
+      }
+      .case-more .header-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+      }
+      .case-run-details {
+        margin-top: 16px;
+      }
+      .case-run-details > summary {
+        cursor: pointer;
+        font-weight: 600;
+        min-height: 32px;
+        display: flex;
+        align-items: center;
+      }
+      .case-repair-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 16px;
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        .case-attempt,
+        .case-run-details > summary,
+        .case-side-buttons sl-button,
+        .case-repair-links a {
+          min-height: 44px;
+          display: inline-flex;
+          align-items: center;
+        }
       }
       .page-loading {
         display: flex;
@@ -1139,6 +1214,13 @@ export class FlowExecutionView extends LitElement {
   @state()
   private flow: Flow | null = null;
 
+  /** New console only: the run case read (lineage, cost, receipts, record). */
+  @state() private runCase: RunCase | null = null;
+  @state() private runCaseError = false;
+  @state() private repairOpen = false;
+  private runCaseKey = '';
+  private runCaseAbort?: AbortController;
+
   @state()
   private logs: FlowExecutionUpdate[] = [];
 
@@ -1602,6 +1684,8 @@ export class FlowExecutionView extends LitElement {
 
   async updated(changedProperties: Map<string, any>) {
     super.updated(changedProperties);
+
+    if (changedProperties.has('execution')) this.loadRunCase();
 
     // Keep the elapsed-duration ticker aligned with the execution's state:
     // start it once a running execution is loaded, stop it as soon as the
@@ -4908,6 +4992,27 @@ ${execution.resolved_input_prompt}</pre>
   }
 
   render() {
+    if (
+      isNewConsole() &&
+      (!this.executionId ||
+        this.isLoading ||
+        this.loadingError ||
+        !this.execution)
+    ) {
+      const missing = !this.isLoading && !!this.executionId && !this.execution;
+      const hidden =
+        missing &&
+        /not found|403|404|access/i.test(this.loadingError || 'not found');
+      return html`<work-case
+        kind="run"
+        crumb="Runs"
+        crumbHref=${consoleHref('/console/runs')}
+        ?loading=${!missing}
+        noAccess=${hidden ? 'This run or its related calls are outside your access.' : ''}
+        error=${missing && !hidden ? 'Could not load run evidence.' : ''}
+        .retry=${() => void this.fetchExecution()}
+      ></work-case>`;
+    }
     // Waiting for router to set executionId
     if (!this.executionId) {
       return html`
@@ -4968,6 +5073,8 @@ ${execution.resolved_input_prompt}</pre>
     const statusVariant = executionStatusVariant(execution.status);
     const errorLine = this.errorLineText(execution);
     const stopLine = automaticStopReason(execution);
+    if (isNewConsole())
+      return this.renderRunCase(execution, running, errorLine, stopLine);
 
     return html`
       <view-header
@@ -5179,6 +5286,427 @@ ${execution.resolved_input_prompt}</pre>
         </div>
       </div>
     `;
+  }
+
+  /** New console: read the run case beside the run; reuse a cached answer. */
+  private loadRunCase(force = false): void {
+    const execution = this.execution;
+    if (!isNewConsole() || !execution) return;
+    const key = `${execution.id}:${execution.status}`;
+    if (!force && key === this.runCaseKey) return;
+    if (this.runCaseKey && key !== this.runCaseKey) invalidateCase('run');
+    this.runCaseKey = key;
+    this.runCaseAbort?.abort();
+    const controller = (this.runCaseAbort = new AbortController());
+    const id = execution.id;
+    let read: ReturnType<typeof readRunCase>;
+    try {
+      read = readRunCase(id, controller.signal);
+    } catch {
+      return;
+    }
+    if (read.hit && read.hit.value.id === id) this.runCase = read.hit.value;
+    read.refresh.then(
+      (value) => {
+        if (controller.signal.aborted || this.execution?.id !== id) return;
+        this.runCase = value;
+        this.runCaseError = false;
+      },
+      () => {
+        if (!controller.signal.aborted) this.runCaseError = true;
+      }
+    );
+  }
+
+  private timelineHasEvents(): boolean {
+    return (
+      this.logs.length > 0 ||
+      this.gatewayEvents.length > 0 ||
+      this.isLoadingLogs
+    );
+  }
+
+  private selectCaseTab(name: string): void {
+    this.handleTabShow(new CustomEvent('case-tab', { detail: { name } }));
+  }
+
+  private runCaseChip(status: string): { label: string; tone: ChipTone } {
+    const variant = executionStatusVariant(status);
+    const tone: ChipTone =
+      variant === 'danger'
+        ? 'bad'
+        : variant === 'success'
+          ? 'ok'
+          : variant === 'warning'
+            ? 'warn'
+            : '';
+    return { label: executionStatusLabel(status), tone };
+  }
+
+  private runCaseSteps(
+    execution: FlowExecution,
+    data: RunCase | null,
+    errorLine: string,
+    stopLine: string | null
+  ): CaseStep[] {
+    const flowName = this.flow?.name || execution.flow_name || 'This flow';
+    const stroke = html`<span class="case-stroke"></span>`;
+    const retried = data?.attempts.find((item) => item.relation === 'retried');
+    const triggered = html`${
+      isSubjectFallback(execution) &&
+      !execution.trigger_event_details?.source &&
+      !execution.trigger_event_details?.triggered_by
+        ? html`<span class="meta">The trigger was not recorded.</span>`
+        : renderExecutionSubject(execution)
+    }${
+      retried
+        ? html`<div class="meta">
+            Run again from
+            <a href=${consoleHref(retried.href)}>an earlier attempt</a>.
+          </div>`
+        : nothing
+    }`;
+    const flowStep = html`<a
+        href=${consoleHref(`/console/flows/${execution.flow_id}`)}
+        >${flowName}</a
+      >${
+        execution.runner && execution.runner.kind !== 'unknown'
+          ? html` · ${renderExecutionRunner(execution.runner)}`
+          : nothing
+      }`;
+    const cost = data?.cost;
+    const tokens = cost
+      ? [
+          cost.input_tokens != null
+            ? `${formatTokenCount(cost.input_tokens)} tokens in`
+            : null,
+          cost.output_tokens != null
+            ? `${formatTokenCount(cost.output_tokens)} out`
+            : null,
+          cost.tool_calls ? `${cost.tool_calls} tool calls` : null,
+          cost.api_requests ? `${cost.api_requests} model requests` : null,
+        ].filter(Boolean)
+      : [];
+    const noCalls =
+      !!cost && !cost.api_requests && !cost.tool_calls && !cost.total_tokens;
+    const calls = noCalls
+      ? html`<span class="meta">No model or tool calls were recorded.</span>`
+      : html`<b
+            >${renderExecutionModel(this.getExecutionModelSource(execution))}</b
+          >${tokens.length ? html`<div class="meta">${tokens.join(' · ')}</div>` : nothing}
+          <sl-button
+            variant="text"
+            size="small"
+            class="inspect"
+            @click=${() => this.selectCaseTab('transcript')}
+            >Inspect model reply</sl-button
+          >`;
+    const published = data?.publications ?? [];
+    const result =
+      errorLine ||
+      stopLine ||
+      (published.length
+        ? `The tracker confirmed ${published.length === 1 ? 'the review' : `${published.length} reviews`} on #${published[0]!.pull_request}.`
+        : execution.status === 'SUCCEEDED'
+          ? 'Finished. Review delivery unconfirmed.'
+          : this.isExecutionRunning()
+            ? 'Still running.'
+            : execution.status === 'FAILED'
+              ? 'Cause unknown. Inspect the call.'
+              : 'No result was reported.');
+    const costText = !data
+      ? stroke
+      : !cost?.metered
+        ? 'Cost not metered.'
+        : html`Est. ${formatEstimatedCost(cost.estimated_cost)} for this
+            attempt${
+              cost.partial
+                ? html` <span class="meta"
+                    >(partial: ${cost.unpriced_requests} requests
+                    unpriced)</span
+                  >`
+                : nothing
+            }
+            · ${flowName}${data.owner ? ` · ${data.owner}` : ''} ·
+            <a href=${consoleHref(cost.spend_href)}>Open Spend</a>`;
+    return [
+      { id: 'triggered', label: 'Triggered by', body: triggered },
+      { id: 'flow', label: 'Flow', body: flowStep },
+      {
+        id: 'rules',
+        label: 'Rules evaluated',
+        body: 'Cannot tell yet. Rule checks of each call are in the timeline below.',
+        unavailable: true,
+      },
+      { id: 'calls', label: 'Calls', body: calls },
+      {
+        id: 'result',
+        label: 'Result',
+        body: result,
+        tone: errorLine ? 'bad' : published.length ? 'ok' : undefined,
+      },
+      { id: 'cost', label: 'Cost', body: costText },
+    ];
+  }
+
+  private renderRepairDialog(execution: FlowExecution, errorLine: string) {
+    const flowHref = consoleHref(
+      `/console/flows/${execution.flow_id}?edit=true`
+    );
+    return html`<sl-dialog
+      label="Fix and run again"
+      ?open=${this.repairOpen}
+      @sl-after-hide=${(event: Event) => {
+        if (event.target === event.currentTarget) this.repairOpen = false;
+      }}
+    >
+      <p><b>${errorLine || 'Cause unknown. Inspect the call.'}</b></p>
+      <p class="meta">
+        Fix the cause first: reconnect the tracker sign-in, edit the rule, or
+        edit the prompt. Running again uses the original event and can post
+        another comment.
+      </p>
+      <div class="case-repair-links">
+        <a href=${consoleHref('/console/trackers')}>Reconnect a tracker</a>
+        <a href=${consoleHref('/console/rules')}>Edit rules</a>
+        ${
+          this.canEditFlows
+            ? html`<a href=${flowHref}>Edit prompt</a>`
+            : html`<span class="meta"
+                >Editing the prompt needs flow edit access.</span
+              >`
+        }
+        <a
+          href="#"
+          @click=${(event: Event) => {
+            event.preventDefault();
+            this.repairOpen = false;
+            this.selectCaseTab('timeline');
+          }}
+          >Inspect the call</a
+        >
+      </div>
+      <sl-button slot="footer" @click=${() => (this.repairOpen = false)}
+        >Cancel</sl-button
+      >
+      <sl-button
+        slot="footer"
+        variant="primary"
+        ?loading=${this.isRetrying}
+        @click=${() => {
+          this.repairOpen = false;
+          invalidateCase('run');
+          void this.retryExecution();
+        }}
+        >Run again</sl-button
+      >
+    </sl-dialog>`;
+  }
+
+  private renderRunCase(
+    execution: FlowExecution,
+    running: boolean,
+    errorLine: string,
+    stopLine: string | null
+  ) {
+    const data =
+      this.runCase && this.runCase.id === execution.id ? this.runCase : null;
+    const flowName = this.flow?.name || execution.flow_name || 'This flow';
+    const chip = this.runCaseChip(execution.status);
+    const verified = !!data?.publication_verified;
+    const cost = data?.cost;
+    const facts = [
+      execution.start_time ? formatRelativeTime(execution.start_time) : '',
+      this.renderDurationText(),
+      !data
+        ? ''
+        : !cost?.metered
+          ? 'cost not metered'
+          : `est. ${formatEstimatedCost(cost.estimated_cost)}${cost.partial ? ' (partial)' : ''}`,
+    ].filter((fact) => fact && fact !== '-');
+    const tabs: CaseTab[] = [
+      { id: 'timeline', label: 'Timeline' },
+      { id: 'output', label: 'Output' },
+      ...(this.showReportTab() ? [{ id: 'report', label: 'Report' }] : []),
+      { id: 'transcript', label: 'Transcript' },
+      { id: 'logs', label: 'Logs' },
+      { id: 'input', label: 'Input' },
+    ];
+    const subjectUrl = executionSubjectUrl(execution);
+    const failed = ['FAILED', 'TIMEOUT'].includes(execution.status);
+    const canRetry = data ? data.can_retry : canRetryExecution(execution);
+    const copyLink = () =>
+      this.copyToClipboard(
+        location.origin + consoleHref(`/console/runs/${execution.id}`),
+        'Link copied'
+      );
+    const primary =
+      running && (data ? data.can_stop : true)
+        ? html`<sl-button
+            slot="actions"
+            size="small"
+            variant="primary"
+            @click=${() => void this.stopExecution()}
+            >Stop</sl-button
+          >`
+        : failed && canRetry
+          ? html`<sl-button
+              slot="actions"
+              size="small"
+              variant="primary"
+              @click=${() => (this.repairOpen = true)}
+              >Fix and run again</sl-button
+            >`
+          : verified && subjectUrl && isSafeSubjectUrl(subjectUrl)
+            ? html`<sl-button
+                slot="actions"
+                size="small"
+                variant="primary"
+                href=${subjectUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                >Open review</sl-button
+              >`
+            : !running
+              ? html`<sl-button
+                  slot="actions"
+                  size="small"
+                  variant="primary"
+                  @click=${() => this.selectCaseTab('output')}
+                  >Open output</sl-button
+                >`
+              : html`<sl-button slot="actions" size="small" @click=${copyLink}
+                  >Copy link</sl-button
+                >`;
+    const links = [...(data?.links ?? [])];
+    const panel = (() => {
+      switch (this.activeTab) {
+        case 'output':
+          return this.renderOutputPanel(execution);
+        case 'report':
+          return html`<execution-report-panel
+            execution-id=${execution.id}
+            .result=${execution.result || null}
+            .evidence=${this.evidenceStatus}
+          ></execution-report-panel>`;
+        case 'transcript':
+          return this.renderTranscriptPanel(running);
+        case 'logs':
+          return this.renderLogsPanel(running);
+        case 'input':
+          return this.renderInputPanel(execution);
+        default:
+          return html`${this.renderTimelinePanel(running)}
+            <details class="case-run-details">
+              <summary>Run details</summary>
+              ${this.renderSummaryStrip(execution)}
+              ${this.renderWaitingLine(execution)}
+              ${this.renderContinuationNavigation(execution)}
+              <preloop-execution-continuation
+                .execution=${execution}
+              ></preloop-execution-continuation>
+              <execution-routing-receipt
+                .executionId=${execution.id}
+              ></execution-routing-receipt>
+              ${this.canViewSessions ? html`<run-investigation .executionId=${execution.id}></run-investigation>` : nothing}
+              ${this.renderPublishedPrs(execution)} ${this.renderHostSessions()}
+              <preloop-execution-tree
+                execution-id=${execution.id}
+              ></preloop-execution-tree>
+              ${this.renderOperatorNotes(execution)}
+              ${
+                ['FAILED', 'SUCCEEDED'].includes(execution.status) ||
+                execution.refinalization
+                  ? html`<execution-refinalize
+                      .executionId=${execution.id}
+                      .mark=${execution.refinalization ?? null}
+                      @execution-refinalized=${() => void this.fetchExecution()}
+                    ></execution-refinalize>`
+                  : nothing
+              }
+              ${this.renderPrecheckPanel(execution)}
+              <execution-records-card
+                execution-id=${execution.id}
+                run-status=${execution.status || ''}
+              ></execution-records-card>
+            </details>`;
+      }
+    })();
+    const activeTab = tabs.some((tab) => tab.id === this.activeTab)
+      ? this.activeTab
+      : 'timeline';
+    return html`<work-case
+        kind="run"
+        crumb="Runs"
+        crumbHref=${consoleHref('/console/runs')}
+        heading=${executionCaseSentence(execution, flowName, { verified })}
+        chip=${chip.label}
+        chipTone=${chip.tone}
+        .facts=${facts}
+        .steps=${this.runCaseSteps(execution, data, errorLine, stopLine)}
+        .links=${links}
+        .record=${data?.record}
+        .tabs=${tabs}
+        tab=${activeTab}
+        ?loading=${!data && !this.runCaseError}
+        error=${this.runCaseError ? 'Could not load run evidence.' : ''}
+        empty=${
+          running && !this.timelineHasEvents()
+            ? 'This run has not reported its first event.'
+            : ''
+        }
+        .retry=${() => this.loadRunCase(true)}
+        @case-tab=${(event: CustomEvent<{ tab: string }>) =>
+          this.selectCaseTab(event.detail.tab)}
+      >
+        ${primary}
+        <div class="case-tab-panel">${panel}</div>
+        <div slot="side" class="case-side">
+          ${
+            data && data.attempts.length > 1
+              ? html`<div class="case-attempts" data-testid="case-attempts">
+                  <div class="eyebrow">Attempts</div>
+                  ${data.attempts.map(
+                    (attempt) =>
+                      html`<a
+                        class="case-attempt"
+                        href=${consoleHref(attempt.href)}
+                        aria-current=${attempt.relation === 'this' ? 'page' : 'false'}
+                      >
+                        ${attempt.relation === 'this' ? 'This attempt' : attempt.relation === 'retried' ? 'Earlier attempt' : 'Later attempt'}
+                        · ${executionStatusLabel(attempt.status)}
+                        ${attempt.estimated_cost ? html`· ${formatEstimatedCost(attempt.estimated_cost)}` : nothing}
+                      </a>`
+                  )}
+                </div>`
+              : nothing
+          }
+          <div class="case-side-buttons">
+            ${
+              failed
+                ? html`<sl-button
+                    size="small"
+                    href=${consoleHref('/console/runs?outcome=failed')}
+                    >View failures</sl-button
+                  >`
+                : nothing
+            }
+            <sl-button size="small" @click=${copyLink}>Copy link</sl-button>
+            ${
+              execution.trigger_event_details?._conversation_id
+                ? html`<sl-button
+                    size="small"
+                    data-testid="open-conversation"
+                    href=${`/console/flow-conversations/${execution.trigger_event_details._conversation_id}/talk`}
+                    >Open conversation</sl-button
+                  >`
+                : nothing
+            }
+          </div>
+          <div class="case-more">${this.renderHeaderActions(execution)}</div>
+        </div>
+      </work-case>
+      ${this.renderRepairDialog(execution, errorLine)}`;
   }
 
   renderLogEntry(log: FlowExecutionUpdate) {

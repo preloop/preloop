@@ -467,6 +467,14 @@ class ApprovalRequest(Base):
     delivery_stale_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime, nullable=True, comment="Nobody picked the answer up in time"
     )
+    # Redacted facts behind each decision, frozen when the vote lands so a
+    # later rule edit cannot rewrite why the call was held. Versioned: readers
+    # check ``version`` and treat an unknown one as missing evidence.
+    decision_evidence: Mapped[Optional[dict]] = mapped_column(
+        JSONB,
+        nullable=True,
+        comment="Versioned, redacted rule snapshot and votes behind the decision",
+    )
 
     # Relationships
     account: Mapped["Account"] = relationship(
