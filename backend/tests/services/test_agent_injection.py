@@ -1,5 +1,6 @@
 """Release fixture for owner admission, untrusted retrieval and cost ceilings."""
 
+import json
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -18,6 +19,8 @@ from preloop.api.auth.jwt import create_access_token
 from preloop.api.endpoints import agent_settings as api
 from preloop.api.endpoints import flow_conversations as conversations
 from preloop.api.endpoints import (
+    action_plans,
+    console_work,
     flows,
     invitations,
 )
@@ -180,7 +183,14 @@ def rig(
         ),
     )
     app = FastAPI()
-    for router in (api.router, conversations.router, flows.router, invitations.router):
+    for router in (
+        api.router,
+        action_plans.router,
+        conversations.router,
+        console_work.flow_router,
+        flows.router,
+        invitations.router,
+    ):
         app.include_router(router, prefix="/api/v1")
     app.dependency_overrides[get_db_session] = lambda: db_session
     token = create_access_token({"sub": str(test_user.id)})
@@ -425,6 +435,16 @@ async def test_release_injection_and_pause(
             ):
                 with pytest.raises(ToolError):
                     await bridge.invoke(caller, "preloop_call", args)
+                operation = args["operation_id"]
+                fields = {
+                    k: v for k, v in args.items() if k in {"body", "query", "path"}
+                }
+                with pytest.raises(ToolError):
+                    await bridge.invoke(
+                        caller,
+                        "preloop_code_mode",
+                        {"source": f'api.call("{operation}", {json.dumps(fields)})'},
+                    )
     assert rig.enabled(flow)
     with pytest.raises(ToolError):
         await bridge.invoke(
@@ -941,6 +961,7 @@ def test_hosted_native_tools_and_explicit_end(rig: Fixture) -> None:
     assert profile["permission"] == {
         "*": "deny",
         "preloop_preloop_call": "allow",
+        "preloop_preloop_code_mode": "allow",
         "preloop_preloop_find_operations": "allow",
     }
     assert list(profile["mcp"]) == ["preloop"]

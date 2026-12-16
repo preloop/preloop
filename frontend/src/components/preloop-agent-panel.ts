@@ -39,6 +39,7 @@ import { AgentDictation } from './agent-dictation';
 import { confirmDialog } from './confirm-dialog';
 import { type AgentChange, auditHref } from './agent-receipt';
 import './agent-approval';
+import './agent-plan';
 import './access-request-dialog';
 import './agent-dictation';
 import './agent-receipt';
@@ -55,6 +56,7 @@ export interface AgentAccess {
   can_models: boolean;
   can_audit: boolean;
   can_sessions?: boolean;
+  effective_tools?: string[];
   flow_id?: string;
   model?: string;
   daily_usd: number | string | null;
@@ -88,6 +90,7 @@ export interface AgentEvents {
   pending_turn: boolean;
   messages: AgentMessage[];
   holds: AgentHold[];
+  plan?: { id: string; status: string; revision: string } | null;
   review_scope?: string | null;
   changes: AgentChange[];
   revision: string;
@@ -122,6 +125,16 @@ export function unavailableCopy(access: AgentAccess): {
   action?: { label: string; href: string };
 } {
   switch (access.reason) {
+    case 'instance_off':
+      return {
+        title: 'The Preloop agent is not enabled here.',
+        body: 'Your installation administrator can enable it.',
+      };
+    case 'daily_cap':
+      return {
+        title: 'You’ve reached your daily limit.',
+        body: 'It resets at midnight UTC.',
+      };
     case 'no_model':
       return {
         title: 'Find or ask',
@@ -342,10 +355,30 @@ export class PreloopAgentActivity extends LitElement {
         ? html`<p class="meta" role="status">${this.error}</p>`
         : nothing;
     const held = events.holds.filter((h) => h.status === 'held');
+    const changes = events.changes.filter(
+      (change) => !events.plan || change.plan_id !== events.plan.id
+    );
     return html`<div
       @agent-decided=${this.changed}
       @agent-changed=${this.changed}
     >
+      ${repeat(
+        events.plan ? [events.plan] : [],
+        (plan) =>
+          [
+            events.conversation_id,
+            plan.id,
+            plan.revision,
+            events.review_scope,
+          ].join('/'),
+        (plan) =>
+          html`<agent-plan
+            plan-id=${plan.id}
+            conversation-id=${events.conversation_id}
+            .changes=${events.changes}
+            ?can-audit=${this.canAudit}
+          ></agent-plan>`
+      )}
       ${repeat(
         held,
         (hold) =>
@@ -359,10 +392,10 @@ export class PreloopAgentActivity extends LitElement {
           ></agent-approval>`
       )}
       ${
-        events.changes.length
+        changes.length
           ? html`<h3>Changes</h3>
               ${repeat(
-                events.changes,
+                changes,
                 (change) => change.audit_id,
                 (change) =>
                   html`<agent-receipt
@@ -406,9 +439,11 @@ export class PreloopAgentPanel extends LitElement {
   @state() private requestingAccess = false;
   @state() access: AgentAccess | null = null;
   @state() loadError = '';
+  private retryAccess = false;
   @state() events: AgentEvents | null = null;
   @state() conversationId = '';
   @state() draft = '';
+  @state() private revising = '';
   @state() source: InputSource = 'typed';
   @state() sending = false;
   @state() notice = '';
@@ -599,6 +634,15 @@ export class PreloopAgentPanel extends LitElement {
       .row .grow {
         flex: 1;
       }
+      footer.review textarea,
+      footer.review .icon,
+      footer.review [data-testid='agent-send'],
+      footer.review [data-testid='agent-dry-run'] {
+        display: none;
+      }
+      footer.review .row {
+        margin-top: 0;
+      }
       .skeleton {
         height: 14px;
         margin: 10px 0;
@@ -702,6 +746,7 @@ export class PreloopAgentPanel extends LitElement {
   }
 
   private reset(): void {
+    this.revising = '';
     this.stopFollowing();
     this.generation++;
     this.access = null;
@@ -731,6 +776,15 @@ export class PreloopAgentPanel extends LitElement {
           : getUserProfile().catch(() => null),
       ]);
       if (generation !== this.generation) return;
+      if (
+        ['instance_off', 'no_access', 'rollout', 'old_console'].includes(
+          access.reason
+        )
+      ) {
+        this.events = null;
+        this.conversationId = '';
+        this.stopFollowing();
+      }
       this.access = access;
       this.loadError = '';
       if (profile)
@@ -756,6 +810,8 @@ export class PreloopAgentPanel extends LitElement {
         this.stopFollowing();
         this.requestingAccess = false;
       }
+      this.retryAccess =
+        !status || status === 408 || status === 429 || status >= 500;
       this.loadError =
         status === 403
           ? 'Your role cannot start this conversation.'
@@ -850,8 +906,12 @@ export class PreloopAgentPanel extends LitElement {
     return '';
   }
 
-  async send(): Promise<void> {
-    const text = this.draft.trim();
+  async send(dryRun = false): Promise<void> {
+    const draft = this.draft.trim();
+    const text =
+      dryRun && draft && !/^dry run:/i.test(draft)
+        ? 'Dry run: ' + draft
+        : draft;
     const access = this.access;
     if (!text || !access?.available || this.blocked) return;
     if (text !== this.requestText || !this.requestId) {
@@ -902,9 +962,11 @@ export class PreloopAgentPanel extends LitElement {
           ? message || 'Your role does not allow this.'
           : status === 409
             ? message || 'Wait for this reply.'
-            : status === 410
-              ? message || 'This conversation can no longer continue.'
-              : 'Could not verify yet. Check again.';
+            : status === 422
+              ? message || 'Review your request.'
+              : status === 410
+                ? message || 'This conversation can no longer continue.'
+                : 'Could not verify yet. Check again.';
       if (status === 403) void this.loadAccess();
       if (status === 409) void this.refresh();
     } finally {
@@ -1132,7 +1194,14 @@ export class PreloopAgentPanel extends LitElement {
         events.state === 'failed');
     const remaining =
       access.remaining_usd === null ? null : Number(access.remaining_usd);
-    return html`<footer>
+    const review =
+      !ended &&
+      !this.draft &&
+      events?.plan &&
+      events.plan.id !== this.revising &&
+      ['preview', 'awaiting', 'applying'].includes(events.plan.status) &&
+      last(events.messages);
+    return html`<footer class=${review ? 'review' : ''}>
       <textarea
         aria-label="Ask the Preloop agent"
         placeholder="Ask the Preloop agent"
@@ -1152,9 +1221,26 @@ export class PreloopAgentPanel extends LitElement {
           : nothing
       }
       <div class="row">
-        <a class="grow" href="/console/agents/preloop_agent?tab=activity"
-          >Saved under Sessions</a
-        >
+        ${!access.can_sessions ? html`<span class="grow"></span>` : html`<a class="grow" href="/console/agent">Saved under Sessions</a>`}
+        ${
+          review
+            ? html`<button
+                class="link"
+                ?disabled=${events.plan?.status === 'applying'}
+                @click=${async () => {
+                  this.revising = events.plan?.id ?? '';
+                  this.setDraft(
+                    'Dry run: ' + review.text.replace(/^dry run:\s*/i, ''),
+                    review.input_source
+                  );
+                  await this.updateComplete;
+                  this.input?.focus();
+                }}
+              >
+                Revise
+              </button>`
+            : nothing
+        }
         ${
           ended
             ? html`<sl-button
@@ -1190,8 +1276,9 @@ export class PreloopAgentPanel extends LitElement {
               </button>`
             : nothing
         }
+        ${!ended && access.effective_tools?.includes('preloop_code_mode') && access.effective_tools.includes('preloop_call') ? html`<sl-button size="small" data-testid="agent-dry-run" ?disabled=${!this.draft.trim() || !!blocked} @click=${() => void this.send(true)}>Dry run</sl-button>` : nothing}
         <sl-button
-          variant=${this.events?.holds.some((h) => h.status === 'held') ? 'default' : 'primary'}
+          variant=${this.events?.holds.some((h) => h.status === 'held') || ['preview', 'awaiting', 'applying'].includes(events?.plan?.status ?? '') ? 'default' : 'primary'}
           size="small"
           data-testid="agent-send"
           ?disabled=${!this.draft.trim() || !!blocked || ended}
@@ -1232,9 +1319,15 @@ export class PreloopAgentPanel extends LitElement {
     if (this.loadError && !access)
       body = html`<div class="transcript" role="alert">
         <p>${this.loadError}</p>
-        <sl-button size="small" @click=${() => void this.loadAccess()}
-          >Retry</sl-button
-        >
+        ${
+          this.retryAccess
+            ? html`<sl-button
+                size="small"
+                @click=${() => void this.loadAccess()}
+                >Retry</sl-button
+              >`
+            : nothing
+        }
       </div>`;
     else if (!access)
       body = html`<div class="transcript" aria-busy="true">

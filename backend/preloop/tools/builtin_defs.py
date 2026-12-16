@@ -8,8 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
-# The sandbox supplies the implementation for the third name. None of these
-# tools belongs to the default REST catalogue or a flow's implicit grant.
+# Management tools are never implicit flow grants.
 FIND_OPERATIONS = "preloop_find_operations"
 CALL_OPERATION = "preloop_call"
 CODE_MODE = "preloop_code_mode"
@@ -1250,6 +1249,7 @@ BUILTIN_TOOL_ANNOTATIONS: Dict[str, Dict[str, Any]] = {
     CALL_OPERATION: _annotations(
         "Call an operation", read_only=False, open_world=True, destructive=True
     ),
+    CODE_MODE: _annotations("Dry run", read_only=False, open_world=False),
     "search_audit_log": _annotations(
         "Search audit log", read_only=True, open_world=False
     ),

@@ -36,7 +36,7 @@ from preloop.services.model_runtime_resolver import effective_gateway_alias
 from preloop.utils.permissions import user_holds_permission
 from sqlalchemy.orm import Session
 
-TOOLS = ("preloop_find_operations", "preloop_call")
+TOOLS = ("preloop_find_operations", "preloop_call", "preloop_code_mode")
 AGENT = "preloop_agent"
 
 
@@ -381,6 +381,11 @@ def turn_intent(db: Session, user: models.User, text: str) -> dict[str, Any]:
     from preloop.schemas.invitation import InvitationCreate
     from pydantic import ValidationError
 
+    from preloop.services.code_planner import selection
+
+    selected = selection(db, user, text.strip())
+    if selected is not None:
+        return selected
     pause = re.fullmatch(
         r'pause (?:the )?(?:flow )?"?([^"\n]+?)"?[.]?', text.strip(), re.I
     )

@@ -10,6 +10,12 @@
   agent_access_status_api_v1_agent_access_request_get
 - H POST /api/v1/agent/access-request
   ask_agent_access_api_v1_agent_access_request_post
+- H GET /api/v1/agent/plans/{plan_id}
+  read_action_plan_api_v1_agent_plans__plan_id__get
+- H POST /api/v1/agent/plans/{plan_id}
+  decide_action_plan_api_v1_agent_plans__plan_id__post
+- H POST /api/v1/agent/plans/{plan_id}/preview
+  preview_plan_access_api_v1_agent_plans__plan_id__preview_post
 - H GET /api/v1/agent/eligibility
   agent_eligibility_api_v1_agent_eligibility_get
 - H GET /api/v1/agent/conversations/{conversation_id}/events

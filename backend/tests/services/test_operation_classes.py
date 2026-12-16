@@ -564,7 +564,7 @@ async def test_no_op_and_lock_conflict(
 
 @pytest.mark.asyncio
 async def test_mcp_registration(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Reserve code mode and hide the two implemented names, even on cached replay."""
+    """Hide all three management tools, even on cached replay."""
     server = DynamicFastMCP("Bridge")
     server.set_user_context_provider(lambda: host.caller)
     management_tools.register_management_tools(server)
@@ -575,8 +575,8 @@ async def test_mcp_registration(host: Host, monkeypatch: pytest.MonkeyPatch) -> 
         tool.name: tool
         for tool in await FastMCP.list_tools(server, run_middleware=False)
     }
-    assert CODE_MODE not in registry
-    names = {FIND_OPERATIONS, CALL_OPERATION}
+    names = {FIND_OPERATIONS, CALL_OPERATION, CODE_MODE}
+    assert {name for name in registry if name.startswith("preloop_")} == names
     assert not names.intersection(tool.name for tool in await server.list_tools())
     for name in names:
         with pytest.raises(ToolError, match="disabled"):
@@ -592,6 +592,12 @@ async def test_mcp_registration(host: Host, monkeypatch: pytest.MonkeyPatch) -> 
     assert result.structured_content and result.structured_content["untrusted"]
     with pytest.raises(ToolError, match="role"):
         await registry[CALL_OPERATION].run(host.args)
+    token = management_tools._rule_workflow_id_var.set(str(uuid4()))
+    try:
+        with pytest.raises(ToolError, match="independent approval"):
+            await registry[CODE_MODE].run({"source": "api.each()"})
+    finally:
+        management_tools._rule_workflow_id_var.reset(token)
     gate.assert_awaited_once()
     host.grant = replace(host.grant, preloop_agent=False)
     assert not names.intersection(tool.name for tool in await server.list_tools())
