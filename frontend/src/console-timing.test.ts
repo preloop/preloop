@@ -2,7 +2,13 @@ import { expect } from '@open-wc/testing';
 import {
   readSize,
   assess,
+  rawPresentation,
   presentation,
+  assessTimings,
+  frameTimeline,
+  measureFrames,
+  timingTick,
+  type FrameMatch,
   type Sample,
   type Tick,
 } from './console-timing';
@@ -82,7 +88,7 @@ describe('local console timing gates', () => {
         pid: 2,
       },
     ];
-    expect(presentation(ticks, 'console-paint', 3)).to.equal(undefined);
+    expect(rawPresentation(ticks, 'console-paint', 3)).to.equal(undefined);
     ticks.push({
       name: 'AnimationFrame::Presentation',
       ts: 5000,
@@ -90,7 +96,291 @@ describe('local console timing gates', () => {
       id: '2',
       pid: 1,
     });
-    expect(presentation(ticks, 'console-paint', 3)).to.equal(7);
-    expect(presentation(ticks, 'console-content', 3)).to.equal(undefined);
+    expect(rawPresentation(ticks, 'console-paint', 3)).to.equal(7);
+    expect(rawPresentation(ticks, 'console-content', 3)).to.equal(undefined);
+    expect(presentation(ticks, 'console-paint', 3)).to.equal(undefined);
+  });
+});
+
+describe('Chromium presentation identity', () => {
+  const submit = 'SubmitCompositorFrameToPresentationCompositorFrame';
+  const label = 'console-feedback';
+  const observed = { ...exact, ready: true, delay: 31.5 };
+  function tick(name: string, ts: number, extra: Partial<Tick> = {}): Tick {
+    return { name, ts, pid: 1, tid: 2, ph: 'I', ...extra };
+  }
+  function span(
+    name: string,
+    start: number,
+    end: number,
+    extra: Partial<Tick> = {}
+  ): Tick[] {
+    const track = { tid: 3, id: '0x1', ...extra };
+    return [
+      tick(name, start, { ...track, ph: 'b' }),
+      tick(name, end, { ...track, ph: 'e' }),
+    ];
+  }
+  const renderer = { tid: 2, id: '0xe' };
+  const frame = { sequence: 7, source: 10 };
+  const layer = { tree: 1, frame: 6 };
+  function display(at: number, sequence = frame.sequence): Tick[] {
+    return [
+      tick('AnimationFrame::Presentation', at, {
+        ...renderer,
+        ...frame,
+        sequence,
+        ph: 'n',
+      }),
+      tick('Display::FrameDisplayed', at, { pid: 4, tid: 5 }),
+    ];
+  }
+  function trace(): Tick[] {
+    return [
+      ...span('InputLatency::TouchStart', 1000, 68694, {
+        pid: 7,
+        tid: 8,
+        id: '0x4',
+      }),
+      tick('console-input', 32500),
+      ...span('PipelineReporter', 45000, 69789, { ...frame, presented: true }),
+      ...span('SendBeginMainFrameToCommit', 46000, 48924),
+      tick('ProxyMain::BeginMainFrame', 47000, {
+        ph: 'X',
+        dur: 2000,
+        sequence: 7,
+      }),
+      tick('BeginMainThreadFrame', 47100, layer),
+      ...span('AnimationFrame::Render', 47200, 48299, renderer),
+      tick(label, 47986),
+      ...span('Commit', 48924, 49000),
+      ...span('Activation', 50100, 50300),
+      tick('ActivateLayerTree', 50178, { ...layer, tid: 3 }),
+      ...span(submit, 68744, 69789),
+      ...display(69789),
+    ];
+  }
+  const match = (ticks: Tick[]): FrameMatch =>
+    frameTimeline(ticks, observed.delay).match(label);
+
+  it('requires a separate tab tint mark even with a fully presented style change', () => {
+    const ticks = trace();
+    const tab = { ...observed, tab: true };
+    const sample = measureFrames(ticks, tab, 'cold', []);
+    expect(sample.raw?.feedback).to.equal(68.789);
+    expect(sample.feedback).to.be.undefined;
+    expect(sample.unverified).to.include('unverified tab-tint: input or mark');
+    ticks.push(tick('console-tab-tint', 48000));
+    expect(measureFrames(ticks, tab, 'cold', []).feedback).to.equal(68.789);
+    expect(presentation(ticks, 'console-tab-tint', tab.delay)).to.equal(68.789);
+  });
+
+  it('rejects a gap between renders despite a reused local ID and later end', () => {
+    const ticks = trace();
+    ticks.find((t) => t.name === label)!.ts = 47000;
+    ticks.push(...span('AnimationFrame::Render', 34000, 35000, renderer));
+    expect(match(ticks)).to.deep.equal({ unverified: 'render occurrence' });
+  });
+
+  it('rejects the in-flight submission presenting during render and retains dispatch delay', () => {
+    // The earlier display would turn 68.789 ms into a 47.226 ms pass.
+    const ticks = [
+      ...span('AnimationFrame::Render', 34000, 35000, renderer),
+      ...span(submit, 47801, 48226, { id: '0x5' }),
+      ...display(48226, 6),
+      ...trace(),
+    ];
+    expect(rawPresentation(ticks, label, observed.delay)).to.be.closeTo(
+      47.226,
+      0.001
+    );
+    const sample = measureFrames(ticks, observed, 'cold', []);
+    expect(sample.feedback).to.be.closeTo(68.789, 0.001);
+    expect(sample.touchStart?.duration).to.be.closeTo(67.694, 0.001);
+    expect(assessTimings([sample], 1, 'cold').issues).to.include(
+      'tap feedback missing or over 50 ms'
+    );
+  });
+
+  it('uses the marked occurrence even when the previous submission predates input and presents after render', () => {
+    const ticks = [
+      ...span('PipelineReporter', 28000, 49010, {
+        id: '0x9',
+        sequence: 6,
+        source: 10,
+        presented: true,
+      }),
+      ...span(submit, 31495, 49010, { id: '0x9' }),
+      ...display(49010, 6),
+      ...trace(),
+    ];
+    expect(match(ticks.reverse())).to.deep.equal({ time: 68.789 });
+    ticks.push(
+      ...span('AnimationFrame::Render', 47250, 48200, {
+        ...renderer,
+        id: '0xf',
+      })
+    );
+    expect(match(ticks)).to.deep.equal({ unverified: 'render occurrence' });
+  });
+
+  it('does not borrow a later tree for a dropped or coalesced update', () => {
+    const ticks = trace().filter((t) => t.name !== submit);
+    const report = ticks.find(
+      (t) => t.name === 'PipelineReporter' && t.ph === 'b'
+    )!;
+    report.presented = false;
+    ticks.find((t) => t.name === 'PipelineReporter' && t.ph === 'e')!.ts =
+      50400;
+    ticks.push(
+      ...span('PipelineReporter', 51000, 70000, {
+        ...frame,
+        sequence: 8,
+        presented: true,
+      }),
+      ...span(submit, 69000, 70000),
+      ...display(70000, 8)
+    );
+    expect(match(ticks)).to.deep.equal({
+      unverified: 'dropped, partial or coalesced frame',
+    });
+    report.presented = true;
+    expect(match(ticks)).to.deep.equal({ unverified: 'submission' });
+  });
+
+  it('links a joint submission only when both reporters identify the same display', () => {
+    const ticks = trace();
+    const callback = ticks.find(
+      (t) => t.name === 'AnimationFrame::Presentation'
+    )!;
+    callback.sequence = 10;
+    ticks.push(
+      { ...callback },
+      // The compositor-only fork never received the main-thread update.
+      ...span('PipelineReporter', 45000, 53000, {
+        ...frame,
+        id: '0x2',
+        presented: false,
+      }),
+      ...span('PipelineReporter', 60000, 69789, {
+        ...frame,
+        id: '0x3',
+        sequence: 10,
+        presented: true,
+      }),
+      ...span(submit, 68744, 69789, { id: '0x3' })
+    );
+    expect(match(ticks)).to.deep.equal({ time: 68.789, coalesced: true });
+    const companion = ticks.find(
+      (t) => t.name === submit && t.id === '0x3' && t.ph === 'b'
+    )!;
+    companion.ts++;
+    expect(match(ticks)).to.have.property('unverified');
+    companion.ts--;
+    callback.sequence = 11;
+    expect(match(ticks)).to.have.property('unverified');
+    callback.sequence = 10;
+    ticks.push(
+      tick('ActivateLayerTree', 60000, { ...layer, tid: 3, frame: 7 })
+    );
+    expect(match(ticks)).to.have.property('unverified');
+  });
+
+  it('requires every link, including the independent display, and never substitutes TouchStart', () => {
+    for (const name of [
+      'Commit',
+      'Activation',
+      'ActivateLayerTree',
+      submit,
+      'Display::FrameDisplayed',
+      'AnimationFrame::Presentation',
+    ]) {
+      const ticks = trace().filter((t) => t.name !== name);
+      expect(match(ticks), name).to.have.property('unverified');
+    }
+    for (const [name, fields] of [
+      ['ActivateLayerTree', { frame: 5 }],
+      ['AnimationFrame::Presentation', { sequence: 8 }],
+      ['AnimationFrame::Presentation', { source: 20 }],
+      ['AnimationFrame::Presentation', { pid: 2 }],
+      [submit, { id: '0x5' }],
+      ['Commit', { tid: 9 }],
+    ] as const) {
+      const ticks = trace();
+      Object.assign(
+        ticks.find((t) => t.name === name)!,
+        fields
+      );
+      expect(match(ticks), name).to.have.property('unverified');
+    }
+    const withoutTouch = trace().filter(
+      (t) => t.name !== 'InputLatency::TouchStart'
+    );
+    const sample = measureFrames(withoutTouch, observed, 'cold', []);
+    expect(sample.feedback).to.equal(68.789);
+    expect(sample.unverified).to.include('unverified TouchStart');
+    expect(measureFrames(trace(), observed, 'cold', [], true).feedback).to.be
+      .undefined;
+  });
+
+  it('keeps raw failures and missing permitted sections even when other measurements pass', () => {
+    const sample = {
+      ...exact,
+      raw: { ...exact, feedback: 51, paint: 101, content: 1001 },
+    };
+    expect(assessTimings([sample], 1, 'cold').issues).to.include.members([
+      'tap feedback missing or over 50 ms',
+      'paint missing or over 100 ms',
+      'useful content p95',
+    ]);
+    const result = measureFrames(
+      [...trace(), tick('console-usage', 48000), tick('console-plan', 70000)],
+      observed,
+      'focus',
+      ['usage', 'plan', 'activity']
+    );
+    expect(result.sections).to.deep.equal({ usage: 68.789 });
+    expect(result.issues).to.deep.equal([
+      'missing presentation for plan',
+      'missing observation for activity',
+    ]);
+    expect(result.issues.join()).not.to.contain('delivery');
+  });
+
+  it('keeps only bounded, lossless frame linkage fields', () => {
+    const event = {
+      name: 'PipelineReporter',
+      ph: 'b',
+      ts: 42,
+      pid: 1,
+      tid: 2,
+      id2: { local: '0x1' },
+      args: {
+        text: 'discard',
+        frame_reporter: {
+          state: 'STATE_PRESENTED_ALL',
+          frame_source: 11,
+          frame_sequence: 12,
+          display_trace_id: 2 ** 61,
+        },
+      },
+    };
+    expect(timingTick(event)).to.deep.equal({
+      name: 'PipelineReporter',
+      ph: 'b',
+      ts: 42,
+      pid: 1,
+      tid: 2,
+      id: '0x1',
+      source: 11,
+      sequence: 12,
+      presented: true,
+    });
+    expect(timingTick({ ...event, name: 'console-private' })).to.be.undefined;
+    expect(timingTick({ ...event, ph: 'private' })).to.be.undefined;
+    expect(timingTick({ ...event, id2: { local: '0x' + '1'.repeat(17) } })).to
+      .be.undefined;
+    event.args.frame_reporter.frame_sequence = 2 ** 60;
+    expect(timingTick(event)?.sequence).to.be.undefined;
   });
 });

@@ -1,11 +1,20 @@
-/** Test-only calculations for the local Chromium timing run. All times in ms. */
+/** Local Chromium timing. Trace fields are microseconds, results milliseconds. */
 export type Mode = 'cold' | 'pointer' | 'focus';
 
-export interface Sample {
+interface Measurements {
   paint?: number;
   content?: number;
   feedback?: number;
   sections: Record<string, number>;
+}
+
+export interface Sample extends Measurements {
+  raw?: Measurements;
+  delay?: number;
+  touchStart?: { duration: number; endFromCapture: number };
+  feedbackSignal?: Observation['feedbackSignal'];
+  unverified?: string[];
+  coalesced?: string[];
   longest: number;
   shift: number;
   rows: number;
@@ -34,6 +43,20 @@ export function assess(samples: Sample[], expected: number, mode: Mode) {
   return { p95, issues: [...issues] };
 }
 
+/** Both sets of measurements must independently satisfy the same gates. */
+export function assessTimings(samples: Sample[], expected: number, mode: Mode) {
+  const raw = assess(
+    samples.map((s) => ({ ...s, ...s.raw })),
+    expected,
+    mode
+  );
+  const result = assess(samples, expected, mode);
+  const issues = new Set([...raw.issues, ...result.issues]);
+  for (const sample of samples)
+    for (const reason of sample.unverified ?? []) issues.add(reason);
+  return { ...result, raw, issues: [...issues] };
+}
+
 // Keep only timing metadata. Trace args can include URLs and page text.
 export interface Tick {
   name: string;
@@ -41,9 +64,17 @@ export interface Tick {
   ph: string;
   id?: string;
   pid: number;
+  tid?: number;
+  dur?: number;
+  sequence?: number;
+  source?: number;
+  frame?: number;
+  tree?: number;
+  presented?: boolean;
 }
 
-export function presentation(
+/** Historical desktop comparison only. Never use as proof of display. */
+export function rawPresentation(
   ticks: Tick[],
   label: string,
   inputDelay: number
@@ -73,6 +104,336 @@ export function presentation(
   if (shown) return (shown.ts - start.ts) / 1000 + inputDelay;
 }
 
+const submitStage = 'SubmitCompositorFrameToPresentationCompositorFrame';
+const intervals = new Set([
+  'AnimationFrame::Render',
+  'PipelineReporter',
+  'SendBeginMainFrameToCommit',
+  'Commit',
+  'Activation',
+  submitStage,
+  'InputLatency::TouchStart',
+]);
+const marks =
+  /^console-(input|paint|feedback|tab-tint|content|plan|attention|usage|inventory|gateway|activity|delivery|compliance)$/;
+
+function numberField(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : undefined;
+}
+
+/**
+ * Project CDP events at collection time. Never retain args or 64-bit trace
+ * numbers that JSON parsing may have silently rounded.
+ */
+export function timingTick(event: Record<string, unknown>): Tick | undefined {
+  const { name, ph } = event;
+  const ts = numberField(event.ts);
+  const pid = numberField(event.pid);
+  const tid = numberField(event.tid);
+  if (
+    typeof name !== 'string' ||
+    typeof ph !== 'string' ||
+    ts === undefined ||
+    pid === undefined ||
+    tid === undefined
+  )
+    return;
+  const tick: Tick = { name, ph, ts, pid, tid };
+  const args = event.args as Record<string, unknown> | undefined;
+  if (intervals.has(name) || name === 'AnimationFrame::Presentation') {
+    if (
+      name === 'AnimationFrame::Presentation'
+        ? ph !== 'n'
+        : ph !== 'b' && ph !== 'e'
+    )
+      return;
+    const id =
+      name === 'InputLatency::TouchStart'
+        ? event.id
+        : (event.id2 as { local?: unknown } | undefined)?.local;
+    if (typeof id !== 'string' || !/^0x[0-9a-f]{1,16}$/i.test(id)) return;
+    tick.id = id;
+    if (name === 'PipelineReporter' && ph === 'b') {
+      const report = args?.frame_reporter as
+        Record<string, unknown> | undefined;
+      tick.sequence = numberField(report?.frame_sequence);
+      tick.source = numberField(report?.frame_source);
+      tick.presented = report?.state === 'STATE_PRESENTED_ALL';
+    } else if (name === 'AnimationFrame::Presentation') {
+      const frame = args?.begin_frame_id as Record<string, unknown> | undefined;
+      tick.sequence = numberField(frame?.sequence_number);
+      tick.source = numberField(frame?.source_id);
+    }
+  } else if (name === 'ProxyMain::BeginMainFrame' && ph === 'X') {
+    tick.sequence = numberField(args?.begin_frame_id);
+    tick.dur = numberField(event.dur);
+  } else if (
+    (name === 'BeginMainThreadFrame' || name === 'ActivateLayerTree') &&
+    ph === 'I'
+  ) {
+    tick.tree = numberField(args?.layerTreeId);
+    tick.frame = numberField(
+      name === 'BeginMainThreadFrame'
+        ? (args?.data as { frameId?: unknown } | undefined)?.frameId
+        : args?.frameId
+    );
+  } else if (
+    ph !== 'I' ||
+    (name !== 'Display::FrameDisplayed' && !marks.test(name))
+  )
+    return;
+  return tick;
+}
+
+interface Span {
+  begin: Tick;
+  end: number;
+}
+
+// A local async ID is a track, reused across many frames. Discard overlapping
+// occurrences on one track instead of guessing which end belongs to which.
+function spans(ticks: Tick[]): Span[] {
+  const open = new Map<
+    string,
+    { begin: Tick; depth: number; ambiguous: boolean }
+  >();
+  const result: Span[] = [];
+  for (const t of ticks) {
+    if (!intervals.has(t.name) || !t.id || t.tid === undefined) continue;
+    const key = [t.pid, t.tid, t.name, t.id].join('/');
+    const current = open.get(key);
+    if (t.ph === 'b') {
+      if (current) {
+        current.depth++;
+        current.ambiguous = true;
+      } else open.set(key, { begin: t, depth: 1, ambiguous: false });
+    } else if (t.ph === 'e' && current && --current.depth === 0) {
+      open.delete(key);
+      if (!current.ambiguous) result.push({ begin: current.begin, end: t.ts });
+    }
+  }
+  return result;
+}
+
+function only<T>(items: T[]): T | undefined {
+  return items.length === 1 ? items[0] : undefined;
+}
+
+export type FrameMatch =
+  { time: number; coalesced?: boolean } | { unverified: string };
+
+/** Pair the trace once per visit, independently of the raw gate. */
+export function frameTimeline(
+  ticks: Tick[],
+  inputDelay: number
+): {
+  match: (label: string) => FrameMatch;
+  touchStart?: Sample['touchStart'];
+} {
+  const sorted = [...ticks].sort((a, b) => a.ts - b.ts);
+  const input = only(sorted.filter((t) => t.name === 'console-input'));
+  const paired = spans(sorted);
+  const touch =
+    input &&
+    only(
+      paired.filter(
+        ({ begin, end }) =>
+          begin.name === 'InputLatency::TouchStart' &&
+          begin.ts <= input.ts &&
+          end >= input.ts
+      )
+    );
+  // Browser touch latency has a separate origin and may finish before display.
+  const touchStart = touch &&
+    input && {
+      duration: (touch.end - touch.begin.ts) / 1000,
+      endFromCapture: (touch.end - input.ts) / 1000,
+    };
+
+  function stage(report: Span, name: string): Span | undefined {
+    return only(
+      paired.filter(
+        ({ begin, end }) =>
+          begin.name === name &&
+          begin.pid === report.begin.pid &&
+          begin.tid === report.begin.tid &&
+          begin.id === report.begin.id &&
+          begin.ts >= report.begin.ts &&
+          end <= report.end
+      )
+    );
+  }
+
+  function match(label: string): FrameMatch {
+    const mark = only(sorted.filter((t) => t.name === label));
+    if (
+      !input ||
+      !mark ||
+      mark.ts < input.ts ||
+      !Number.isFinite(inputDelay) ||
+      inputDelay < 0
+    )
+      return { unverified: 'input or mark' };
+    if (
+      mark.pid !== input.pid ||
+      mark.tid === undefined ||
+      mark.tid !== input.tid
+    )
+      return { unverified: 'renderer thread' };
+    const renderer = (t: Tick): boolean =>
+      t.pid === mark.pid && t.tid === mark.tid;
+    const render = only(
+      paired.filter(
+        ({ begin, end }) =>
+          renderer(begin) &&
+          begin.name === 'AnimationFrame::Render' &&
+          begin.ts <= mark.ts &&
+          end >= mark.ts
+      )
+    );
+    if (!render) return { unverified: 'render occurrence' };
+
+    // The main-thread slice supplies the BeginFrame sequence. The layer tree
+    // and source frame number independently tie this update to activation.
+    const main = only(
+      sorted.filter(
+        (t) =>
+          renderer(t) &&
+          t.name === 'ProxyMain::BeginMainFrame' &&
+          t.ts <= render.begin.ts &&
+          t.dur !== undefined &&
+          t.ts + t.dur >= render.end
+      )
+    );
+    if (!main?.sequence) return { unverified: 'main frame' };
+    const layer = only(
+      sorted.filter(
+        (t) =>
+          renderer(t) &&
+          t.name === 'BeginMainThreadFrame' &&
+          t.ts >= main.ts &&
+          t.ts <= render.begin.ts
+      )
+    );
+    if (layer?.tree === undefined || layer.frame === undefined)
+      return { unverified: 'layer tree' };
+    // Chromium can fork a compositor-only reporter with the very same
+    // BeginFrame identity. Only the main reporter contains the send interval.
+    const report = only(
+      paired.filter(({ begin, end }) => {
+        if (
+          begin.name !== 'PipelineReporter' ||
+          begin.pid !== mark.pid ||
+          begin.sequence !== main.sequence ||
+          begin.ts > render.begin.ts ||
+          end < render.end
+        )
+          return false;
+        const sent = stage({ begin, end }, 'SendBeginMainFrameToCommit');
+        return (
+          sent && sent.begin.ts <= render.begin.ts && sent.end >= render.end
+        );
+      })
+    );
+    if (!report?.begin.source) return { unverified: 'frame reporter' };
+    if (!report.begin.presented)
+      return { unverified: 'dropped, partial or coalesced frame' };
+    const sent = stage(report, 'SendBeginMainFrameToCommit');
+    const commit = stage(report, 'Commit');
+    if (!sent || !commit || sent.end !== commit.begin.ts)
+      return { unverified: 'commit' };
+    const activation = stage(report, 'Activation');
+    if (!activation || activation.begin.ts < commit.end)
+      return { unverified: 'activation' };
+    const submission = stage(report, submitStage);
+    if (
+      !submission ||
+      submission.begin.ts < activation.end ||
+      submission.end !== report.end
+    )
+      return { unverified: 'submission' };
+
+    // The activated tree must still be the one being submitted.
+    const active = only(
+      sorted.filter(
+        (t) =>
+          t.name === 'ActivateLayerTree' &&
+          t.pid === mark.pid &&
+          t.tid === report.begin.tid &&
+          t.tree === layer.tree &&
+          t.ts >= activation.begin.ts &&
+          t.ts <= submission.begin.ts
+      )
+    );
+    if (!active || active.ts > activation.end || active.frame !== layer.frame)
+      return { unverified: 'activation' };
+
+    const callbacks = sorted.filter(
+      (t) =>
+        renderer(t) &&
+        t.name === 'AnimationFrame::Presentation' &&
+        t.id === render.begin.id &&
+        t.ts === submission.end
+    );
+    const sequence = callbacks[0]?.sequence;
+    if (
+      !sequence ||
+      callbacks.some(
+        (t) => t.source !== report.begin.source || t.sequence !== sequence
+      ) ||
+      !only(
+        sorted.filter(
+          (t) => t.name === 'Display::FrameDisplayed' && t.ts === submission.end
+        )
+      )
+    )
+      return { unverified: 'display' };
+    const time = (submission.end - input.ts) / 1000 + inputDelay;
+    if (sequence === main.sequence) return { time };
+
+    // Multiple callbacks can name the later compositor frame that carried
+    // this update. Require the exact same submission interval on both tracks.
+    const carrier = only(
+      paired.filter((other) => {
+        const t = other.begin;
+        if (
+          t.name !== 'PipelineReporter' ||
+          t.pid !== mark.pid ||
+          t.tid !== report.begin.tid ||
+          t.id === report.begin.id ||
+          !t.presented ||
+          t.source !== report.begin.source ||
+          t.sequence !== sequence ||
+          t.ts <= report.begin.ts ||
+          other.end !== submission.end
+        )
+          return false;
+        const shared = stage(other, submitStage);
+        return (
+          shared?.begin.ts === submission.begin.ts &&
+          shared.end === submission.end
+        );
+      })
+    );
+    if (!carrier || sequence < main.sequence)
+      return { unverified: 'shared submission' };
+    return { time, coalesced: true };
+  }
+  return { match, touchStart };
+}
+
+/** Single-mark lookup for offline replays without a full navigation sample. */
+export function presentation(
+  ticks: Tick[],
+  label: string,
+  inputDelay: number
+): number | undefined {
+  const result = frameTimeline(ticks, inputDelay).match(label);
+  if ('time' in result) return result.time;
+}
+
 export interface Destination {
   leaf: string;
   useful: string;
@@ -83,12 +444,69 @@ export interface Destination {
 
 export interface Observation {
   delay: number;
+  tab?: boolean;
+  feedbackSignal?: 'drawer' | 'pending tint' | 'style' | 'expanded' | 'state';
   shift: number;
   longest: number;
   rows: number;
   issues: string[];
   ready: boolean;
   returning?: boolean;
+}
+
+/** Expected sections come from the scoped journey, never from successful marks. */
+export function measureFrames(
+  ticks: Tick[],
+  state: Observation,
+  mode: Mode,
+  sections: string[],
+  incomplete = false
+): Sample {
+  const { match, touchStart } = frameTimeline(ticks, state.delay);
+  const unverified: string[] = [];
+  const coalesced: string[] = [];
+  const issues = [...state.issues];
+  const raw: Measurements = { sections: {} };
+  const verified: Measurements = { sections: {} };
+  const read = (name: string, required = true): number | undefined => {
+    const label = name === 'feedback' && state.tab ? 'tab-tint' : name;
+    const result = incomplete
+      ? { unverified: 'incomplete trace' }
+      : match('console-' + label);
+    if ('time' in result) {
+      if (result.coalesced) coalesced.push(name);
+      return result.time;
+    }
+    if (required)
+      unverified.push('unverified ' + label + ': ' + result.unverified);
+  };
+  for (const name of ['paint', 'content', 'feedback'] as const) {
+    raw[name] = rawPresentation(ticks, 'console-' + name, state.delay);
+    verified[name] = read(name, name !== 'feedback' || mode === 'cold');
+  }
+  for (const name of sections) {
+    const original = rawPresentation(ticks, 'console-' + name, state.delay);
+    if (original !== undefined) raw.sections[name] = original;
+    else if (ticks.some((t) => t.name === 'console-' + name))
+      issues.push('missing presentation for ' + name);
+    else issues.push('missing observation for ' + name);
+    const time = read(name);
+    if (time !== undefined) verified.sections[name] = time;
+  }
+  if (mode === 'cold' && !touchStart) unverified.push('unverified TouchStart');
+  return {
+    ...verified,
+    raw,
+    delay: state.delay,
+    touchStart,
+    feedbackSignal: state.feedbackSignal,
+    unverified,
+    coalesced,
+    issues,
+    longest: state.longest,
+    shift: state.shift,
+    rows: state.rows,
+  };
 }
 
 declare global {
@@ -153,7 +571,7 @@ export function observe({
     const scope = root.shadowRoot ?? root;
     const matches = Array.from(scope.querySelectorAll(selector));
     for (const child of scope.querySelectorAll(
-      'view-header,data-table,tools-editor-component,preloop-session-observer,session-list-panel,console-skeleton,tool-list-item,console-route-skeleton,console-windowed-list,agent-inventory,connections-view,ci-directory,server-inventory,tool-directory-list,inspect-tool,tool-sets-panel,tool-set-directory,sessions-collection,session-table,work-case,inbox-needs-you,console-runs-page,flow-windowed-list,console-flow-groups,plan-rows,plan-card,dashboard-view'
+      'view-header,data-table,tools-editor-component,preloop-session-observer,session-list-panel,console-skeleton,tool-list-item,console-route-skeleton,console-windowed-list,agent-inventory,connections-view,ci-directory,server-inventory,tool-directory-list,inspect-tool,tool-sets-panel,tool-set-directory,sessions-collection,session-table,work-case,inbox-needs-you,console-runs-page,flow-windowed-list,console-flow-groups,plan-rows,plan-card,outcome-rail,member-home,dashboard-view,budget-policy-editor,budgets-view'
     )) {
       if (child.shadowRoot) matches.push(...find(child, selector));
     }
@@ -200,21 +618,45 @@ export function observe({
   const panel = target.closest('[data-console-panel]');
   const drawer = panel && visible(panel) ? panel : null;
   const initial = pressed(target);
+  const root = target.getRootNode();
+  state.tab =
+    root instanceof ShadowRoot &&
+    root.host.matches('view-header') &&
+    target.matches('nav.tabs a');
+  const background = getComputedStyle(target).backgroundColor;
   const expanded = target.getAttribute('aria-expanded');
   function frame() {
     raf = requestAnimationFrame(frame);
     if (state.returning) return;
-    if (drawer && !drawer.isConnected) mark('feedback');
-    if (
-      !marked.has('feedback') &&
-      visible(target) &&
-      (pressed(target) !== initial ||
-        target.getAttribute('aria-expanded') !== expanded ||
-        target.matches(
-          '[aria-busy=true],[aria-pressed=true],[aria-current=page],.pending'
-        ))
-    )
+    if (!marked.has('feedback') && drawer && !drawer.isConnected) {
+      state.feedbackSignal = 'drawer';
       mark('feedback');
+    }
+    if (
+      (!marked.has('feedback') || (state.tab && !marked.has('tab-tint'))) &&
+      visible(target)
+    ) {
+      // Keep the original observation for comparison. Hover and native
+      // :active alone cannot establish that the persistent tab tint appeared.
+      const tint =
+        state.tab &&
+        target.matches('.pending') &&
+        getComputedStyle(target).backgroundColor !== background;
+      if (!marked.has('feedback')) {
+        if (tint) state.feedbackSignal = 'pending tint';
+        else if (pressed(target) !== initial) state.feedbackSignal = 'style';
+        else if (target.getAttribute('aria-expanded') !== expanded)
+          state.feedbackSignal = 'expanded';
+        else if (
+          target.matches(
+            '[aria-busy=true],[aria-pressed=true],[aria-current=page],.pending'
+          )
+        )
+          state.feedbackSignal = 'state';
+        if (state.feedbackSignal) mark('feedback');
+      }
+      if (tint) mark('tab-tint');
+    }
     const leaf = shell!.querySelector(destination.leaf);
     // The router fills the light-DOM outlet while importing a page. The
     // shell's identity gate uses the same shape in its own shadow root.
@@ -276,7 +718,10 @@ export function observe({
           const scope = el.shadowRoot ?? el;
           return (
             visible(el) &&
-            !scope.querySelector('sl-skeleton,[aria-busy=true],sl-spinner') &&
+            !el.closest('[aria-busy=true],[inert],[data-skeleton]') &&
+            !scope.querySelector(
+              'sl-skeleton,[aria-busy=true],sl-spinner,[data-skeleton]'
+            ) &&
             !!scope.textContent?.trim()
           );
         })
