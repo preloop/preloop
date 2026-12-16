@@ -159,7 +159,8 @@ def read(db: Session, user: models.User) -> dict[str, Any]:
         "team": None,
         "personal": None,
     }
-    if not editor:
+    # An invited member's Home is personal even when they may edit setup.
+    if not editor or outcomes.was_invited(db, user):
         personal = setup.personal_plan(db, user)
         body["personal"] = {
             "steps": [step.to_dict() for step in personal],

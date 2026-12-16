@@ -123,3 +123,41 @@ def test_member_sees_no_account_setup(
     body = client.get(PLAN).json()
     assert body["kind"] == "personal"
     assert body["team"]["steps"] == []
+
+
+def test_invited_editor_still_gets_personal_plan(
+    client: TestClient,
+    app: FastAPI,
+    db_session: Session,
+    test_user: models.User,
+) -> None:
+    """An invited member with edit rights still sees their own connections."""
+    from datetime import UTC, datetime, timedelta
+
+    handle = uuid4().hex
+    invited = crud_user.create(
+        db_session,
+        obj_in={
+            "account_id": test_user.account_id,
+            "username": handle,
+            "email": f"{handle}@example.com",
+            "is_active": True,
+        },
+    )
+    db_session.add(
+        models.UserInvitation(
+            account_id=test_user.account_id,
+            email=invited.email,
+            invited_by=test_user.id,
+            token=uuid4().hex,
+            status="accepted",
+            expires_at=datetime.now(UTC) + timedelta(days=1),
+            accepted_by=invited.id,
+            accepted_at=datetime.now(UTC),
+        )
+    )
+    db_session.flush()
+    app.dependency_overrides[get_current_active_user] = lambda: invited
+    body = client.get(PLAN).json()
+    assert body["kind"] == "personal"
+    assert [s["key"] for s in body["personal"]["steps"]] == ["connect"]

@@ -145,6 +145,7 @@ const rowStyles = css`
     }
     .action sl-button::part(base) {
       min-height: 44px;
+      align-items: center;
     }
   }
 `;
@@ -190,12 +191,15 @@ export class PlanRows extends LitElement {
     >`;
   }
 
-  private renderEvidence(step: PlanStep): unknown {
+  private renderEvidence(step: PlanStep, need = ''): unknown {
     if (step.state === 'skipped' && step.skipped)
       return html`<div class="evidence">
         <span class="state">Skipped</span> · ${step.skipped.reason}
         ${step.skipped.by ? html` · ${step.skipped.by}` : nothing}
       </div>`;
+    // Nothing measured yet: the need line already says it.
+    if (step.state === 'todo' && step.evidence.trim() === need.trim())
+      return nothing;
     const label =
       step.state === 'done' || step.state === 'todo'
         ? nothing
@@ -259,7 +263,7 @@ export class PlanRows extends LitElement {
               }
             </div>
             <div class="need">${words.need}</div>
-            ${this.renderEvidence(step)}
+            ${this.renderEvidence(step, words.need)}
           </div>
           <div class="owner">
             ${step.owner?.name ?? nothing}
