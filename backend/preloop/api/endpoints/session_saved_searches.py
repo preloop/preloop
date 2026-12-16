@@ -23,7 +23,7 @@ from __future__ import annotations
 from typing import Annotated, Any, Dict, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
@@ -54,8 +54,13 @@ from preloop.schemas.session_saved_search import (
     SessionSavedSearchRunRequest,
     SessionSavedSearchRunResponse,
     SessionSavedSearchUpdate,
+    SessionViewMembers,
+    SessionViewPreview,
+    SessionViewPreviewRequest,
 )
 from preloop.services import session_saved_search as saved_search_service
+from preloop.services import session_view_preview
+from preloop.services.effective_access import PreviewNotFoundError
 from preloop.services.session_search_fusion import ranking_identity
 from preloop.services.member_scope import (
     own_session_principals,
@@ -357,6 +362,59 @@ def list_saved_session_searches(
         limit=limit,
         offset=offset,
     )
+
+
+def _preview_operator(
+    db: Session, account: Account, user: User, response: Response
+) -> None:
+    """Recheck the sharing and directory permissions for every preview read."""
+    response.headers["Cache-Control"] = "no-store"
+    ensure_permission_in_oss(db, user, "view_runtime_sessions")
+    _ensure_can_share(db, account=account, user=user)
+    try:
+        session_view_preview.check_operator(db, user)
+    except PreviewNotFoundError as exc:
+        raise HTTPException(404, "Preview unavailable") from exc
+
+
+@router.get("/runtime-sessions/search/saved/preview/members")
+@require_permission("view_runtime_sessions")
+def session_view_preview_members(
+    response: Response,
+    account: Annotated[Account, Depends(get_account_for_user)],
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+    offset: int = Query(0, ge=0),
+) -> SessionViewMembers:
+    """List selectable peers for an authorized sharing preview."""
+    _preview_operator(db, account, current_user, response)
+    return session_view_preview.members(db, current_user, offset)
+
+
+@router.post("/runtime-sessions/search/saved/preview")
+@require_permission("view_runtime_sessions")
+def preview_session_view(
+    payload: SessionViewPreviewRequest,
+    response: Response,
+    account: Annotated[Account, Depends(get_account_for_user)],
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> SessionViewPreview:
+    """Check a draft share without saving, rerunning or contacting anyone."""
+    _preview_operator(db, account, current_user, response)
+    if payload.saved_search_id is not None:
+        saved = crud_session_saved_search.get_visible(
+            db,
+            account_id=account.id,
+            user_id=current_user.id,
+            saved_search_id=payload.saved_search_id,
+        )
+        if saved is None or saved.owner_user_id != current_user.id:
+            raise HTTPException(404, "Preview unavailable")
+    try:
+        return session_view_preview.preview(db, current_user, payload)
+    except PreviewNotFoundError as exc:
+        raise HTTPException(404, "Preview unavailable") from exc
 
 
 @router.get(
