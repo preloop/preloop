@@ -226,6 +226,7 @@
   "GET /api/v1/comments/search": "deny",
   "GET /api/v1/configuration-capabilities": "deny",
   "GET /api/v1/connected-mcp-clients": "deny",
+  "GET /api/v1/console/inbox/count": "deny",
   "GET /api/v1/console/me": "deny",
   "GET /api/v1/console/navigation": "deny",
   "GET /api/v1/cost/by-issue": "deny",

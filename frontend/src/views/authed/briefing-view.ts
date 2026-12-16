@@ -98,13 +98,18 @@ export class BriefingView extends LitElement {
         flex-direction: column;
         gap: var(--sl-spacing-medium);
       }
-      .slot,
       plan-step-dialogs {
         min-height: 4.75rem;
       }
+      /* A plan is optional. Keep the read in the update line until we know
+         whether there is a step to show above the operator sections. */
       .slot {
-        background: var(--console-surface);
-        border-radius: var(--sl-border-radius-large);
+        display: inline-block;
+        vertical-align: middle;
+        inline-size: 12ch;
+        block-size: 0.8em;
+        background: var(--sl-color-neutral-100);
+        border-radius: var(--sl-border-radius-medium);
       }
       .error {
         display: flex;
@@ -236,12 +241,6 @@ export class BriefingView extends LitElement {
   }
 
   private renderPlan(): unknown {
-    if (this.planLoading && !this.plan)
-      return html`<div
-        class="slot"
-        aria-busy="true"
-        aria-label="Your plan"
-      ></div>`;
     if (this.planFailed && !this.plan)
       return html`<div class="error" role="alert">
         Could not check your plan.
@@ -280,7 +279,19 @@ export class BriefingView extends LitElement {
     const editor = this.outcomes?.can_edit ?? this.plan?.can_edit ?? false;
     return html`<div class="page">
       <h1 tabindex="-1">Home</h1>
-      <div class="state">${this.sentence()}</div>
+      <div class="state">
+        ${this.sentence()}${
+          this.planLoading && !this.plan
+            ? html` ·
+                <span
+                  class="slot"
+                  role="status"
+                  aria-busy="true"
+                  aria-label="Checking your plan"
+                ></span>`
+            : nothing
+        }
+      </div>
       <nav class="tabs" aria-label="Home">
         <a href="/console" aria-current="page">Briefing</a>
       </nav>

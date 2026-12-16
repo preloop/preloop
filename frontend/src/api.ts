@@ -5233,46 +5233,7 @@ export async function getUserProfile(): Promise<UserProfile> {
   return userProfileInflight;
 }
 
-// The header resolves before the opening page connects. Hand that page the
-// successful response once. A failed passive read must never suppress an
-// ordinary request or its sign-in challenge.
-export function shareBootAccount(
-  profile: UserProfile,
-  details: AccountOrganization
-): void {
-  if (userProfileCache?.data === profile && profile.account_id === details.id) {
-    userProfileCache.bootAccount = { pathname: location.pathname, details };
-  }
-}
-
-export function clearBootAccount(): void {
-  if (userProfileCache) delete userProfileCache.bootAccount;
-}
-
-if (typeof window !== 'undefined') {
-  window.addEventListener(LOCATION_CHANGED, () => {
-    if (userProfileCache?.bootAccount?.pathname !== location.pathname)
-      clearBootAccount();
-  });
-}
-
-function takeBootAccount(): AccountOrganization | undefined {
-  const first = userProfileCache?.bootAccount;
-  clearBootAccount();
-  if (
-    first &&
-    first.pathname === location.pathname &&
-    userProfileCache &&
-    userProfileCache.expiresAt > Date.now() &&
-    userProfileIdentity &&
-    userProfileIdentity === getConsoleReaderIdentity()
-  )
-    return first.details;
-}
-
 export async function getAccountDetails(options?: { passive: boolean }) {
-  const first = !options?.passive && takeBootAccount();
-  if (first) return first;
   const response = await fetchWithAuth(
     REST_API_PREFIX + '/account/details',
     options
@@ -6147,9 +6108,7 @@ export async function getFlowSummaries(
   const query = params.toString() ? `?${params.toString()}` : '';
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/flows/summary${query}`,
-    options.signal
-      ? { signal: options.signal, passive: true }
-      : { profileScoped: !!options.statsSince }
+    options.signal ? { signal: options.signal, passive: true } : undefined
   );
   if (!response.ok)
     throw new ApiError('Failed to fetch flow summaries', response.status);

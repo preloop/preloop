@@ -526,6 +526,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
         lightweight: bool = False,
         lookup: Literal["ci", "chat", "trigger"] | None = None,
         catalogue: FlowListQuery | None = None,
+        name_query: str = "",
         **filters: Any,
     ) -> List[models.Flow]:
         """List flows with ``ai_model`` joined so ``ai_model_name`` is not N+1.
@@ -636,7 +637,8 @@ class CRUDFlow(CRUDBase[models.Flow]):
             else:
                 query = query.filter(self.model.account_id == account_id)
 
-        query = query.filter(self.model.builtin_agent.is_(False))
+        if name_query:
+            query = query.filter(self.model.name.icontains(name_query, autoescape=True))
         for key, value in filters.items():
             if hasattr(self.model, key):
                 query = query.filter(getattr(self.model, key) == value)
@@ -651,8 +653,9 @@ class CRUDFlow(CRUDBase[models.Flow]):
         self,
         db: Session,
         *,
-        account_id: str,
+        account_id: str | UUID,
         include_shared: bool = False,
+        name_query: str = "",
         catalogue: FlowListQuery | None = None,
     ) -> int:
         """How many rows ``get_multi`` pages over for the same account scope.
@@ -662,6 +665,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
             account_id: Account whose flows are counted.
             include_shared: Also count flows shared with the account.
             catalogue: Apply the same predicates as the interactive page.
+            name_query: Literal substring of the display name.
 
         Returns:
             The number of matching flows before authorizer filtering.
@@ -684,6 +688,8 @@ class CRUDFlow(CRUDBase[models.Flow]):
             )
         else:
             query = query.filter(self.model.account_id == account_id)
+        if name_query:
+            query = query.filter(self.model.name.icontains(name_query, autoescape=True))
         if catalogue:
             query = catalogue.apply(query, count=True)
         return int(query.scalar() or 0)

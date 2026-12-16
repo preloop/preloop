@@ -131,7 +131,7 @@ const TREE: readonly EntrySpec[] = [
         allowed: perm('view_agents'),
       },
       {
-        label: 'CI connections',
+        label: 'CI identities',
         href: '/console/agents/connections/ci',
         allowed: (a) => a.ciSetup && a.can(['view_agents']),
       },
@@ -163,10 +163,9 @@ const TREE: readonly EntrySpec[] = [
       {
         label: 'Access',
         href: '/console/people/access',
+        // The grants list is served to people who may manage users.
         allowed: (a) =>
-          (a.feature('user_management') &&
-            a.can(['manage_account', 'view_users'])) ||
-          (a.capability('account_hierarchy') && a.can(['view_access_grants'])),
+          a.capability('account_hierarchy') && a.can(['manage_users']),
       },
     ],
   },
@@ -677,11 +676,17 @@ export class ConsoleNavigation extends LitElement {
         width: 232px;
         flex: none;
       }
+      /* A full-size target (44 px in the drawer) around a 24 px mark. */
       .logo {
-        display: block;
-        height: 24px;
-        margin: 8px 20px 14px;
+        display: flex;
+        align-items: center;
+        align-self: flex-start;
+        min-height: var(--frame-hit);
+        margin: 4px 20px 10px;
         flex: none;
+      }
+      .logo logo-component {
+        height: 24px;
       }
       .compact {
         display: none;
@@ -717,6 +722,10 @@ export class ConsoleNavigation extends LitElement {
       nav > * {
         flex: none;
       }
+      /* Reserve the locally permitted rows until the scoped links arrive. */
+      .foot-slot {
+        height: var(--frame-row);
+      }
       .foot {
         flex: none;
         max-height: 45%;
@@ -729,15 +738,19 @@ export class ConsoleNavigation extends LitElement {
         color: var(--console-meta-color);
         font-variant-numeric: tabular-nums;
       }
+      /* The link spans the whole row, so the active tint and the count reach
+         the right edge; the chevron sits over the link's end padding. */
       .group-row {
-        display: flex;
-        align-items: center;
+        position: relative;
       }
-      .group-row a {
-        min-width: 0;
+      .group-row > .nav-item {
+        padding-right: var(--frame-hit);
       }
       .expand {
-        flex: none;
+        position: absolute;
+        top: 50%;
+        right: 0;
+        transform: translateY(-50%);
         width: var(--frame-hit);
         height: var(--frame-hit);
         display: grid;
@@ -750,10 +763,12 @@ export class ConsoleNavigation extends LitElement {
       .expand:hover {
         background: var(--console-hover-tint);
       }
+      /* Dimmed at rest, never hidden: a mouse user must see that the group
+         holds more pages (the Approvals list lives only there). */
       @media (pointer: fine) {
         .group-row:not(:hover):not(:focus-within)
           .expand[aria-expanded='false'] {
-          opacity: 0;
+          opacity: 0.55;
         }
       }
       .more-panel {
@@ -849,7 +864,9 @@ export class ConsoleNavigation extends LitElement {
         }
         .static .nav-item[data-entry='inbox'] {
           flex-direction: column;
+          justify-content: flex-start;
           height: 44px;
+          padding: 3px 6px 3px 3px;
           gap: 2px;
         }
         .static .nav-item .count {
@@ -859,6 +876,12 @@ export class ConsoleNavigation extends LitElement {
           min-width: 18px;
           height: 18px;
           padding: 0 4px;
+        }
+        .static .nav-item .count.badge {
+          width: max-content;
+          right: 2px;
+          padding: 0 3px;
+          font-variant-numeric: tabular-nums;
         }
         .static .compact {
           display: flex;
@@ -993,10 +1016,40 @@ export class ConsoleNavigation extends LitElement {
   };
 
   private _onKeydown = (event: KeyboardEvent): void => {
+    if (event.key === 'Tab') {
+      this._wrapFocus(event);
+      return;
+    }
     if (event.key !== 'Escape') return;
     event.stopPropagation();
     this._requestClose();
   };
+
+  /**
+   * Keep Tab inside the open drawer: it is a modal dialog, and the page
+   * behind it is inert, so leaving it would land on the document edge.
+   *
+   * @param event The Tab keydown inside the drawer.
+   */
+  private _wrapFocus(event: KeyboardEvent): void {
+    const drawer = event.currentTarget as HTMLElement;
+    const targets = [
+      ...drawer.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled])'
+      ),
+    ].filter((el) => el.getClientRects().length > 0);
+    if (!targets.length) return;
+    const first = targets[0]!;
+    const last = targets[targets.length - 1]!;
+    const active = this.shadowRoot?.activeElement ?? null;
+    if (event.shiftKey && active === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
 
   private _follow(event: MouseEvent, href: string): void {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.button) {
@@ -1204,13 +1257,17 @@ export class ConsoleNavigation extends LitElement {
               ${this._loadFailed || this._saveFailed ? this._retry() : nothing}`
         }
       </nav>
-      ${
-        this._ready && this._actions.visible.length
-          ? html`<nav class="foot" aria-label="Account actions">
-              ${this._actions.visible.map((entry) => this._item(entry, nothing))}
-            </nav>`
-          : nothing
-      }
+      <nav class="foot" aria-label="Account actions">
+        ${
+          this._ready
+            ? this._actions.visible.map((entry) => this._item(entry, nothing))
+            : this._loadFailed
+              ? nothing
+              : this.foot.map(
+                  () => html`<div class="foot-slot" aria-hidden="true"></div>`
+                )
+        }
+      </nav>
     </aside>`;
   }
 
@@ -1286,8 +1343,11 @@ export class ConsoleBottomBar extends LitElement {
         opacity: 0.7;
         background: var(--console-hover-tint);
       }
+      /* Give the total the icon's slot so large counts stay readable and
+         the Inbox label stays centered as the independent read settles. */
       .navcount {
-        padding-left: 4px;
+        height: 18px;
+        margin: 0;
         font-variant-numeric: tabular-nums;
       }
     `,
@@ -1315,18 +1375,18 @@ export class ConsoleBottomBar extends LitElement {
         @pointerdown=${pressConsoleLink}
         aria-current=${this.owner === id ? 'page' : nothing}
         @click=${(e: MouseEvent) => this._go(e, href)}
-        ><sl-icon name=${icon} aria-hidden="true"></sl-icon
-        ><span
-          >${label}${
-            id === 'inbox' && this.waiting > 0
-              ? html`<span
-                  class="navcount"
-                  aria-label="${this.partial ? 'At least ' : ''}${this.waiting} waiting"
-                  >${this.waiting}${this.partial ? '+' : ''}</span
-                >`
-              : nothing
-          }</span
-        ></a
+        aria-label=${
+          id === 'inbox' && this.waiting > 0
+            ? `Inbox, ${this.partial ? 'at least ' : ''}${this.waiting} waiting`
+            : nothing
+        }
+        >${
+          id === 'inbox' && this.waiting > 0
+            ? html`<span class="count navcount" aria-hidden="true"
+                >${this.waiting}${this.partial ? '+' : ''}</span
+              >`
+            : html`<sl-icon name=${icon} aria-hidden="true"></sl-icon>`
+        }<span>${label}</span></a
       >`;
     return html`<nav aria-label="Quick navigation" style="display:contents">
       ${link('home', '/console', 'house', 'Home')}

@@ -144,6 +144,54 @@ export class ConsoleHeader extends LitElement {
   @property({ type: Boolean, reflect: true, attribute: 'new-frame' })
   newFrame = false;
 
+  /** Empty outside an authorized, resolved Inbox. */
+  @property({ attribute: false }) inboxScope = '';
+  @property({ attribute: false }) inboxRevision = '';
+  @property({ attribute: false }) canDecide = false;
+  @property({ attribute: false }) canViewRuns = false;
+  @state() private reviewing = false;
+  private previewVersion = 0;
+  private countRequest?: AbortController;
+  private countTimer?: ReturnType<typeof setTimeout>;
+
+  private cancelCount(): void {
+    this.countRequest?.abort();
+    clearTimeout(this.countTimer);
+  }
+
+  private async refreshCount(): Promise<void> {
+    this.cancelCount();
+    if (!this.newFrame || !this.inboxScope || !this.isConnected) return;
+    const { signal } = (this.countRequest = new AbortController());
+    try {
+      const result = await fetchInboxCount(signal);
+      if (signal.aborted) return;
+      if (
+        !result ||
+        result.scope !== this.inboxScope ||
+        !Number.isSafeInteger(result.count) ||
+        result.count < 0
+      ) {
+        this.publishWaiting(undefined);
+        return;
+      }
+      this.publishWaiting(result.count);
+      const expiry = result.next_expiry && Date.parse(result.next_expiry);
+      if (expiry && Number.isFinite(expiry)) {
+        this.countTimer = setTimeout(
+          () => this.refreshPendingApprovals(),
+          Math.min(Math.max(expiry - Date.now(), 1000), 2147483647)
+        );
+      }
+    } catch {
+      if (!signal.aborted) this.publishWaiting(undefined);
+    }
+  }
+
+  private publishWaiting(count: number | undefined): void {
+    this.dispatchEvent(new CustomEvent('inbox-count', { detail: count }));
+  }
+
   @state() private approvalsCheck: BellCheck = 'checking';
   @state() private runsCheck: BellCheck = 'checking';
   @state() private noticesCheck: BellCheck = 'checking';
@@ -365,7 +413,7 @@ export class ConsoleHeader extends LitElement {
       padding: 0.4rem;
       border-bottom: 1px solid var(--console-hairline);
     }
-    /* New frame top bar: account, Find, (grow), Add, bell, person. */
+    /* The new frame has account, Find, Add and the person menu. */
     :host([new-frame]) .header-container {
       height: 56px;
       box-sizing: border-box;
@@ -453,9 +501,18 @@ export class ConsoleHeader extends LitElement {
         width: calc(100vw - var(--sl-spacing-medium));
       }
     }
+    /* Today's frame keeps its own sizes; only the new frame's person menu
+       gets 44 px targets and the frame's 14 px type. */
+    :host([new-frame]) .person-menu {
+      --sl-font-size-medium: 14px;
+      font-size: 14px;
+    }
     @media (max-width: 767px), (pointer: coarse) {
-      sl-dropdown:has(console-frame-switch:not([hidden])) .user-menu-trigger,
-      sl-menu:has(> console-frame-switch:not([hidden]))
+      :host([new-frame])
+        sl-dropdown:has(console-frame-switch:not([hidden]))
+        .user-menu-trigger,
+      :host([new-frame])
+        sl-menu:has(> console-frame-switch:not([hidden]))
         sl-menu-item::part(base) {
         min-width: 44px;
         min-height: 44px;
@@ -758,9 +815,8 @@ export class ConsoleHeader extends LitElement {
   }
 
   /** Keep the active page and its drafts while reviewing a few decisions. */
-  private openReview(opener?: HTMLElement): void {
+  private openReview(): void {
     if (!this.offersReview || this.reviewing) return;
-    this.reviewOpener = opener;
     this.reviewing = true;
     this.approvalsCheck = this.inboxScope ? 'checking' : 'ready';
     this.runsCheck = this.canViewRuns ? 'checking' : 'ready';
@@ -778,21 +834,9 @@ export class ConsoleHeader extends LitElement {
   private closeReview = (): void => {
     if (!this.reviewing) return;
     this.reviewing = false;
-    this.reviewOpener = undefined;
     this.previewVersion++;
     this._pendingApprovals = [];
   };
-
-  /** Only a dialog dismissal should move focus. Navigation and revocation
-   * close the preview without pulling focus back to the previous page. */
-  private dismissReview(): void {
-    if (!this.reviewing) return;
-    const opener = this.reviewOpener;
-    this.closeReview();
-    const trigger =
-      this.renderRoot.querySelector<HTMLElement>('.user-menu-trigger');
-    (opener?.isConnected ? opener : trigger)?.focus({ preventScroll: true });
-  }
 
   private reviewShortcut = (event: KeyboardEvent): void => {
     if (
@@ -807,16 +851,7 @@ export class ConsoleHeader extends LitElement {
       !event.repeat
     ) {
       event.preventDefault();
-      let opener = document.activeElement;
-      while (opener?.shadowRoot?.activeElement)
-        opener = opener.shadowRoot.activeElement;
-      this.openReview(
-        opener instanceof HTMLElement &&
-          opener !== document.body &&
-          !this.renderRoot.contains(opener)
-          ? opener
-          : undefined
-      );
+      this.openReview();
     }
   };
 
@@ -2128,34 +2163,56 @@ export class ConsoleHeader extends LitElement {
               : nothing
           }
           <!-- Notification Center -->
-          <sl-dropdown
-            distance="8"
-            placement="bottom-end"
-            ?hidden=${this.newFrame}
-            @sl-show=${this.openBell}
-          >
-            <div
-              slot="trigger"
-              class="notification-button"
-              @click=${() => this.requestNotificationPermission()}
-            >
-              <sl-icon-button name="bell" label=${label}></sl-icon-button>
-              ${
-                bellCount > 0
-                  ? html`<span aria-hidden="true" class="notification-badge"
-                      >${bellCount > 99 ? '99+' : bellCount}</span
-                    >`
-                  : ''
-              }
-            </div>
-            <div class="notification-dropdown">
-              ${checking ? html`<div class="bell-status" role="status"><sl-spinner></sl-spinner>Checking notifications…</div>` : nothing}
-              ${
-                failed.length
-                  ? html`<div class="bell-status" role="alert">
-                      Could not check ${failed.join(', ')}.
-                      <sl-button size="small" @click=${this.retryChecks}
-                        >Retry</sl-button
+          ${
+            this.newFrame
+              ? nothing
+              : html`<sl-dropdown
+                  distance="8"
+                  placement="bottom-end"
+                  @sl-show=${this.openBell}
+                >
+                  <div
+                    slot="trigger"
+                    class="notification-button"
+                    @click=${() => this.requestNotificationPermission()}
+                  >
+                    <sl-icon-button name="bell" label=${label}></sl-icon-button>
+                    ${
+                      bellCount > 0
+                        ? html`<span
+                            aria-hidden="true"
+                            class="notification-badge"
+                            >${bellCount > 99 ? '99+' : bellCount}</span
+                          >`
+                        : ''
+                    }
+                  </div>
+                  <div class="notification-dropdown">
+                    ${checking ? html`<div class="bell-status" role="status"><sl-spinner></sl-spinner>Checking notifications…</div>` : nothing}
+                    ${
+                      failed.length
+                        ? html`<div class="bell-status" role="alert">
+                            Could not check ${failed.join(', ')}.
+                            <sl-button size="small" @click=${this.retryChecks}
+                              >Retry</sl-button
+                            >
+                          </div>`
+                        : nothing
+                    }
+                    ${
+                      hasContent
+                        ? html`
+                            ${this.renderNotificationsSection()}
+                            ${this.renderApprovalsSection()}
+                            ${this.renderExecutionsSection()}
+                          `
+                        : checking || failed.length
+                          ? nothing
+                          : this.renderEmptyState()
+                    }
+                    <div class="dropdown-footer">
+                      <a href="/console/attention"
+                        >Everything needing attention →</a
                       >
                     </div>
                   </div>
@@ -2216,6 +2273,18 @@ export class ConsoleHeader extends LitElement {
                 <sl-icon name="bell" slot="prefix"></sl-icon>
                 ${this.newFrame ? 'Notifications' : 'Notification preferences'}
               </sl-menu-item>
+              ${
+                this.offersReview
+                  ? html` <sl-menu-item
+                      aria-keyshortcuts="Alt+I"
+                      @click=${this.openReview}
+                    >
+                      <sl-icon name="inbox" slot="prefix"></sl-icon>
+                      Review Inbox
+                      <span slot="suffix">Alt+I</span>
+                    </sl-menu-item>`
+                  : nothing
+              }
               ${this.newFrame ? this.renderPersonHelp() : nothing}
               <sl-divider></sl-divider>
               <console-frame-switch
@@ -2233,7 +2302,7 @@ export class ConsoleHeader extends LitElement {
         this.offersReview && this.reviewing
           ? html`<sl-dialog
               label="Review Inbox"
-              @sl-after-hide=${this.dismissReview}
+              @sl-after-hide=${this.closeReview}
             >
               ${checking ? html`<div class="bell-status" role="status">Checking Inbox…</div>` : nothing}
               ${
@@ -2249,7 +2318,7 @@ export class ConsoleHeader extends LitElement {
               ${this.renderApprovalsSection()}
               ${this.renderNotificationsSection()}
               ${this.renderExecutionsSection()}
-              ${summary ? html`<p class="no-items">${summary}</p>` : nothing}
+              ${!checking && !failed.length && !hasContent ? html`<p class="no-items">Nothing waiting.</p>` : nothing}
               <a slot="footer" class="section-link" href="/console/inbox"
                 >Open Inbox →</a
               >

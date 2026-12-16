@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Union
 from uuid import UUID
-from sqlalchemy import ColumnElement, Text, and_, any_, cast, false, func, or_
+from sqlalchemy import Text, and_, any_, cast, func, or_
 from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Query, Session, selectinload
@@ -632,13 +632,12 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         )
 
     def waiting_count(
-        self, db: Session, *, user: models.User, viewer_id: UUID | None, now: datetime
+        self, db: Session, *, user: models.User, now: datetime
     ) -> tuple[int, datetime | None]:
         """Return the waiting total and first expiry without fetching any rows."""
         query = self._account_query(
             db,
             account_id=str(user.account_id),
-            viewer_id=viewer_id,
             status="pending",
             now=now,
             inbox_user=user,
@@ -700,23 +699,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
                 self._inbox_recipient(db, inbox_user),
             )
             if status and status != "pending":
-                return query.filter(false())
-        elif status == "decided":
-            # Match the history group before counting or paging. A recorded
-            # vote can leave a request pending for the other approvers.
-            history: list[ColumnElement[bool]] = [
-                self.model.status.in_(("approved", "declined", "expired", "cancelled"))
-            ]
-            if now is not None:
-                history.append(self._stale_pending(now, halt_cutoff))
-            if decided_for is not None:
-                history.extend(
-                    self.model.responses.contains(
-                        [{"user_id": str(decided_for), "decision": decision}]
-                    )
-                    for decision in ("approved", "declined")
-                )
-            query = query.filter(or_(*history))
+                query = query.filter(self.model.status == status)
         elif status and now is not None and status in ("pending", "expired"):
             stale = self._stale_pending(now, halt_cutoff)
             if status == "pending":

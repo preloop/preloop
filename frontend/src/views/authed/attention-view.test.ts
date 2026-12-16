@@ -5,8 +5,6 @@ import {
   resetConsolePreferencesForTest,
   setNewConsoleForTest,
 } from '../../utils/console-preferences';
-import { answerConfirmDialog } from '../../utils/test-confirm-dialog';
-
 import { invalidateApiCaches } from '../../api';
 import {
   PHONE_WIDTH,

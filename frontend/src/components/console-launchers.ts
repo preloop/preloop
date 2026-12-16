@@ -1,8 +1,14 @@
 import { LitElement, css, html, nothing, type TemplateResult } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
-import { fetchWithAuth } from '../api';
-import { REST_API_PREFIX } from '../api-path';
+import { formatRelativeTime } from '../utils/date';
+import {
+  getAccountAgents,
+  getAccountRuntimeSessions,
+  getFlowSummaries,
+} from '../api';
+import { consolePage } from './console-page';
+import { warmDestination } from './navigation-more';
 import { Router } from '../router';
 import { agentKindLabel } from '../utils/agent-kinds';
 import { legacyConsolePath } from '../console-route-aliases';
@@ -77,6 +83,10 @@ export interface FindResult {
   detail: string;
   icon: string;
   href: string;
+  /** Heading for a scoped name match. */
+  group?: string;
+  /** Previous names stay searchable without appearing in the result. */
+  aliases?: readonly string[];
   /** Leading phrases that select an action (`invite`). */
   phrases?: readonly string[];
   /** Other authorized names, e.g. a person's username. */
@@ -95,7 +105,7 @@ function ranked(query: string, rows: readonly FindResult[]): FindResult[] {
       row,
       rank: Math.min(
         rankFindLabel(query, row.label, row.phrases),
-        ...(row.aliases ?? []).map((name) => rankFindLabel(query, name))
+        ...(row.aliases ?? []).map((alias) => rankFindLabel(query, alias))
       ),
     }))
     .filter(({ rank }) => rank < NO_MATCH)
@@ -127,11 +137,16 @@ export function findGroups(
   if (!normalizeFindText(query)) {
     return [{ label: 'Pages', results: [...pages] }];
   }
+  const groups = new Map<string, FindResult[]>();
+  for (const match of ranked(query, objects)) {
+    const label = match.group ?? 'Agents';
+    const rows = groups.get(label) ?? [];
+    rows.push(match);
+    groups.set(label, rows);
+  }
   return [
-    {
-      label: 'Pages and objects',
-      results: ranked(query, [...pages, ...objects]),
-    },
+    { label: 'Pages', results: ranked(query, pages) },
+    ...Array.from(groups, ([label, results]) => ({ label, results })),
     { label: 'Actions', results: ranked(query, actions) },
   ].filter((group) => group.results.length > 0);
 }
@@ -144,7 +159,7 @@ const previousNames: Readonly<Record<string, readonly string[]>> = {
   '/console/inbox': ['attention'],
   '/console/people': ['users', 'user management'],
   '/console/rules': ['policies'],
-  '/console/rules/policy-file': ['yaml'],
+  '/console/rules/policy-file': ['yaml', 'preview policy file'],
   '/console/spend': ['cost', 'costs'],
   '/console/spend/gateway': ['api usage'],
   '/console/runs': ['executions', 'flow executions'],
@@ -152,7 +167,8 @@ const previousNames: Readonly<Record<string, readonly string[]>> = {
   '/console/sessions?view=continue': ['resume conversations', 'conversations'],
   '/console/agents/connections': ['connected clients', 'agent connections'],
   '/console/people/access': ['access grants'],
-  '/console/agents/connections/ci': ['ci identities'],
+  '/console/flows': ['pause', 'pause flow', 'resume flow'],
+  '/console/agents/connections/ci': ['ci connections'],
   '/console/tools': ['mcp tools', 'mcp servers'],
   '/console/models': ['ai models'],
   '/console/settings/account?tab=sso': ['sso', 'single sign on'],
@@ -163,8 +179,7 @@ const previousNames: Readonly<Record<string, readonly string[]>> = {
 export function pageResults(
   tree: readonly NavEntry[],
   foot: readonly NavEntry[],
-  access: NavAccess,
-  canPreview = false
+  access: NavAccess
 ): FindResult[] {
   const rows = new Map<string, FindResult>();
   for (const entry of [...tree, ...foot]) {
@@ -206,11 +221,9 @@ export function pageResults(
       destinations.push('/console/flows/trackers');
     if (entry.id === 'tools' && !tree.some((item) => item.id === 'rules'))
       destinations.push('/console/rules/approval-workflows');
-    if (entry.id === 'tools' && !tree.some((item) => item.id === 'agents'))
-      add('Connections', '/console/agents/connections', 'Page · Agents');
     for (const href of destinations) {
       const [path, query] = href.split('?');
-      const page = consolePage(path, query ?? '', access, tree, foot);
+      const page = consolePage(path, query ?? '', access);
       for (const tab of [
         ...page.tabs,
         ...(page.sections ?? []),
@@ -218,16 +231,6 @@ export function pageResults(
       ])
         add(tab.label, tab.href, `Page · ${entry.label}`);
     }
-  }
-  // The host only renders Test a call for account administrators.
-  const connections = rows.get('/console/agents/connections');
-  if (canPreview && connections && tree.some((entry) => entry.id === 'tools')) {
-    connections.aliases = [
-      ...(connections.aliases ?? []),
-      'preview access',
-      'test a call',
-    ];
-    connections.detail = 'Page · Agents · Test a call';
   }
   return [...rows.values()];
 }
@@ -295,7 +298,7 @@ const ADD_SPECS: readonly AddSpec[] = [
     place: 'Models',
     icon: 'cpu',
     href: '/console/models',
-    phrases: ['add a model', 'add model', 'new model'],
+    phrases: ['add a model', 'add model', 'new model', 'connect a model'],
     entry: 'models',
     allowed: (a) => a.can(['create_ai_models']),
   },
@@ -323,7 +326,9 @@ const ADD_SPECS: readonly AddSpec[] = [
       'create flow',
       'add a flow',
       'build',
+      'build a flow',
       'presets',
+      'preset',
     ],
     entry: 'flows',
     link: '/console/flows',
@@ -479,7 +484,10 @@ export function actionResults(actions: readonly AddAction[]): FindResult[] {
     kind: 'action',
     id: action.id,
     label: action.label,
-    detail: action.consequence,
+    detail:
+      action.id === 'flow.create'
+        ? 'Opens the flow editor and presets'
+        : `Opens ${action.place}`,
     icon: action.icon,
     href: action.href,
     phrases: action.phrases,
@@ -495,128 +503,90 @@ export type ObjectSearch = (
   signal: AbortSignal
 ) => Promise<FindResult[]>;
 
-const objectRoutes = {
-  agent: ['Agent', 'robot', '/console/agents/'],
-  flow: ['Flow', 'diagram-3', '/console/flows/'],
-  server: ['Server', 'hdd-stack', '/console/tools?server='],
-  model: ['Model', 'cpu', '/console/models/'],
-  person: ['Person', 'person', '/console/people/'],
-} as const;
-export type SearchKind = keyof typeof objectRoutes;
+/** Agents by name, from the agents list the person can already read. */
+export const searchAgents: ObjectSearch = async (query, signal) => {
+  const response = await getAccountAgents({ query, limit: 8 }, signal);
+  return response.items.map((agent) => ({
+    kind: 'object',
+    id: `agent:${agent.id}`,
+    label: agent.display_name,
+    detail: ['Agent', agent.agent_kind ? agentKindLabel(agent.agent_kind) : '']
+      .filter(Boolean)
+      .join(' · '),
+    icon: 'robot',
+    href: `/console/agents/${encodeURIComponent(agent.id)}`,
+  }));
+};
 
-interface NameMatch {
-  kind: SearchKind;
-  id: string;
-  label: string;
-  detail: string;
-}
+export const searchFlows: ObjectSearch = async (query, signal) => {
+  const rows = await getFlowSummaries({ query, limit: 8, signal });
+  return rows.map((flow) => ({
+    kind: 'object',
+    group: 'Flows',
+    id: 'flow:' + flow.id,
+    label: flow.name,
+    detail: flow.is_enabled ? 'Flow · Enabled' : 'Flow · Paused',
+    icon: 'diagram-2',
+    href: '/console/flows/' + encodeURIComponent(flow.id),
+  }));
+};
 
-/** Never put typed text into request URLs, history, or destination links. */
-export async function searchNames(
-  scope: string,
-  kinds: SearchKind[],
-  query: string,
-  signal: AbortSignal
-): Promise<FindResult[]> {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/console/search', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ scope, kinds, query }),
-    signal,
-    passive: true,
-    cache: 'no-store',
-  });
-  if (!response.ok) throw new Error('Could not search names.');
-  const rows: NameMatch[] = await response.json();
-  return rows
-    .filter((row) => kinds.includes(row.kind))
+/** Read session identity only. Search text stays out of the URL and only
+ * the label, distinguishing details and destination enter the result cache. */
+const searchSessionNames: ObjectSearch = async (query, signal) => {
+  const { items } = await getAccountRuntimeSessions(
+    { query, limit: 8 },
+    signal
+  );
+  return items
+    .filter((row) => row.title)
     .map((row) => {
-      const [type, icon, path] = objectRoutes[row.kind];
-      const fact =
-        row.kind === 'agent' ? agentKindLabel(row.detail) : row.detail;
+      const time = row.last_activity_at || row.started_at;
       return {
         kind: 'object',
-        id: row.kind + ':' + row.id,
-        label: row.label,
-        aliases: row.kind === 'person' ? [row.detail] : [],
-        detail: [type, 'This account', fact].filter(Boolean).join(' · '),
-        icon,
-        href: path + encodeURIComponent(row.id),
+        group: 'Sessions',
+        id: 'session:' + row.id,
+        label: row.title!,
+        detail: [
+          'Session',
+          row.agent_name || row.flow_name,
+          time && formatRelativeTime(time),
+          row.activity_status?.replace(/_/g, ' '),
+          row.id.slice(-6),
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        icon: 'chat-left-text',
+        href: '/console/sessions?sessionId=' + encodeURIComponent(row.id),
       };
     });
-}
+};
 
-/** Keep the readable half of a partial search, and let the person retry. */
-export class PartialSearchError extends Error {
+/** The available name searches are independent. Keep successful matches
+ * and a retry when a sibling read fails. */
+class PartialSearch extends Error {
   constructor(readonly matches: FindResult[]) {
-    super('More results could not load.');
+    super('Some matches are unavailable.');
   }
 }
 
-/** Keep transcripts out of Find and open only the exact returned target. */
-export async function searchSessions(
-  reads: SessionReads,
-  query: string,
-  signal: AbortSignal
-): Promise<FindResult[]> {
-  const cancel = () => reads.clear();
-  signal.addEventListener('abort', cancel, { once: true });
-  try {
-    const page = await reads.list({
-      query,
-      limit: 8,
-      include_snippet_text: false,
-    }).fresh;
-    const matches = page.items.flatMap((row) => {
-      const href = row.runtime_session_id
-        ? runtimeSessionPathRedirect(row.runtime_session_id)
-        : row.conversation_id &&
-          `/console/flow-conversations/${encodeURIComponent(row.conversation_id)}/talk`;
-      if (!href) return [];
-      const date = new Date(row.last_activity_at || row.started_at);
-      const time = Number.isFinite(date.valueOf())
-        ? date.toLocaleString(undefined, {
-            month: 'short',
-            day: 'numeric',
-            hour: 'numeric',
-            minute: '2-digit',
-          })
-        : '';
-      const state =
-        row.state && row.state[0].toUpperCase() + row.state.slice(1);
-      const source =
-        row.agent_name ||
-        (row.agent_kind && agentKindLabel(row.agent_kind)) ||
-        (row.flow_id && 'Flow');
-      const detail = ['Session', source || 'This account', time, state]
-        .filter(Boolean)
-        .join(' · ');
-      return [
-        {
-          kind: 'object' as const,
-          id: 'session:' + row.id,
-          label: row.display_title,
-          detail,
-          aliases: row.agent_name ? [row.agent_name] : [],
-          icon: 'chat-left-text',
-          href,
-        },
-      ];
-    });
-    // Preserve a readable label even for sessions started in the same minute.
-    return matches.map((row) =>
-      matches.some(
-        (other) =>
-          other !== row &&
-          other.label === row.label &&
-          other.detail === row.detail
-      )
-        ? { ...row, detail: row.detail + ' · ' + row.id.slice(-6) }
-        : row
+export function nameSearch(access: NavAccess): ObjectSearch | null {
+  const sources: ObjectSearch[] = [];
+  if (access.can(['view_agents'])) sources.push(searchAgents);
+  if (access.can(['view_flows'])) sources.push(searchFlows);
+  if (access.can(['view_runtime_sessions'])) sources.push(searchSessionNames);
+  if (!sources.length) return null;
+  return async (query, signal) => {
+    const results = await Promise.allSettled(
+      sources.map((search) => search(query, signal))
     );
-  } finally {
-    signal.removeEventListener('abort', cancel);
-  }
+    const matches = results.flatMap((result) =>
+      result.status === 'fulfilled' ? result.value : []
+    );
+    if (results.some((result) => result.status === 'rejected'))
+      throw new PartialSearch(matches);
+    return matches;
+  };
 }
 
 const CACHE_LIMIT = 50;
@@ -834,6 +804,7 @@ export class ConsoleFindDialog extends LitElement {
   @query('input.words') private _input?: HTMLInputElement;
   @query('button.trigger') private _trigger?: HTMLButtonElement;
 
+  @property({ attribute: false }) warm?: (href: string) => void;
   private _returnFocus: HTMLElement | null = null;
   private _timer: ReturnType<typeof setTimeout> | undefined;
   private _controller: AbortController | null = null;
@@ -1046,6 +1017,8 @@ export class ConsoleFindDialog extends LitElement {
   override disconnectedCallback(): void {
     document.removeEventListener('keydown', this._onShortcut);
     this._cancelSearch();
+    this._objects = [];
+    this._query = '';
     super.disconnectedCallback();
   }
 
@@ -1088,13 +1061,7 @@ export class ConsoleFindDialog extends LitElement {
     this._searchFailed = false;
     this._cancelSearch();
     const q = normalizeFindText(value);
-    if (
-      !q ||
-      !this.search ||
-      q.length > 256 ||
-      q.includes('@') ||
-      /^invite(?: |$)/u.test(q)
-    ) {
+    if (!q || !this.search || q.length > 200) {
       this._objects = [];
       return;
     }
@@ -1122,10 +1089,8 @@ export class ConsoleFindDialog extends LitElement {
       this._searchFailed = false;
     } catch (error) {
       if (generation !== this._generation) return;
-      this._replaceObjects(
-        error instanceof PartialSearchError ? error.matches : []
-      );
-      clearFindCache();
+      objectCache.delete(key);
+      this._objects = error instanceof PartialSearch ? error.matches : [];
       this._searchFailed = true;
     } finally {
       if (generation === this._generation) {
@@ -1159,16 +1124,18 @@ export class ConsoleFindDialog extends LitElement {
     return groups.flatMap((group) => group.results);
   }
 
+  private _warm(result: FindResult): void {
+    warmDestination(result.href);
+    this.warm?.(result.href);
+  }
+
   private _choose(result: FindResult | undefined): void {
     if (!result) return;
     const draft = invitationDraft(result.id, this._query);
     this._returnFocus = null;
     this.close();
-    if (result.kind === 'action') void this.launch?.(result.id, draft);
-    else {
-      this.dispatchEvent(new CustomEvent('find-open', { detail: result.href }));
-      Router.go(result.href);
-    }
+    this.dispatchEvent(new CustomEvent('find-open', { detail: result.href }));
+    Router.go(result.href);
   }
 
   private _onKeydown(event: KeyboardEvent, flat: FindResult[]): void {
@@ -1177,9 +1144,10 @@ export class ConsoleFindDialog extends LitElement {
       if (!flat.length) return;
       const step = event.key === 'ArrowDown' ? 1 : -1;
       this._active = (this._active + step + flat.length) % flat.length;
+      this._warm(flat[this._active]);
       void this.updateComplete.then(() =>
         this.renderRoot
-          .querySelector('.item.active')
+          .querySelector('[aria-selected=true]')
           ?.scrollIntoView({ block: 'nearest' })
       );
     } else if (event.key === 'Enter') {
@@ -1217,13 +1185,27 @@ export class ConsoleFindDialog extends LitElement {
     const listId = `${this._uid}-list`;
     const optionId = (i: number) => `${this._uid}-opt-${i}`;
     const count = flat.length;
-    const prompt = this.search
-      ? this.actions.length
-        ? 'Find a page, object or action'
-        : 'Find a page or object'
-      : this.actions.length
-        ? 'Find a page or action'
-        : 'Find a page';
+    const kinds = ['pages'];
+    if (
+      this.search &&
+      this.pages.some((page) => page.href === '/console/agents')
+    )
+      kinds.push('agents');
+    if (
+      this.search &&
+      this.pages.some((page) => page.href === '/console/flows')
+    )
+      kinds.push('flows');
+    if (
+      this.search &&
+      this.pages.some((page) => page.href === '/console/sessions')
+    )
+      kinds.push('sessions');
+    if (this.actions.length) kinds.push('actions');
+    const last = kinds.pop();
+    const prompt = kinds.length
+      ? `Find ${kinds.join(', ')} and ${last}`
+      : 'Find pages';
     return html`${this._renderTrigger()}
       <dialog
         aria-labelledby="${this._uid}-title"
@@ -1256,6 +1238,7 @@ export class ConsoleFindDialog extends LitElement {
                       type="text"
                       role="combobox"
                       autocomplete="off"
+                      maxlength="200"
                       spellcheck="false"
                       aria-label=${prompt}
                       placeholder=${prompt}
@@ -1291,6 +1274,7 @@ export class ConsoleFindDialog extends LitElement {
                               aria-selected=${isActive ? 'true' : 'false'}
                               data-kind=${result.kind}
                               data-href=${result.href}
+                              @pointerenter=${() => this._warm(result)}
                               @mousemove=${() => (this._active = i)}
                               @click=${() => this._choose(result)}
                             >
@@ -1325,7 +1309,14 @@ export class ConsoleFindDialog extends LitElement {
                         >
                           <sl-icon name="search" aria-hidden="true"></sl-icon>
                           <span class="grow"
-                            >${count ? 'Looking for more matches…' : 'Looking for matches…'}</span
+                            >${
+                              count
+                                ? html`Looking for more matches<span
+                                      class="meta"
+                                      >You can open a match now.</span
+                                    >`
+                                : 'Searching…'
+                            }</span
                           >
                         </div>`
                       : nothing
@@ -1349,7 +1340,7 @@ export class ConsoleFindDialog extends LitElement {
                     !count &&
                     !this._searching &&
                     !this._searchFailed
-                      ? html`<p class="meta">No matches. Try a page name.</p>`
+                      ? html`<p class="meta">No matches. Try another name.</p>`
                       : nothing
                   }
                   <div class="sr-only" role="status" aria-live="polite">
@@ -1551,6 +1542,8 @@ export class ConsoleAddMenu extends LitElement {
                     data-id=${action.id}
                     data-label=${action.label}
                     data-href=${action.href}
+                    @pointerenter=${() => warmDestination(action.href)}
+                    @focus=${() => warmDestination(action.href)}
                     @click=${() => this._choose(action)}
                   >
                     <sl-icon name=${action.icon} aria-hidden="true"></sl-icon>

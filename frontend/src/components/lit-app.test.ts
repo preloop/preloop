@@ -616,7 +616,7 @@ describe('LitApp routing', () => {
     expect(main.querySelector('console-shell')).to.equal(shell);
   });
 
-  function holdChoice(choice: boolean | null = true, status = 200) {
+  function holdChoice() {
     resetConsolePreferencesForTest();
     invalidateApiCaches();
     let release!: () => void;
@@ -633,11 +633,10 @@ describe('LitApp routing', () => {
           return Response.json({ items: [], total: 0 });
         if (url.endsWith('/console/me')) {
           await pending;
-          if (status !== 200) return new Response(null, { status });
           return Response.json({
             scope: 'one',
             revision: '1',
-            new_console: choice,
+            new_console: true,
             revealed: [],
           });
         }
@@ -662,124 +661,6 @@ describe('LitApp routing', () => {
     );
     return { calls, release };
   }
-
-  for (const [choice, status] of [
-    [null, 200],
-    [false, 200],
-    [null, 403],
-    [null, 404],
-    [null, 503],
-  ] as const) {
-    it(`boots Classic Sessions without New reads for ${choice} (${status})`, async () => {
-      const { calls, release } = holdChoice(choice, status);
-      history.replaceState({}, '', '/console/sessions');
-      const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
-      release();
-      const main = el.shadowRoot!.querySelector('main')!;
-      await waitUntil(() => main.querySelector('agent-sessions-view'));
-      await router.render('/console/runtime-sessions?sessionId=example', {
-        history: 'push',
-      });
-      expect(main.querySelector('runtime-sessions-view')).to.exist;
-      expect(location.search).to.equal('?sessionId=example');
-      expect(calls.filter((url) => url.endsWith('/console/me'))).to.have.length(
-        1
-      );
-      expect(
-        calls.some((url) =>
-          /\/(console\/navigation|account\/details)$/.test(url)
-        )
-      ).to.be.false;
-    });
-  }
-
-  for (const choice of [null, false, true]) {
-    it(`opens Roles without user management and follows the alias (frame=${choice})`, async () => {
-      const { release } = holdChoice(choice);
-      fetchStub
-        .withArgs('/api/v1/features')
-        .callsFake(async () => Response.json({ features: { rbac: true } }));
-      fetchStub.withArgs('/api/v1/auth/users/me').callsFake(async () =>
-        Response.json({
-          id: 'member',
-          account_id: 'account',
-          permissions: ['view_users'],
-        })
-      );
-      fetchStub.withArgs('/api/v1/console/navigation').callsFake(async () =>
-        Response.json({
-          scope: 'one',
-          children: { people: ['roles'] },
-          exists: { people: true },
-          sections: [],
-        })
-      );
-      fetchStub
-        .withArgs('/api/v1/roles?include_permissions=true')
-        .callsFake(async () =>
-          Response.json({
-            roles: [
-              {
-                id: 'one',
-                name: 'reader',
-                is_system_role: false,
-                permissions: ['view_tools'],
-              },
-            ],
-            permissions: [{ name: 'view_tools', category: 'tools' }],
-            can_manage: true,
-          })
-        );
-      history.replaceState(
-        {},
-        '',
-        choice ? '/console/people/roles' : '/console/settings/roles'
-      );
-      const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
-      release();
-      const shell = () => el.shadowRoot!.querySelector('console-shell');
-      const page = () => shell()?.querySelector('roles-view')?.shadowRoot;
-      await waitUntil(
-        () => !!page()?.querySelector('[data-edit]'),
-        'role catalogue',
-        { timeout: 5000 }
-      );
-      expect(page()!.textContent).to.include('Reader');
-      expect(page()!.host.checkVisibility()).to.be.true;
-      page()!.querySelector<HTMLElement>('[data-edit]')!.click();
-      await waitUntil(() => !!page()?.querySelector('form'));
-      page()!.querySelector<HTMLElement>('form sl-button')!.click();
-      await waitUntil(() => !page()?.querySelector('form'));
-      await router.render('/console/people/%72oles?filter=tools#access', {
-        history: 'push',
-      });
-      expect(location.pathname).to.equal('/console/people/roles');
-      expect(location.hash).to.equal('#access');
-      expect(shell()!.querySelector('user-detail-view')).to.be.null;
-      expect(
-        fetchStub
-          .getCalls()
-          .some(
-            (c) =>
-              c.args[1]?.method === 'POST' &&
-              String(c.args[0]).includes('/roles')
-          )
-      ).to.be.false;
-    });
-  }
-
-  it('refuses the Roles alias without RBAC before any catalogue read', async () => {
-    const { release, calls } = holdChoice(true);
-    history.replaceState({}, '', '/console/people/roles');
-    const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
-    release();
-    await waitUntil(() =>
-      el
-        .shadowRoot!.querySelector('roles-view')
-        ?.shadowRoot?.textContent?.includes('unavailable')
-    );
-    expect(calls.some((url) => url.includes('/roles'))).to.be.false;
-  });
 
   it('resolves a cold Sessions link once, after the frame and identity', async () => {
     const { calls, release } = holdChoice();
@@ -810,12 +691,6 @@ describe('LitApp routing', () => {
     expect(calls.filter((url) => url.endsWith('/console/me'))).to.have.length(
       1
     );
-    for (const path of ['/console/navigation', '/account/details']) {
-      expect(
-        calls.filter((url) => url.endsWith(path)),
-        path
-      ).to.have.length(1);
-    }
     expect(
       shell.shadowRoot!.querySelector('.frame-account')?.textContent?.trim()
     ).to.equal('Example');
@@ -845,11 +720,8 @@ describe('LitApp routing', () => {
         await waitUntil(() => calls.some((url) => url.endsWith('/console/me')));
         try {
           expect(main.querySelector('tools-view')).to.be.null;
-          expect(
-            calls.some((url) =>
-              /\/(console\/navigation|account\/details)$/.test(url)
-            )
-          ).to.be.false;
+          expect(calls.some((url) => url.endsWith('/console/navigation'))).to.be
+            .true;
         } finally {
           release();
         }

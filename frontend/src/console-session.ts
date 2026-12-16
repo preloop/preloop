@@ -10,6 +10,10 @@ export interface ConsoleSession {
   enabled: boolean;
   permissions: string[] | null;
   cache: ConsoleReadCache;
+  /** Server total for the new frame. Missing until the scoped read succeeds. */
+  waiting?: number;
+  /** Distinct non-decision items surfaced by Home or Inbox in this scope. */
+  advisories?: number;
 }
 
 let current: ConsoleSession | null = null;
@@ -17,6 +21,41 @@ let current: ConsoleSession | null = null;
 /** The live session, or null before identity resolves or after sign-out. */
 export function currentConsoleSession(): ConsoleSession | null {
   return current && !current.cache.disposed ? current : null;
+}
+
+/** Combine the independent decision total with the advisory groups on the page. */
+export function inboxTotal(): number | undefined {
+  const session = currentConsoleSession();
+  if (!session?.enabled) return;
+  if (
+    session.waiting === undefined &&
+    (session.permissions === null ||
+      session.permissions.includes('view_approvals'))
+  )
+    return;
+  return (session.waiting ?? 0) + (session.advisories ?? 0);
+}
+
+/** Keep only the number of visible groups. Never reuse persisted attention
+ * data or let a late response from a previous scope change the badge. */
+export function publishInboxAdvisories(
+  page: HTMLElement,
+  source: ConsoleReadCache | undefined,
+  items: readonly { kind: string; id: string }[]
+): void {
+  const session = currentConsoleSession();
+  if (!session?.enabled || source !== session.cache || !page.isConnected)
+    return;
+  const groups = new Set(
+    items
+      .filter((item) => item.kind !== 'approval' && item.kind !== 'mcp')
+      .map((item) => item.id)
+  );
+  if (groups.size === session.advisories) return;
+  session.advisories = groups.size;
+  page.dispatchEvent(
+    new Event('inbox-advisories-changed', { bubbles: true, composed: true })
+  );
 }
 
 /** Called by the shell only. Disposes the previous cache when it changes. */

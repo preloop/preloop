@@ -2,8 +2,11 @@ import { withWeeklyReportRoutes } from '../weekly-report-routes';
 import { REST_API_PREFIX } from '../api-path';
 import { installSupportAssistant } from '../support-loader';
 import { runtimeSessionPathRedirect } from '../utils/runtime-session-route';
-import { talkAliasTarget } from '../utils/session-window';
-import { isNewConsole } from '../utils/console-preferences';
+import { beginOverviewShell } from '../utils/overview-bootstrap';
+import {
+  isNewConsole,
+  prepareConsoleFrame,
+} from '../utils/console-preferences';
 import { consoleHref, withConsoleAliases } from '../console-route-aliases';
 import { inboxRoutes } from '../console-inbox-item';
 import { consumeLoginReturn } from '../utils/login-return';

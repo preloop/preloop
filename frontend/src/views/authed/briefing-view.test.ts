@@ -113,6 +113,30 @@ describe('Home in the new frame', () => {
     expect(view.shadowRoot!.querySelector('h1')!.textContent).to.equal('Home');
   });
 
+  it('keeps operator sections in place while checking an empty plan', async () => {
+    let finish!: (value: Response) => void;
+    const pending = new Promise<Response>((resolve) => (finish = resolve));
+    (window.fetch as sinon.SinonStub)
+      .withArgs(sinon.match(/console\/plan$/))
+      .returns(pending);
+    const view = await fixture<BriefingView>(
+      html`<briefing-view></briefing-view>`
+    );
+    const root = view.shadowRoot!;
+    await waitUntil(
+      () =>
+        !root
+          .querySelector('inbox-needs-you')!
+          .shadowRoot!.querySelector('[aria-busy]')
+    );
+    expect(root.querySelector('.slot[aria-busy]')).to.exist;
+    const top = () => root.querySelector('dashboard-view')!.offsetTop;
+    const before = top();
+    finish(json({ ...railPlan, kind: 'none', outcomes: [], rails: [] }));
+    await waitUntil(() => !root.querySelector('.slot[aria-busy]'));
+    expect(top()).to.equal(before);
+  });
+
   it('keeps Pinned views beside the sections, outside the six rows', async () => {
     const view = await mount();
     const home = view.shadowRoot!.querySelector('.home')!;

@@ -1373,11 +1373,16 @@ export class PreloopSessionObserver extends LitElement {
   }
 
   willUpdate(changed: Map<string | number | symbol, unknown>): void {
-    if (changed.has('caseMode') && this.caseMode) {
-      const mode: SessionReplayMode =
-        this.caseMode === 'live' ? 'conversation' : this.caseMode;
-      if (this.caseMode !== 'live') this.requestsView = false;
-      this.setReplayMode(mode);
+    // When the authorized detail replaces its loading region, transfer
+    // focus only if the reader still owns it and the same session won.
+    if (
+      (changed.has('activeSessionId') || changed.has('pinnedSessionPending')) &&
+      this.selectedSessionId &&
+      this.activeSessionId === this.selectedSessionId &&
+      !this.pinnedSessionPending &&
+      this.shadowRoot?.activeElement?.id === 'session-detail'
+    ) {
+      void this.focusDetail();
     }
     if (
       changed.has('selectedSessionId') &&

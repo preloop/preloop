@@ -1,5 +1,9 @@
+import {
+  currentConsoleSession,
+  publishInboxAdvisories,
+  inboxTotal,
+} from '../../console-session';
 import { isNewConsole } from '../../utils/console-preferences';
-import '../../components/inbox-needs-you';
 import { isHistoryUnavailable } from '../../utils/history-window';
 import {
   canReadModelSpend,

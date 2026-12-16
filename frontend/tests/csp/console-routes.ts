@@ -162,57 +162,25 @@ function routeTable(
 
 /** Every leaf route of the console router, public and authenticated. */
 export function consoleRoutes(): SweepRoute[] {
-  const litApp = fs.readFileSync(
-    path.join(FRONTEND, 'src', 'components', 'lit-app.ts'),
-    'utf-8'
-  );
-  const marker = 'const routes: Route[] = [';
-  const start = litApp.indexOf(marker);
-  if (start < 0) throw new Error(`lit-app.ts no longer contains "${marker}"`);
-  const patterns = readRouteArray(litApp, start + marker.length - 1);
-  // The console's children live in their own table, mounted under /console
-  // (and again at their new-navigation paths through withConsoleAliases).
-  const childMarker =
-    'export function consoleChildRoutes(): Route[] {\n  return [';
-  const childStart = litApp.indexOf(childMarker);
-  if (childStart < 0) {
-    throw new Error(`lit-app.ts no longer contains "${childMarker}"`);
-  }
-  patterns.push(
-    ...readRouteArray(litApp, childStart + childMarker.length - 1, '/console')
-  );
-
-  const lazy = fs.readFileSync(
-    path.join(FRONTEND, 'src', 'lazy-routes.ts'),
-    'utf-8'
-  );
-  const lazyMarker = 'CAPABILITY_ROUTES: readonly CapabilityRoute[] = [';
-  const lazyStart = lazy.indexOf(lazyMarker);
-  if (lazyStart < 0) {
-    throw new Error(`lazy-routes.ts no longer contains "${lazyMarker}"`);
-  }
-  patterns.push(
-    ...readRouteArray(lazy, lazyStart + lazyMarker.length - 1, '/console')
-  );
-
-  // The new-navigation paths (withConsoleAliases) mount the same pages at
-  // /console/<path>; sweep those too.
-  const aliases = fs.readFileSync(
-    path.join(FRONTEND, 'src', 'console-route-aliases.ts'),
-    'utf-8'
-  );
-  const aliasMarker = 'CONSOLE_ROUTE_ALIASES: readonly ConsoleRouteAlias[] = [';
-  const aliasStart = aliases.indexOf(aliasMarker);
-  const aliasEnd = aliases.indexOf('\n];', aliasStart);
-  if (aliasStart < 0 || aliasEnd < 0) {
-    throw new Error(
-      `console-route-aliases.ts no longer contains "${aliasMarker}"`
-    );
-  }
-  const aliasTable = aliases.slice(aliasStart, aliasEnd);
-  for (const match of aliasTable.matchAll(/\bpath:\s*'([^']*)'/g)) {
-    patterns.push(joinPath('/console', match[1]!));
-  }
+  const app = 'components/lit-app.ts';
+  const patterns = [
+    ...routeTable(app, /const routes: Route\[\] = \[/, ''),
+    ...routeTable(
+      app,
+      /function consoleChildRoutes\(\): Route\[\] \{\s*return \[/
+    ),
+    ...routeTable(
+      'console-route-aliases.ts',
+      /const CONSOLE_ROUTE_ALIASES:[^=]+= \[/
+    ),
+    // Redirect-only aliases (including Sessions detail) live outside the
+    // component table and must be visited as incoming URLs too.
+    ...routeTable(
+      'console-route-aliases.ts',
+      /function redirectAliases\(\): Route\[\] \{\s*return \[/
+    ),
+    ...routeTable('lazy-routes.ts', /const LEGACY_CAPABILITY_ROUTES:[^=]+= \[/),
+  ];
 
   const seen = new Set<string>();
   return patterns

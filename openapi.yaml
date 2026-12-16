@@ -20829,36 +20829,20 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
-  /api/v1/console/search:
-    post:
+  /api/v1/console/inbox/count:
+    get:
       tags:
       - Console
-      summary: Search Names
-      description: Read only permitted names in the effective membership's current
-        account.
-      operationId: search_names_api_v1_console_search_post
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ConsoleNameQuery'
-        required: true
+      summary: Read Waiting Count
+      description: Count the pending Inbox preview independently of its first page.
+      operationId: read_waiting_count_api_v1_console_inbox_count_get
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
-                items:
-                  $ref: '#/components/schemas/NameMatch'
-                type: array
-                title: Response Search Names Api V1 Console Search Post
-        '422':
-          description: Validation Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HTTPValidationError'
+                $ref: '#/components/schemas/WaitingCount'
         '401':
           description: Invalid or expired credential
         '403':
@@ -32849,6 +32833,16 @@ paths:
             format: date-time
           - type: 'null'
           title: Stats Since
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+          description: Match flow names
+          default: ''
+          title: Q
+        description: Match flow names
       - name: search
         in: query
         required: false

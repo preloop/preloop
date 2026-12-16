@@ -255,7 +255,6 @@ test('the route table reader finds the console router', () => {
     '/console/agents/:agentId',
     '/console/agents/connections',
     '/console/flows/trackers/:trackerId',
-    '/console/sessions/worker-results',
     '/console/settings/api-keys',
     '/console/approval/:requestId',
     '/console/settings/subaccounts',

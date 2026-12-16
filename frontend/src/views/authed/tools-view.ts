@@ -1,14 +1,6 @@
 import { focusFormTitle, type FormRequest } from '../../services/console-form';
 import { consoleHref, consolePanel } from '../../console-route-aliases';
 import {
-  currentConsoleSession,
-  consoleSessionReady,
-  consoleSessionResolving,
-  type ConsoleSession,
-} from '../../console-session';
-import '../../components/server-inventory';
-import type { ServerInventory } from '../../components/server-inventory';
-import {
   isNewConsole,
   subscribeConsolePreferences,
 } from '../../utils/console-preferences';
@@ -901,16 +893,30 @@ export class ToolsView extends LitElement {
     `,
   ];
 
-  @state() private directorySession?: ConsoleSession;
-  @state() private directoryAddress = '';
-  @state() private resolving = false;
-  private unsubscribeFrame?: () => void;
-  private unsubscribeScope?: () => void;
-  private initialized = false;
-  private disposed = false;
+  /** The frame the open tab was resolved for. */
+  private _tabFrame = false;
+  /** True when the open tab came from today's remembered tab. */
+  private _tabFromMemory = false;
+  private _unsubscribeFrame?: () => void;
 
-  /** Wait for the shell's choice before consulting the classic remembered tab. */
-  connectedCallback(): void {
+  /**
+   * The frame is decided after this view may already be on screen. In the
+   * new frame the address names the tab, so a tab remembered from today's
+   * frame must not keep Connections open at /console/tools.
+   */
+  private _onFrameDecided = (): void => {
+    if (isNewConsole() === this._tabFrame) return;
+    this._tabFrame = isNewConsole();
+    if (this._tabFromMemory && isNewConsole()) {
+      // The remembered tab was also written to the address; drop it.
+      const url = new URL(window.location.href);
+      url.searchParams.delete('tab');
+      history.replaceState(history.state, '', url);
+    }
+    this.activeTab = this._resolveInitialTab();
+  };
+
+  connectedCallback() {
     super.connectedCallback();
     this.initialized = false;
     this.disposed = false;
@@ -1000,6 +1006,7 @@ export class ToolsView extends LitElement {
 
   private startClassic(): void {
     this._readMcpSetupLocation(true);
+    this._tabFrame = isNewConsole();
     this.activeTab = this._resolveInitialTab();
     this._unsubscribeFrame = subscribeConsolePreferences(this._onFrameDecided);
     this._readFilterLocation();
@@ -1117,9 +1124,9 @@ export class ToolsView extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    window.removeEventListener('popstate', this.routeTools);
-    this.unsubscribeScope?.();
-    this.unsubscribeFrame?.();
+    this._unsubscribeFrame?.();
+    this._unsubscribeFrame = undefined;
+    window.removeEventListener('popstate', this._onFilterPopState);
     window.removeEventListener('keydown', this._onSlashKey);
     this._cancelFilterSearch();
     this._clearMcpSetupReturn();
@@ -4768,10 +4775,10 @@ export class ToolsView extends LitElement {
           this._openMcpServerForm();
           break;
         case 'import':
-          if (this.can('manage_policies')) this._triggerImport();
+          this._triggerImport();
           break;
         case 'export':
-          if (this.can('view_policies')) void this._exportPolicies();
+          void this._exportPolicies();
           break;
       }
     };
@@ -4779,9 +4786,7 @@ export class ToolsView extends LitElement {
       <sl-button
         size="small"
         variant="primary"
-        data-connect-agent
-        ?disabled=${this.setupBlocked}
-        @click=${this.openSetupDialog}
+        @click=${() => (this.showSetupDialog = true)}
         >Connect an agent</sl-button
       >
       <sl-dropdown hoist placement="bottom-end">
@@ -4799,20 +4804,8 @@ export class ToolsView extends LitElement {
               ? html`<sl-menu-item value="add">Add MCP server</sl-menu-item>`
               : nothing
           }
-          ${
-            this.can('manage_policies')
-              ? html`<sl-menu-item value="import"
-                  >Import configuration</sl-menu-item
-                >`
-              : nothing
-          }
-          ${
-            this.can('view_policies')
-              ? html`<sl-menu-item value="export"
-                  >Export configuration</sl-menu-item
-                >`
-              : nothing
-          }
+          <sl-menu-item value="import">Import configuration</sl-menu-item>
+          <sl-menu-item value="export">Export configuration</sl-menu-item>
         </sl-menu>
       </sl-dropdown>
     </div>`;
