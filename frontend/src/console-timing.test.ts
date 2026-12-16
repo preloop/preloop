@@ -441,6 +441,19 @@ describe('Chromium presentation identity', () => {
     expect(timingTick({ ...event, ph: 'private' })).to.be.undefined;
     expect(timingTick({ ...event, id2: { local: '0x' + '1'.repeat(17) } })).to
       .be.undefined;
+    for (const state of [
+      'STATE_PRESENTED_PARTIAL',
+      'STATE_DROPPED',
+      'STATE_NO_UPDATE_DESIRED',
+    ]) {
+      event.args.frame_reporter.state = state;
+      expect(timingTick(event)).to.include({
+        presented: false,
+        incomplete: state,
+      });
+    }
+    event.args.frame_reporter.state = 'discard';
+    expect(timingTick(event)).not.to.have.property('incomplete');
     event.args.frame_reporter.frame_sequence = 2 ** 60;
     expect(timingTick(event)?.sequence).to.be.undefined;
   });
