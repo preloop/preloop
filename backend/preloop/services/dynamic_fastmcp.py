@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Union
 import httpx
 import httpx2
 import anyio
+from sqlalchemy.orm import Session
 from fastmcp import Context, FastMCP
 from fastmcp.exceptions import ValidationError as FastMCPValidationError
 from fastmcp.tools import Tool
@@ -54,6 +55,7 @@ from preloop.services.member_connections import (
 from preloop.services.mcp_client_pool import get_mcp_client_pool
 from preloop.models.schemas.grant_introspection import IntrospectionConfig
 from preloop.services.grant_introspection import GrantResult, grant_introspector
+from preloop.models import models
 from preloop.models.crud import crud_account, crud_mcp_server, crud_tool_configuration
 from preloop.services.mcp_tool_collisions import (
     exposed_tool_name,
@@ -730,12 +732,72 @@ async def _evaluate_snapshot_grant(
     return result
 
 
+class _JustificationError(Exception):
+    """The call lacks a required reason or its requirement could not be verified."""
+
+
+def _check_proxy_justification(
+    db: Session,
+    caller: UserContext,
+    tool_name: str,
+    server: models.MCPServer,
+) -> None:
+    """Check the resolved route before contacting the upstream.
+
+    Args:
+        db: Session used to select the dispatch owner.
+        caller: Authenticated caller and tool sets.
+        tool_name: Exposed tool name.
+        server: Exact owner selected for this invocation.
+
+    Raises:
+        _JustificationError: A reason is required or policy lookup failed.
+    """
+    try:
+        configs = crud_tool_configuration.get_multi_by_account(
+            db, account_id=str(caller.account_id), limit=None
+        )
+        visible = _configs_visible_to_caller(
+            configs, getattr(caller, "managed_agent_id", None)
+        )
+        account = crud_account.get(db, id=caller.account_id)
+        upstream = _upstream_tool_name(getattr(server, "tool_prefix", None), tool_name)
+        modes = resolve_justification_modes(
+            db,
+            caller,
+            getattr(account, "meta_data", {}) or {},
+            visible,
+            (),
+            [(tool_name, server.id, upstream, server.name)],
+        )
+    except Exception as error:
+        logger.error(
+            "Cannot verify justification for '%s': %s", tool_name, type(error).__name__
+        )
+        raise _JustificationError(
+            f"Error: Unable to verify justification requirements "
+            f"for tool '{tool_name}'. Please try again."
+        ) from error
+    if modes.get((False, tool_name)) == "required":
+        raise _JustificationError(_missing_justification_message(tool_name))
+
+
+def _missing_justification_message(name: str) -> str:
+    """Show the agent the exact argument needed to retry."""
+    return (
+        f"Justification required: retry '{name}' with a non-empty "
+        "string in the tool arguments, for example "
+        '{"justification": "Explain why this action is needed"}.'
+    )
+
+
 async def _prepare_grant_dispatch(
     account_id: str,
     tool_name: str,
     *,
     introspect: bool = True,
     caller: UserContext | None = None,
+    check_justification: bool = False,
 ) -> tuple[Optional[GrantDispatchSnapshot], Optional[GrantResult]]:
     """Resolve through CRUD, release the DB, then introspect the forwarded token."""
 
@@ -747,9 +809,12 @@ async def _prepare_grant_dispatch(
                 return None
             identity = {"mode": "shared"}
             version = None
-            if getattr(server, "connection_mode", "shared") == "per_member":
+            per_member = getattr(server, "connection_mode", "shared") == "per_member"
+            if per_member:
                 auth, identity, version = select_connection(db, server, caller)
-            else:
+            if check_justification and caller is not None:
+                _check_proxy_justification(db, caller, tool_name, server)
+            if not per_member:
                 auth = deepcopy(server.auth_config)
             return GrantDispatchSnapshot(
                 identity=identity,
@@ -3037,7 +3102,6 @@ async def proxied_tool_wrapper({params_str}):
                 run_middleware=False,
             )
 
-        arguments = dict(arguments)
         supplied = arguments.pop("justification", None)
         justification = (
             supplied if isinstance(supplied, str) and supplied.strip() else None
@@ -3237,77 +3301,41 @@ async def proxied_tool_wrapper({params_str}):
         # Skip during async re-execution (_bypass_approval_var=True) because
         # justification was already validated on the original call and is not
         # persisted in tool_args.
-        if not _bypass_approval_var.get(False):
+        enforce_config = not _bypass_approval_var.get(False)
+        # Proxy settings must use the exact server selected for dispatch below.
+        if enforce_config and not is_proxied:
             try:
 
-                def _check_tool_config():
+                def _check_tool_config() -> tuple[bool, bool | None]:
+                    """Resolve builtin aliases and the account default together."""
                     db = next(get_db())
                     try:
                         configs = crud_tool_configuration.get_multi_by_account(
-                            db,
-                            account_id=str(user_context.account_id),
-                            limit=None,
+                            db, account_id=str(user_context.account_id), limit=None
                         )
-                        # Scope-aware (mirrors list_tools): agent-scoped rows
-                        # apply only to the calling agent and override the
-                        # account-wide row; rows scoped to other agents are
-                        # invisible.
                         visible = _configs_visible_to_caller(
-                            configs,
-                            getattr(user_context, "managed_agent_id", None),
+                            configs, getattr(user_context, "managed_agent_id", None)
                         )
                         builtin_enabled = None
                         for tc in visible:
                             if (
-                                not is_proxied
-                                and tc.tool_source == "builtin"
-                                and (name in _tool_enabled_override_names(tc.tool_name))
+                                tc.tool_source == "builtin"
+                                and name in _tool_enabled_override_names(tc.tool_name)
                                 and builtin_enabled is not False
                             ):
                                 builtin_enabled = bool(tc.is_enabled)
                         if builtin_enabled is False or justification:
-                            # A nonblank reason already satisfies every mode.
                             return False, builtin_enabled
                         account = crud_account.get(db, id=user_context.account_id)
-                        meta = getattr(account, "meta_data", {}) or {}
-                        owner = (
-                            _resolve_proxied_tool_server(
-                                db, user_context.account_id, name
-                            )
-                            if is_proxied
-                            else None
-                        )
-                        proxies = (
-                            [
-                                (
-                                    name,
-                                    owner.id,
-                                    _upstream_tool_name(
-                                        getattr(owner, "tool_prefix", None), name
-                                    ),
-                                    owner.name,
-                                )
-                            ]
-                            if owner
-                            else []
-                        )
                         modes = resolve_justification_modes(
                             db,
                             user_context,
-                            meta,
+                            getattr(account, "meta_data", {}) or {},
                             visible,
-                            () if is_proxied else (name,),
-                            proxies,
+                            (name,),
+                            (),
                         )
-                        requires_just = modes.get((not is_proxied, name)) == "required"
-                        if (
-                            owner
-                            and requires_just
-                            and not justification
-                            and owner.connection_mode == "per_member"
-                        ):
-                            select_connection(db, owner, user_context)
-                        return requires_just, builtin_enabled
+                        return modes.get((True, name)) == "required", builtin_enabled
                     finally:
                         db.close()
 
@@ -3393,16 +3421,8 @@ async def proxied_tool_wrapper({params_str}):
                                 }
                             )
                         return await _refuse(denied_text)
-                if requires_justification and not justification:
-                    return await _refuse(
-                        f"Justification required: retry '{name}' with a non-empty "
-                        "string in the tool arguments, for example "
-                        '{"justification": "Explain why this action is needed"}.'
-                    )
-            except SignInRequiredError as error:
-                result = await _refuse(str(error), error.identity)
-                result.structured_content = error.details
-                return result
+                if requires_justification:
+                    return await _refuse(_missing_justification_message(name))
             except Exception as e:
                 # SECURITY: Fail closed — if we cannot verify whether
                 # justification is required, block the call rather than
@@ -3445,20 +3465,18 @@ async def proxied_tool_wrapper({params_str}):
         # Keep its copied credentials in memory through any synchronous wait.
         if is_proxied:
             try:
-                if (
-                    getattr(user_context, "credential_type", "legacy")
-                    == "restricted_runtime"
-                ):
-                    snapshot, grant = await _prepare_grant_dispatch(
-                        user_context.account_id,
-                        name,
-                        introspect=False,
-                        caller=user_context,
-                    )
-                else:
-                    snapshot, grant = await _prepare_grant_dispatch(
-                        user_context.account_id, name, caller=user_context
-                    )
+                snapshot, grant = await _prepare_grant_dispatch(
+                    user_context.account_id,
+                    name,
+                    introspect=(
+                        getattr(user_context, "credential_type", "legacy")
+                        != "restricted_runtime"
+                    ),
+                    caller=user_context,
+                    check_justification=enforce_config and not justification,
+                )
+            except _JustificationError as error:
+                return await _refuse(str(error))
             except SignInRequiredError as error:
                 result = await _refuse(str(error), error.identity)
                 result.structured_content = error.details

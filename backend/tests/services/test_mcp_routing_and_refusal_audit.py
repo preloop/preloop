@@ -605,7 +605,7 @@ async def test_proxy_keeps_intent_on_approval_only(
     arguments = {"scope": "daily", "justification": "Check the daily report"}
     result = await mcp.call_tool("read_scope", arguments)
     assert not result.is_error
-    assert gate.await_args.kwargs["justification"] == arguments["justification"]
+    assert gate.await_args.kwargs["justification"] == "Check the daily report"
     assert gate.await_args.kwargs["arguments"] == {"scope": "daily"}
     client = pool.get_client.return_value
     assert client.call_tool.await_args.args[1] == {"scope": "daily"}
