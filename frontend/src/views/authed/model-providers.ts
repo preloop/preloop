@@ -1,7 +1,7 @@
 import { pinControl } from '../../components/pin-view';
 import '../../components/add-ai-model-modal';
 import type { FormRequest } from '../../services/console-form';
-import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
+import { LitElement, css, html, nothing, render, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
 import {
@@ -17,6 +17,8 @@ import {
   currentConsoleSession,
   isHistoryTraversal,
 } from '../../console-session';
+import { confirmDialog } from '../../components/confirm-dialog';
+import { focusConsoleHeading } from '../../console-transition';
 import { ConsolePager } from '../../console-paging';
 import { warmOnIntent } from '../../console-intent';
 import { consoleRouteLoaders } from '../../components/console-route-loaders';
@@ -83,9 +85,14 @@ type Action =
 type Review = {
   action: Action;
   rows: ModelRow[];
+  controller: AbortController;
   impact?: AIModelUsedByResponse[];
   error?: string;
 };
+
+function destructive(action: Action): boolean {
+  return action === 'Delete' || action === 'Remove credential';
+}
 
 /**
  * A provider's name, told apart from other connections with the same name:
@@ -106,6 +113,7 @@ export function providerName(row: ModelRow, rows: readonly ModelRow[]): string {
 export function signInFact(row: ModelRow): string {
   const stored = `${row.configured} stored ${row.configured === 1 ? 'credential' : 'credentials'}`;
   if (row.credentials === 'Stored') return stored;
+  if (row.credentials === 'Repair') return 'Failed · ' + stored;
   return row.configured ? `${row.credentials} · ${stored}` : row.credentials;
 }
 
@@ -187,6 +195,16 @@ export class ModelDirectory extends LitElement {
         );
       }
   }
+  protected async firstUpdated(): Promise<void> {
+    // A direct visit has no previous route to hand focus to the new heading.
+    const header = this.renderRoot.querySelector<LitElement>('view-header');
+    if (!header || this.adding || location.hash || isHistoryTraversal()) return;
+    await header.updateComplete;
+    if (header.isConnected && document.activeElement === document.body) {
+      const title = header.shadowRoot?.querySelector('h1');
+      if (title) focusConsoleHeading(title);
+    }
+  }
   disconnectedCallback(): void {
     const anchor = this.list?.anchor();
     if (this.session && anchor && !this.embedded)
@@ -196,6 +214,7 @@ export class ModelDirectory extends LitElement {
     clearTimeout(this.live);
     this.pager?.disconnect();
     this.replacement = '';
+    this.review?.controller.abort();
     this.review = undefined;
     this.editing = undefined;
     this.adding = false;
@@ -221,6 +240,7 @@ export class ModelDirectory extends LitElement {
   private load(): void {
     this.currentRoute = location.href;
     if (!this.can('view_ai_models')) return;
+    if (this.review) this.close();
     this.selected = new Set();
     this.pager?.disconnect();
     const cache = this.session!.cache;
@@ -310,6 +330,7 @@ export class ModelDirectory extends LitElement {
     this.startingConnection = undefined;
     this.adding = false;
     this.editing = undefined;
+    this.review?.controller.abort();
     this.review = undefined;
     this.replacement = '';
     this.launch = undefined;
@@ -331,14 +352,22 @@ export class ModelDirectory extends LitElement {
   private async prepare(action: Action, rows: ModelRow[]): Promise<void> {
     if (
       this.busy ||
+      !this.can(action === 'Delete' ? 'delete_ai_models' : 'edit_ai_models') ||
       !rows.length ||
       rows.some((r) => r.ownership !== 'Account')
     )
       return;
     this.replacement = '';
-    const review: Review = { action, rows };
+    this.review?.controller.abort();
+    const review: Review = { action, rows, controller: new AbortController() };
     this.review = review;
     this.message = '';
+    if (!destructive(action)) {
+      // Shoelace needs a closed first render to move and trap focus.
+      await this.updateComplete;
+      if (this.review !== review) return;
+      void this.renderRoot.querySelector('sl-dialog')?.show();
+    }
     try {
       const impact: AIModelUsedByResponse[] = [];
       for (let i = 0; i < rows.length; i += 5) {
@@ -353,20 +382,51 @@ export class ModelDirectory extends LitElement {
                     encodeURIComponent(r.id) +
                     '/used-by' +
                     (action === 'Set default' ? '?following_default=true' : ''),
-                  new AbortController().signal
+                  review.controller.signal
                 )
               )
           ))
         );
       }
-      if (this.review === review) this.review = { ...review, impact };
+      if (this.review !== review) return;
+      const ready = { ...review, impact };
+      this.review = ready;
+      if (destructive(action)) {
+        const confirmed = await this.confirmRemoval(ready);
+        if (this.review !== ready) return;
+        if (confirmed) await this.apply();
+        else this.close();
+      }
     } catch {
-      if (this.review === review)
+      if (this.review?.controller === review.controller)
         this.review = {
           ...review,
           error: 'Could not check the affected models. Try again.',
         };
     }
+  }
+  private confirmRemoval(review: Review): Promise<boolean> {
+    const remove = review.action === 'Remove credential';
+    const label = remove
+      ? 'Remove credential'
+      : review.rows.length === 1
+        ? 'Delete model'
+        : 'Delete models';
+    const content = document.createElement('div');
+    content.style.overflowWrap = 'anywhere';
+    render(this.renderImpact(review), content);
+    return confirmDialog({
+      title: label + '?',
+      message: remove
+        ? 'This model keeps its settings but loses its sign-in. Calls that need this credential will stop. Other models keep their sign-in.'
+        : 'Disabled flows will lose their model. Deletion cannot be undone.',
+      content,
+      confirmLabel: label,
+      variant: 'danger',
+      consoleForm: true,
+      returnFocusOnCancel: this.origin,
+      signal: review.controller.signal,
+    });
   }
   private async apply(): Promise<void> {
     const review = this.review;
@@ -393,7 +453,7 @@ export class ModelDirectory extends LitElement {
       }
       if (action === 'Delete') {
         for (const target of rows) {
-          if (this.review !== review) break;
+          if (this.review !== review || !this.can('delete_ai_models')) return;
           await deleteAIModel(target.id);
           removed++;
           this.selected.delete(target.id);
@@ -405,15 +465,17 @@ export class ModelDirectory extends LitElement {
         if (!(await getAIModel(row.id)).is_default) throw new Error();
         const affected = await readModel<AIModelUsedByResponse>(
           '/' + encodeURIComponent(row.id) + '/used-by?following_default=true',
-          new AbortController().signal
+          review.controller.signal
         );
+        if (this.review !== review) return;
         this.message =
           row.name +
           ' is the default. ' +
           affected.flows.length +
           ' visible flows follow it.';
       } else {
-        const before = await getAIModel(row.id);
+        const before =
+          action === 'Rotate credential' ? await getAIModel(row.id) : undefined;
         if (this.review !== review) return;
         if (action === 'Remove credential') {
           const response = await fetchWithAuth(
@@ -422,12 +484,15 @@ export class ModelDirectory extends LitElement {
           );
           if (!response.ok) throw new Error();
         } else await updateAIModel(row.id, { api_key: replacement }, true);
+        if (this.review !== review) return;
         const saved = await getAIModel(row.id);
+        if (this.review !== review) return;
         if (
           action === 'Remove credential'
-            ? saved.has_api_key
+            ? saved.has_api_key !== false || !!saved.credentials_secret_id
             : !saved.has_api_key ||
-              saved.credentials_secret_id === before.credentials_secret_id
+              !saved.credentials_secret_id ||
+              saved.credentials_secret_id === before?.credentials_secret_id
         )
           throw new Error();
         this.message =
@@ -437,7 +502,7 @@ export class ModelDirectory extends LitElement {
               row.name +
               '. Connection not yet verified.';
       }
-      this.close();
+      if (this.review === review) this.close();
     } catch (error) {
       if (this.review === review)
         this.review = {
@@ -464,57 +529,81 @@ export class ModelDirectory extends LitElement {
       }
     }
   }
+  private renderImpact({ action, rows, impact }: Review): unknown {
+    const credential =
+      action === 'Remove credential' || action === 'Rotate credential';
+    return html`${rows.map(
+      (row, i) =>
+        html`<p>
+            <strong>${row.name}</strong> · ${row.alias || row.identifier}
+          </p>
+          ${
+            impact
+              ? html`<p>
+                  ${action === 'Set default' ? 'Visible flows without a pinned model' : 'Visible flows and agents'}
+                  ·
+                  ${[...impact[i].flows, ...impact[i].agents].map((f) => f.name).join(', ') || 'None listed'}${impact[i].truncated ? ' · More may be affected' : ''}
+                </p>`
+              : nothing
+          }`
+    )}
+    ${
+      impact && rows.length === 1
+        ? html` ${
+            credential
+              ? html`<p>Model ID · ${rows[0].id}</p>
+                  ${impact[0].shared_credential_models?.length ? html`<p>Other models that keep this sign-in · ${impact[0].shared_credential_models.map((m) => m.name).join(', ')}</p>` : nothing}`
+              : nothing
+          }
+          ${modelAccess(rows[0].alias || rows[0].identifier, !!rows[0].alias && !destructive(action))}`
+        : nothing
+    }`;
+  }
   private renderReview(review: Review): unknown {
     const { action, rows, impact } = review;
-    const credential = action.endsWith('credential');
-    const danger = action === 'Delete' || action === 'Remove credential';
+    if (destructive(action)) {
+      if (review.error)
+        return html`<p role="alert">
+          ${review.error}
+          <sl-button size="small" @click=${() => this.prepare(action, rows)}
+            >Try again</sl-button
+          >
+          <sl-button size="small" @click=${() => this.close()}
+            >Cancel</sl-button
+          >
+        </p>`;
+      return !impact || this.busy
+        ? html`<p role="status">
+            ${this.busy ? 'Saving…' : 'Checking affected models…'}
+          </p>`
+        : nothing;
+    }
     return html`<sl-dialog
       class="console-form"
-      open
       label=${action}
       @sl-request-close=${(e: Event) => {
         if (this.busy) e.preventDefault();
         else this.close();
       }}
     >
-      ${rows.map(
-        (row, i) =>
-          html`<p>
-              <strong>${row.name}</strong> · ${row.alias || row.identifier}
-            </p>
-            ${
-              impact
-                ? html`<p>
-                    ${action === 'Set default' ? 'Visible flows without a pinned model' : 'Visible flows and agents'}
-                    ·
-                    ${[...impact[i].flows, ...impact[i].agents].map((f) => f.name).join(', ') || 'None listed'}${impact[i].truncated ? ' · More may be affected' : ''}
-                  </p>`
-                : nothing
-            }`
-      )}
-      ${
-        impact && rows.length === 1
-          ? html` ${
-              credential
-                ? html`<p>Model ID · ${rows[0].id}</p>
-                    ${impact[0].shared_credential_models?.length ? html`<p>Other models that keep this sign-in · ${impact[0].shared_credential_models.map((m) => m.name).join(', ')}</p>` : nothing}`
-                : nothing
-            }
-            ${modelAccess(rows[0].alias || rows[0].identifier, !!rows[0].alias && !danger)}`
-          : nothing
-      }
+      ${this.renderImpact(review)}
       ${!impact && !review.error ? html`<p class="sketch" aria-label="Checking consumers"></p>` : nothing}
       ${
-        credential
+        action === 'Rotate credential'
           ? html`<p>
-                ${danger ? 'Only this model loses its sign-in. Calls that need it will stop.' : 'Only this model will use the replacement sign-in.'}
-                Other models keep their own sign-in.
+                Only this model will use the replacement sign-in. Other models
+                keep their own sign-in.
               </p>
-              ${!danger ? html`<sl-input label="Replacement API key" type="password" autocomplete="new-password" @sl-input=${(e: Event) => (this.replacement = (e.target as HTMLInputElement).value)}></sl-input>` : nothing}`
+              <sl-input
+                autofocus
+                label="Replacement API key"
+                type="password"
+                autocomplete="new-password"
+                @sl-input=${(e: Event) => (this.replacement = (e.target as HTMLInputElement).value)}
+              ></sl-input>`
           : nothing
       }
       ${action === 'Set default' ? html`<p>Flows that follow the account default will use ${rows[0].name} on their next run. Pinned flows keep their model.</p>` : nothing}
-      ${action === 'Delete' ? html`<p>Disabled flows will lose this model. This cannot be undone.</p>` : nothing}
       ${review.error ? html`<p role="alert">${review.error}</p>` : nothing}
       <sl-button
         slot="footer"
@@ -524,7 +613,7 @@ export class ModelDirectory extends LitElement {
       >
       <sl-button
         slot="footer"
-        variant=${danger ? 'danger' : 'primary'}
+        variant="primary"
         ?disabled=${this.busy || (!impact && !review.error)}
         @click=${() => (impact ? this.apply() : this.prepare(action, rows))}
         >${this.busy ? 'Checking…' : !impact && review.error ? 'Try again' : action}</sl-button
@@ -540,38 +629,71 @@ export class ModelDirectory extends LitElement {
   private actions(row: ModelRow): unknown {
     const own = row.ownership === 'Account';
     const edit = own && this.can('edit_ai_models');
+    const remove = edit && row.configured > 0;
+    const rotate = remove && row.rotatable;
+    const canDelete = own && this.can('delete_ai_models');
+    const repair = row.credentials === 'Repair';
     const button = (action: Action) =>
       html`<sl-button
         size="small"
-        variant=${action === 'Delete' || action === 'Remove credential' ? 'danger' : 'default'}
+        variant=${destructive(action) ? 'danger' : 'default'}
         outline
+        ?loading=${this.review?.action === action && this.review.rows.includes(row) && !this.review.impact && !this.review.error}
         @click=${(e: Event) => {
           this.origin = e.currentTarget as HTMLElement;
           void this.prepare(action, [row]);
         }}
-        >${action}</sl-button
+        >${action === 'Delete' ? 'Delete model' : action}</sl-button
       >`;
-    return html`<p>
+    const alerts =
+      row.failures || row.unpriced || repair
+        ? html`<a href=${this.href(row, { tab: 'usage' })}>Review alerts</a>`
+        : nothing;
+    return html` ${
+        repair
+          ? html`<div>
+              <strong>Sign-in failed.</strong>
+              ${
+                !edit
+                  ? 'Ask an account admin to check this model’s sign-in.'
+                  : rotate
+                    ? 'Rotate the credential to replace the API key for this model only.'
+                    : 'Check the sign-in settings in Edit model.'
+              }
+            </div>`
+          : nothing
+      }
+      <div>
         ${row.alias || row.identifier} · ${row.ownership} ·
         ${row.kind === 'tts' ? 'Text to speech' : row.kind === 'stt' ? 'Speech to text' : 'Inference'}
-        · ${row.alias ? 'Gateway enabled' : 'Gateway off'} · Sign-in
-        ${row.credentials.toLowerCase()}
-      </p>
+        · ${row.alias ? 'Gateway enabled' : 'Gateway off'}
+        ${repair ? nothing : ' · Sign-in ' + row.credentials.toLowerCase()}
+      </div>
       ${
         row.requests != null
-          ? html`<p>
-              ${number(row.requests)} requests · ${number(row.failures)} failed
-              · ${number(row.unpriced)} unpriced · ${number(row.sessions)}
-              active sessions
-              ${row.last_request ? ' · Last request ' + formatLocalDateTime(row.last_request) : ''}${row.last_failure ? ' · Last failure ' + formatLocalDateTime(row.last_failure) : ''}
-            </p>`
+          ? html`<div>
+                ${row.failures ? html`<strong>${row.failures.toLocaleString()} of ${row.requests.toLocaleString()} ${row.requests === 1 ? 'request' : 'requests'} failed in the selected period</strong>` : html`${number(row.requests)} ${row.requests === 1 ? 'request' : 'requests'} · 0 failed`}
+                · ${number(row.unpriced)} unpriced · ${number(row.sessions)}
+                active ${row.sessions === 1 ? 'session' : 'sessions'}
+              </div>
+              ${
+                row.last_request || row.last_failure
+                  ? html`<div
+                      style="color:var(--console-meta-color);font-size:var(--console-text-meta)"
+                    >
+                      ${row.last_request ? 'Last request ' + formatLocalDateTime(row.last_request) : ''}
+                      ${row.last_request && row.last_failure ? ' · ' : ''}
+                      ${row.last_failure ? 'Last failure ' + formatLocalDateTime(row.last_failure) : ''}
+                    </div>`
+                  : nothing
+              }`
           : nothing
       }
       <div
-        style="display:flex;flex-wrap:wrap;gap:var(--sl-spacing-small);align-items:center"
+        style="display:flex;flex-wrap:wrap;gap:var(--sl-spacing-small);align-items:center;margin-top:var(--sl-spacing-small)"
       >
+        ${alerts} ${repair && rotate ? button('Rotate credential') : nothing}
         <a href=${this.href(row)}>Open model</a>
-        ${row.failures || row.unpriced || row.credentials === 'Repair' ? html`<a href=${this.href(row, { tab: 'usage' })}>Review alerts</a>` : nothing}
         ${edit && this.prices ? html`<a href=${this.href(row, { pricing: 'edit' })}>Edit price</a>` : nothing}
         ${edit ? button('Edit model') : nothing}
         ${edit && !row.default ? button('Set default') : nothing}
@@ -588,10 +710,40 @@ export class ModelDirectory extends LitElement {
               >`
             : nothing
         }
-        ${edit && row.configured && row.rotatable ? button('Rotate credential') : nothing}
-        ${edit && row.configured ? button('Remove credential') : nothing}
-        ${own && this.can('delete_ai_models') ? button('Delete') : nothing}
-      </div>`;
+        ${!repair && rotate ? button('Rotate credential') : nothing}
+      </div>
+      ${
+        remove || canDelete
+          ? html`<details
+              style="margin-top:var(--sl-spacing-large);border-top:1px solid var(--console-hairline)"
+            >
+              <summary style="cursor:pointer;line-height:var(--hit)">
+                Removal options
+              </summary>
+              ${
+                remove
+                  ? html`<div style="margin-block:var(--sl-spacing-small)">
+                      <div>Keep the model and disconnect its sign-in.</div>
+                      ${button('Remove credential')}
+                    </div>`
+                  : nothing
+              }
+              ${
+                canDelete
+                  ? html`<div style="margin-block:var(--sl-spacing-small)">
+                      <div>Permanently delete the model from this account.</div>
+                      ${button('Delete')}
+                    </div>`
+                  : nothing
+              }
+            </details>`
+          : nothing
+      }`;
+  }
+  private wrappingFact(value: string): unknown {
+    return html`<span style="white-space:normal;overflow-wrap:anywhere"
+      >${value}</span
+    >`;
   }
   private row(row: ModelRow, rows: readonly ModelRow[] = []): ConsoleRow {
     const status =
@@ -620,6 +772,8 @@ export class ModelDirectory extends LitElement {
         connection: row.connection,
         range: this.range,
       });
+      const signIn = signInFact(row);
+      const source = priceLabels[row.price] ?? 'Unknown';
       return {
         id: row.id,
         name: providerName(row, rows),
@@ -627,10 +781,15 @@ export class ModelDirectory extends LitElement {
         facts: [
           chip,
           formatCount(row.models),
-          signInFact(row),
-          priceLabels[row.price] ?? 'Unknown',
+          this.wrappingFact(signIn),
+          this.wrappingFact(source),
         ],
-        actions: html`<p>
+        detailFacts: false,
+        actions: html`<div style="display:var(--provider-details,block)">
+            <div>Sign-in · ${signIn}</div>
+            <div>Price source · ${source}</div>
+          </div>
+          <p>
             ${row.route ? row.route + ' · ' : ''}${row.ownership} ·
             ${row.failures} failing · ${row.unpriced} unpriced.
             ${row.quote ? 'Catalog prices can be refreshed.' : ''} Each model
@@ -675,21 +834,37 @@ export class ModelDirectory extends LitElement {
       href,
       warm,
       annotation: selector,
-      facts: [chip, price, ...this.columns.map((key) => facts[key])],
-      actions,
+      facts: [
+        chip,
+        this.wrappingFact(price),
+        ...this.columns.map((key) => this.wrappingFact(facts[key])),
+      ],
+      detailFacts: false,
+      actions: html`<div style="display:var(--model-details,block)">
+          ${this.columns.map((key) => html`<div>${key[0].toUpperCase() + key.slice(1)} · ${facts[key]}</div>`)}
+        </div>
+        ${actions}`,
       content:
         this.cards && !this.embedded
           ? html`<div
               style="padding:var(--sl-spacing-medium);line-height:1.75;overflow-wrap:anywhere"
             >
-              <a href=${href} @pointerenter=${warm} @focus=${warm}>${name}</a>
+              <a
+                style="display:inline-flex;align-items:center;min-height:var(--hit)"
+                href=${href}
+                @pointerenter=${warm}
+                @focus=${warm}
+                >${name}</a
+              >
               ${chip} ${selector}
               <div>
                 ${price} · ${row.provider} · ${number(row.tokens)} tokens ·
                 ${money(row.cost)} est.
               </div>
-              <details>
-                <summary>Details and actions</summary>
+              <details class="details">
+                <summary style="cursor:pointer;line-height:var(--hit)">
+                  Details and actions
+                </summary>
                 ${actions}
               </details>
             </div>`
@@ -835,11 +1010,13 @@ export class ModelDirectory extends LitElement {
               </button>
               <button
                 ?disabled=${!this.selected.size}
-                @click=${() =>
-                  this.prepare(
+                @click=${(event: Event) => {
+                  this.origin = event.currentTarget as HTMLElement;
+                  void this.prepare(
                     'Delete',
                     this.pager!.rows.filter((r) => this.selected.has(r.id))
-                  )}
+                  );
+                }}
               >
                 Review deletion (${this.selected.size})
               </button>
@@ -990,8 +1167,34 @@ export class ModelDirectory extends LitElement {
       fieldset.columns[disabled] {
         opacity: 0.6;
       }
+      :host {
+        container-type: inline-size;
+      }
       console-windowed-list {
+        --model-details: block;
+        --provider-details: block;
+        --sl-input-height-small: var(--hit);
         --console-list-height: calc(100dvh - 21rem);
+      }
+      /* The list renders details in its own shadow root. Match its column
+         collapse and keep the sign-in and source pair in compact panes. */
+      @media (min-width: 1200px) {
+        @container (width > 620px) {
+          console-windowed-list {
+            --model-details: none;
+          }
+        }
+        @container (min-width: 60rem) {
+          console-windowed-list {
+            --provider-details: none;
+          }
+        }
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        .console-form::part(close-button__base) {
+          min-height: 44px;
+          min-width: 44px;
+        }
       }
       :host([nested]) console-windowed-list {
         --console-list-height: 40dvh;

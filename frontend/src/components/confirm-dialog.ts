@@ -89,9 +89,11 @@ export class ConfirmDialog extends LitElement {
         sl-dialog[data-console-form] {
           --sl-input-height-medium: 44px;
         }
+        sl-dialog[data-console-form] sl-button::part(base),
         sl-dialog[data-console-form]::part(close-button__base) {
           min-height: 44px;
           min-width: 44px;
+          align-items: center;
         }
       }
       .message {
@@ -241,6 +243,8 @@ export class ConfirmDialog extends LitElement {
           const trigger = this.returnFocusOnCancel;
           this.returnFocusOnCancel = undefined;
           if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+          if (options.consoleForm && this.options === options)
+            this.options = null;
         }}
       >
         <span slot="label" id="confirm-dialog-title">${options.title}</span>

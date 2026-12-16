@@ -2,6 +2,8 @@ import { setViewport } from '@web/test-runner-commands';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import '../../setup-tests';
+import { answerConfirmDialog } from '../../utils/test-confirm-dialog';
+import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import { invalidateApiCaches } from '../../api';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
@@ -87,10 +89,13 @@ const at = (path: string) => history.replaceState(null, '', path);
 describe('Scoped model directory and budgets', () => {
   let original: string;
   let cache: ConsoleReadCache;
+  let entries: Partial<ModelRow>[];
   let paths: string[];
   let writes: { path: string; data: Payload }[];
   let priceEnabled: boolean;
   let failed: boolean;
+  let impactFailed: boolean;
+  let detached: boolean;
   let replaced: boolean;
   function session(permissions: string[] | null = null): void {
     cache = new ConsoleReadCache({
@@ -109,10 +114,13 @@ describe('Scoped model directory and budgets', () => {
     setNewConsoleForTest(true);
     session();
     at('/console/models');
+    entries = [row];
     paths = [];
     writes = [];
     priceEnabled = true;
     failed = false;
+    impactFailed = false;
+    detached = false;
     replaced = false;
     sinon.stub(unifiedWebSocketManager, 'connect').resolves();
     sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {});
@@ -143,12 +151,25 @@ describe('Scoped model directory and budgets', () => {
             cost: null,
             unpriced: 1,
           });
-        return json({ items: [row], next_cursor: null });
+        return json({ items: entries, next_cursor: null });
       }
       if (path.endsWith('/catalog-price'))
         return json({ source: 'none', price: {} });
       if (path.endsWith('/ai-models')) return json(model);
+      if (
+        path.endsWith('/ai-models/model/credentials') &&
+        init?.method === 'DELETE'
+      ) {
+        detached = true;
+        return new Response(null, { status: 204 });
+      }
       if (path.endsWith('/ai-models/model')) {
+        if (detached)
+          return json({
+            ...model,
+            has_api_key: false,
+            credentials_secret_id: null,
+          });
         if (init?.method === 'PUT') replaced = true;
         return json({
           ...model,
@@ -164,7 +185,16 @@ describe('Scoped model directory and budgets', () => {
           fetch_supported: false,
         });
       if (path.endsWith('/summary')) return json(summary);
-      if (path.endsWith('/used-by')) return json({ agents: [], flows: [] });
+      if (path.endsWith('/used-by'))
+        return impactFailed
+          ? json({}, 503)
+          : json({
+              agents: [],
+              flows: [],
+              shared_credential_models: [
+                { id: 'other', name: 'Another model' },
+              ],
+            });
       if (path.endsWith('/runtime-sessions'))
         return json({
           total: 1,
@@ -229,6 +259,7 @@ describe('Scoped model directory and budgets', () => {
     });
   });
   afterEach(() => {
+    resetConfirmDialogForTests();
     at(original);
     setConsoleSession(null);
     resetConsolePreferencesForTest();
@@ -255,6 +286,321 @@ describe('Scoped model directory and budgets', () => {
       () => !second.shadowRoot!.querySelector('console-windowed-list')
     );
   });
+  async function expandModel(): Promise<{
+    directory: LitElement;
+    details: HTMLElement;
+  }> {
+    const directory = await fixture<LitElement>(
+      html`<model-directory></model-directory>`
+    );
+    const table = directory.shadowRoot!.querySelector('console-windowed-list')!;
+    const expand = () =>
+      table.shadowRoot!.querySelector<HTMLButtonElement>('.action button');
+    await waitUntil(() => !!expand());
+    expand()!.click();
+    await table.updateComplete;
+    return {
+      directory,
+      details: table.shadowRoot!.querySelector<HTMLElement>('.details')!,
+    };
+  }
+
+  for (const page of ['Models', 'Providers']) {
+    it(`focuses the ${page} heading on entry and leaves later focus alone`, async () => {
+      at(page === 'Models' ? '/console/models' : '/console/models/providers');
+      const host = await fixture<AIModelsView>(
+        html`<ai-models-view></ai-models-view>`
+      );
+      const directory = host.shadowRoot!.querySelector('model-directory')!;
+      const root = directory.shadowRoot!;
+      const title = root
+        .querySelector('view-header')!
+        .shadowRoot!.querySelector('h1')!;
+      expect(title.textContent!.trim()).to.equal(page);
+      expect(title.matches(':focus')).to.equal(true);
+      const search =
+        root.querySelector<HTMLInputElement>('input[type=search]')!;
+      search.focus();
+      await waitUntil(() => content(directory).includes('111 of 120'));
+      expect(search.matches(':focus')).to.equal(true);
+    });
+  }
+
+  it('explains sign-in failure without repeating visible columns or suggesting removal as repair', async () => {
+    await setViewport({ width: 1440, height: 900 });
+    entries = [
+      { ...row, health: 'Failing', credentials: 'Repair', failures: 1 },
+    ];
+    const { details } = await expandModel();
+    expect(details.innerText).to.include('Sign-in failed');
+    expect(details.innerText).to.include('replace the API key for this model');
+    await waitUntil(() => !details.innerText.includes('Provider ·'));
+    expect(details.innerText).not.to.match(
+      /(Health|Price|Provider|Cost|Tokens) ·/
+    );
+    const actions = [...details.querySelectorAll('sl-button')];
+    expect(actions[0].textContent!.trim()).to.equal('Rotate credential');
+    expect(details.querySelector('a[href*="tab=usage"]')).to.exist;
+    const removal = details.querySelector('details')!;
+    expect(removal.open).to.be.false;
+    expect(
+      removal.querySelectorAll('sl-button[variant=danger][outline]')
+    ).to.have.length(2);
+    expect(details.innerText).not.to.include('Delete model');
+    expect(details.innerText).not.to.include('Remove credential');
+    expect(writes).to.be.empty;
+  });
+
+  for (const [width, pane] of [
+    [390, 340],
+    [820, 720],
+    [1440, 550],
+  ]) {
+    it(`keeps hidden model facts in a ${pane}px pane at ${width}px`, async () => {
+      await setViewport({ width, height: 900 });
+      entries = [
+        { ...row, health: 'Failing', failures: 1, tokens: 92, cost: null },
+      ];
+      const { directory, details } = await expandModel();
+      directory.style.width = pane + 'px';
+      await waitUntil(() => details.innerText.includes('Provider · Custom'));
+      expect(details.innerText).to.contain('Tokens · 92');
+      expect(details.innerText).to.contain('Cost · Unknown');
+      expect(details.innerText).not.to.include('Health ·');
+      expect(details.innerText).not.to.include('Sign-in failed');
+      expect(details.innerText).to.include('selected period');
+      if (width === 1440) {
+        directory.style.width = '1100px';
+        await waitUntil(() => !details.innerText.includes('Tokens ·'));
+      }
+    });
+  }
+
+  it('uses the available repair path without requesting a key for another sign-in type', async () => {
+    entries = [
+      { ...row, credentials: 'Repair', rotatable: false, requests: null },
+    ];
+    const { details } = await expandModel();
+    expect(details.innerText).to.include('Sign-in failed');
+    expect(details.innerText).to.include('sign-in settings in Edit model');
+    expect(details.textContent).not.to.include('Rotate credential');
+    expect(details.textContent).not.to.include('0 failed');
+  });
+
+  it('keeps review available without edit rights or price overrides', async () => {
+    session(['view_ai_models']);
+    priceEnabled = false;
+    entries = [{ ...row, credentials: 'Repair', health: 'Failing' }];
+    const { details } = await expandModel();
+    expect(details.innerText).to.include('Sign-in failed');
+    expect(details.innerText).to.include('account admin');
+    expect(details.innerText).to.include('Review alerts');
+    expect(details.querySelector('sl-button, details')).to.equal(null);
+    expect(details.textContent).not.to.include('Edit price');
+    expect(writes).to.be.empty;
+  });
+
+  async function removalTrigger(
+    label: string
+  ): Promise<{ trigger: HTMLElement; directory: LitElement }> {
+    await setViewport({ width: 390, height: 844 });
+    const { details, directory } = await expandModel();
+    details.querySelector('details')!.open = true;
+    const trigger = [...details.querySelectorAll('sl-button')].find(
+      (b) => b.textContent!.trim() === label
+    );
+    expect(trigger, label).to.exist;
+    return { trigger: trigger!, directory };
+  }
+  for (const action of ['Remove credential', 'Delete model']) {
+    it(`requires shared confirmation for ${action} and cancels it on scope loss`, async () => {
+      const { trigger } = await removalTrigger(action);
+      trigger.click();
+      const dialog = () =>
+        document
+          .querySelector('confirm-dialog')
+          ?.shadowRoot?.querySelector('sl-dialog[open]');
+      await waitUntil(() => !!dialog());
+      expect(dialog()!.getAttribute('role')).to.equal('alertdialog');
+      for (const button of dialog()!.querySelectorAll('sl-button')) {
+        expect(button.offsetHeight).to.be.at.least(44);
+      }
+      expect(dialog()!.textContent).to.contain(row.name);
+      expect(dialog()!.textContent).to.contain('Visible flows and agents');
+      expect(dialog()!.textContent).to.contain('What this allows');
+      expect(dialog()!.textContent).to.contain(
+        action === 'Remove credential' ? 'keeps' : 'cannot be undone'
+      );
+      cache.dispose();
+      await waitUntil(() => !dialog());
+      expect(writes).to.be.empty;
+    });
+
+    it(`sends only the confirmed ${action} operation`, async () => {
+      const { trigger } = await removalTrigger(action);
+      trigger.click();
+      await answerConfirmDialog(false);
+      expect(writes).to.be.empty;
+      trigger.click();
+      await answerConfirmDialog(true);
+      await waitUntil(() => writes.length > 0);
+      expect(writes.map((r) => r.path)).to.deep.equal([
+        '/api/v1/ai-models/model' +
+          (action === 'Remove credential' ? '/credentials' : ''),
+      ]);
+    });
+  }
+
+  it('defers heading focus to a deep-linked form', async () => {
+    at('/console/models?dialog=add');
+    const directory = await fixture<LitElement>(
+      html`<model-directory></model-directory>`
+    );
+    const title = directory
+      .shadowRoot!.querySelector('view-header')!
+      .shadowRoot!.querySelector('h1')!;
+    expect(title.matches(':focus')).to.equal(false);
+    expect(directory.shadowRoot!.querySelector('add-model')).to.exist;
+  });
+
+  it('drops the scoped confirmation when leaving the directory', async () => {
+    const { trigger, directory } = await removalTrigger('Delete model');
+    trigger.click();
+    await waitUntil(
+      () =>
+        !!document
+          .querySelector('confirm-dialog')
+          ?.shadowRoot?.querySelector('sl-dialog[open]')
+    );
+    directory.remove();
+    await waitUntil(
+      () =>
+        !document
+          .querySelector('confirm-dialog')
+          ?.shadowRoot?.querySelector('sl-dialog')
+    );
+    expect(writes).to.be.empty;
+  });
+
+  it('only repeats provider facts that would be lost and does not steal focus in a nested list', async () => {
+    at('/console/models/providers');
+    await setViewport({ width: 1440, height: 900 });
+    const { details, directory } = await expandModel();
+    const trigger = details.parentElement!.querySelector('button')!;
+    trigger.focus();
+    await waitUntil(
+      () =>
+        !!details
+          .querySelector('model-directory')
+          ?.shadowRoot?.querySelector('console-windowed-list')
+          ?.shadowRoot?.querySelector('.data')
+    );
+    expect(trigger.matches(':focus')).to.equal(true);
+    await waitUntil(() => !details.innerText.includes('Sign-in ·'));
+    expect(details.innerText).not.to.include('Price source ·');
+    directory.style.width = '550px';
+    await waitUntil(() =>
+      details.innerText.includes('Sign-in · 1 stored credential')
+    );
+    expect(details.innerText).to.include('Price source · No price');
+  });
+
+  it('requires a new impact check after refusal and verifies the detached credential', async () => {
+    impactFailed = true;
+    const { directory, details } = await expandModel();
+    details.querySelector('details')!.open = true;
+    const trigger = details.querySelector<HTMLElement>(
+      'sl-button[variant=danger]'
+    )!;
+    trigger.click();
+    await waitUntil(() => content(directory).includes('Could not check'));
+    expect(writes).to.be.empty;
+    expect(document.querySelector('confirm-dialog')).to.equal(null);
+    impactFailed = false;
+    button(directory, 'Try again').click();
+    const question = await answerConfirmDialog(true);
+    expect(question).to.include(
+      'Other models that keep this sign-in · Another model'
+    );
+    await waitUntil(() =>
+      content(directory).includes('Credential removed from Review model')
+    );
+    expect(paths.filter((path) => path.endsWith('/used-by'))).to.have.length(2);
+    expect(writes).to.have.length(1);
+  });
+
+  it('never sends a blank replacement or turns it into removal', async () => {
+    const { directory, details } = await expandModel();
+    const trigger = [...details.querySelectorAll('sl-button')].find(
+      (b) => b.textContent!.trim() === 'Rotate credential'
+    )!;
+    trigger.click();
+    await waitUntil(() => content(directory).includes('Visible flows'));
+    field(directory, 'sl-input', '   ');
+    button(directory, 'Rotate credential').click();
+    await waitUntil(() =>
+      content(directory).includes('Enter a replacement key.')
+    );
+    expect(writes).to.be.empty;
+    button(directory, 'Cancel').click();
+    expect(trigger.matches(':focus-within')).to.equal(true);
+  });
+
+  it('keeps rotation, removal and deletion within their respective permissions', async () => {
+    session(['view_ai_models', 'delete_ai_models']);
+    entries = [
+      { ...row, ownership: 'Built-in' },
+      { ...row, id: 'second', ownership: 'Shared' },
+      { ...row, id: 'third' },
+    ];
+    const { details, directory } = await expandModel();
+    expect(details.querySelector('sl-button')).to.equal(null);
+    const list = directory.shadowRoot!.querySelector('console-windowed-list')!;
+    const expand =
+      list.shadowRoot!.querySelectorAll<HTMLButtonElement>('.action button');
+    expand[1].click();
+    await list.updateComplete;
+    expect(list.shadowRoot!.querySelector('.details sl-button')).to.equal(null);
+    expand[2].click();
+    await list.updateComplete;
+    const actions = [
+      ...list.shadowRoot!.querySelectorAll('.details sl-button'),
+    ];
+    expect(actions.map((a) => a.textContent!.trim())).to.deep.equal([
+      'Delete model',
+    ]);
+    expect(writes).to.be.empty;
+  });
+
+  it('keeps bulk deletion behind a single review of the affected account models', async () => {
+    entries = [
+      row,
+      { ...row, name: 'Second model', id: 'second' },
+      { ...row, id: 'shared', ownership: 'Shared', name: 'Shared model' },
+    ];
+    const directory = await fixture<LitElement>(
+      html`<model-directory></model-directory>`
+    );
+    await waitUntil(() => content(directory).includes('111 of 120'));
+    for (const action of [
+      'Select models',
+      'Select loaded',
+      'Review deletion (2)',
+    ]) {
+      const trigger = [
+        ...directory.shadowRoot!.querySelectorAll('button'),
+      ].find((b) => b.textContent!.trim() === action)!;
+      trigger.click();
+      await directory.updateComplete;
+    }
+    const question = await answerConfirmDialog(false);
+    expect(question).to.contain('Delete models?');
+    expect(question).to.contain('Second model');
+    expect(question).to.contain(row.name);
+    expect(question).not.to.contain('Shared model');
+    expect(writes).to.be.empty;
+  });
+
   it('keeps the card view and a labelled column chooser on Models', async () => {
     const host = await fixture<AIModelsView>(
       html`<ai-models-view></ai-models-view>`
@@ -592,6 +938,9 @@ describe('provider rows', () => {
 
   it('says how many credentials are stored in words', () => {
     expect(signInFact(row('a'))).to.equal('1 stored credential');
+    expect(signInFact(row('a', { credentials: 'Repair' }))).to.equal(
+      'Failed · 1 stored credential'
+    );
     expect(signInFact(row('a', { configured: 2 }))).to.equal(
       '2 stored credentials'
     );
