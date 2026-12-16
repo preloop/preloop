@@ -69,6 +69,8 @@ class Decisions:
         None
     )
 
+    approval_ids: tuple[str, ...] = ()
+
     def covers(self, row: models.AgentHold) -> bool:
         """A requester decision never satisfies an independent workflow."""
         return (
@@ -79,6 +81,27 @@ class Decisions:
         )
 
 
+def batch_payload(
+    item: dict[str, Any], payload: dict[str, Any], approvals: list[str]
+) -> dict[str, Any]:
+    """Bind the final hold to the approved call, its route and its position."""
+    route = item["policy"].get("route")
+    workflows = set(payload["workflows"])
+    if item["policy"]["workflow"]:
+        if not route or len(approvals) != 1 or workflows - {route["id"]}:
+            raise ToolError("Missing workflow proof.")
+        workflows.add(route["id"])
+    elif approvals or workflows:
+        raise ToolError("Unexpected workflow proof.")
+    return {
+        **payload,
+        "workflows": sorted(workflows),
+        "plan_id": item["plan_id"],
+        "plan_index": item["index"],
+        **({"approval_ids": approvals} if approvals else {}),
+    }
+
+
 def freeze(
     db: Session,
     account_id: UUID,
@@ -86,9 +109,11 @@ def freeze(
     request_id: UUID,
     payload: dict[str, Any],
     revision: str,
+    *,
+    expires_at: datetime | None = None,
 ) -> str:
     """Persist the reviewed payload and return its stable server digest."""
-    expires = datetime.now(UTC) + timedelta(minutes=10)
+    expires = expires_at or datetime.now(UTC) + timedelta(minutes=10)
     frozen = {**payload, "expires_at": expires.isoformat()}
     row = agent_hold.freeze(
         db,

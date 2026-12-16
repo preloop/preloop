@@ -45,6 +45,11 @@ def record_change(
         "change_id": str(change_id),
         "request_id": str(row.request_id),
         "decision_digest": row.digest,
+        **(
+            {"approval_ids": payload["approval_ids"]}
+            if payload.get("approval_ids")
+            else {}
+        ),
         "change": change,
         **inverse,
     }

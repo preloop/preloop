@@ -145,6 +145,7 @@ def committed_receipts(db: Session, hold: models.AgentHold) -> list[dict[str, st
             or receipt["object_id"] != change["id"]
             or not event.details
             or event.details.get("decision_digest") != hold.digest
+            or event.details.get("approval_ids") != hold.payload.get("approval_ids")
             or event.details.get("request_id") != str(hold.request_id)
             or event.details.get("operation_id") != hold.payload["operation_id"]
             or event.details.get("change") != change
