@@ -3,6 +3,7 @@ import {
   ApiError,
   getFeatures,
   getUserProfile,
+  hasConsoleIdentity,
   getAccountDetails,
   isTokenRefresh,
   type UserProfile,
@@ -14,6 +15,7 @@ import {
   patchConsolePreferences,
 } from '../console-preferences-api';
 import type { Membership } from '../hierarchy-api';
+import { beginOverviewShell } from './overview-bootstrap';
 import { approvalStatusParam } from './list-filter-url';
 import type { PinDescriptor } from '../console-pins';
 import { LOCATION_CHANGED, router } from '../router';
@@ -156,37 +158,39 @@ function reset(): void {
 
 interface ConsoleFrame {
   profile: UserProfile | null;
+  profileDenied: boolean;
   features: FeaturesResponse | null;
   accountName: string;
   memberships?: Membership[] | null;
 }
 
-/** Start the three identity reads and the account label in the same turn.
- * The router and the shell share this one boot, including an older server's
- * missing preference. No credential or display choice goes into storage.
- */
+/** Share one membership check between the router and shell. */
 async function readFrame(): Promise<ConsoleFrame> {
-  // Start the passive authorization read alongside the choice. Only a
-  // matching new-frame scope may consume it, once, via loadNavigation.
   const { signal } = identity;
-  const signedIn = localStorage.getItem('accessToken');
-  const mask = signedIn ? fetchConsoleNavigation(signal) : undefined;
-  // A slow preference must not leave the speculative read unhandled.
-  void mask?.catch(() => undefined);
-  const account = signedIn
-    ? getAccountDetails({ passive: true }).catch(() => null)
-    : null;
-  const [profile, features] = await Promise.all([
-    getUserProfile().catch(() => null),
+  let profileDenied = false;
+  const [user, features] = await Promise.all([
+    getUserProfile().catch((error: unknown) => {
+      profileDenied = error instanceof ApiError && error.status === 403;
+      return null;
+    }),
     getFeatures().catch(() => null),
-    setConsoleFramesAvailable(true),
   ]);
+  const profile = user?.enroll_only || hasConsoleIdentity(user) ? user : null;
+  if (signal.aborted || !profile || profile.enroll_only)
+    return { profile, profileDenied, features, accountName: '' };
+
+  // The Overview manifest includes private rows. Start it and the account
+  // reads together only after the current membership is known.
+  beginOverviewShell();
+  const mask = fetchConsoleNavigation(signal);
+  void mask.catch(() => undefined);
+  const account = getAccountDetails({ passive: true }).catch(() => null);
+  await setConsoleFramesAvailable(true);
   // A membership label can differ from the organization name. Warm the
   // optional control and pass its single authorized read into the first render.
   let memberships: Membership[] | null | undefined;
   if (
     !signal.aborted &&
-    profile &&
     isNewConsole() &&
     features?.features?.multi_account === true
   ) {
@@ -214,6 +218,7 @@ async function readFrame(): Promise<ConsoleFrame> {
       : undefined;
   return {
     profile,
+    profileDenied,
     features,
     memberships,
     accountName: memberName || name || 'Account',
@@ -228,12 +233,24 @@ export function preparedConsoleFrame(): ConsoleFrame | undefined {
   return stale ? undefined : prepared;
 }
 
+/** A deliberate retry replaces the failed boot without changing the saved frame. */
+export function invalidateConsoleFrame(): void {
+  boot = prepared = initialMask = undefined;
+}
+
 /** Resolve once per identity. Discard a superseded read even if fetch ignored abort. */
 export async function prepareConsoleFrame(): Promise<ConsoleFrame | null> {
   const attempt = (boot ??= readFrame());
   const data = await attempt;
   if (attempt !== boot) return null;
-  if (stale && !pending && !legacyTarget()) await loadConsolePreferences();
+  if (
+    data.profile &&
+    !data.profile.enroll_only &&
+    stale &&
+    !pending &&
+    !legacyTarget()
+  )
+    await loadConsolePreferences();
   if (attempt !== boot) return null;
   prepared = data;
   return data;
@@ -249,7 +266,7 @@ export function setConsoleFramesAvailable(ready: boolean): Promise<void> {
   return ready ? loadConsolePreferences() : Promise.resolve();
 }
 
-/** Await alongside identity on boot. A missing or unreachable server starts old. */
+/** A missing or unreachable preference service starts in the classic frame. */
 export function loadConsolePreferences(): Promise<void> {
   if (reading) return reading;
   if (!localStorage.getItem('accessToken')) {
@@ -668,7 +685,7 @@ window.addEventListener('auth-change', (event) => {
   if (isTokenRefresh(event)) return;
   boot = undefined;
   reset();
-  if (framesReady) void loadConsolePreferences();
+  // The shell will read the next person's choice after verifying membership.
 });
 window.addEventListener('storage', (event) => {
   if (event.key === invalidationKey && !preferences.impersonating) stale = true;

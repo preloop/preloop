@@ -147,6 +147,14 @@ function opted(slot: LoadingSlot): LoadingRenderer | null {
     );
   }
   if (legacy === '/console/attention' || legacy === '/console/approvals') {
+    // With no transition, a resolved import would synchronously mount and
+    // focus a temporary heading just before Inbox focuses its own heading.
+    // An in-flight import still needs the immediate outlet skeleton.
+    if (
+      slot.moduleReady &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    )
+      return null;
     return consoleLoadingRenderer(
       () => ({
         heading: 'Inbox',

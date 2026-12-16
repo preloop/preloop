@@ -1,0 +1,534 @@
+import {
+  expect,
+  fixture,
+  fixtureCleanup,
+  html,
+  waitUntil,
+} from '@open-wc/testing';
+import sinon from 'sinon';
+import { sendKeys } from '@web/test-runner-commands';
+import { getUserProfile, invalidateApiCaches, signOut } from '../api';
+import { currentConsoleSession } from '../console-session';
+import { router } from '../router';
+import { unifiedWebSocketManager } from '../services/unified-websocket-manager';
+import { resetConsolePreferencesForTest } from '../utils/console-preferences';
+import { beginOverviewShell } from '../utils/overview-bootstrap';
+import { AppHeader } from './app-header';
+import './lit-app';
+
+const profile = (account = 'one'): Response =>
+  Response.json({
+    id: 'member-' + account,
+    account_id: account,
+    permissions: [],
+  });
+
+describe('console entry with the prerendered landing page', () => {
+  const start = location.href;
+  let read: sinon.SinonStub;
+  let refresh: sinon.SinonStub;
+  let overview: string;
+  let requests: string[];
+  let modern: boolean;
+  let app: HTMLElement;
+  const shell = (): HTMLElement | null =>
+    app.shadowRoot!.querySelector('console-shell');
+  const panel = (): HTMLElement | null | undefined =>
+    shell()?.shadowRoot?.querySelector('permission-denied');
+  const attempts = (path: string): number =>
+    requests.filter((request) => request === path).length;
+  const privateReads = (): string[] =>
+    requests.filter(
+      (request) =>
+        request.startsWith('GET /api/v1/') &&
+        !/\/(auth\/users\/me|features)$/.test(request)
+    );
+
+  beforeEach(() => {
+    resetConsolePreferencesForTest();
+    invalidateApiCaches();
+    localStorage.setItem('accessToken', 'fixture');
+    localStorage.setItem('preloop:disableTelemetry', 'true');
+    Object.assign(window, {
+      BRAND_CONFIG: {
+        edition: 'saas',
+        name: 'Example',
+        branding: {},
+        social: {},
+      },
+    });
+    sinon.stub(unifiedWebSocketManager, 'connect').resolves();
+    modern = true;
+    requests = [];
+    read = sinon.stub().callsFake(() => profile());
+    refresh = sinon.stub();
+    overview = '{"paths":[]}\n';
+    sinon.stub(window, 'fetch').callsFake(async (url, init) => {
+      const path = new URL(String(url), location.origin).pathname;
+      requests.push((init?.method ?? 'GET') + ' ' + path);
+      if (path.endsWith('/auth/users/me')) return read();
+      if (path.endsWith('/auth/refresh')) return refresh();
+      if (path.endsWith('/features'))
+        return Response.json({ features: { policies_console: true } });
+      if (path.endsWith('/console/me'))
+        return Response.json({
+          scope: 'scope',
+          revision: '1',
+          new_console: modern,
+          revealed: [],
+          sections: {},
+          pins: [],
+          show_everything: false,
+        });
+      if (path.endsWith('/console/navigation'))
+        return Response.json({
+          scope: 'scope',
+          permission_revision: '1',
+          children: { home: ['briefing'] },
+          exists: {},
+          sections: [],
+        });
+      if (path.endsWith('/overview/shell')) return new Response(overview);
+      if (path.endsWith('/console/inbox'))
+        return Response.json({ scope: 'scope', items: [], next_cursor: null });
+      return new Response(null, { status: 404 });
+    });
+  });
+
+  afterEach(() => {
+    fixtureCleanup();
+    sinon.restore();
+    resetConsolePreferencesForTest();
+    invalidateApiCaches();
+    localStorage.clear();
+    Reflect.deleteProperty(window, 'BRAND_CONFIG');
+    history.replaceState(null, '', start);
+  });
+
+  async function enter(url = '/console?range=7d#home'): Promise<void> {
+    history.replaceState(null, '', url);
+    const check = sinon.spy(AppHeader.prototype, 'checkAuth');
+    // The slotted landing view upgrades before lit-app in the built document.
+    const landing = await fixture(
+      html`<landing-view><div slot="hero-title">Example</div></landing-view>`
+    );
+    app = await fixture<HTMLElement>(
+      html`<lit-app data-ssr-route="/">${landing}</lit-app>`
+    );
+    expect(check.called).to.be.true;
+    expect(check.firstCall.thisValue.isConnected).to.be.false;
+  }
+
+  function expectSignOuts(posts: number, resets: number): void {
+    expect(attempts('POST /api/v1/auth/logout')).to.equal(posts);
+    expect(attempts('GET /logout')).to.equal(resets);
+    expect(!!localStorage.getItem('accessToken')).to.equal(!resets);
+  }
+
+  async function recoverByKeyboard(): Promise<void> {
+    await waitUntil(
+      () => panel()?.shadowRoot?.activeElement?.localName === 'h2'
+    );
+    await sendKeys({ press: 'Tab' });
+    expect(panel()!.shadowRoot!.activeElement?.localName).to.equal('sl-button');
+    await sendKeys({ press: 'Enter' });
+    await waitUntil(
+      () =>
+        shell()?.querySelector('briefing-view')?.shadowRoot?.activeElement
+          ?.localName === 'h1',
+      'Home receives focus after the lazy route loads',
+      { timeout: 5000 }
+    );
+    expect(location.pathname).to.equal('/console');
+    expectSignOuts(0, 0);
+  }
+
+  it('does not restore the Console link from a previous header check', async () => {
+    let finish!: (response: Response) => void;
+    read
+      .onFirstCall()
+      .returns(new Promise<Response>((resolve) => (finish = resolve)));
+    read.onSecondCall().resolves(new Response(null, { status: 403 }));
+    const header = await fixture<AppHeader>(html`<app-header></app-header>`);
+    const old = header.checkAuth();
+    window.dispatchEvent(new Event('auth-change'));
+    await getUserProfile().catch(() => null);
+    finish(profile());
+    await old;
+    await header.updateComplete;
+    expect(header.shadowRoot!.querySelector('sl-button[href="/console"]')).not
+      .to.exist;
+    expect(header.shadowRoot!.querySelector('sl-button[href="/login"]')).to
+      .exist;
+    expectSignOuts(0, 0);
+  });
+
+  it('recovers by keyboard from a failed profile in the startup stream', async () => {
+    const url = '/api/v1/auth/users/me';
+    overview = [
+      JSON.stringify({ paths: [url] }),
+      JSON.stringify({ url, status: 503, body: '{}', headers: {} }),
+      '',
+    ].join('\n');
+    history.replaceState(null, '', '/console');
+    beginOverviewShell();
+    await enter();
+    await waitUntil(panel, 'First shell import', { timeout: 5000 });
+    expect(read.callCount).to.equal(0);
+    await recoverByKeyboard();
+    expect(read.callCount).to.equal(1);
+  });
+
+  it('focuses the visible route denial and returns Home without reading policies', async () => {
+    await enter('/console/rules');
+    await waitUntil(panel, 'First guarded route import', { timeout: 5000 });
+    expect(panel()!.shadowRoot!.querySelector('h2')!.textContent).to.equal(
+      'Permission required'
+    );
+    expect(shell()!.shadowRoot!.querySelector('slot:not([name])')).not.to.exist;
+    expect(requests.some((url) => /policies|tool-access-rules/.test(url))).to.be
+      .false;
+    await recoverByKeyboard();
+    expect(read.callCount).to.equal(1);
+  });
+
+  for (const [reason, reply] of [
+    ['unavailable', () => new Response(null, { status: 503 })],
+    [
+      'offline',
+      () => {
+        throw new TypeError('Offline');
+      },
+    ],
+    [
+      'timeout',
+      () => {
+        throw new DOMException('Timed out', 'TimeoutError');
+      },
+    ],
+    ['missing profile', () => Response.json({})],
+    [
+      'missing permissions',
+      () => Response.json({ id: 'member', account_id: 'one' }),
+    ],
+    ['denied', () => new Response(null, { status: 403 })],
+  ] as const) {
+    it('holds back both the page and navigation when ' + reason, async () => {
+      read.callsFake(reply);
+      await enter();
+      await waitUntil(() => panel() || location.pathname === '/login');
+      expectSignOuts(0, 0);
+      expect(read.callCount).to.equal(1);
+      expect(location.pathname + location.search + location.hash).to.equal(
+        '/console?range=7d#home'
+      );
+      expect(shell()?.childElementCount).to.equal(0);
+      expect(currentConsoleSession() === null).to.be.true;
+      expect(
+        shell()?.shadowRoot?.querySelector(
+          'console-header,console-navigation,nav,slot'
+        )
+      ).not.to.exist;
+      expect(privateReads()).to.eql([]);
+      const root = panel()!.shadowRoot!;
+      const title = root.querySelector('h2')!;
+      expect(title.textContent).to.equal(
+        reason === 'denied'
+          ? 'Permission required'
+          : 'Navigation could not load'
+      );
+      expect(root.activeElement === title).to.be.true;
+    });
+  }
+
+  for (const enabled of [true, false]) {
+    it(`disconnects Home while verifying another account, switch ${enabled}`, async () => {
+      modern = enabled;
+      await enter();
+      const leaf = enabled ? 'briefing-view' : 'dashboard-view';
+      await waitUntil(() => shell()?.querySelector(leaf));
+      const previous = shell()!.firstElementChild!;
+      const cache = currentConsoleSession()!.cache;
+      const pending = Promise.withResolvers<Response>();
+      read.onSecondCall().returns(pending.promise);
+      requests.length = 0;
+      localStorage.setItem('accessToken', 'replacement');
+      window.dispatchEvent(new Event('auth-change'));
+      await waitUntil(() => read.callCount === 2);
+      expect(cache.disposed).to.be.true;
+      expect(previous.isConnected).to.be.false;
+      expect(currentConsoleSession() === null).to.be.true;
+      expect(privateReads()).to.eql([]);
+      pending.resolve(profile('two'));
+      await waitUntil(() => shell()?.querySelector(leaf));
+      expect(currentConsoleSession()?.cache.scope.account).to.equal('two');
+      expectSignOuts(0, 0);
+    });
+
+    it(`defers private reads on a cold protected route, switch ${enabled}`, async () => {
+      modern = enabled;
+      const target = '/console/settings/profile?from=home#account';
+      const pending = Promise.withResolvers<Response>();
+      read.onFirstCall().returns(pending.promise);
+      await enter(target);
+      await waitUntil(() => read.called);
+      expect(!!shell()?.firstElementChild).to.be.false;
+      pending.resolve(new Response(null, { status: 503 }));
+      await waitUntil(panel);
+      expect(privateReads()).to.eql([]);
+      expect(!!shell()?.firstElementChild).to.be.false;
+      expect(currentConsoleSession() === null).to.be.true;
+      expectSignOuts(0, 0);
+      await sendKeys({ press: 'Tab' });
+      await sendKeys({ press: 'Enter' });
+      await waitUntil(() => shell()?.querySelector('profile-view'));
+      expect(currentConsoleSession()?.enabled).to.equal(enabled);
+      expect(location.pathname + location.search + location.hash).to.equal(
+        target
+      );
+      expect(read.callCount).to.equal(2);
+      expectSignOuts(0, 0);
+    });
+
+    it(`retains a verified Home through a 503 and one recheck, switch ${enabled}`, async () => {
+      modern = enabled;
+      await enter();
+      const leaf = enabled ? 'briefing-view' : 'dashboard-view';
+      await waitUntil(() => shell()?.querySelector(leaf));
+      const page = shell()!.firstElementChild;
+      const cache = currentConsoleSession()!.cache;
+      read.onSecondCall().resolves(new Response(null, { status: 503 }));
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+        shouldClearNativeTimers: true,
+      });
+      try {
+        window.dispatchEvent(
+          new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
+        );
+        await getUserProfile().catch(() => null);
+        await clock.tickAsync(999);
+        expect(read.callCount).to.equal(2);
+        expect(currentConsoleSession()?.cache === cache).to.be.true;
+        await clock.tickAsync(1);
+        expect(read.callCount).to.equal(3);
+        await clock.tickAsync(1000);
+        expect(read.callCount).to.equal(3);
+        expect(currentConsoleSession()?.cache === cache).to.be.true;
+        expect(shell()!.firstElementChild === page).to.be.true;
+        expect(panel()).not.to.exist;
+        expectSignOuts(0, 0);
+      } finally {
+        clock.restore();
+      }
+    });
+
+    it(
+      'recovers once into the saved frame and keeps it warm, switch ' + enabled,
+      async () => {
+        modern = enabled;
+        read.onFirstCall().resolves(new Response(null, { status: 503 }));
+        await enter();
+        await waitUntil(() => panel());
+        const button = panel()!.shadowRoot!.querySelector('sl-button')!;
+        button.click();
+        button.click();
+        const leaf = modern ? 'briefing-view' : 'dashboard-view';
+        await waitUntil(() => shell()?.querySelector(leaf), leaf, {
+          timeout: 5000,
+        });
+        expect(location.pathname + location.search + location.hash).to.equal(
+          '/console?range=7d#home'
+        );
+        expect(attempts('GET /api/v1/console/me')).to.equal(1);
+        await router.render('/console/settings/profile');
+        await router.render('/console');
+        expect(shell()?.querySelector(leaf)).to.exist;
+        expect(read.callCount).to.equal(2);
+        expect(attempts('GET /api/v1/overview/shell')).to.equal(1);
+        // Returning to Briefing revalidates the person's pinned views.
+        expect(attempts('GET /api/v1/console/me')).to.equal(modern ? 2 : 1);
+        expectSignOuts(0, 0);
+      }
+    );
+  }
+
+  it('lets a definitive 401 expire the session exactly once', async () => {
+    read.callsFake(() => new Response(null, { status: 401 }));
+    await enter();
+    await waitUntil(() => location.pathname === '/login');
+    expectSignOuts(0, 1);
+    expect(read.callCount).to.equal(1);
+  });
+
+  it('resumes Home after successful renewal without signing out', async () => {
+    localStorage.setItem('refreshToken', 'fixture');
+    read.onFirstCall().resolves(new Response(null, { status: 401 }));
+    refresh.resolves(
+      Response.json({ access_token: 'renewed', refresh_token: 'renewed' })
+    );
+    await enter();
+    await waitUntil(() => shell()?.querySelector('briefing-view'));
+    expectSignOuts(0, 0);
+    expect(refresh.callCount).to.equal(1);
+    expect(currentConsoleSession()?.cache.scope.account).to.equal('one');
+  });
+
+  it('withdraws a warm profile on denial and verifies it again on Retry', async () => {
+    await enter();
+    await waitUntil(() => shell()?.querySelector('briefing-view'));
+    const cache = currentConsoleSession()!.cache;
+    read.onSecondCall().resolves(new Response(null, { status: 403 }));
+    window.dispatchEvent(
+      new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
+    );
+    await waitUntil(() => panel());
+    expect(cache.disposed).to.be.true;
+    expect(!!shell()?.firstElementChild).to.be.false;
+    expect(shell()?.shadowRoot?.querySelector('console-header,nav,slot')).not.to
+      .exist;
+    expectSignOuts(0, 0);
+    await recoverByKeyboard();
+    expect(read.callCount).to.equal(3);
+    expect(currentConsoleSession()?.cache.scope.account).to.equal('one');
+  });
+
+  it('does not replay a late 401 before the storage event arrives', async () => {
+    let finish!: (response: Response) => void;
+    read
+      .onFirstCall()
+      .returns(new Promise<Response>((resolve) => (finish = resolve)));
+    const old = getUserProfile().catch(() => null);
+    await waitUntil(() => read.called);
+    localStorage.setItem('accessToken', 'replacement');
+    finish(new Response(null, { status: 401 }));
+    expect(await old).to.equal(null);
+    expect(read.callCount).to.equal(1);
+    expect(refresh.callCount).to.equal(0);
+    expectSignOuts(0, 0);
+  });
+
+  for (const status of [401, 403, 503]) {
+    it('handles a profile 401 followed by refresh ' + status, async () => {
+      localStorage.setItem('refreshToken', 'fixture');
+      read.callsFake(() => new Response(null, { status: 401 }));
+      refresh.callsFake(() => new Response(null, { status }));
+      await enter();
+      const expired = status !== 503;
+      await waitUntil(() =>
+        expired ? location.pathname === '/login' : panel()
+      );
+      expectSignOuts(0, +expired);
+      expect(refresh.callCount).to.equal(expired ? 1 : 2);
+      expect(read.callCount).to.equal(1);
+    });
+  }
+
+  for (const logout of [false, true]) {
+    const boundary = logout ? 'explicit sign-out' : 'account change';
+    for (const phase of ['profile', 'refresh'] as const) {
+      for (const status of phase === 'profile'
+        ? [200, 401, 403, 503]
+        : [200, 401]) {
+        it(`discards a delayed ${phase} ${status} after ${boundary}`, async () => {
+          let finish!: (response: Response) => void;
+          const delayed = new Promise<Response>(
+            (resolve) => (finish = resolve)
+          );
+          if (phase === 'refresh') {
+            localStorage.setItem('refreshToken', 'fixture');
+            read.onFirstCall().resolves(new Response(null, { status: 401 }));
+            refresh.returns(delayed);
+          } else read.onFirstCall().returns(delayed);
+          read.callsFake(() => profile('two'));
+          await enter();
+          await waitUntil(() =>
+            phase === 'refresh' ? refresh.called : read.called
+          );
+          const old = getUserProfile().catch(() => null);
+          if (logout) await signOut({ navigate: () => undefined });
+          else {
+            localStorage.setItem('accessToken', 'replacement');
+            window.dispatchEvent(new Event('auth-change'));
+          }
+          if (status === 403)
+            finish(
+              Response.json(
+                {
+                  detail: {
+                    code: 'strong_sign_in_required',
+                    enroll_only: true,
+                  },
+                },
+                { status }
+              )
+            );
+          else if (status !== 200) finish(new Response(null, { status }));
+          else if (phase === 'profile') finish(profile());
+          else
+            finish(
+              Response.json({ access_token: 'old', refresh_token: 'old' })
+            );
+          await old;
+          await waitUntil(() =>
+            logout
+              ? location.pathname === '/login'
+              : shell()?.querySelector('briefing-view')
+          );
+          expectSignOuts(+logout, +logout);
+          expect(read.callCount).to.equal(logout ? 1 : 2);
+          expect(refresh.callCount).to.equal(phase === 'refresh' ? 1 : 0);
+          if (!logout)
+            expect(currentConsoleSession()?.cache.scope.account).to.equal(
+              'two'
+            );
+        });
+      }
+    }
+  }
+
+  it('lets a newer frame win while an explicit retry is still pending', async () => {
+    let finish!: (response: Response) => void;
+    read.onFirstCall().resolves(new Response(null, { status: 503 }));
+    read
+      .onSecondCall()
+      .returns(new Promise<Response>((resolve) => (finish = resolve)));
+    read.callsFake(() => profile('two'));
+    await enter();
+    await waitUntil(() => panel());
+    panel()!.shadowRoot!.querySelector('sl-button')!.click();
+    await waitUntil(() => read.callCount === 2);
+    const old = getUserProfile().catch(() => null);
+    modern = false;
+    localStorage.setItem('accessToken', 'replacement');
+    window.dispatchEvent(new Event('auth-change'));
+    await waitUntil(() => shell()?.querySelector('dashboard-view'));
+    finish(new Response(null, { status: 401 }));
+    await old;
+    expect(currentConsoleSession()?.cache.scope.account).to.equal('two');
+    expect(shell()?.querySelector('dashboard-view')).to.exist;
+    expect(read.callCount).to.equal(3);
+    expectSignOuts(0, 0);
+  });
+
+  for (const path of ['/console', '/console/rules']) {
+    it(
+      'keeps focus placed during a delayed verification on ' + path,
+      async () => {
+        let finish!: (response: Response) => void;
+        read.returns(new Promise<Response>((resolve) => (finish = resolve)));
+        await enter(path);
+        const button = document.createElement('button');
+        app.parentElement!.appendChild(button);
+        button.focus();
+        finish(
+          path === '/console' ? new Response(null, { status: 503 }) : profile()
+        );
+        await waitUntil(() => panel());
+        await new Promise(requestAnimationFrame);
+        expect(document.activeElement === button).to.be.true;
+        expectSignOuts(0, 0);
+      }
+    );
+  }
+});

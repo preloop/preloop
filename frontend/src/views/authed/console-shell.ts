@@ -2,10 +2,7 @@ import { canStartRunnerSession, hasPermission } from '../../permissions';
 import { sessionsShape, sessionsPath } from './sessions-route';
 import type { FormHost } from '../../services/console-form';
 import type { SessionsCollection } from './sessions-collection';
-import {
-  beginOverviewShell,
-  closeOverviewShell,
-} from '../../utils/overview-bootstrap';
+import { closeOverviewShell } from '../../utils/overview-bootstrap';
 import { hasFleetPermission } from '../../device-fleet-api';
 import '../../components/runner-policy-banner';
 import {
@@ -45,6 +42,7 @@ import {
   ApiError,
   getPlanChoice,
   getUserProfile,
+  hasConsoleIdentity,
   isTokenRefresh,
   hasAnyPermission,
   invalidateUserProfileCache,
@@ -110,6 +108,7 @@ import {
 import {
   getConsolePreferences,
   getNavigation,
+  invalidateConsoleFrame,
   isNewConsole,
   loadNavigation,
   setConsoleFramesAvailable,
@@ -251,6 +250,7 @@ export class ConsoleShell extends LitElement {
   /** True when the profile request failed, so permissions are unknown. */
   @state()
   private _profileUnavailable = false;
+  @state() private _profileDenied = false;
 
   @state()
   private _isSuperuser = false;
@@ -367,6 +367,10 @@ export class ConsoleShell extends LitElement {
         display: flex;
         flex-direction: row;
         height: 100%;
+      }
+
+      .console-container[hidden] {
+        display: none;
       }
 
       /* The sidebar is a card-level surface next to the page, separated by
@@ -816,7 +820,6 @@ export class ConsoleShell extends LitElement {
     // Load the authenticated page layouts with their shell, off the public path.
     router.setLoadingRenderer(consoleRouteLoadingRenderer);
     beginConsoleSession();
-    beginOverviewShell();
     window.addEventListener('show-upgrade-modal', this._handleShowUpgradeModal);
     window.addEventListener('show-toast', this._handleShowToast);
     this.addEventListener('keydown', this._handleKeydown);
@@ -906,13 +909,15 @@ export class ConsoleShell extends LitElement {
     this._pendingApprovalsCount = 0;
     this._ciSetupAvailable = false;
     this._drawerOpen = false;
+    // A hidden child can keep polling with the replacement credentials.
+    this.replaceChildren();
+    this._profileUnavailable = true;
     setConsoleSession(null);
     if (localStorage.getItem('accessToken')) {
       beginConsoleSession();
       void this._resolveIdentity();
     } else {
       this._membership = '';
-      this.replaceChildren();
       settleConsoleSession();
     }
   };
@@ -933,6 +938,7 @@ export class ConsoleShell extends LitElement {
       profile = await getUserProfile();
     } catch (error) {
       if (!current()) return;
+      this._profileDenied = error instanceof ApiError && error.status === 403;
       // Only a verified session can survive a temporary read failure. A
       // permission revision or scope reset has already withdrawn that trust.
       const transient =
@@ -955,13 +961,13 @@ export class ConsoleShell extends LitElement {
     }
     if (!current()) return;
     if (
-      !profile?.id ||
-      !profile.account_id ||
+      !hasConsoleIdentity(profile) ||
       profile.enroll_only ||
       profile.id !== previous?.id ||
       profile.account_id !== previous.account_id ||
       (profile.person_id ?? profile.id) !== (previous.person_id ?? previous.id)
     ) {
+      this.replaceChildren();
       this._applyProfile(null);
       this._accountName = '';
       this._memberships = null;
@@ -987,10 +993,51 @@ export class ConsoleShell extends LitElement {
     this._isSuperuser = profile?.is_superuser === true;
   }
 
+  /** Hiding the slot alone still lets a light-DOM page start private reads. */
+  canRenderChildren(): boolean {
+    return this._permissionsLoaded
+      ? !this._profileUnavailable && !!this._profile
+      : !!preparedConsoleFrame()?.profile;
+  }
+
+  private _retryProfile = (): void => {
+    if (
+      !this.isConnected ||
+      !this._permissionsLoaded ||
+      !this._profileUnavailable
+    )
+      return;
+    this._cancelPermissionCheck();
+    this._permissionsLoaded = this._featuresLoaded = false;
+    this.replaceChildren();
+    closeOverviewShell();
+    invalidateUserProfileCache();
+    invalidateConsoleFrame();
+    beginConsoleSession();
+    void this._resolveIdentity();
+  };
+
   private async _resolveIdentity(): Promise<void> {
     const version = ++this._identityVersion;
     const current = (): boolean =>
       version === this._identityVersion && this.isConnected;
+    const data = preparedConsoleFrame() ?? (await prepareConsoleFrame());
+    if (!data || !current()) return;
+    const { profile, features, accountName } = data;
+    if (profile?.enroll_only) {
+      Router.go('/enroll-sign-in');
+      return;
+    }
+    const recovering = this._profileUnavailable && !this.firstElementChild;
+    this._profileDenied = data.profileDenied;
+    if (!profile) {
+      this.replaceChildren();
+      this._applyProfile(null);
+      this._permissionsLoaded = this._featuresLoaded = true;
+      this._refreshSession();
+      settleConsoleSession();
+      return;
+    }
     void ciAdministration
       .capabilities()
       .then((capabilities) => {
@@ -1002,16 +1049,9 @@ export class ConsoleShell extends LitElement {
       .catch(() => {
         if (current()) this._ciSetupAvailable = false;
       });
-    const data = preparedConsoleFrame() ?? (await prepareConsoleFrame());
-    if (!data || !current()) return;
-    const { profile, features, accountName } = data;
-    if (profile?.enroll_only) {
-      Router.go('/enroll-sign-in');
-      return;
-    }
     const membership = JSON.stringify([
-      profile?.id,
-      profile?.account_id,
+      profile.id,
+      profile.account_id,
       getConsolePreferences().scope,
     ]);
     const changed = this._membership && membership !== this._membership;
@@ -1028,7 +1068,7 @@ export class ConsoleShell extends LitElement {
     this._publishMainOffset();
     this._refreshSession();
     settleConsoleSession();
-    if (this._newFrame && profile) this._loadNavigation();
+    if (this._newFrame) this._loadNavigation();
     if (changed && router.getOutlet()?.contains(this)) {
       // Only a permitted collection and its portable filters can cross accounts.
       const access = this._navAccess();
@@ -1043,6 +1083,11 @@ export class ConsoleShell extends LitElement {
       );
       history.replaceState(history.state, '', target);
       await router.render(target, { history: 'replace' });
+    } else if (recovering && router.getOutlet()?.contains(this)) {
+      this._lastNavigationPath = '';
+      await router.render(location.pathname + location.search + location.hash, {
+        history: 'replace',
+      });
     }
   }
 
@@ -2008,8 +2053,16 @@ export class ConsoleShell extends LitElement {
       }
       return null;
     };
-    const denied = this._deniedPermissionForPath(this._currentPath);
-    const heading = find(denied ? this.renderRoot : this);
+    if (this.renderRoot.querySelector('permission-denied')) {
+      this._pendingFocusPath = null;
+      return;
+    }
+    // Home can finish its first render while the previous denial still
+    // owns the outlet. Recover its heading only if focus was lost.
+    const heading =
+      view?.matches('briefing-view') && document.activeElement === document.body
+        ? view.shadowRoot?.querySelector('h1')
+        : find(this);
     if (!heading) return; // A loading view will emit heading-ready after it renders.
     if (this._initialListFocus) {
       this._initialListFocus = false;
@@ -2326,6 +2379,19 @@ export class ConsoleShell extends LitElement {
   render() {
     if (!this._permissionsLoaded && !this._featuresLoaded)
       return html`<route-loading standalone aria-busy="true"></route-loading>`;
+    if (this._profileUnavailable && !this._profile) {
+      return html`<permission-denied
+        standalone
+        focus-heading
+        .title=${this._profileDenied ? 'Permission required' : 'Navigation could not load'}
+        .message=${
+          this._profileDenied
+            ? 'You don’t have access to this console. Ask an account admin for access.'
+            : 'We couldn’t verify your access. Check your connection and try again.'
+        }
+        .retry=${this._retryProfile}
+      ></permission-denied>`;
+    }
     // The plan choice replaces the console outright: no sidebar, no header,
     // no banners, no routed view underneath it. The route is untouched, so
     // answering reveals whatever the person was on their way to, including a
@@ -2406,7 +2472,10 @@ export class ConsoleShell extends LitElement {
         aria-atomic="true"
         >${this._navigationAnnouncement}</span
       >
-      <div class="console-container ${this._newFrame ? 'frame-new' : ''}">
+      <div
+        class="console-container ${this._newFrame ? 'frame-new' : ''}"
+        ?hidden=${this._profileUnavailable}
+      >
         ${
           this._windowMode
             ? nothing
@@ -2964,6 +3033,7 @@ export class ConsoleShell extends LitElement {
               const denied = this._deniedPermissionForPath(this._currentPath);
               return denied
                 ? html`<permission-denied
+                    focus-heading
                     required-permission=${denied}
                   ></permission-denied>`
                 : html`<slot></slot>`;

@@ -65,6 +65,16 @@ export function assessTimings(samples: Sample[], expected: number, mode: Mode) {
   return { ...result, raw, issues: [...issues] };
 }
 
+const pipelineSteps = [
+  'STEP_RECEIVE_BEGIN_FRAME',
+  'STEP_SUBMIT_COMPOSITOR_FRAME',
+  'STEP_RECEIVE_COMPOSITOR_FRAME',
+  'STEP_DRAW_AND_SWAP',
+  'STEP_SURFACE_AGGREGATION',
+  'STEP_SEND_BUFFER_SWAP',
+  'STEP_FINISH_BUFFER_SWAP',
+] as const;
+
 // Keep only timing metadata. Trace args can include URLs and page text.
 export interface Tick {
   name: string;
@@ -78,6 +88,10 @@ export interface Tick {
   source?: number;
   frame?: number;
   tree?: number;
+  step?: (typeof pipelineSteps)[number];
+  surface?: string;
+  surfaces?: string[];
+  display?: string;
   presented?: boolean;
   incomplete?:
     'STATE_PRESENTED_PARTIAL' | 'STATE_DROPPED' | 'STATE_NO_UPDATE_DESIRED';
@@ -123,6 +137,13 @@ const intervals = new Set([
   'Activation',
   submitStage,
   'InputLatency::TouchStart',
+  'EventLatency',
+  'GenerationToBrowserMain',
+  'BrowserMainToRendererCompositor',
+  'RendererCompositorQueueingDelay',
+  'RendererCompositorProcessing',
+  'RendererCompositorToMain',
+  'RendererMainProcessing',
 ]);
 // Diagnostic main-thread work can overlap. It never establishes frame identity.
 const work = new Set([
@@ -144,6 +165,51 @@ function numberField(value: unknown): number | undefined {
     : undefined;
 }
 
+// Chromium emits signed 64-bit trace IDs as JSON integers. Adjacent IDs
+// often become the same JS number. Only accept the original integer.
+function traceId(value: unknown): string | undefined {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value !== 0)
+    return String(value);
+  if (
+    typeof value === 'bigint' &&
+    value !== 0n &&
+    BigInt.asIntN(64, value) === value
+  )
+    return String(value);
+}
+
+/** Project the in-memory CDP stream before any events leave the collector. */
+export function projectTrace(json: string, ticks: Tick[]): boolean {
+  let events: unknown;
+  try {
+    events = JSON.parse(json, (key, value, context?: { source?: string }) => {
+      if (
+        typeof value === 'number' &&
+        !Number.isSafeInteger(value) &&
+        (key === 'surface_frame_trace_id' ||
+          key === 'display_trace_id' ||
+          /^\d+$/.test(key)) &&
+        context?.source &&
+        /^-?\d{1,19}$/.test(context.source)
+      )
+        return BigInt(context.source);
+      return value;
+    })?.traceEvents;
+  } catch {
+    // A JSON parse error can quote part of the unfiltered stream.
+    return false;
+  }
+  if (!Array.isArray(events)) return false;
+  for (const event of events) {
+    if (!event || typeof event !== 'object') return false;
+    const tick = timingTick(event);
+    if (!tick) continue;
+    if (ticks.length >= 50_000) return false;
+    ticks.push(tick);
+  }
+  return ticks.some((tick) => tick.step !== undefined);
+}
+
 /**
  * Project CDP events at collection time. Never retain args or 64-bit trace
  * numbers that JSON parsing may have silently rounded.
@@ -163,7 +229,28 @@ export function timingTick(event: Record<string, unknown>): Tick | undefined {
     return;
   const tick: Tick = { name, ph, ts, pid, tid };
   const args = event.args as Record<string, unknown> | undefined;
-  if (intervals.has(name) || name === 'AnimationFrame::Presentation') {
+  if (name === 'Graphics.Pipeline' && ph === 'X') {
+    const pipeline = args?.chrome_graphics_pipeline as
+      Record<string, unknown> | undefined;
+    const step = pipelineSteps.find((s) => s === pipeline?.step);
+    const dur = numberField(event.dur);
+    if (!step || dur === undefined) return;
+    tick.step = step;
+    tick.dur = dur;
+    if (step === 'STEP_RECEIVE_BEGIN_FRAME')
+      tick.sequence = numberField(pipeline?.frame_sequence);
+    tick.surface = traceId(pipeline?.surface_frame_trace_id);
+    tick.display = traceId(pipeline?.display_trace_id);
+    const ids = pipeline?.aggregated_surface_frame_trace_ids;
+    if (
+      step === 'STEP_SURFACE_AGGREGATION' &&
+      Array.isArray(ids) &&
+      ids.length <= 64
+    ) {
+      const surfaces = ids.map(traceId);
+      if (surfaces.every((s): s is string => !!s)) tick.surfaces = surfaces;
+    }
+  } else if (intervals.has(name) || name === 'AnimationFrame::Presentation') {
     if (
       name === 'AnimationFrame::Presentation'
         ? ph !== 'n'
@@ -181,6 +268,10 @@ export function timingTick(event: Record<string, unknown>): Tick | undefined {
         Record<string, unknown> | undefined;
       tick.sequence = numberField(report?.frame_sequence);
       tick.source = numberField(report?.frame_source);
+      const surface = traceId(report?.surface_frame_trace_id);
+      const display = traceId(report?.display_trace_id);
+      if (surface) tick.surface = surface;
+      if (display) tick.display = display;
       tick.presented = report?.state === 'STATE_PRESENTED_ALL';
       // Preserve why a reporter failed the full presentation check. This
       // diagnostic never qualifies an incomplete carrier as a display.
@@ -191,6 +282,12 @@ export function timingTick(event: Record<string, unknown>): Tick | undefined {
         state === 'STATE_NO_UPDATE_DESIRED'
       )
         tick.incomplete = state;
+    } else if (name === 'EventLatency' && ph === 'b') {
+      const latency = args?.event_latency as
+        Record<string, unknown> | undefined;
+      if (latency?.event_type !== 'TOUCH_PRESSED') return;
+      tick.surface = traceId(latency.surface_frame_trace_id);
+      tick.display = traceId(latency.display_trace_id);
     } else if (name === 'AnimationFrame::Presentation') {
       const frame = args?.begin_frame_id as Record<string, unknown> | undefined;
       tick.sequence = numberField(frame?.sequence_number);
@@ -254,6 +351,89 @@ function only<T>(items: T[]): T | undefined {
   return items.length === 1 ? items[0] : undefined;
 }
 
+/**
+ * Cross-check an already proven submission. A later compositor frame can
+ * supply the submitted surface, but both full reporters must name the same
+ * display. The display instant itself has no ID and must be inside that
+ * display's swap completion on the Viz thread.
+ */
+function confirmsDisplay(
+  pipeline: Tick[],
+  main: Tick,
+  carrier: Tick,
+  activated: number,
+  submitted: number,
+  shown: Tick,
+  replaced?: number
+): boolean {
+  const { surface, display } = carrier;
+  if (!main.surface || !surface || !display || display !== main.display)
+    return false;
+  const receivedFrame = (report: Tick): boolean => {
+    const begin = only(
+      pipeline.filter(
+        (t) =>
+          t.step === 'STEP_RECEIVE_BEGIN_FRAME' && t.surface === report.surface
+      )
+    );
+    return (
+      !!begin &&
+      begin.pid === report.pid &&
+      begin.tid === report.tid &&
+      begin.sequence === report.sequence &&
+      begin.ts <= submitted
+    );
+  };
+  const stage = (step: Tick['step']): Tick | undefined =>
+    only(
+      pipeline.filter(
+        (t) =>
+          t.step === step &&
+          (step === 'STEP_SUBMIT_COMPOSITOR_FRAME' ||
+          step === 'STEP_RECEIVE_COMPOSITOR_FRAME'
+            ? t.surface === surface
+            : t.display === display)
+      )
+    );
+  const send = stage('STEP_SUBMIT_COMPOSITOR_FRAME');
+  const receive = stage('STEP_RECEIVE_COMPOSITOR_FRAME');
+  const draw = stage('STEP_DRAW_AND_SWAP');
+  const aggregate = stage('STEP_SURFACE_AGGREGATION');
+  const swap = stage('STEP_SEND_BUFFER_SWAP');
+  const finish = stage('STEP_FINISH_BUFFER_SWAP');
+  const viz = (t: Tick | undefined): t is Tick =>
+    !!t && t.pid === shown.pid && t.tid === shown.tid;
+  const contains = (t: Tick, ts: number): boolean =>
+    t.dur !== undefined && t.ts <= ts && ts <= t.ts + t.dur;
+  return (
+    receivedFrame(main) &&
+    (carrier === main || receivedFrame(carrier)) &&
+    !!send &&
+    send.pid === carrier.pid &&
+    send.tid === carrier.tid &&
+    viz(receive) &&
+    viz(draw) &&
+    viz(aggregate) &&
+    viz(swap) &&
+    viz(finish) &&
+    aggregate.surfaces?.filter((s) => s === surface).length === 1 &&
+    // The reporter and the GPU submit spans can start in either order.
+    // Require overlap between activation and receipt for this exact ID.
+    send.dur !== undefined &&
+    send.ts >= activated &&
+    (replaced === undefined || send.ts < replaced) &&
+    send.ts <= receive.ts &&
+    send.ts + send.dur >= submitted &&
+    submitted <= receive.ts &&
+    receive.ts <= draw.ts &&
+    contains(draw, aggregate.ts) &&
+    aggregate.ts <= swap.ts &&
+    contains(draw, swap.ts) &&
+    swap.ts <= finish.ts &&
+    contains(finish, shown.ts)
+  );
+}
+
 export type FrameMatch =
   { time: number; coalesced?: boolean } | { unverified: string };
 
@@ -266,6 +446,7 @@ export function frameTimeline(
   touchStart?: Sample['touchStart'];
 } {
   const sorted = [...ticks].sort((a, b) => a.ts - b.ts);
+  const pipeline = sorted.filter((t) => t.name === 'Graphics.Pipeline');
   const input = only(sorted.filter((t) => t.name === 'console-input'));
   const paired = spans(sorted);
   const touch =
@@ -394,18 +575,20 @@ export function frameTimeline(
       return { unverified: 'submission' };
 
     // The activated tree must still be the one being submitted.
-    const active = only(
-      sorted.filter(
-        (t) =>
-          t.name === 'ActivateLayerTree' &&
-          t.pid === mark.pid &&
-          t.tid === report.begin.tid &&
-          t.tree === layer.tree &&
-          t.ts >= activation.begin.ts &&
-          t.ts <= submission.begin.ts
-      )
+    const [active, replacement] = sorted.filter(
+      (t) =>
+        t.name === 'ActivateLayerTree' &&
+        t.pid === mark.pid &&
+        t.tid === report.begin.tid &&
+        t.tree === layer.tree &&
+        t.ts >= activation.begin.ts
     );
-    if (!active || active.ts > activation.end || active.frame !== layer.frame)
+    if (
+      !active ||
+      active.ts > activation.end ||
+      active.frame !== layer.frame ||
+      (replacement && replacement.ts <= submission.begin.ts)
+    )
       return { unverified: 'activation' };
 
     const callbacks = sorted.filter(
@@ -416,20 +599,39 @@ export function frameTimeline(
         t.ts === submission.end
     );
     const sequence = callbacks[0]?.sequence;
+    const shown = only(
+      sorted.filter(
+        (t) => t.name === 'Display::FrameDisplayed' && t.ts === submission.end
+      )
+    );
     if (
       !sequence ||
       callbacks.some(
         (t) => t.source !== report.begin.source || t.sequence !== sequence
       ) ||
-      !only(
-        sorted.filter(
-          (t) => t.name === 'Display::FrameDisplayed' && t.ts === submission.end
-        )
-      )
+      !shown
     )
       return { unverified: 'display' };
-    const time = (submission.end - input.ts) / 1000 + inputDelay;
-    if (sequence === main.sequence) return { time };
+    const confirm = (carrier: Tick): FrameMatch => {
+      // Older sanitized captures have no Viz records or trace IDs. Keep
+      // their original verdicts for comparison. New captures require both.
+      if (
+        (pipeline.length || report.begin.surface || report.begin.display) &&
+        !confirmsDisplay(
+          pipeline,
+          report.begin,
+          carrier,
+          activation.end,
+          submission.begin.ts,
+          shown,
+          replacement?.ts
+        )
+      )
+        return { unverified: 'Viz submission' };
+      const time = (submission.end - input.ts) / 1000 + inputDelay;
+      return carrier === report.begin ? { time } : { time, coalesced: true };
+    };
+    if (sequence === main.sequence) return confirm(report.begin);
 
     // Multiple callbacks can name the later compositor frame that carried
     // this update. Require the exact same submission interval on both tracks.
@@ -457,7 +659,7 @@ export function frameTimeline(
     );
     if (!carrier || sequence < main.sequence)
       return { unverified: 'shared submission' };
-    return { time, coalesced: true };
+    return confirm(carrier.begin);
   }
   return { match, touchStart };
 }

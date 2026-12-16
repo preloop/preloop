@@ -2307,11 +2307,14 @@ describe('console frame in the shell', () => {
       ></console-shell>`
     );
     await waitUntil(() => !!complete);
-    fetchStub
-      .withArgs(sinon.match(/auth\/users\/me$/))
-      .callsFake(async () =>
-        json({ id: 'member-1', account_id: 'account-1', permissions: [] })
-      );
+    fetchStub.withArgs(sinon.match(/auth\/users\/me$/)).callsFake(async () =>
+      json({
+        id: 'member-1',
+        person_id: 'person-1',
+        account_id: 'account-1',
+        permissions: [],
+      })
+    );
     window.dispatchEvent(
       new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
     );

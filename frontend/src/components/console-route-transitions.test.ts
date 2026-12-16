@@ -316,6 +316,8 @@ function stubbedBody(url: string): unknown {
   if (path.endsWith('/api/v1/tool-sets')) return [];
   if (path.endsWith('/api/v1/auth/users/me')) {
     return {
+      id: 'member',
+      account_id: 'account',
       username: 'operator',
       email: 'operator@example.com',
       email_verified: true,

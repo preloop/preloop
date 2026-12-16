@@ -3,7 +3,6 @@ import { REST_API_PREFIX } from '../api-path';
 import { installSupportAssistant } from '../support-loader';
 import { runtimeSessionPathRedirect } from '../utils/runtime-session-route';
 import { talkAliasTarget } from '../utils/session-window';
-import { beginOverviewShell } from '../utils/overview-bootstrap';
 import {
   isNewConsole,
   consoleRouteSuffix,
@@ -772,7 +771,6 @@ export class LitApp extends LitElement {
           // provisional child guard runs or a child instance is attached.
           if (!localStorage.getItem('accessToken')) return;
           if (!router.getOutlet()?.querySelector('console-shell')) {
-            beginOverviewShell();
             void consoleRouteLoaders['console-shell']().catch(() => undefined);
             // Warm only unambiguous destinations during the identity read.
             const path = context.pathname.replace(/^\/console\/?|\/$/g, '');
@@ -796,7 +794,9 @@ export class LitApp extends LitElement {
               localStorage.getItem('accessToken') ? '/console' : '/login'
             );
           }
-          if (frame.profile?.enroll_only)
+          // Keep the requested URL until the shell can verify membership.
+          if (!frame.profile) return;
+          if (frame.profile.enroll_only)
             return commands.redirect('/enroll-sign-in');
           if (!isNewConsole()) {
             const fallback = classicConsoleTarget(

@@ -46,6 +46,12 @@ describe('LitApp routing', () => {
     fetchStub.resetHistory();
     fetchStub.callsFake(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/auth/users/me'))
+        return Response.json({
+          id: 'member',
+          account_id: 'account',
+          permissions: null,
+        });
       if (url.includes('/api/v1/features')) {
         return new Response(JSON.stringify({ features: {}, permissions: [] }), {
           status: 200,

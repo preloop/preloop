@@ -859,7 +859,9 @@ export class ServerInventory extends LitElement {
           @click=${this.loadWorkflows}
           >Filters</sl-button
         >
-        ${pinControl('tools', { scope: this.tools ? 'all' : '', mcp_status: f.status, state: f.state, mode: f.mode, mcp_rule: this.panel === 'rules' ? 'with_rules' : f.coverage, hint: f.hint, mcp_workflow: f.workflow, mcp_server: this.server || this.listFilters.server_id, mcp_sort: this.listFilters.sort })}
+        <span class="pin-slot">
+          ${pinControl('tools', { scope: this.tools ? 'all' : '', mcp_status: f.status, state: f.state, mode: f.mode, mcp_rule: this.panel === 'rules' ? 'with_rules' : f.coverage, hint: f.hint, mcp_workflow: f.workflow, mcp_server: this.server || this.listFilters.server_id, mcp_sort: this.listFilters.sort })}
+        </span>
         ${this.selected ? html`<a href=${reset}>Clear filters</a>` : nothing}
         ${this.list && !global ? html`<span class="reserve"><sl-skeleton effect="none"></sl-skeleton></span>` : nothing}
         ${global && global.rules_available !== false ? html`<a class="uncovered" href="/console/tools?scope=all&mcp_rule=no_rules">No rule · ${global.no_rule}</a>` : nothing}
