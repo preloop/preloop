@@ -1,7 +1,7 @@
 import '../../components/policy-simulator';
 import '../../components/sensitive-data-panel';
 import { html, nothing } from 'lit';
-import { stringify } from 'yaml';
+import { isMap, parseDocument, stringify } from 'yaml';
 import {
   fetchWithAuth,
   getAccountAgents,
@@ -46,6 +46,7 @@ interface Version {
 interface Export {
   text: string;
   baseline: string;
+  can_view_workflows?: boolean;
   data_revisions?: Record<string, string>;
   version?: Version;
 }
@@ -204,6 +205,9 @@ export class PolicyFiles {
   constructor(private host: RulePanels) {
     this.signal = host.signal;
   }
+  private get defaults(): boolean {
+    return this.host.panel === 'defaults';
+  }
   private get sensitive(): boolean {
     return this.host.panel === 'sensitive-data';
   }
@@ -230,6 +234,7 @@ export class PolicyFiles {
     else {
       this.openDraft = this.dirty;
       if (
+        !this.defaults &&
         Object.entries(this.host.filters).some(([k, v]) => k !== 'sort' && v)
       ) {
         this.historyOpen = true;
@@ -244,6 +249,7 @@ export class PolicyFiles {
     this.source = '';
     this.review = undefined;
     this.export = undefined;
+    this.parsedDefaults = undefined;
   }
   loadList(): void {
     if (this.sensitive) {
@@ -267,8 +273,15 @@ export class PolicyFiles {
   private async load(): Promise<boolean> {
     const generation = ++this.read;
     const saved = this.host.session.cache.read(
-      { resource: current },
-      (signal) => request<Export>(current, { signal }),
+      {
+        resource: current,
+        filters: this.defaults ? { defaults_only: 'true' } : {},
+      },
+      (signal) =>
+        request<Export>(
+          this.defaults ? current + '?defaults_only=true' : current,
+          { signal }
+        ),
       this.signal
     );
     if (saved.hit) {
@@ -340,6 +353,7 @@ export class PolicyFiles {
     );
   }
   primary(): void {
+    if (this.defaults && !this.canReviewDefaults) return;
     if (this.sensitive) void this.dataEditor('Add data rule');
     else if (!this.dirty) this.edit();
     else void this.compare();
@@ -507,9 +521,10 @@ export class PolicyFiles {
         >
       </section>`;
     return html`<h2>What this allows</h2>
+      ${this.defaults ? this.defaultImpact() : nothing}
       <p>
-        ${this.version ? 'Restoring version ' + this.version.version_number : this.sensitive ? 'Saving these data controls' : 'Applying this file'}
-        changes the listed rules for this account. Omitted sections stay in
+        ${this.version ? 'Restoring version ' + this.version.version_number : this.sensitive ? 'Saving these data controls' : this.defaults ? 'Applying this draft' : 'Applying this file'}
+        changes the listed settings for this account. Omitted sections stay in
         place.
       </p>
       ${
@@ -660,6 +675,190 @@ export class PolicyFiles {
       </section>`,
     };
   }
+  private parsedDefaults?: {
+    text: string;
+    document: ReturnType<typeof parseDocument>;
+  };
+
+  private get defaultsDocument(): ReturnType<typeof parseDocument> | undefined {
+    if (!this.export) return;
+    if (this.parsedDefaults?.text !== this.draft)
+      this.parsedDefaults = {
+        text: this.draft,
+        document: parseDocument(this.draft),
+      };
+    const doc = this.parsedDefaults.document;
+    const defaults = doc.get('defaults', true);
+    if (
+      doc.errors.length ||
+      !isMap(doc.contents) ||
+      (defaults !== undefined && !isMap(defaults))
+    )
+      return;
+    // A partial draft leaves omitted sections in place. Start with the
+    // current defaults when adding that section to an existing draft.
+    if (!defaults && this.dirty) {
+      const currentDefaults = parseDocument(this.export.text).get(
+        'defaults',
+        true
+      );
+      if (isMap(currentDefaults)) doc.set('defaults', currentDefaults);
+    }
+    return doc;
+  }
+
+  private get workflowAccess(): boolean {
+    return (
+      this.host.can('view_approvals') &&
+      this.export?.can_view_workflows !== false
+    );
+  }
+
+  private get defaultValues() {
+    const doc = this.defaultsDocument;
+    if (!doc) return;
+    const action = doc.getIn(['defaults', 'unknown_tools']) ?? 'allow';
+    const first =
+      doc.getIn(['defaults', 'require_approval_for_new_tools']) ?? false;
+    const name = doc.getIn(['defaults', 'default_approval_workflow']) ?? '';
+    if (
+      typeof action !== 'string' ||
+      !['allow', 'require_approval', 'deny'].includes(action) ||
+      typeof first !== 'boolean' ||
+      typeof name !== 'string'
+    )
+      return;
+    return {
+      action,
+      first,
+      name,
+      needsWorkflow: first || action === 'require_approval',
+    };
+  }
+
+  get canReviewDefaults(): boolean {
+    if (!this.dirty || !this.host.manage || this.failed || !this.workflowAccess)
+      return false;
+    const values = this.defaultValues;
+    return !!values && (!values.needsWorkflow || !!values.name);
+  }
+
+  private changeDefault(key: string, value: string | boolean): void {
+    if (
+      !this.host.manage ||
+      !this.workflowAccess ||
+      this.busy ||
+      this.signal.aborted
+    )
+      return;
+    const doc = this.defaultsDocument;
+    if (!doc) return;
+    if (value === '') doc.deleteIn(['defaults', key]);
+    else doc.setIn(['defaults', key], value);
+    this.setDraft(doc.toString());
+  }
+
+  private defaultImpact(): unknown {
+    const values = this.defaultValues;
+    if (!values || !this.workflowAccess) return nothing;
+    const { action, first, name } = values;
+    if (first)
+      return html`<p>
+        ${name} will review new MCP tools on first use. Later calls follow the
+        decision in Tools seen until a rule matches.
+      </p>`;
+    return html`<p>
+      First-use approval is off.
+      ${
+        action === 'require_approval'
+          ? 'Unmatched MCP calls will require approval from ' + name + '.'
+          : action === 'deny'
+            ? 'Unmatched MCP calls will be denied.'
+            : 'Unmatched MCP calls will be allowed.'
+      }
+    </p>`;
+  }
+
+  private defaultsBody(): unknown {
+    if (!this.export) return this.failed ? nothing : this.host.skeleton();
+    const values = this.defaultValues;
+    if (!values)
+      return html`<p role="alert">
+        Check the draft in
+        <a href="/console/rules/policy-file">Policy file</a> before editing
+        defaults.
+      </p>`;
+    const { action, first, name, needsWorkflow } = values;
+    const disabled =
+      !this.host.manage || this.busy || !this.workflowAccess || this.failed;
+    return html`
+      <section class="surface fields defaults">
+        <h2>Unlisted MCP tools</h2>
+        <sl-select
+          data-testid="unknown-tools"
+          label="When no rule matches"
+          hoist
+          .value=${String(action)}
+          ?disabled=${disabled}
+          @sl-change=${(e: Event) => this.changeDefault('unknown_tools', (e.target as HTMLSelectElement).value)}
+        >
+          <sl-option value="allow">Allow</sl-option>
+          <sl-option value="require_approval">Require approval</sl-option>
+          <sl-option value="deny">Deny</sl-option>
+        </sl-select>
+        <sl-switch
+          data-testid="approve-once"
+          ?checked=${first}
+          ?disabled=${disabled}
+          @sl-change=${(e: Event) => this.changeDefault('require_approval_for_new_tools', (e.target as HTMLInputElement).checked)}
+        >
+          Require approval the first time a tool is seen
+        </sl-switch>
+        ${first ? html`<small>For unmatched MCP calls, the decision in Tools seen takes priority over the setting above.</small>` : nothing}
+        ${
+          !this.workflowAccess
+            ? html`<small
+                >Approval workflow access is required to edit defaults.</small
+              >`
+            : needsWorkflow
+              ? disabled
+                ? html`<p>
+                    Default approval workflow ·
+                    ${name || 'No workflow selected'}
+                  </p>`
+                : html`<rule-picker
+                      kind="workflows"
+                      byName
+                      data-testid="defaults-workflow"
+                      .session=${this.host.session}
+                      label="Default approval workflow"
+                      placeholder="Choose a workflow"
+                      .selected=${String(name || '')}
+                      @choose=${(e: CustomEvent) => this.changeDefault('default_approval_workflow', e.detail?.name || '')}
+                    >
+                    </rule-picker>
+                    ${
+                      !name
+                        ? html`<small
+                            >Choose a workflow before reviewing these changes.
+                            ${this.host.can('manage_approval_workflows') ? html`<a href="/console/rules/approval-workflows?edit_workflow=new">Create workflow</a>` : nothing}</small
+                          >`
+                        : nothing
+                    }`
+              : nothing
+        }
+        <small>Native tools keep their client permission decision.</small>
+      </section>
+      <div class="links">
+        <a href="/console/rules/policy-file"
+          >${this.dirty ? 'Open draft in Policy file' : 'Policy file'}</a
+        >
+        <a href="/console/rules?tab=tools-seen">Tools seen</a>
+      </div>
+      ${this.dirty ? html`<p role="status">Unsaved policy changes. Review includes all changes in the file draft.</p>` : nothing}
+    `;
+  }
+
   private fileBody(): unknown {
     const active = this.export?.version;
     if (!this.export && !this.failed && !this.openDraft)
@@ -1279,7 +1478,9 @@ ${this.export.text}</pre>
               ? 'Restore version'
               : this.sensitive
                 ? 'Save data rules'
-                : 'Apply file',
+                : this.defaults
+                  ? 'Apply changes'
+                  : 'Apply file',
             () => this.apply(),
             !!this.missing.length
           )
@@ -1335,7 +1536,7 @@ ${this.export.text}</pre>
         </div>`
       : nothing;
     return html`${!this.dialog ? warning : nothing}
-    ${this.sensitive ? this.dataBody() : this.fileBody()}
+    ${this.defaults ? this.defaultsBody() : this.sensitive ? this.dataBody() : this.fileBody()}
     ${
       this.dialog
         ? html`<sl-dialog

@@ -6,7 +6,7 @@
  */
 import { peopleShape, rolesShape } from './views/authed/people-routes';
 import { hasPermission } from './permissions';
-import { toolsRoute } from './components/tools-route';
+import { rulesRoute, toolsRoute } from './components/tools-route';
 import { flowDetailRoute } from './views/authed/flow-detail-route';
 import { CHAIN_LABELS } from './case-labels';
 import { routeLoadingRenderer } from './components/route-loading';
@@ -242,17 +242,19 @@ function opted(slot: LoadingSlot): LoadingRenderer | null {
       : undefined;
   const shape =
     directoryShape ??
-    (legacy === '/console/tools'
-      ? toolsRoute(
-          path,
-          new URLSearchParams(search),
-          session.permissions,
-          slot.hash
-        )
-      : /^\/console\/flows\/[^/]+$/.test(legacy) &&
-          legacy !== '/console/flows/new'
-        ? flowDetailRoute(path, search, session.permissions)
-        : undefined);
+    (legacy === '/console/policies'
+      ? rulesRoute(path, new URLSearchParams(search), session.permissions)
+      : legacy === '/console/tools'
+        ? toolsRoute(
+            path,
+            new URLSearchParams(search),
+            session.permissions,
+            slot.hash
+          )
+        : /^\/console\/flows\/[^/]+$/.test(legacy) &&
+            legacy !== '/console/flows/new'
+          ? flowDetailRoute(path, search, session.permissions)
+          : undefined);
   if (shape) {
     const renderer = consoleLoadingRenderer(
       () => shape,
