@@ -27,6 +27,11 @@ def test_replace_and_verify(db_session: Session) -> None:
     db = db_session
     assert Profile() == Profile(500, 50000, 20000, 300, 5000, 200000)
     assert seed(db, SMALL, batch_size=7) == SMALL
+    for i, state in enumerate(("expired", "available")):
+        files = seed_console_scale.runtime_session_artifact.list_for_session(
+            db, account_id=ACCOUNT, runtime_session_id=fixture_id("sessions", i)
+        )
+        assert len(files) == 1 and files[0].availability == state
     assert inventory(db, OTHER) == dict.fromkeys(SMALL.counts(), 0)
     for index in (49, 50):
         run = crud.crud_flow_execution.get(

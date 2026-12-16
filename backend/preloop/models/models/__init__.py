@@ -38,6 +38,7 @@ from .platform_review_publication import PlatformReviewPublication
 from .api_usage import ApiUsage
 from .api_traffic import ApiTrafficEvent, ApiTrafficRollup
 from .audit_log import AuditLog
+from .evidence_job import EvidenceJob
 from .base import Base
 from .desktop import DESKTOP_VIEW_OPEN_STATES, DesktopEndpoint, DesktopView
 from .chat import ChatConnection, ChatIdentity, ChatLinkCode, ChatWork
@@ -373,6 +374,7 @@ __all__ = [
     "ApiTrafficEvent",
     "ApiTrafficRollup",
     "AuditLog",
+    "EvidenceJob",
     "ClientVersionLog",
     "Comment",
     "AIModel",
