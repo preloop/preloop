@@ -362,9 +362,11 @@ export class InboxNotice extends LitElement {
     if (e.failed) {
       const old = isOld(e.started_at);
       facts.push(
-        html`${e.failed} of ${e.total} requests failed in
-        ${old ? 'its last session, started' : 'the session started'}
-        ${when(e.started_at)}.`
+        old
+          ? html`${e.failed} of ${e.total} requests failed. Last session started
+            ${when(e.started_at)}.`
+          : html`${e.failed} of ${e.total} requests failed in the session
+            started ${when(e.started_at)}.`
       );
     }
     const session =

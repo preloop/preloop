@@ -27,7 +27,7 @@ import { isOld } from './inbox-notice';
 /** Home shows this many items open; above it, the first ones and the total. */
 export const NEEDS_YOU_LIMIT = 3;
 
-const SHAPES = ['agent', 'decision', 'discovery', 'notice'];
+const SHAPES = ['agent', 'decision', 'ruled', 'discovery', 'notice'];
 
 /**
  * Where the shapes of the last visit's rows are kept, per person, account
@@ -207,8 +207,8 @@ export class InboxNeedsYou extends LitElement {
           grid-row: 1;
         }
       }
-      /* Decisions include the request, rule, arguments and action row. */
-      .reserved article.decision {
+      /* Allow for the rule explanation when it accompanies a request. */
+      .reserved article.ruled {
         padding-block-end: calc(
           var(--sl-spacing-small) + 2 * var(--console-text-meta) * 1.45
         );
@@ -232,7 +232,7 @@ export class InboxNeedsYou extends LitElement {
         }
       }
       @media (max-width: 767px) {
-        .reserved article.decision {
+        .reserved article.ruled {
           padding-block-end: calc(
             var(--sl-spacing-small) + 5 * var(--console-text-meta) * 1.45
           );
@@ -262,6 +262,21 @@ export class InboxNeedsYou extends LitElement {
         /* The 44 px link line already carries the space below the row. */
         article.agent {
           padding-bottom: 0;
+        }
+        .reserved article.agent span.act {
+          margin-top: 0;
+        }
+        .reserved .notice span.short {
+          margin-bottom: 0;
+        }
+        /* Keep the count or time on its own line in the phone column. */
+        @container (max-width: 24rem) {
+          .notice .title time {
+            flex-basis: 100%;
+          }
+          .reserved .notice span.short {
+            margin-bottom: var(--console-text-meta);
+          }
         }
         .reserved .notice span.act {
           height: 44px;
@@ -376,6 +391,7 @@ export class InboxNeedsYou extends LitElement {
     // Failures include setup, agent and flow notices. Reserve two lines
     // until the ordered page tells us the exact type of each advisory.
     const sizes: Record<string, string> = {
+      approvals: 'ruled',
       limits: 'notice',
       failures: 'agent',
       discoveries: 'discovery',
@@ -391,6 +407,7 @@ export class InboxNeedsYou extends LitElement {
   }
 
   private shape(row: InboxRow): string {
+    if (row.kind === 'approvals' && row.evidence.rule) return 'ruled';
     if (row.kind === 'discoveries') return 'discovery';
     if (row.evidence.source === 'agent') return 'agent';
     return ['approvals', 'questions', 'access'].includes(row.kind) ||
@@ -620,7 +637,7 @@ export class InboxNeedsYou extends LitElement {
                     >
                       <span class="short"></span>
                       ${shape !== 'notice' ? html`<span class="line"></span>` : nothing}
-                      ${shape === 'decision' || shape === 'discovery' ? html`<span class="line"></span>` : nothing}
+                      ${shape === 'decision' || shape === 'ruled' || shape === 'discovery' ? html`<span class="line"></span>` : nothing}
                       <span class="act"></span>
                     </article>`
                 )

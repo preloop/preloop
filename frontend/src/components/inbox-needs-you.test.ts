@@ -261,7 +261,10 @@ describe('Needs you and the Inbox badge', () => {
       notice
         .shadowRoot!.querySelector('p.short')!
         .textContent!.replace(/\s+/g, ' ')
-    ).to.contain('2 of 9 requests failed in its last session, started');
+    ).to.contain('2 of 9 requests failed. Last session started');
+    expect(
+      notice.shadowRoot!.querySelector('p.short time')?.getAttribute('datetime')
+    ).to.equal(agent.evidence.started_at);
   });
 
   it('never dates a failure from the session or the queue timestamp', async () => {
@@ -329,6 +332,35 @@ describe('Needs you and the Inbox badge', () => {
     expect(estimating).to.equal(true);
     expect(el.hasAttribute('data-estimating')).to.equal(false);
     expect(el.getBoundingClientRect().height).to.equal(0);
+  });
+
+  it('remembers the extra rule line only on decisions that showed one', async () => {
+    const items = [1, 2].map((i) => ({
+      ...row(i),
+      id: 'approval:' + i,
+      kind: 'approvals',
+      evidence: {
+        request_id: 'req-' + i,
+        tool: 'example_write',
+        status: 'pending',
+        rule: i === 1 ? 'Review changes' : undefined,
+      },
+    }));
+    (window.fetch as sinon.SinonStub).callsFake(async (input) =>
+      json(
+        String(input).includes('/inbox/count')
+          ? { waiting: 2, by_kind: { approvals: 2 } }
+          : { items, next_cursor: null }
+      )
+    );
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => label(el) === '2 waiting');
+    const stored = localStorage.getItem(
+      'preloop.console.home.needs-you:p:a:one'
+    );
+    expect(JSON.parse(stored!)).to.deep.equal(['ruled', 'decision']);
   });
 
   it('sizes the placeholder from the shapes of the last visit, without content', async () => {

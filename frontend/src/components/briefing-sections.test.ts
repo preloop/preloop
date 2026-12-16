@@ -5,6 +5,7 @@ import { ConsoleReadCache } from '../console-read-cache';
 import { router } from '../router';
 import { setConsoleSession } from '../console-session';
 import {
+  updateConsolePreferences,
   resetConsolePreferencesForTest,
   setNewConsoleForTest,
 } from '../utils/console-preferences';
@@ -109,7 +110,7 @@ describe('Home Briefing sections', () => {
   let answers: Record<string, () => Response>;
   let fetch: sinon.SinonStub;
   let patches: Record<string, unknown>[];
-  let refusePatch: boolean;
+  let refusePatch: boolean | number;
 
   const session = (permissions: string[] | null = null) =>
     setConsoleSession({
@@ -162,7 +163,8 @@ describe('Home Briefing sections', () => {
       if (url.pathname.endsWith('/console/me') && init?.method === 'PATCH') {
         const body = JSON.parse(String(init.body));
         patches.push(body);
-        if (refusePatch) return json({}, 500);
+        if (refusePatch === true || refusePatch === patches.length)
+          return json({}, 500);
         return json({
           scope: 'test',
           revision: 'r2',
@@ -282,7 +284,7 @@ describe('Home Briefing sections', () => {
     expect(el.shadowRoot!.querySelector('briefing-delivery')).to.equal(null);
   });
 
-  it('remembers a toggle for the person and restores it when the save fails', async () => {
+  it('keeps a refused change for this visit only, including through a range change', async () => {
     const el = await mount();
     const delivery = () =>
       el.shadowRoot!.querySelector<HTMLButtonElement>(
@@ -314,7 +316,54 @@ describe('Home Briefing sections', () => {
       el
         .shadowRoot!.querySelector('li[data-section="gateway"] button.head')!
         .getAttribute('aria-expanded')
-    ).to.equal('false');
+    ).to.equal('true');
+    el.range = '7d';
+    await el.updateComplete;
+    await waitUntil(() => !!el.shadowRoot!.querySelector('briefing-gateway'));
+    const usage = el.shadowRoot!.querySelector<HTMLButtonElement>(
+      '[data-section=usage] button.head'
+    )!;
+    usage.click();
+    await waitUntil(() =>
+      el.shadowRoot!.querySelector('.notice')?.textContent?.includes('Usage')
+    );
+    expect(usage.ariaExpanded).to.equal('false');
+    expect(el.shadowRoot!.querySelector('briefing-gateway')).to.exist;
+    el.remove();
+    const next = await mount();
+    expect(next.shadowRoot!.querySelector('briefing-gateway')).to.equal(null);
+    expect(next.shadowRoot!.querySelector('briefing-usage')).to.exist;
+  });
+
+  it('keeps refused rows through unrelated updates and follows confirmed choices', async () => {
+    const el = await mount();
+    const root = el.shadowRoot!;
+    const head = root.querySelector<HTMLButtonElement>(
+      '[data-section=compliance] button.head'
+    )!;
+    refusePatch = true;
+    head.click();
+    await waitUntil(
+      () => !!root.querySelector('[data-section=compliance] [role=status]')
+    );
+    refusePatch = false;
+    await updateConsolePreferences({ usage_unit: 'tokens' });
+    expect(head.ariaExpanded).to.equal('true');
+    head.click();
+    await waitUntil(() => patches.length === 3);
+    await updateConsolePreferences({ sections: { compliance: true } });
+    await el.updateComplete;
+    expect(head.ariaExpanded).to.equal('true');
+    expect(patches.map((p) => Object.keys(p).sort())).to.deep.equal([
+      ['revision', 'sections'],
+      ['revision', 'usage_unit'],
+      ['revision', 'sections'],
+      ['revision', 'sections'],
+    ]);
+    setConsoleSession(null);
+    await el.updateComplete;
+    expect(rows(el)).to.deep.equal([]);
+    expect(root.textContent).not.to.include('Could not remember');
   });
 
   it('omits a section without authorized evidence', async () => {
@@ -423,6 +472,36 @@ describe('Home Briefing sections', () => {
     expect(initialUnit('dollars')).to.equal('dollars');
   });
 
+  it('uses the latest confirmed unit when another save wins during a refusal', async () => {
+    const el = await mount();
+    const usage = el.shadowRoot!.querySelector('briefing-usage')!;
+    const select =
+      usage.shadowRoot!.querySelector<HTMLSelectElement>('select')!;
+    refusePatch = 2;
+    const concurrent = updateConsolePreferences({ usage_unit: 'tokens' });
+    select.value = 'tokens';
+    select.dispatchEvent(new Event('change'));
+    await concurrent;
+    await waitUntil(() => !!el.shadowRoot!.querySelector('.notice'));
+    expect(select.value).to.equal('tokens');
+  });
+
+  it('keeps the last toggle through a queued save and refusal', async () => {
+    const el = await mount();
+    const head = el.shadowRoot!.querySelector<HTMLButtonElement>(
+      '[data-section=compliance] button.head'
+    )!;
+    refusePatch = 2;
+    head.click();
+    head.click();
+    await waitUntil(() => !!el.shadowRoot!.querySelector('.notice'));
+    expect(head.ariaExpanded).to.equal('false');
+    expect(patches.map((p) => p.sections)).to.deep.equal([
+      { compliance: true },
+      { compliance: false },
+    ]);
+  });
+
   it('changes the unit at once, saves it, and restores it on refusal', async () => {
     const el = await mount();
     const usage = el.shadowRoot!.querySelector('briefing-usage')!;
@@ -521,10 +600,9 @@ describe('Home Briefing sections', () => {
     const el = await mount();
     const row = el.shadowRoot!.querySelector('li[data-section="usage"]')!;
     const graph = row.querySelector('briefing-usage')!.shadowRoot!;
-    for (const root of [row, graph]) {
-      expect(root.querySelectorAll('svg circle')).to.have.length(2);
-      expect(root.querySelector('svg polyline')).to.equal(null);
-      expect(root.textContent).not.to.contain('No history yet');
-    }
+    expect(row.querySelectorAll('svg circle')).to.have.length(2);
+    expect(row.querySelector('svg polyline')).to.equal(null);
+    expect(!!graph.querySelector('svg')).to.equal(false);
+    expect(graph.textContent).to.include('Too little traffic to chart');
   });
 });

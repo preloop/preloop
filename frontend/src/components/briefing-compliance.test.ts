@@ -94,6 +94,7 @@ describe('Home Compliance body', () => {
     expect(
       root.querySelector('[data-check="policy-blocks"] a')!.getAttribute('href')
     ).to.contain('event_type=policy_deny');
+    expect(root.querySelectorAll('button.link')).to.have.length(1);
     const configure = root.querySelector<HTMLButtonElement>(
       '[data-check="over-hard-budget"] button'
     )!;
@@ -142,16 +143,36 @@ describe('Home Compliance body', () => {
     );
     const root = el.shadowRoot!;
     const text = root.textContent!.replace(/\s+/g, ' ');
-    expect(text).to.contain('required runners: Not configured');
+    expect(text).to.contain('Required runners: Not configured');
     expect(text).to.contain('At least 2 unapproved extensions loaded');
-    expect(text).to.contain('hard budgets: Could not check');
-    expect(text).to.contain('agent onboarding: Not measured yet');
+    expect(text).to.contain('Hard budgets: Could not check');
+    expect(text).to.contain('Agent onboarding: Not measured yet');
     expect(root.querySelector('[data-clear]')).to.equal(null);
     expect(text).to.contain('not counted as clean');
     // Without manage_budgets a budget check never offers the dialog.
     expect(
       root.querySelector('[data-check="over-hard-budget"] button')
     ).to.equal(null);
+  });
+
+  it('names partial checks and keeps one action when only the soft limit needs it', async () => {
+    const el = await fixture<BriefingCompliance>(
+      html`<briefing-compliance
+        can-manage-budgets
+        .data=${read(
+          [
+            check('over-hard-budget', 0),
+            check('over-soft-budget', null, 'not_configured'),
+            check('unapproved-extensions', null, 'partial'),
+          ],
+          true
+        )}
+      ></briefing-compliance>`
+    );
+    const root = el.shadowRoot!;
+    expect(root.textContent).to.include('Soft budgets: Not configured');
+    expect(root.textContent).to.include('Extensions: Partly measured');
+    expect(root.querySelector('[data-check=over-soft-budget] button')).to.exist;
   });
 
   it('maps every target to a permitted destination', () => {

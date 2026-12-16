@@ -18,7 +18,7 @@ same ownership and inventory checks as saving the set, and nothing is written.
 The result never contains argument values, credentials or connection ids.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
@@ -1010,7 +1010,7 @@ class Sample:
 
 def choose_samples(
     recent: list[Any],
-    rules: list[tuple[UUID | None, str]],
+    rules: Sequence[tuple[UUID | None, str]],
     inventory: list[Any],
     selected: Callable[[Any], bool],
     limit: int = MAX_SAMPLES,

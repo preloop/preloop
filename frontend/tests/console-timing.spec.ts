@@ -56,21 +56,33 @@ const journeys = (frame: Frame): Journey[] => {
         : 'a[href="/console"]',
       leaf: modern ? 'briefing-view' : 'dashboard-view',
       useful: modern
-        ? 'article[data-id] .title,.gateway-card .header-action-link,.welcome-content a'
+        ? 'article[data-id] .title,[data-section] .head .figure'
         : '.attention-chip-link,.gateway-card .header-action-link,.welcome-content a',
       // The scale owner can read these sections. Do not infer this list
       // from the subset that happened to finish rendering.
       sections: {
         attention: modern ? 'article[data-id] .title' : '.attention-chip-link',
-        usage: '.slot-usage > *',
+        usage: modern
+          ? '[data-section="usage"] .head .figure'
+          : '.slot-usage > *',
         plan: modern
           ? 'section[aria-label="Your plan"], a.start[href="/console/plan"], .slot-next > *'
           : '.slot-next > *',
-        inventory: '.slot-inventory > *',
-        gateway: '.slot-gateway .header-action-link',
-        activity: '.slot-fleet > *',
-        delivery: '.slot-delivery > *',
-        compliance: '.slot-compliance > *',
+        inventory: modern
+          ? '[data-section="inventory"] .head .figure'
+          : '.slot-inventory > *',
+        gateway: modern
+          ? '[data-section="gateway"] .head .figure'
+          : '.slot-gateway .header-action-link',
+        activity: modern
+          ? '[data-section="activity"] .head .figure'
+          : '.slot-fleet > *',
+        delivery: modern
+          ? '[data-section="delivery"] .head .figure, [data-section="delivery"] .manage a'
+          : '.slot-delivery > *',
+        compliance: modern
+          ? '[data-section="compliance"] .head .figure'
+          : '.slot-compliance > *',
       },
     },
     {
@@ -1043,6 +1055,40 @@ test('Home requires the permitted section itself, excluding unrelated actions an
       () => performance.getEntriesByName('console-usage').length
     )
   ).toBe(0);
+});
+
+test('Home marks visible section facts and excludes pending or hidden rows', async ({
+  page,
+}) => {
+  const home = journeys('new').find((j) => j.name === 'Home')!;
+  await page.setContent(`<console-shell>
+    <a href="#home">Home</a>
+    <briefing-view><h1>Home</h1><briefing-sections></briefing-sections></briefing-view>
+    </console-shell>`);
+  await page.evaluate(() => {
+    document
+      .querySelector('briefing-sections')!
+      .attachShadow({ mode: 'open' }).innerHTML = `
+      <li data-section="usage"><button class="head"><span class="figure">23</span></button></li>
+      <li data-section="delivery"><div class="manage"><a href="/console/reports/delivery">Manage delivery</a></div></li>
+      <li data-section="activity" aria-busy="true"><button class="head"><span class="figure">Loading</span></button></li>
+      <li data-section="inventory" hidden><button class="head"><span class="figure">20</span></button></li>`;
+  });
+  await page.evaluate(observe, {
+    target: await page.locator('a[href="#home"]').elementHandle(),
+    destination: home,
+    keyboard: false,
+  });
+  await page.locator('a[href="#home"]').click();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await page.evaluate(finishObservation);
+  expect(
+    await page.evaluate(() =>
+      ['usage', 'delivery', 'activity', 'inventory'].map(
+        (s) => performance.getEntriesByName('console-' + s).length
+      )
+    )
+  ).toEqual([1, 1, 0, 0]);
 });
 
 test('probe accepts only the shared successful Inbox count from before navigation', async ({

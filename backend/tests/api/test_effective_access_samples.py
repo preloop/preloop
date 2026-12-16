@@ -30,6 +30,7 @@ def admin_client(
 ) -> TestClient:
     """Give the test membership explicit account ownership."""
     account = crud_account.get(db_session, id=test_user.account_id)
+    assert account is not None
     crud_account.update(
         db_session, db_obj=account, obj_in={"primary_user_id": test_user.id}
     )
@@ -56,7 +57,9 @@ def _set(
 def _samples(client: TestClient, **body: Any) -> list[dict[str, Any]]:
     response = client.post(f"{ROOT}/samples", json=body)
     assert response.status_code == 200, response.text
-    return response.json()["samples"]
+    samples = response.json()["samples"]
+    assert isinstance(samples, list)
+    return samples
 
 
 def _invitee(**planned: Any) -> dict[str, Any]:

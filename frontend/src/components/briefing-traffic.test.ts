@@ -120,6 +120,72 @@ describe('Home Usage and Gateway bodies', () => {
     expect(text).not.to.contain('Configure limits');
   });
 
+  it('keeps both periods, measured zeros and links in sparse Usage', async () => {
+    const budget = {
+      id: 'b',
+      subject_id: null,
+      period: 'daily',
+      start: at,
+      end: at,
+      soft: 0,
+      hard: 40,
+      spend: null,
+      forecast: null,
+      matches_range: false,
+    };
+    const monthly = { ...budget, id: 'm', period: 'monthly', hard: 600 };
+    const current = { ...facts, input: 0, reasoning: null, failed: 0 };
+    const el = await fixture<BriefingUsage>(
+      html`<briefing-usage
+        .data=${usage(
+          {
+            current,
+            budgets: [budget, monthly],
+            tool_calls: 0,
+            scoped_budgets: 2,
+          },
+          { series: [0, null, 2, null, 3, 0] }
+        )}
+      ></briefing-usage>`
+    );
+    const root = el.shadowRoot!;
+    const text = () => root.textContent!.replace(/\s+/g, ' ');
+    expect(text()).to.include('Too little traffic to chart');
+    expect(root.querySelector('figure')).to.equal(null);
+    expect(text().match(/compared separately/g)).to.have.length(1);
+    expect(text().match(/Spend not recorded yet/g)).to.have.length(1);
+    for (const word of [
+      'Daily limit',
+      'Monthly limit',
+      'soft $0.00',
+      'hard $600.00',
+      '0 input',
+      '0 tool calls',
+      '0 failed',
+      '2 scoped budgets',
+    ])
+      expect(text()).to.include(word);
+    expect(text()).not.to.include('reasoning');
+    expect(root.querySelector('a[href="/console/spend/budgets"]')).to.exist;
+    expect(root.querySelector('a[href="/console/spend"]')).to.exist;
+    el.data = usage(
+      {
+        current,
+        budgets: [{ ...budget, spend: 0, matches_range: true }, monthly],
+      },
+      { series: [0, 0, null, 0, 0, 0] }
+    );
+    await el.updateComplete;
+    expect(root.querySelectorAll('polyline')).to.have.length(2);
+    expect(root.querySelectorAll('li')[0].textContent).to.include(
+      '$0.00 est. spent'
+    );
+    expect(root.querySelectorAll('li')[1].textContent).to.include(
+      'Spend not recorded yet'
+    );
+    expect(text()).to.match(/Monthly.+compared separately/);
+  });
+
   it('names unpriced requests and links the price editor', async () => {
     const el = await fixture<BriefingUsage>(
       html`<briefing-usage
@@ -209,7 +275,7 @@ describe('Home Usage and Gateway bodies', () => {
     expect(root.textContent).not.to.match(/sk-|key_[a-z0-9]/i);
   });
   it('uses the selected unit series while the unit read is pending', async () => {
-    const current = { ...facts, tokens_series: [12, 23] };
+    const current = { ...facts, tokens_series: [12, 23, 0, 0, 2] };
     const el = await fixture<BriefingUsage>(
       html`<briefing-usage
         unit="tokens"

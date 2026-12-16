@@ -98,6 +98,7 @@ describe('inbox-access', () => {
 describe('inbox-needs-you on Home', () => {
   let waiting: number;
   let delay: Promise<void> | undefined;
+  let countDelay: Promise<void> | undefined;
   let items: InboxRow[];
 
   const approval = (i: number): InboxRow => ({
@@ -116,10 +117,11 @@ describe('inbox-needs-you on Home', () => {
 
   beforeEach(() => {
     delay = undefined;
+    countDelay = undefined;
     localStorage.setItem('accessToken', 'test-only');
     sinon.stub(window, 'fetch').callsFake(async (input) => {
-      await delay;
       const url = String(input);
+      await (url.includes('/console/inbox/count') ? countDelay : delay);
       if (url.includes('/console/inbox/count'))
         return json({ waiting, decided: 0, mine: 0, by_kind: {} });
       return json({ items, next_cursor: null });
@@ -149,12 +151,24 @@ describe('inbox-needs-you on Home', () => {
       await loadShoelaceTokens();
       waiting = 3;
       items = [approval(1), approval(2), approval(3)];
+      const count = Promise.withResolvers<void>();
+      countDelay = count.promise;
       let finish!: () => void;
       delay = new Promise<void>((resolve) => {
         finish = resolve;
       });
       const el = await fixture<InboxNeedsYou>(
         html`<inbox-needs-you style=${`width: ${width}px`}></inbox-needs-you>`
+      );
+      expect(el.hasAttribute('data-estimating')).to.equal(true);
+      expect(
+        el.shadowRoot!.querySelectorAll('[data-skeleton-row]')
+      ).to.have.length(1);
+      count.resolve();
+      await waitUntil(
+        () =>
+          el.shadowRoot!.querySelectorAll('article.decision[data-skeleton-row]')
+            .length === 3
       );
       const before = el.offsetHeight;
       finish();
@@ -292,45 +306,49 @@ describe('inbox-needs-you on Home', () => {
     expect(el.offsetHeight).to.be.at.most(180);
   });
 
-  it('reserves the compact notice height once counts arrive ahead of the rows', async () => {
-    await setViewport({ width: 820, height: 900 });
-    await loadShoelaceTokens();
-    let finish!: () => void;
-    const pending = new Promise<void>((resolve) => {
-      finish = resolve;
-    });
-    (window.fetch as sinon.SinonStub).callsFake(async (input) => {
-      if (String(input).includes('/inbox/count'))
-        return json({
-          waiting: 41,
-          by_kind: { limits: 41 },
-          decided: 0,
-          mine: 0,
-        });
-      await pending;
-      return json({
-        items: [1, 2, 3].map((i) => ({
-          ...approval(i),
-          kind: 'limits',
-          title: 'Example model needs a price',
-          detail: 'Review unpriced requests',
-          evidence: { price_gap: true, requests: 34 },
-        })),
-        next_cursor: null,
+  for (const [viewport, width, maxHeight] of [
+    [820, 760, 180],
+    [390, 358, 325],
+  ] as const)
+    it(`reserves the compact notice height once counts arrive ahead of the rows at ${viewport}`, async () => {
+      await setViewport({ width: viewport, height: 900 });
+      await loadShoelaceTokens();
+      let finish!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve;
       });
+      (window.fetch as sinon.SinonStub).callsFake(async (input) => {
+        if (String(input).includes('/inbox/count'))
+          return json({
+            waiting: 41,
+            by_kind: { limits: 41 },
+            decided: 0,
+            mine: 0,
+          });
+        await pending;
+        return json({
+          items: [1, 2, 3].map((i) => ({
+            ...approval(i),
+            kind: 'limits',
+            title: 'Example model needs a price',
+            detail: 'Review unpriced requests',
+            evidence: { price_gap: true, requests: 34 },
+          })),
+          next_cursor: null,
+        });
+      });
+      const el = await fixture<InboxNeedsYou>(
+        html`<inbox-needs-you style=${`width: ${width}px`}></inbox-needs-you>`
+      );
+      const root = el.shadowRoot!;
+      await waitUntil(
+        () => root.querySelectorAll('.reserved article.notice').length === 3
+      );
+      const reserved = el.offsetHeight;
+      finish();
+      await waitUntil(() => root.querySelector('.count'));
+      expect(reserved).to.be.at.most(maxHeight);
+      expect(el.offsetHeight).to.equal(reserved);
+      expect(root.querySelector('.count')!.textContent).to.contain('3 of 41');
     });
-    const el = await fixture<InboxNeedsYou>(
-      html`<inbox-needs-you style="width: 760px"></inbox-needs-you>`
-    );
-    const root = el.shadowRoot!;
-    await waitUntil(
-      () => root.querySelectorAll('.reserved article.notice').length === 3
-    );
-    const reserved = el.offsetHeight;
-    finish();
-    await waitUntil(() => root.querySelector('.count'));
-    expect(reserved).to.be.at.most(180);
-    expect(el.offsetHeight).to.equal(reserved);
-    expect(root.querySelector('.count')!.textContent).to.contain('3 of 41');
-  });
 });
