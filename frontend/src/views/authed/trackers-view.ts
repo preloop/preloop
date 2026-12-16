@@ -20,6 +20,7 @@ import {
 } from '../../api';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import '../../components/view-header';
+import { pageTitle } from '../../utils/page-title';
 
 @customElement('trackers-view')
 export class TrackersView extends LitElement {
@@ -107,6 +108,9 @@ export class TrackersView extends LitElement {
   @state() private workEnabled = currentConsoleSession()?.enabled;
   async connectedCallback() {
     super.connectedCallback();
+    // This page draws its own heading rather than view-header, so it names
+    // the tab itself; otherwise the tab keeps the marketing default.
+    document.title = pageTitle('Trackers');
     this._handleUrlAction();
     this._handleGitHubCallback();
     this._handleBitbucketCallback();

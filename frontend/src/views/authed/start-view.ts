@@ -11,6 +11,7 @@ import {
   type OutcomeChoice,
 } from '../../console-plan-api';
 import { loadNavigation } from '../../utils/console-preferences';
+import { pageTitle } from '../../utils/page-title';
 import { currentConsoleSession } from '../../console-session';
 import { enterConsolePage } from '../../console-transition';
 import { Router } from '../../router';
@@ -246,6 +247,9 @@ export class StartView extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    // This page draws its own heading rather than view-header, so it names
+    // the tab itself; otherwise the tab keeps the marketing default.
+    document.title = pageTitle('Start');
     this.abort = new AbortController();
     const cache = currentConsoleSession()?.cache;
     if (cache)

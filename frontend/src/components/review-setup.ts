@@ -30,6 +30,7 @@ import {
 } from '../api';
 import { consoleHref } from '../console-route-aliases';
 import { hasPermission } from '../permissions';
+import { pageTitle } from '../utils/page-title';
 import {
   RepairApiError,
   enableReview,
@@ -315,6 +316,9 @@ export class ReviewSetup extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    // This page draws its own heading rather than view-header, so it names
+    // the tab itself; otherwise the tab keeps the marketing default.
+    document.title = pageTitle('Set up review');
     document.addEventListener('visibilitychange', this.onVisibility);
   }
 

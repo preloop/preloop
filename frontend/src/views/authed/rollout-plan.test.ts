@@ -110,6 +110,12 @@ describe('Rollout plan', () => {
     invalidateApiCaches();
   });
 
+  it('names the browser tab after the page, not the marketing default', async () => {
+    document.title = 'Marketing default';
+    await mount();
+    expect(document.title).to.match(/^Rollout plan( · .+)?$/);
+  });
+
   it('shows the server invitation status when the invitation expires', async () => {
     body!.team!.steps[1].invitation = {
       id: 'invite',
