@@ -504,7 +504,7 @@ export function roleActions(
           phrases: action.phrases,
           detail: 'People · Choose a member',
           icon: 'people',
-          href: '/console/people?classic=1',
+          href: '/console/people/roles?dialog=assign',
         },
       ]
     : [];
@@ -1570,7 +1570,7 @@ export class ConsoleFindDialog extends LitElement {
                     ?disabled=${!active}
                     @click=${() => this._choose(active)}
                   >
-                    ${active?.kind === 'action' && active.id !== 'role.assign' ? 'Open dialog' : 'Open'}
+                    ${active?.kind === 'action' ? 'Open dialog' : 'Open'}
                   </button>
                 </footer>`
             : nothing

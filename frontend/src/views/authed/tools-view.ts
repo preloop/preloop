@@ -65,6 +65,8 @@ import '../../components/mcp-connection-setup';
 import type { McpConnectionSetup } from '../../components/mcp-connection-setup';
 import type { UserProfile } from '../../api';
 import { hasPermission } from '../../permissions';
+import { pageTitle } from '../../utils/page-title';
+import '../../components/tools-page-header';
 import '../../components/connected-mcp-clients';
 import '../../components/tool-sets-panel';
 import '../../components/approval-workflow-dialog';
@@ -3540,17 +3542,14 @@ export class ToolsView extends LitElement {
   }
 
   /**
-   * Counts beside the new frame's page tabs, as the old tabs showed them.
+   * Counts beside the page tabs. None in either frame: Servers and Tool sets
+   * carry no tab counts, and a tool count under "Servers" read as a server
+   * count. The live counts stay in each page's own count line.
    *
-   * @returns Counts keyed by tab label, empty in the old frame.
+   * @returns No counts.
    */
   private _tabCounts(): Record<string, number | string> {
-    if (!isNewConsole() || this.detailId) return {};
-    const value = (count: number) => (this.loading ? '…' : count);
-    return {
-      Servers: value(this._mcpTools().length),
-      'Native tools': value(this._nativeTools().length),
-    };
+    return {};
   }
 
   private _renderTabs() {
@@ -3658,6 +3657,73 @@ export class ToolsView extends LitElement {
     </div>`;
   }
 
+  /** Whether this is the new frame's Native tools page (not a detail). */
+  private get nativePage(): boolean {
+    return isNewConsole() && !this.detailId && this.activeTab === 'native';
+  }
+
+  /** Move to the account default, the page's one primary action. */
+  private async _changeNativeDefault(): Promise<void> {
+    await this.updateComplete;
+    const strip = this.renderRoot.querySelector<HTMLElement>(
+      '#native-approvals-defaults-card'
+    );
+    strip?.scrollIntoView?.({ block: 'center' });
+    this.renderRoot
+      .querySelector<HTMLElement>('#native-approvals-default-switch')
+      ?.focus();
+  }
+
+  /**
+   * Native tools in the new frame: the Servers and Tool sets header, one
+   * primary (Change default) and the page actions under More.
+   */
+  private _renderNativeHeader() {
+    document.title = pageTitle('Native tools');
+    const user = this.currentUser;
+    const canImport = Boolean(
+      user && hasPermission(user.permissions, 'manage_tools')
+    );
+    return html`<tools-page-header
+      heading="Native tools"
+      state="See which native calls ask for approval."
+      active="Native tools"
+    >
+      <sl-dropdown slot="actions" placement="bottom-end" hoist>
+        <sl-button slot="trigger" size="small" caret>More</sl-button>
+        <sl-menu
+          @sl-select=${(event: CustomEvent) => {
+            const action = event.detail.item.value;
+            if (action === 'agent') this.showSetupDialog = true;
+            if (action === 'setup') Router.go('/console/tools?setup=mcp');
+            if (action === 'import') this._triggerImport();
+            if (action === 'export') void this._exportPolicies();
+          }}
+        >
+          <sl-menu-item value="agent">Connect an agent</sl-menu-item>
+          <sl-menu-item value="setup">Connection setup</sl-menu-item>
+          ${canImport ? html`<sl-menu-item value="import">Import configuration</sl-menu-item>` : nothing}
+          <sl-menu-item value="export" ?disabled=${this.isExporting}
+            >Export configuration</sl-menu-item
+          >
+        </sl-menu>
+      </sl-dropdown>
+      ${
+        user && hasPermission(user.permissions, 'manage_policies')
+          ? html`<sl-button
+              slot="actions"
+              data-primary
+              size="small"
+              variant="primary"
+              ?disabled=${!this.governanceDefaults}
+              @click=${() => void this._changeNativeDefault()}
+              >Change default</sl-button
+            >`
+          : nothing
+      }
+    </tools-page-header>`;
+  }
+
   render() {
     const sets =
       consolePanel(location.pathname, new URLSearchParams(location.search)) ===
@@ -3704,10 +3770,16 @@ export class ToolsView extends LitElement {
       const panel = consolePanel(url.pathname, url.searchParams);
       if (panel === 'native' || panel === 'workflows')
         return html`<rule-directory
-          .session=${this.directorySession}
-          .address=${this.directoryAddress}
-          .kind=${panel}
-        ></rule-directory>`;
+            .session=${this.directorySession}
+            .address=${this.directoryAddress}
+            .kind=${panel}
+            .exporting=${this.isExporting}
+            @tools-action=${(event: CustomEvent<string>) => {
+              if (event.detail === 'import') this._triggerImport();
+              if (event.detail === 'export') void this._exportPolicies();
+            }}
+          ></rule-directory>
+          ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
     }
     if (this.directorySession)
       return html` ${
@@ -3756,8 +3828,11 @@ export class ToolsView extends LitElement {
     // Agents > Connections mounts this view on its clients tab.
     const connections =
       isNewConsole() && !this.detailId && this.activeTab === 'clients';
+    const native = this.nativePage;
     return html`
+      ${native ? this._renderNativeHeader() : nothing}
       <view-header
+        style=${native ? 'display:none' : ''}
         headerText=${this.detailId ? detail?.name || 'MCP server' : 'Tools'}
         description=${this.detailId || isNewConsole() ? '' : 'Tools your agents can call and the rules that govern them.'}
         width="extra-wide"
@@ -3983,7 +4058,7 @@ export class ToolsView extends LitElement {
           }
           ${
             // Connections lists clients, not tools: no tool refresh line.
-            connections
+            connections || (native && !this.refreshing)
               ? nothing
               : html`<div
                   role="status"
@@ -4006,10 +4081,20 @@ export class ToolsView extends LitElement {
                       This server is unavailable. Return to All tools to see the
                       servers you can access.
                     </p>`
-                : (sets && isNewConsole()) ||
-                    (this.toolSetSlug && this.activeTab !== 'clients')
-                  ? nothing
-                  : this._renderTabs()
+                : native
+                  ? this.loading
+                    ? html`<div
+                        class="tools-placeholder"
+                        role="status"
+                        aria-label="Loading tools"
+                      >
+                        ${Array.from({ length: 8 }, () => html`<sl-skeleton></sl-skeleton>`)}
+                      </div>`
+                    : this._renderNativeTab()
+                  : (sets && isNewConsole()) ||
+                      (this.toolSetSlug && this.activeTab !== 'clients')
+                    ? nothing
+                    : this._renderTabs()
           }
           <mcp-setup-dialog
             .setSlug=${this.toolSetSlug}

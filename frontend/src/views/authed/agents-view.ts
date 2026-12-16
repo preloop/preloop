@@ -382,6 +382,8 @@ export class AgentsView extends LitElement {
 
   @state() private gatewaySummary: AgentGatewaySnapshot | null = null;
 
+  /** The button that opened Onboard, to return to on close. */
+  private onboardingOrigin?: HTMLElement;
   @state() private showOnboardingDialog = ['govern', 'cli'].includes(
     new URL(window.location.href).searchParams.get('onboard') ?? ''
   );
@@ -4051,7 +4053,10 @@ export class AgentsView extends LitElement {
         <div class="empty-actions">
           <sl-button
             variant="primary"
-            @click=${() => (this.showOnboardingDialog = true)}
+            @click=${(e: Event) => {
+              this.onboardingOrigin = e.currentTarget as HTMLElement;
+              this.showOnboardingDialog = true;
+            }}
           >
             <sl-icon slot="prefix" name="plus-lg"></sl-icon>
             Onboard existing agent
@@ -5375,6 +5380,37 @@ export class AgentsView extends LitElement {
     await focusFormTitle(this, signal);
   }
 
+  /**
+   * Back to what opened Onboard: the page's own button, also when Add or
+   * Find opened it from the header, never the document body.
+   */
+  private returnOnboardingFocus(): void {
+    if (!this.isConnected || this.resolving) return;
+    if (this.inventorySession) {
+      if (this.inventorySession.cache.disposed) return;
+      const inventory =
+        this.renderRoot.querySelector('agent-inventory')?.shadowRoot;
+      const primary = inventory?.querySelector<HTMLElement>(
+        '.actions sl-button[variant=primary]'
+      );
+      const more = inventory?.querySelector<HTMLElement>(
+        '.actions sl-button[slot=trigger]'
+      );
+      (this.adding ? (primary ?? more) : (more ?? primary))?.focus({
+        preventScroll: true,
+      });
+      return;
+    }
+    const buttons = [
+      ...this.renderRoot.querySelectorAll<HTMLElement>('sl-button'),
+    ].filter((b) => b.textContent?.trim() === 'Onboard existing agent');
+    const target = this.onboardingOrigin?.isConnected
+      ? this.onboardingOrigin
+      : buttons[0];
+    this.onboardingOrigin = undefined;
+    target?.focus({ preventScroll: true });
+  }
+
   private renderOnboardingDialog() {
     return html`
       <sl-dialog
@@ -5383,6 +5419,7 @@ export class AgentsView extends LitElement {
         @sl-after-hide=${(e: Event) => {
           if (e.target === e.currentTarget) {
             this.showOnboardingDialog = false;
+            this.returnOnboardingFocus();
           }
         }}
         style="--width: 760px;"
@@ -5528,7 +5565,11 @@ export class AgentsView extends LitElement {
                       </sl-button>
                       <sl-button
                         variant="primary"
-                        @click=${() => (this.showOnboardingDialog = true)}
+                        @click=${(e: Event) => {
+                          this.onboardingOrigin =
+                            e.currentTarget as HTMLElement;
+                          this.showOnboardingDialog = true;
+                        }}
                       >
                         <sl-icon slot="prefix" name="plus-lg"></sl-icon>
                         Onboard existing agent

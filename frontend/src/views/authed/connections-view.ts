@@ -427,7 +427,16 @@ export class ConnectionsView extends AgentCollection<Connection> {
         ${this.seen('Last used')}${this.count('connections')}
       </div>
       ${this.notice ? html`<p role="status">${this.notice}</p>` : nothing}
-      ${d.render('Connections', connectionsRoute.columns, (r) => this.row(r), this.sort, this.empty('Connect an app to use tools through Preloop.'))}
+      ${d.render(
+        'Connections',
+        connectionsRoute.columns,
+        (r) => this.row(r),
+        this.sort,
+        this.empty(
+          html`Connect an app to use tools through Preloop.
+            <a href="/console/tools?setup=mcp">Set up a connection</a>`
+        )
+      )}
       ${this.connecting ? html`<connect-agent .session=${this.session} @setup-close=${this.close} @verified=${() => this.refresh()}></connect-agent>` : nothing}
       ${this.editing && this.manager ? this.editor(this.editing) : nothing}
     </div>`;

@@ -879,7 +879,7 @@ export class CiDirectory extends AgentCollection<Identity> {
                   </div>
                   ${this.error && !this.mode ? html`<p role="alert">${this.error}</p>` : nothing}
                   ${this.notice ? html`<p role="status">${this.notice}</p>` : nothing}
-                  ${this.directory?.render('CI identities', columns, (r) => this.present(r), this.sort, this.empty(this.manage ? 'Add a CI identity to let a build start a specific flow.' : 'No visible CI identities.'))}`
+                  ${this.directory?.render('CI identities', columns, (r) => this.present(r), this.sort, this.empty(this.manage ? 'No CI identities yet. Add a CI identity to let a build start a specific flow.' : 'No visible CI identities.'))}`
       }
       ${this.manage && this.mode ? this.dialog(this.mode) : nothing}
     </div>`;

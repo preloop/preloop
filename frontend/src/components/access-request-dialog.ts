@@ -886,6 +886,12 @@ export class AccessRequestDialog extends LitElement {
           : this.launch.subject
             ? ['tools', 'review', 'verify']
             : ['subject', 'tools', 'review', 'verify'];
+    // Verify reports the saved result; it is not a step to fill in, so the
+    // last step a person acts on reads "3 of 3", not "3 of 4".
+    const numbered = steps.filter((step) => step !== 'verify');
+    // Removing tools is the destructive choice: say so on the button.
+    const destructive =
+      this.step === 'review' && this.binding === 'revoke' && !this.launch.ask;
     return html`<sl-dialog
       ?open=${!this.launch.agent}
       label=${title}
@@ -902,7 +908,7 @@ export class AccessRequestDialog extends LitElement {
     >
       <div slot="label" tabindex="-1" class="title">
         <div class="meta">
-          ${steps.length > 1 ? `Step ${steps.indexOf(this.step) + 1} of ${steps.length} · ` : ''}${{ ask: 'Request', subject: 'Subject', tools: 'Tools', review: 'Review', verify: 'Verify' }[this.step]}
+          ${numbered.length > 1 && numbered.includes(this.step) ? `Step ${numbered.indexOf(this.step) + 1} of ${numbered.length} · ` : ''}${{ ask: 'Request', subject: 'Subject', tools: 'Tools', review: 'Review', verify: 'Verify' }[this.step]}
         </div>
         ${title}
       </div>
@@ -916,7 +922,7 @@ export class AccessRequestDialog extends LitElement {
       <div slot="footer" class="line">
         ${this.step !== 'verify' ? html`<sl-button size="small" ?disabled=${this.sending} @click=${() => this.renderRoot.querySelector('sl-dialog')?.hide()}>Cancel</sl-button>` : nothing}
         ${back ? html`<sl-button size="small" ?disabled=${this.busy} @click=${this.back}>Back</sl-button>` : nothing}
-        ${!this.denied ? html`<sl-button style="margin-inline-start:auto" size="small" variant="primary" ?disabled=${!this.canContinue} @click=${this.next}>${this.sending ? 'Saving…' : label}</sl-button>` : nothing}
+        ${!this.denied ? html`<sl-button style="margin-inline-start:auto" size="small" variant=${destructive ? 'danger' : 'primary'} ?disabled=${!this.canContinue} @click=${this.next}>${this.sending ? 'Saving…' : label}</sl-button>` : nothing}
       </div>
     </sl-dialog>`;
   }

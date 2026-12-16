@@ -417,6 +417,36 @@ describe('Reviewed console rules', () => {
     await waitUntil(() => list()?.rows.length === 1);
     expect(list()?.rows[0]).to.include({ name: 'Build service' });
   });
+  it('keeps native setup and transfer actions alongside presets and advanced settings', async () => {
+    const root = await mount('native');
+    const actions = () =>
+      [...root.querySelectorAll('header sl-menu-item')].map((item) =>
+        item.textContent?.trim()
+      );
+    expect(actions()).to.include.members([
+      'Connect an agent',
+      'Connection setup',
+      'Import configuration',
+      'Export configuration',
+      'Apply shell preset',
+      'Usage and tool settings',
+    ]);
+    const result = sinon.spy();
+    root.host.addEventListener('tools-action', result);
+    root.querySelector<HTMLElement>('sl-menu-item[value=export]')!.click();
+    await waitUntil(() => result.called);
+    expect(result.firstCall.args[0].detail).to.equal('export');
+    expect(writes).to.be.empty;
+  });
+
+  it('omits native changes and imports for readers', async () => {
+    session.permissions = ['view_tools'];
+    const root = await mount('native');
+    expect(root.querySelector('header sl-menu-item[value=import]')).to.be.null;
+    expect(root.querySelector('header sl-button[variant=primary]')).to.be.null;
+    expect(root.querySelector('header sl-menu-item[value=export]')).to.exist;
+  });
+
   it('reviews inherited native settings before applying', async () => {
     const root = await mount('native');
     await waitUntil(() => root.textContent?.includes('1 override') === true);

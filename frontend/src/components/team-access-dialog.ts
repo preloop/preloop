@@ -288,7 +288,7 @@ export class TeamAccessDialog extends LitElement {
                     this.action === 'inspect'
                       ? html`<div class="line">
                           ${team.can_manage ? html`<a href=${'/console/people/access?give=' + this.teamId + '&kind=teams'}>Give access</a>` : nothing}
-                          ${team.controls && manage ? html`<a href=${'/console/people/teams?classic=1&roles=' + this.teamId}>Manage roles</a>` : nothing}
+                          ${team.controls && manage ? html`<sl-button size="small" @click=${() => this.dispatchEvent(new CustomEvent('team-roles', { detail: { kind: 'team', id: this.teamId, name: team.name } }))}>Manage roles</sl-button>` : nothing}
                         </div>`
                       : nothing
                   }`

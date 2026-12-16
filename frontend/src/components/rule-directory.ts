@@ -188,6 +188,7 @@ export class RuleDirectory extends LitElement {
   ];
   @property({ attribute: false }) session!: ConsoleSession;
   @property() address = location.href;
+  @property({ type: Boolean }) exporting = false;
   @property() kind: Kind = 'rules';
   @state() private filters: Record<string, string> = {};
   @state() private message = '';
@@ -774,12 +775,29 @@ export class RuleDirectory extends LitElement {
       ><sl-menu
         @sl-select=${(e: CustomEvent) => {
           const path = e.detail.item.value;
-          if (path) Router.go(path);
+          if (this.native && ['import', 'export'].includes(path)) {
+            if (this.session.cache.disposed) return;
+            if (path === 'import' && !this.can('manage_tools')) return;
+            this.dispatchEvent(
+              new CustomEvent('tools-action', { detail: path })
+            );
+          } else if (path) Router.go(path);
         }}
       >
         ${
           this.native
-            ? html`${this.can('manage_tools') ? html`<sl-menu-item @click=${() => this.openNative(true)}>Apply shell preset</sl-menu-item>` : nothing}
+            ? html`<sl-menu-item
+                  value="/console/agents/connections?dialog=connect"
+                  >Connect an agent</sl-menu-item
+                >
+                <sl-menu-item value="/console/tools?setup=mcp"
+                  >Connection setup</sl-menu-item
+                >
+                ${this.can('manage_tools') ? html`<sl-menu-item value="import">Import configuration</sl-menu-item>` : nothing}
+                <sl-menu-item value="export" ?disabled=${this.exporting}
+                  >Export configuration</sl-menu-item
+                >
+                ${this.can('manage_tools') ? html`<sl-menu-item @click=${() => this.openNative(true)}>Apply shell preset</sl-menu-item>` : nothing}
                 <sl-menu-item value=${this.advancedNativeUrl()}
                   >Usage and tool settings</sl-menu-item
                 >
@@ -1039,7 +1057,7 @@ export class RuleDirectory extends LitElement {
         <div>
           <h1 tabindex="-1">${this.heading}</h1>
           <div class="state">
-            ${this.native ? 'Native calls run through the agent’s local approval check.' : this.workflows ? 'Choose where held calls go and how long they wait.' : 'See which calls will be held and who will be asked.'}
+            ${this.native ? 'See which native calls ask for approval.' : this.workflows ? 'Choose where held calls go and how long they wait.' : 'See which calls will be held and who will be asked.'}
           </div>
         </div>
         <div class="actions">

@@ -339,7 +339,7 @@ export abstract class AgentCollection<
         k !== 'sort' && k !== 'group' && this.filters[k] !== this.defaults[k]
     );
   }
-  protected empty(message: string): unknown {
+  protected empty(message: unknown): unknown {
     return this.filtered
       ? html`No matches.
           <sl-button size="small" @click=${this.clear}

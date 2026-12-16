@@ -247,6 +247,34 @@ describe('access review', () => {
     expect(root.textContent).to.include('Member · Lookup');
   });
 
+  it('numbers only the steps a person fills in and marks revoke as destructive', async () => {
+    sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const path = String(input);
+      if (path.endsWith('/tool-sets'))
+        return json([
+          { id: 'set', enabled: true, name: 'Lookup', members: [] },
+        ]);
+      if (path.endsWith('/access-bindings/preview'))
+        return json({ ...result, proposed: 'No tools', revision: 'review' });
+      if (path.endsWith('/samples')) return json({ samples: [] });
+      return json({});
+    });
+    const root = await dialog({ subject: 'm', set: 'revoke' });
+    const step = (): string =>
+      root
+        .querySelector('.title .meta')!
+        .textContent!.replace(/\s+/g, ' ')
+        .trim();
+    await waitUntil(() => root.querySelector('option[value=revoke]'));
+    expect(step()).to.equal('Step 1 of 2 · Tools');
+    button(root, 'Review').click();
+    await waitUntil(() => button(root, 'Revoke tool access'));
+    expect(step()).to.equal('Step 2 of 2 · Review');
+    expect(button(root, 'Revoke tool access').getAttribute('variant')).to.equal(
+      'danger'
+    );
+  });
+
   it('resolves both refusal links and opens preselected assignments without writing', () => {
     expect(
       accessLaunch('?request=approval:original&subject_id=other')

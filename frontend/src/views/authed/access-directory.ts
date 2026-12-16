@@ -12,6 +12,7 @@ import { enterConsolePage } from '../../console-transition';
 import { warmOnIntent } from '../../console-intent';
 import { consoleRouteLoaders } from '../../components/console-route-loaders';
 import { hasPermission } from '../../permissions';
+import { pageTitle } from '../../utils/page-title';
 import { formatRelativeTime } from '../../utils/date';
 import {
   accessRead,
@@ -25,6 +26,8 @@ import {
 } from '../../components/access-request-dialog';
 import '../../components/access-request-dialog';
 import '../../components/team-access-dialog';
+import '../../components/role-assign-dialog';
+import type { RoleSubject } from '../../components/role-assign-dialog';
 import {
   type ConsoleRouteShape,
   type ConsoleRouteSkeleton,
@@ -44,6 +47,7 @@ export class AccessDirectory extends LitElement {
   @property({ type: Boolean }) hierarchy = false;
   @state() private grant: AccessLaunch | null = null;
   @state() private team?: { id: string; action: string };
+  @state() private teamRoles: RoleSubject | null = null;
   @state() private manager = false;
   @state() private denied = false;
   @state() private tick = 0;
@@ -97,6 +101,7 @@ export class AccessDirectory extends LitElement {
     this.search = params.get('q') || '';
     this.source = params.get('source') || '';
     this.sort = params.get('sort') || 'name';
+    document.title = pageTitle(this.teams ? 'Teams' : 'Access');
     this.cleanup.push(session.cache.onDispose(this.reset));
     this.route();
     this.start();
@@ -137,6 +142,7 @@ export class AccessDirectory extends LitElement {
     this.cleanup.splice(0).forEach((f) => f());
     this.session = null;
     this.trigger = undefined;
+    this.teamRoles = null;
     this.grant = null;
     this.team = undefined;
     this.denied = true;
@@ -228,10 +234,8 @@ export class AccessDirectory extends LitElement {
           : undefined,
       more: this.teams
         ? [
-            {
-              label: 'Manage team roles',
-              href: '/console/people/teams?classic=1',
-            },
+            { label: 'Roles', href: '/console/people/roles' },
+            { label: 'Tool sets', href: '/console/tools/tool-sets' },
           ]
         : [
             { label: 'Tool sets', href: '/console/tools/tool-sets' },
@@ -248,6 +252,15 @@ export class AccessDirectory extends LitElement {
         sort: index === 0 ? 'name' : undefined,
       })),
     };
+  }
+  private openTeamRoles(subject: RoleSubject, trigger?: HTMLElement): void {
+    this.trigger = trigger ?? this.trigger;
+    this.team = undefined;
+    this.teamRoles = subject;
+  }
+  private closeTeamRoles(): void {
+    this.teamRoles = null;
+    this.close();
   }
   private openTeam(row: Assignment, action = 'inspect'): void {
     this.trigger = this.shadowRoot?.activeElement as HTMLElement;
@@ -441,6 +454,7 @@ export class AccessDirectory extends LitElement {
         <slot></slot>
       </console-route-skeleton>
       ${this.grant ? keyed(this.grant, html`<access-request-dialog .launch=${this.grant} @access-close=${this.close}></access-request-dialog>`) : nothing}
-      ${this.team ? keyed(this.team, html`<team-access-dialog .teamId=${this.team.id} .action=${this.team.action} @access-close=${this.close}></team-access-dialog>`) : nothing}`;
+      ${this.team ? keyed(this.team, html`<team-access-dialog .teamId=${this.team.id} .action=${this.team.action} @access-close=${this.close} @team-roles=${(e: CustomEvent<RoleSubject>) => this.openTeamRoles(e.detail)}></team-access-dialog>`) : nothing}
+      ${this.teamRoles ? html`<role-assign-dialog .subject=${this.teamRoles} @role-assign-saved=${() => void this.pager?.refresh(true)} @role-assign-close=${this.closeTeamRoles}></role-assign-dialog>` : nothing}`;
   }
 }

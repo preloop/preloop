@@ -11,6 +11,7 @@ import {
 } from '../../utils/pending-rule-suggestions';
 import type { LitElement } from 'lit';
 import sinon from 'sinon';
+import { pageTitle } from '../../utils/page-title';
 
 import './tools-view';
 import type { ToolsView } from './tools-view';
@@ -423,7 +424,89 @@ describe('ToolsView (approvals + conditions)', () => {
     });
   }
 
-  it('counts tools on the new page tabs and points to the moved tabs', async () => {
+  it('gives Native tools the Servers and Tool sets header, one primary and More', async () => {
+    const previous = location.href;
+    history.replaceState({}, '', '/console/tools/native');
+    setNewConsoleForTest(true);
+    try {
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(() => !el['loading']);
+      el['currentUser'] = {
+        ...(el['currentUser'] ?? {}),
+        permissions: ['manage_policies', 'manage_tools', 'view_tools'],
+      } as any;
+      await el.updateComplete;
+      const root = el.shadowRoot!;
+      // The old Tools header, its sentence and its counted tabs are gone.
+      const old = root.querySelector('view-header') as HTMLElement;
+      expect(getComputedStyle(old).display).to.equal('none');
+      const head = root.querySelector('tools-page-header')!;
+      await (head as any).updateComplete;
+      const shadow = head.shadowRoot!;
+      expect(shadow.querySelector('h1')!.textContent).to.equal('Native tools');
+      expect(document.title).to.equal(pageTitle('Native tools'));
+      expect(shadow.querySelector('.state')!.textContent).to.equal(
+        'See which native calls ask for approval.'
+      );
+      expect(
+        [...shadow.querySelectorAll('nav a')].map((a) => [
+          a.textContent,
+          a.getAttribute('aria-current'),
+        ])
+      ).to.deep.equal([
+        ['Servers', 'false'],
+        ['Tool sets', 'false'],
+        ['Native tools', 'page'],
+      ]);
+      const primaries = head.querySelectorAll('sl-button[variant="primary"]');
+      expect([...primaries].map((b) => b.textContent!.trim())).to.deep.equal([
+        'Change default',
+      ]);
+      expect(
+        [...head.querySelectorAll('sl-menu-item')].map((i) =>
+          i.textContent!.trim()
+        )
+      ).to.deep.equal([
+        'Connect an agent',
+        'Connection setup',
+        'Import configuration',
+        'Export configuration',
+      ]);
+      expect(root.querySelector('sl-tab-group') === null).to.equal(true);
+      expect(root.querySelector('.tab-intro') !== null).to.equal(true);
+      // No empty status band between the tabs and the list.
+      expect(
+        root.querySelector(
+          'div[role=status][aria-live=polite][aria-atomic]'
+        ) === null
+      ).to.equal(true);
+      await waitUntil(() =>
+        root.querySelector('#native-approvals-default-switch')
+      );
+      (primaries[0] as HTMLElement).click();
+      await waitUntil(
+        () =>
+          root.activeElement ===
+          root.querySelector('#native-approvals-default-switch')
+      );
+    } finally {
+      resetConsolePreferencesForTest();
+      history.replaceState({}, '', previous);
+    }
+    // The old frame keeps its header and counted tabs.
+    history.replaceState({}, '', '/console/tools/native');
+    const classic = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !classic['loading']);
+    expect(
+      classic.shadowRoot!.querySelector('tools-page-header') === null
+    ).to.equal(true);
+    expect(classic.shadowRoot!.querySelector('sl-tab-group') !== null).to.equal(
+      true
+    );
+    history.replaceState({}, '', previous);
+  });
+
+  it('keeps counts off the page tabs and points to the moved tabs', async () => {
     const previous = location.href;
     history.replaceState({}, '', '/console/tools');
     setNewConsoleForTest(true);
@@ -432,11 +515,8 @@ describe('ToolsView (approvals + conditions)', () => {
       await waitUntil(() => !el['loading']);
       await el.updateComplete;
       const header = el.shadowRoot!.querySelector('view-header') as any;
-      expect(Object.keys(header.tabCounts)).to.deep.equal([
-        'Servers',
-        'Native tools',
-      ]);
-      expect(header.tabCounts.Servers).to.equal(el['_mcpTools']().length);
+      // Tab labels carry no counts that could disagree with the Servers page.
+      expect(header.tabCounts).to.deep.equal({});
       const hrefs = [
         ...el.shadowRoot!.querySelectorAll('.moved-pointers a'),
       ].map((a) => a.getAttribute('href'));
@@ -537,7 +617,7 @@ describe('ToolsView (approvals + conditions)', () => {
         'clients'
       );
       const header = el.shadowRoot!.querySelector('view-header') as any;
-      expect(Object.keys(header.tabCounts)).to.include('Servers');
+      expect(header.headerText).to.equal('Tools');
     } finally {
       localStorage.removeItem('preloop.tools.tab');
       resetConsolePreferencesForTest();

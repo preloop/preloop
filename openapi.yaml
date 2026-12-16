@@ -48996,7 +48996,8 @@ paths:
       summary: Cancel Invitation
       description: "Cancel a pending invitation.\n\nArgs:\n    invitation_id: Invitation\
         \ ID to cancel\n    current_user: Current authenticated user\n    db: Database\
-        \ session\n\nRaises:\n    HTTPException: If invitation not found, not in same\
+        \ session\n    conflict_detail: Answer a finished invitation with the structured\
+        \ 409.\n\nRaises:\n    HTTPException: If invitation not found, not in same\
         \ account, or already accepted"
       operationId: cancel_invitation_api_v1_invitations__invitation_id__delete
       security:
@@ -49009,6 +49010,19 @@ paths:
           type: string
           format: uuid
           title: Invitation Id
+      - name: conflict_detail
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Answer a finished invitation with 409 and a structured detail
+            (code, status, accepted_user_id). Without it the endpoint keeps its original
+            400 with a text detail.
+          default: false
+          title: Conflict Detail
+        description: Answer a finished invitation with 409 and a structured detail
+          (code, status, accepted_user_id). Without it the endpoint keeps its original
+          400 with a text detail.
       responses:
         '204':
           description: Successful Response
@@ -49032,7 +49046,8 @@ paths:
       summary: Resend Invitation
       description: "Resend an invitation email and report whether it reached the mail\
         \ server.\n\nArgs:\n    invitation_id: Invitation ID to resend\n    current_user:\
-        \ Current authenticated user\n    db: Database session\n\nReturns:\n    Whether\
+        \ Current authenticated user\n    db: Database session\n    conflict_detail:\
+        \ Answer a finished invitation with the structured 409.\n\nReturns:\n    Whether\
         \ the email reached the mail server, and why not.\n\nRaises:\n    HTTPException:\
         \ If invitation not found, not in same account, or not pending"
       operationId: resend_invitation_api_v1_invitations__invitation_id__resend_post
@@ -49046,6 +49061,19 @@ paths:
           type: string
           format: uuid
           title: Invitation Id
+      - name: conflict_detail
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Answer a finished invitation with 409 and a structured detail
+            (code, status, accepted_user_id). Without it the endpoint keeps its original
+            400 with a text detail.
+          default: false
+          title: Conflict Detail
+        description: Answer a finished invitation with 409 and a structured detail
+          (code, status, accepted_user_id). Without it the endpoint keeps its original
+          400 with a text detail.
       responses:
         '200':
           description: Successful Response

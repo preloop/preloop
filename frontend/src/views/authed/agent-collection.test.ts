@@ -372,6 +372,23 @@ describe('Agents and connections directories', () => {
       },
     ]);
   });
+  it('leaves CI identity setup closed until requested in the scoped directory', async () => {
+    const routes = ciRoutes();
+    routes[1] = page(base + '/directory', []);
+    api = mockApi({ routes });
+    const el = await fixture(
+      html`<ci-directory .session=${session}></ci-directory>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('.empty'));
+    expect(root.querySelector('.empty')!.textContent).to.contain(
+      'No CI identities yet.'
+    );
+    expect(root.querySelector('sl-dialog[open]')).to.be.null;
+    expect(api.callsTo('/api/v1/flows/lookup')).to.be.empty;
+    expect(button(root, 'Add CI identity')).to.exist;
+  });
+
   it('renders no CI management actions for a viewer or revoked capability', async () => {
     api = mockApi({ routes: ciRoutes(false) });
     const el = await fixture(
@@ -472,6 +489,9 @@ describe('Agents and connections directories', () => {
     button(root, 'Clear filters').click();
     await waitUntil(() =>
       root.querySelector('.empty')?.textContent?.includes('Connect an app')
+    );
+    expect(root.querySelector('.empty a')?.getAttribute('href')).to.equal(
+      '/console/tools?setup=mcp'
     );
     expect(location.hash).to.equal('#tools');
     expect(root.querySelector('tool-directory-list')).to.equal(null);

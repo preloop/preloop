@@ -61,7 +61,7 @@ it('opens authorized forms without promoting role changes to Add', () => {
     'invitations?classic=1&dialog=invite'
   );
   expect(roleActions(roleAccess, true, catalogue)[0].href).to.equal(
-    '/console/people?classic=1'
+    '/console/people/roles?dialog=assign'
   );
   expect(roleActions(access(), true, catalogue)).to.deep.equal([]);
   expect(roleActions(roleAccess, false, catalogue)).to.deep.equal([]);

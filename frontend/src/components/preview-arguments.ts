@@ -123,6 +123,38 @@ function parse(type: ArgumentType, value: string, label: string): unknown {
   );
 }
 
+/** "A", "A and B", "A, B and C". */
+function listed(labels: readonly string[]): string {
+  return labels.length < 2
+    ? (labels[0] ?? '')
+    : `${labels.slice(0, -1).join(', ')} and ${labels[labels.length - 1]}`;
+}
+
+/**
+ * Indexes of the schema's required fields that have no value yet, in form
+ * order, so every one of them can be marked and named at once.
+ */
+export function missingRequired(
+  values: readonly SampleValue[],
+  schema: SampleSchema | null = null
+): number[] {
+  return (schema?.fields ?? []).flatMap((field, i) =>
+    field.required && !(values[i]?.value ?? '').trim() ? [i] : []
+  );
+}
+
+/** The one sentence that names every missing required field. */
+export function missingMessage(
+  values: readonly SampleValue[],
+  schema: SampleSchema | null = null
+): string {
+  const fields = schema?.fields ?? [];
+  const labels = missingRequired(values, schema).map((i) =>
+    fieldLabel(fields[i])
+  );
+  return labels.length ? `Enter a value for ${listed(labels)}.` : '';
+}
+
 /** Validate the local draft. Text never goes through JSON.parse or Number. */
 export function sampleArguments(
   values: readonly SampleValue[],
@@ -132,6 +164,9 @@ export function sampleArguments(
   const fields = schema?.fields ?? [];
   if (schema?.requires_secret)
     throw new Error('This tool needs a secret. Choose another tool to test.');
+  // Name every missing required field, not only the first.
+  const absent = missingMessage(values, schema);
+  if (absent) throw new Error(absent);
   for (const [i, row] of values.entries()) {
     const field = fields[i];
     const key = field?.name ?? row.name.trim();
@@ -170,10 +205,11 @@ export function sampleArguments(
       throw new Error('Enter a three-letter currency code, such as GBP.');
     args[key] = parse(row.type, row.value, label);
   }
-  const missing = fields.find(
+  const missing = fields.filter(
     (field) => field.required && !(field.name in args)
   );
-  if (missing) throw new Error(`Enter a value for ${fieldLabel(missing)}.`);
+  if (missing.length)
+    throw new Error(`Enter a value for ${listed(missing.map(fieldLabel))}.`);
   if (includesSecret(args))
     throw new Error('Leave out passwords, tokens and other secrets.');
   return args;

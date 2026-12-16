@@ -22,6 +22,8 @@ import {
   example,
   fieldLabel,
   INPUT_TYPES,
+  missingMessage,
+  missingRequired,
   sampleArguments,
   type ArgumentType,
   type SampleValue,
@@ -383,6 +385,8 @@ export class EffectiveAccessPreview extends LitElement {
   @state() private open = false;
   @state() private result: EffectiveAccess | null = null;
   @state() private error = '';
+  /** Sample fields the last Test found missing; cleared on edit. */
+  @state() private invalid: number[] = [];
   @state() private noAccess = false;
   @state() private loading = false;
   @state() private choices: Choices | null = null;
@@ -409,6 +413,22 @@ export class EffectiveAccessPreview extends LitElement {
   static styles = [
     unsafeCSS(consoleStyles),
     css`
+      .problem {
+        margin: var(--sl-spacing-small) 0;
+        padding: var(--sl-spacing-x-small) var(--sl-spacing-small);
+        border-left: 3px solid var(--sl-color-danger-600);
+        background: color-mix(
+          in srgb,
+          var(--sl-color-danger-500) 10%,
+          transparent
+        );
+        color: var(--sl-color-danger-800);
+        border-radius: var(--sl-border-radius-small);
+      }
+      [aria-invalid='true'] {
+        border-color: var(--sl-color-danger-600);
+        box-shadow: 0 0 0 1px var(--sl-color-danger-600);
+      }
       :host {
         display: block;
         overflow-wrap: anywhere;
@@ -716,6 +736,7 @@ export class EffectiveAccessPreview extends LitElement {
   private async selectTool(id: string): Promise<void> {
     this.schemaRead?.abort();
     this.invalidate();
+    this.invalid = [];
     const tool = this.choices?.tools.find((t) => t.id === id);
     this.pickedTool = tool?.id ?? '';
     if (!this.modern) return;
@@ -878,6 +899,19 @@ export class EffectiveAccessPreview extends LitElement {
       return;
     }
     this.invalidate();
+    if (this.modern) {
+      const missing = missingRequired(this.values, this.schema);
+      if (missing.length) {
+        this.invalid = missing;
+        this.error = missingMessage(this.values, this.schema);
+        void this.updateComplete.then(() =>
+          this.renderRoot
+            .querySelector<HTMLElement>(`#argument-${missing[0]}`)
+            ?.focus()
+        );
+        return;
+      }
+    }
     try {
       const args = this.modern
         ? sampleArguments(this.values, this.schema)
@@ -898,6 +932,8 @@ export class EffectiveAccessPreview extends LitElement {
   }
 
   private setValue(index: number, patch: Partial<SampleValue>): void {
+    if (this.invalid.includes(index))
+      this.invalid = this.invalid.filter((i) => i !== index);
     this.edit(() => {
       this.values = this.values.map((v, i) =>
         i === index ? { ...v, ...patch } : v
@@ -1003,6 +1039,8 @@ export class EffectiveAccessPreview extends LitElement {
             name=${field?.name ?? nothing}
             aria-label=${label}
             aria-required=${!!field?.required}
+            aria-invalid=${this.invalid.includes(index) ? 'true' : 'false'}
+            aria-describedby=${this.invalid.includes(index) && this.error ? 'preview-problem' : nothing}
             @change=${change}
           >
             <option value="" ?selected=${!row.value}>Choose a value</option>
@@ -1018,6 +1056,8 @@ export class EffectiveAccessPreview extends LitElement {
             name=${field?.name ?? nothing}
             aria-label=${label}
             aria-required=${!!field?.required}
+            aria-invalid=${this.invalid.includes(index) ? 'true' : 'false'}
+            aria-describedby=${this.invalid.includes(index) && this.error ? 'preview-problem' : nothing}
             inputmode=${row.type === 'integer' ? 'numeric' : row.type === 'number' ? 'decimal' : 'text'}
             placeholder=${field ? `e.g. ${example(field, row.type)}` : 'Value, e.g. 2400'}
             spellcheck="false"
@@ -1342,7 +1382,7 @@ export class EffectiveAccessPreview extends LitElement {
       ${this.composed ? nothing : this.renderForm()}
       ${
         this.error
-          ? html`<p role="alert">
+          ? html`<p role="alert" class="problem" id="preview-problem">
               ${this.error}
               ${
                 this.lastRun || (!this.composed && !this.choices)

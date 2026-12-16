@@ -1,4 +1,5 @@
 import { focusFormTitle, type FormRequest } from '../../services/console-form';
+import { Router } from '../../router';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
@@ -14,6 +15,9 @@ import { type ConsoleRow } from '../../components/console-windowed-list';
 import '../../components/console-windowed-list';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import '../../components/invite-person';
+import '../../components/member-create-dialog';
+import '../../components/role-assign-dialog';
+import type { RoleSubject } from '../../components/role-assign-dialog';
 import { warmOnIntent } from '../../console-intent';
 import { consoleRouteLoaders } from '../../components/console-route-loaders';
 import { ConsolePager, type CursorSource } from '../../console-paging';
@@ -24,6 +28,7 @@ import {
 } from '../../console-session';
 import { enterConsolePage } from '../../console-transition';
 import { hasPermission } from '../../permissions';
+import { pageTitle } from '../../utils/page-title';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { formatRelativeTime } from '../../utils/date';
 
@@ -194,13 +199,24 @@ export function peopleShape(
       ? { label: 'Invite a person', href: '/console/people?dialog=invite' }
       : undefined,
     more: [
-      { label: 'Manage member accounts', href: '/console/people?classic=1' },
-      {
-        label: 'Manage invitations',
-        href: '/console/people/invitations?classic=1',
-      },
-      { label: 'Single sign-on', href: '/console/settings/account?tab=sso' },
+      ...(hasPermission(permissions, 'manage_users')
+        ? [
+            {
+              label: 'Create a member account',
+              href: '/console/people?dialog=create',
+            },
+          ]
+        : []),
+      ...(pending
+        ? [{ label: 'All people', href: '/console/people' }]
+        : [
+            {
+              label: 'Pending invitations',
+              href: '/console/people/invitations',
+            },
+          ]),
       { label: 'Invitation history', href: '/console/people?state=history' },
+      { label: 'Single sign-on', href: '/console/settings/account?tab=sso' },
     ],
     tabs,
     filters: ['Search people', 'All states'],
@@ -226,6 +242,9 @@ export class MembersView extends LitElement {
   @state() private session: ConsoleSession | null = null;
   @state() private query: PeopleQuery = { q: '', state: '' };
   @state() private inviting = false;
+  @state() private creating = false;
+  @state() private roleFor: RoleSubject | null = null;
+  private returnFocus?: HTMLElement | null;
   @state() private initialEmail?: string;
   private launch?: AbortSignal;
   @state() private message = '';
@@ -298,14 +317,26 @@ export class MembersView extends LitElement {
       descending: params.get('descending') === 'true' ? 'true' : '',
     };
     const invite = params.get('dialog') === 'invite';
+    const create = params.get('dialog') === 'create';
     void consoleSessionReady().then((session) => {
       if (!this.isConnected) return;
       this.session = session;
+      if (session?.enabled)
+        document.title = pageTitle(
+          this.pending ? 'Pending invitations' : 'People'
+        );
       this.inviting = invite && this.canInvite;
+      this.creating =
+        create &&
+        this.allowed &&
+        hasPermission(session?.permissions ?? null, 'manage_users');
       if (session)
         this.cleanup.push(
           session.cache.onDispose(() => {
             this.clearInvite();
+            this.roleFor = null;
+            this.creating = false;
+            this.returnFocus = undefined;
             this.requestUpdate();
           })
         );
@@ -420,6 +451,31 @@ export class MembersView extends LitElement {
       ?.focus();
   }
 
+  private setDialog(name: 'create' | null): void {
+    this.creating = name === 'create';
+    const url = new URL(location.href);
+    if (name) url.searchParams.set('dialog', name);
+    else url.searchParams.delete('dialog');
+    history.replaceState(history.state, '', url);
+    if (!name && this.allowed)
+      this.renderRoot
+        .querySelector('console-route-skeleton')
+        ?.shadowRoot?.querySelector<HTMLElement>('.more summary')
+        ?.focus({ preventScroll: true });
+  }
+
+  private openRole(row: PersonRow, event: Event): void {
+    this.returnFocus = event.currentTarget as HTMLElement;
+    this.roleFor = { kind: 'user', id: row.personId, name: row.name };
+  }
+
+  private closeRole(): void {
+    this.roleFor = null;
+    const target = this.returnFocus;
+    this.returnFocus = undefined;
+    if (target?.isConnected) target.focus();
+  }
+
   private invalidate(): void {
     this.session?.cache.invalidate('people', 'people.count');
     void this.pager?.refresh();
@@ -429,6 +485,7 @@ export class MembersView extends LitElement {
     row: PersonRow,
     action: 'resend' | 'cancel'
   ): Promise<void> {
+    if (!this.isConnected || !this.allowed || !this.canInvite) return;
     if (action === 'cancel') {
       const ok = await confirmDialog({
         title: 'Cancel invitation',
@@ -437,13 +494,15 @@ export class MembersView extends LitElement {
         cancelLabel: 'Keep invitation',
         variant: 'danger',
       });
-      if (!ok) return;
+      if (!ok || !this.isConnected || !this.allowed || !this.canInvite) return;
     }
     const response = await fetchWithAuth(
-      `${REST_API_PREFIX}/invitations/${row.personId}${action === 'resend' ? '/resend' : ''}`,
+      // Opt in to the 409 that names the member an accepted invitation made.
+      `${REST_API_PREFIX}/invitations/${row.personId}${action === 'resend' ? '/resend' : ''}?conflict_detail=true`,
       { method: action === 'resend' ? 'POST' : 'DELETE' }
     ).catch(() => null);
     const body = await response?.json().catch(() => ({}));
+    if (!this.isConnected || !this.allowed) return;
     const detail = body?.detail;
     const accepted =
       response?.status === 409 && typeof detail === 'object'
@@ -453,9 +512,18 @@ export class MembersView extends LitElement {
       showToast(`${row.email} has already joined.`, 'primary', {
         label: 'Open person',
         onClick: () => {
-          location.href = `/console/people/${accepted}`;
+          if (this.allowed)
+            Router.go(`/console/people/${encodeURIComponent(accepted)}`);
         },
       });
+    } else if (
+      response?.status === 409 &&
+      detail?.code === 'invitation_not_pending'
+    ) {
+      showToast(
+        detail.message ?? 'This invitation is no longer pending.',
+        'warning'
+      );
     } else if (!response?.ok) {
       showToast(
         typeof detail === 'string'
@@ -506,18 +574,35 @@ export class MembersView extends LitElement {
       this.session?.permissions ?? null,
       'invite_users'
     );
-    if (row.kind === 'member')
-      return html`<a href=${`/console/people/${row.personId}`}>Open person</a>
-        <a href=${`/console/people/${row.personId}?preview=1`}>Change access</a>
+    if (row.kind === 'member') {
+      const permissions = this.session?.permissions ?? null;
+      const manage = hasPermission(permissions, 'manage_users');
+      const person = `/console/people/${encodeURIComponent(row.personId)}`;
+      return html`<a href=${person}>Open person</a>
+        <a href=${`${person}?preview=1`}>Change access</a>
         ${
-          row.rolesEnabled &&
-          hasPermission(this.session?.permissions ?? null, 'assign_roles')
-            ? html`<a
-                href=${'/console/people?classic=1&roleFor=' + encodeURIComponent(row.personId)}
-                >Assign role</a
-              >`
+          row.rolesEnabled && hasPermission(permissions, 'assign_roles')
+            ? html`<button
+                type="button"
+                @click=${(e: Event) => this.openRole(row, e)}
+              >
+                Assign role
+              </button>`
             : nothing
+        }
+        ${
+          manage && row.state === 'active'
+            ? html`<a href=${`${person}?action=signout`}>Sign out everywhere</a>
+                <a class="destructive" href=${`${person}?action=deactivate`}
+                  >Deactivate membership</a
+                >`
+            : manage && row.state === 'inactive'
+              ? html`<a href=${`${person}?action=reactivate`}
+                  >Reactivate membership</a
+                >`
+              : nothing
         }`;
+    }
     if (row.state === 'pending' && invite)
       return html`<button
           type="button"
@@ -654,6 +739,16 @@ export class MembersView extends LitElement {
           ) {
             e.preventDefault();
             this.openInvite();
+            return;
+          }
+          if (
+            target instanceof HTMLAnchorElement &&
+            new URL(target.href).searchParams.get('dialog') === 'create' &&
+            hasPermission(permissions, 'manage_users')
+          ) {
+            e.preventDefault();
+            target.closest('details')?.removeAttribute('open');
+            this.setDialog('create');
           }
         }}
       >
@@ -702,7 +797,28 @@ export class MembersView extends LitElement {
         ?open=${this.inviting && this.canInvite}
         @invite-person-sent=${() => this.invalidate()}
         @invite-person-closed=${this.closeInvite}
-      ></invite-person>`;
+      ></invite-person>
+      ${
+        this.roleFor
+          ? html`<role-assign-dialog
+              .subject=${this.roleFor}
+              @role-assign-saved=${() => this.invalidate()}
+              @role-assign-close=${this.closeRole}
+            ></role-assign-dialog>`
+          : nothing
+      }
+      ${
+        this.creating
+          ? html`<member-create-dialog
+              @member-created=${(e: CustomEvent<string>) => {
+                this.setDialog(null);
+                this.invalidate();
+                Router.go(`/console/people/${encodeURIComponent(e.detail)}`);
+              }}
+              @member-create-close=${() => this.setDialog(null)}
+            ></member-create-dialog>`
+          : nothing
+      }`;
   }
 }
 
