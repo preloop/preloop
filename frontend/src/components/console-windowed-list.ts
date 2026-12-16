@@ -603,10 +603,10 @@ export class ConsoleWindowedList<
         min-height: calc(var(--hit) + 1rem);
       }
       :host([compact]) .data {
-        min-height: calc(var(--hit) + var(--sl-spacing-x-small));
+        min-height: var(--hit);
       }
-      tr:has(.action:nth-child(3)) {
-        grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) 5rem;
+      :host([compact]) .name {
+        padding-block: 0;
       }
       .data:hover {
         background: var(--console-hover-tint);

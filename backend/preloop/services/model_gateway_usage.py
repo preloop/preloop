@@ -649,13 +649,9 @@ class ModelGatewayUsageService:
                 failure_groups, asked_since=failed_since is not None
             ),
             token_usage=GatewayTokenUsage.from_row(totals),
-            cost_withheld=not can_view_cost,
-            estimated_cost=totals.get("estimated_cost") if can_view_cost else None,
-            unpriced_request_count=totals.get("unpriced_requests", 0),
-            requests_by_day=[
-                AIModelUsageDay.model_validate(_model_usage(row, can_view_cost))
-                for row in requests_by_day
-            ],
+            unpriced_requests=totals.get("unpriced_requests", 0),
+            estimated_cost=totals["estimated_cost"],
+            requests_by_day=[GatewayUsageByDay(**row) for row in requests_by_day],
             usage_by_session=[
                 AIModelUsageSession(
                     **_model_usage(row, can_view_cost),
@@ -755,16 +751,20 @@ class ModelGatewayUsageService:
         # A model page with no text query only needs the newest page. Counting
         # every indexed document in the window hash-joins the search corpus
         # (#1688).
-        bounded_model_page = bool(ai_model_id) and not any(
-            (
-                query,
-                runtime_session_id,
-                session_source_type,
-                provider_name,
-                model_alias,
-                flow_id,
-                runtime_principal_id,
-                api_key_id,
+        bounded_model_page = (
+            limit > 0
+            and bool(ai_model_id)
+            and not any(
+                (
+                    query,
+                    runtime_session_id,
+                    session_source_type,
+                    provider_name,
+                    model_alias,
+                    flow_id,
+                    runtime_principal_id,
+                    api_key_id,
+                )
             )
         )
         if bounded_model_page:

@@ -192,6 +192,18 @@ const TREE: readonly EntrySpec[] = [
     icon: 'cpu',
     section: 'May use',
     href: '/console/models',
+    links: [
+      {
+        label: 'Models',
+        href: '/console/models',
+        allowed: perm('view_ai_models'),
+      },
+      {
+        label: 'Providers',
+        href: '/console/models/providers',
+        allowed: perm('view_ai_models'),
+      },
+    ],
     allowed: perm('view_ai_models'),
   },
   {

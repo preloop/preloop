@@ -1211,6 +1211,83 @@ export class InboxView extends LitElement {
     </div>`;
   }
 
+  private renderAdvisory(row: InboxRow): unknown {
+    const evidence = row.evidence as Record<string, unknown>;
+    if (row.kind === 'failures') {
+      const flowId = encodeURIComponent(String(evidence.flow_id ?? ''));
+      const newest = evidence.newest_at as string | undefined;
+      return html`<p class="facts">
+          ${evidence.flow} failed ${evidence.count}
+          time${evidence.count === 1 ? '' : 's'} in the last 7 days. Cause:
+          ${row.detail.toLowerCase()}.
+          ${
+            newest
+              ? html`Newest
+                  <time datetime=${newest} title=${formatLocalDateTime(newest)}
+                    >${formatRelativeTime(newest)}</time
+                  >.`
+              : nothing
+          }
+        </p>
+        <div class="advisory-actions">
+          <a href=${`/console/flows/executions?flow_id=${flowId}&status=failed`}
+            >Open failed runs</a
+          >
+          <a href=${`/console/flows/${flowId}`}>Open flow</a>
+          ${this.renderDismiss(row)}
+        </div>`;
+    }
+    if (row.kind === 'limits' && evidence.price_gap) {
+      const model = encodeURIComponent(String(evidence.model));
+      const target = evidence.ai_model_id
+        ? `/console/models/${encodeURIComponent(String(evidence.ai_model_id))}?pricing=edit`
+        : `/console/models?search=${model}`;
+      return html`<p class="facts">
+          ${evidence.requests} unpriced requests. These stay here until the
+          rates are applied.
+        </p>
+        <div class="advisory-actions">
+          <a
+            href=${target + '&back=' + encodeURIComponent('/console/spend?group=model')}
+            >Fix price</a
+          >
+          <a href="/console/spend?group=model">Open Spend</a>
+        </div>`;
+    }
+    if (row.kind === 'limits') {
+      const money = (value: unknown) =>
+        typeof value === 'number' ? `$${value.toFixed(2)}` : '—';
+      return html`<p class="facts">
+          ${evidence.scope} spent ${money(evidence.spent_usd)} est. this
+          ${evidence.period} period. Warning at
+          ${money(evidence.soft_limit_usd)}, stop at
+          ${money(evidence.hard_limit_usd)}.
+          ${evidence.stopped ? 'Requests in this scope are stopped.' : ''}
+        </p>
+        <div class="advisory-actions">
+          <a href="/console/spend">Open Spend</a>
+          ${evidence.policy_id ? html`<a href=${'/console/spend/budgets?policy=' + encodeURIComponent(String(evidence.policy_id))}>${evidence.can_edit ? 'Edit budget' : 'Open budget'}</a>` : nothing}
+          ${this.renderDismiss(row)}
+        </div>`;
+    }
+    return html`<p class="facts">${row.detail}</p>`;
+  }
+
+  private renderDismiss(row: InboxRow): unknown {
+    if (!row.fingerprint) return nothing;
+    return html`<sl-button
+        size="small"
+        @click=${() => this.dismiss(row, 'expected')}
+        >Expected</sl-button
+      >
+      <sl-button size="small" @click=${() => this.dismiss(row, 'snoozed')}
+        >Snooze 7 days</sl-button
+      >
+      <sl-button size="small" @click=${() => this.dismiss(row, 'fixed')}
+        >Fixed</sl-button
+      >`;
+  }
+
   private renderBody(row: InboxRow): unknown {
     switch (row.kind) {
       case 'approvals':

@@ -24054,6 +24054,16 @@ paths:
       operationId: create_ai_model_api_v1_ai_models_post
       security:
       - bearerAuth: []
+      parameters:
+      - name: connection_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Connection Id
       requestBody:
         required: true
         content:
@@ -24123,6 +24133,203 @@ paths:
                   - $ref: '#/components/schemas/SharedResourceRead'
                   - $ref: '#/components/schemas/AIModelRead'
                 title: Response List Ai Models Api V1 Ai Models Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/ai-models/catalog-price:
+    post:
+      tags:
+      - AI Models
+      - AI Models
+      summary: Preview Catalog Price
+      description: Read published rates without creating a registration or sending
+        a request.
+      operationId: preview_catalog_price_api_v1_ai_models_catalog_price_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CatalogDraft'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AIModelPricingResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/ai-models/directory:
+    get:
+      tags:
+      - AI Models
+      - AI Models
+      summary: Get Model Directory
+      description: List visible models or provider contexts with a fixed set of bulk
+        reads.
+      operationId: get_model_directory_api_v1_ai_models_directory_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: start_date
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Start Date
+      - name: end_date
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: End Date
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 256
+          default: ''
+          title: Q
+      - name: provider
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Provider
+      - name: connection
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Connection
+      - name: health
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Health
+      - name: credential
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Credential
+      - name: gateway
+        in: query
+        required: false
+        schema:
+          enum:
+          - enabled
+          - disabled
+          - ''
+          type: string
+          default: ''
+          title: Gateway
+      - name: reusable
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Reusable
+      - name: unpriced
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Unpriced
+      - name: default_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Default Only
+      - name: group
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Group
+      - name: sort
+        in: query
+        required: false
+        schema:
+          type: string
+          default: name
+          title: Sort
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Cursor
+      - name: count_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count Only
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - $ref: '#/components/schemas/DirectoryPage'
+                - $ref: '#/components/schemas/DirectoryCount'
+                title: Response Get Model Directory Api V1 Ai Models Directory Get
         '422':
           description: Validation Error
           content:
@@ -24389,6 +24596,13 @@ paths:
           type: string
           format: uuid
           title: Model Id
+      - name: model_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Model Only
       requestBody:
         required: true
         content:
@@ -24512,6 +24726,13 @@ paths:
           type: string
           format: uuid
           title: Model Id
+      - name: following_default
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Following Default
       responses:
         '200':
           description: Successful Response
@@ -24550,6 +24771,13 @@ paths:
           type: string
           format: uuid
           title: Model Id
+      - name: include_reviews
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Include Reviews
       - name: start_date
         in: query
         required: false
@@ -24692,7 +24920,7 @@ paths:
         schema:
           type: integer
           maximum: 100
-          minimum: 1
+          minimum: 0
           default: 20
           title: Limit
       - name: offset
@@ -24802,7 +25030,7 @@ paths:
         schema:
           type: integer
           maximum: 100
-          minimum: 1
+          minimum: 0
           default: 20
           title: Limit
       - name: offset
@@ -25698,6 +25926,97 @@ paths:
                 items:
                   $ref: '#/components/schemas/BudgetPolicyResponse'
                 title: Response Get Budget Policies Api V1 Budget Policies Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/budget/directory:
+    get:
+      tags:
+      - Budget
+      - Budget
+      summary: Budget Directory
+      description: Read the selected budget, a subject's policies, or account policies.
+      operationId: budget_directory_api_v1_budget_directory_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: subject_type
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Subject Type
+      - name: subject_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Subject Id
+      - name: policy_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Policy Id
+      - name: period
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - $ref: '#/components/schemas/BudgetPeriod'
+          - type: 'null'
+          title: Period
+      - name: model_alias
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model Alias
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 0
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BudgetPage'
         '422':
           description: Validation Error
           content:
@@ -44148,6 +44467,20 @@ components:
           type: string
           format: date-time
           title: Period End
+        unpriced_requests:
+          type: integer
+          title: Unpriced Requests
+          default: 0
+        review_runs:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Review Runs
+        cost_per_review:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Cost Per Review
         total_requests:
           type: integer
           title: Total Requests
@@ -53188,6 +53521,34 @@ components:
       - action
       title: BrowserStepIn
       description: One browser action observed by an agent.
+    BudgetPage:
+      properties:
+        items:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/BudgetPolicyResponse'
+            type: array
+          - type: 'null'
+          title: Items
+        next_cursor:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Next Cursor
+        matched:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Matched
+        total:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Total
+      type: object
+      title: BudgetPage
+      description: A bounded page, or a separately requested count.
     BudgetPeriod:
       type: string
       enum:
@@ -53374,6 +53735,11 @@ components:
             format: date-time
           - type: 'null'
           title: Period End
+        crossing:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Crossing
       type: object
       required:
       - subject_type
@@ -53943,6 +54309,35 @@ components:
       - units_label
       title: CatalogAmountRead
       description: A money argument in the smallest currency unit.
+    CatalogDraft:
+      properties:
+        provider:
+          type: string
+          maxLength: 128
+          minLength: 1
+          title: Provider
+        identifier:
+          type: string
+          maxLength: 512
+          minLength: 1
+          title: Identifier
+        endpoint:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Endpoint
+        connection_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Connection Id
+      type: object
+      required:
+      - provider
+      - identifier
+      title: CatalogDraft
+      description: Non-secret identifiers for previewing a new model.
     CatalogHintRead:
       properties:
         intent:
@@ -61039,6 +61434,207 @@ components:
       - name
       title: DevicePerson
       description: A member linked to a device, shown as on the Users page.
+    DirectoryCount:
+      properties:
+        matched:
+          type: integer
+          title: Matched
+        total:
+          type: integer
+          title: Total
+        unpriced:
+          type: integer
+          title: Unpriced
+        health:
+          additionalProperties:
+            type: integer
+          type: object
+          title: Health
+        providers:
+          items:
+            type: string
+          type: array
+          title: Providers
+        requests:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Requests
+        tokens:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Tokens
+        cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Cost
+        prior_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Prior Cost
+      type: object
+      required:
+      - matched
+      - total
+      - unpriced
+      - health
+      - providers
+      - requests
+      - tokens
+      - cost
+      - prior_cost
+      title: DirectoryCount
+      description: Independent facets and totals for the selected window.
+    DirectoryPage:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/DirectoryRow'
+          type: array
+          title: Items
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+        usage_available:
+          type: boolean
+          title: Usage Available
+      type: object
+      required:
+      - items
+      - next_cursor
+      - usage_available
+      title: DirectoryPage
+      description: One stable page, without count work on the client.
+    DirectoryRow:
+      properties:
+        id:
+          type: string
+          title: Id
+        name:
+          type: string
+          title: Name
+        provider:
+          type: string
+          title: Provider
+        provider_id:
+          type: string
+          title: Provider Id
+          default: ''
+        connection:
+          type: string
+          title: Connection
+        ownership:
+          type: string
+          title: Ownership
+        kind:
+          type: string
+          title: Kind
+          default: llm
+        identifier:
+          type: string
+          title: Identifier
+          default: ''
+        alias:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Alias
+        default:
+          type: boolean
+          title: Default
+          default: false
+        health:
+          type: string
+          title: Health
+          default: Pending
+        price:
+          type: string
+          title: Price
+          default: none
+        quote:
+          type: boolean
+          title: Quote
+          default: false
+        configured:
+          type: integer
+          title: Configured
+          default: 0
+        credentials:
+          type: string
+          title: Credentials
+          default: Missing
+        models:
+          type: integer
+          title: Models
+          default: 1
+        failures:
+          type: integer
+          title: Failures
+          default: 0
+        unpriced:
+          type: integer
+          title: Unpriced
+          default: 0
+        requests:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Requests
+        tokens:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Tokens
+        cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Cost
+        last_request:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Request
+        last_failure:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Failure
+        verified:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Verified
+        sessions:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Sessions
+        rotatable:
+          type: boolean
+          title: Rotatable
+          default: false
+        reusable:
+          type: boolean
+          title: Reusable
+          default: false
+      type: object
+      required:
+      - id
+      - name
+      - provider
+      - connection
+      - ownership
+      title: DirectoryRow
+      description: One visible registration or one closed connection group.
     DiscoveredAgentCandidateList:
       properties:
         items:

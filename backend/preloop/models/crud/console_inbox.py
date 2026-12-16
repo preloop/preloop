@@ -30,6 +30,7 @@ from preloop.models.crud.console_inbox_notices import (
     notice_entries,
 )
 from preloop.models.crud.budget import (
+    budget_crossing,
     crud_budget_spend,
     get_period_start,
     spend_bucket_for_policy,
@@ -827,31 +828,38 @@ def _limit_entries(
     policies = (
         db.query(models.BudgetPolicy)
         .filter(models.BudgetPolicy.account_id == user.account_id)
-        .limit(GROUP_LIMIT + 1)
         .all()
     )
     entries = []
-    for policy in bounded(policies, GROUP_LIMIT, coverage):
-        if policy.hard_limit_usd is None and policy.soft_limit_usd is None:
-            continue
+    buckets = []
+    for policy in policies:
         subject_type, subject_id, alias = spend_bucket_for_policy(policy)
         period_kind = BudgetPeriod(policy.period)
-        start = get_period_start(now, period_kind)
-        spent = crud_budget_spend.get_spend(
-            db,
-            user.account_id,
-            subject_type,
-            subject_id,
-            alias,
-            period_kind,
-            start,
+        buckets.append(
+            (
+                subject_type,
+                subject_id,
+                alias or None,
+                period_kind,
+                get_period_start(now, period_kind),
+            )
         )
-        hard = policy.hard_limit_usd
-        soft = policy.soft_limit_usd
-        over_hard = hard is not None and spent >= hard
-        over_soft = soft is not None and spent >= soft
-        if not over_hard and not over_soft:
+    spend = {}
+    for offset in range(0, len(buckets), 200):
+        spend.update(
+            crud_budget_spend.get_spend_multi(
+                db, account_id=user.account_id, buckets=buckets[offset : offset + 200]
+            )
+        )
+    for policy, bucket in zip(policies, buckets, strict=True):
+        start = bucket[-1]
+        spent = spend.get(bucket, 0.0)
+        crossing = budget_crossing(policy, spent, start)
+        if crossing is None:
             continue
+        revision, amount = crossing
+        hard, soft = policy.hard_limit_usd, policy.soft_limit_usd
+        over_hard = revision.startswith("hard:")
         period = getattr(policy.period, "value", str(policy.period))
         scope = policy.model_alias or policy.subject_type
         state_word = "reached its stop" if over_hard else "passed its warning"
@@ -862,10 +870,10 @@ def _limit_entries(
                 priority=PRIORITY["limits_hard" if over_hard else "limits"],
                 deadline=None,
                 requested=_aware(start) or now,
-                revision=f"{'hard' if over_hard else 'soft'}:{start}",
+                revision=revision,
                 eligible=True,
                 title=f"The {period} {scope} budget {state_word}",
-                detail=f"${spent:,.2f} est. of ${(hard or soft or 0):,.2f}",
+                detail=f"${spent:,.2f} est. of ${amount:,.2f}",
                 evidence={
                     "policy_id": str(policy.id),
                     "scope": scope,
@@ -877,7 +885,7 @@ def _limit_entries(
                     "stopped": over_hard,
                     "can_edit": access.manage_budgets,
                 },
-                fingerprint=f"{'hard' if over_hard else 'soft'}:{start}",
+                fingerprint=revision,
             )
         )
     # A missing rate survives a period change and cannot be snoozed. A

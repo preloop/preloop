@@ -1,8 +1,14 @@
 import {
-  focusFormTitle,
-  type FormRequest,
-} from '../../../services/console-form';
-import { isNewConsole } from '../../../utils/console-preferences';
+  currentConsoleSession,
+  consoleSessionReady,
+  consoleSessionResolving,
+} from '../../../console-session';
+import { ModelDirectory, type ModelFormRequest } from '../model-providers';
+import '../model-providers';
+import {
+  isNewConsole,
+  subscribeConsolePreferences,
+} from '../../../utils/console-preferences';
 import { replaceListFilters } from '../../../utils/list-filter-url';
 import { consoleHref } from '../../../console-route-aliases';
 import {
@@ -559,12 +565,45 @@ export class AIModelsView extends LitElement {
     ],
   ];
 
+  private unsubscribeFrame?: () => void;
+  @state() private directory = false;
+  private get directoryHost(): ModelDirectory | null {
+    return this.renderRoot.querySelector('model-directory');
+  }
+  async openConsoleForm(request: ModelFormRequest): Promise<void> {
+    await this.updateComplete;
+    if (this.directory && !request.signal.aborted)
+      await this.directoryHost?.openAdd(request);
+  }
+
   onAfterEnter(): void {
+    if (this.directory) {
+      this.directoryHost?.route();
+      return;
+    }
     this.search = new URLSearchParams(location.search).get('q') ?? '';
   }
 
   async connectedCallback() {
     super.connectedCallback();
+    this.unsubscribeFrame = subscribeConsolePreferences(() => {
+      queueMicrotask(() => {
+        if (!this.isConnected) return;
+        const active = isNewConsole() && !!currentConsoleSession()?.enabled;
+        if (active === this.directory) return;
+        this.directory = active;
+        if (active) {
+          this.stopClassic();
+          this.resetIdentity();
+        } else this.startClassic();
+      });
+    });
+    if (consoleSessionResolving()) await consoleSessionReady();
+    if (!this.isConnected) return;
+    this.directory = isNewConsole() && !!currentConsoleSession()?.enabled;
+    if (!this.directory) this.startClassic();
+  }
+  private startClassic(): void {
     const isDismissed = localStorage.getItem(this.INFO_ALERT_DISMISSED_KEY);
     this._isInfoAlertOpen = isDismissed !== 'true';
     this.narrowViewportSubscription = subscribeNarrowViewport((narrow) => {
@@ -632,6 +671,10 @@ export class AIModelsView extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.unsubscribeFrame?.();
+    this.stopClassic();
+  }
+  private stopClassic(): void {
     this.unsubscribeSnapshotReset?.();
     this.clearSpend();
     ++this.fetchGeneration;
@@ -1330,6 +1373,9 @@ export class AIModelsView extends LitElement {
   }
 
   render() {
+    if (this.directory) return html`<model-directory></model-directory>`;
+    if (consoleSessionResolving())
+      return html`<view-header headerText="Models"></view-header>`;
     const renderContent = () => {
       if (this.isLoading) {
         return html`<sl-card
