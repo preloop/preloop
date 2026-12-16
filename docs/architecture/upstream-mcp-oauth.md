@@ -19,7 +19,9 @@ still govern calls. [Upstream connection modes](../guide/tools/upstream-connecti
 An unauthenticated GET reads the MCP endpoint's `WWW-Authenticate`
 `resource_metadata` challenge. Without an advertised location, discovery tries
 the path-aware and origin `/.well-known/oauth-protected-resource` locations.
-The metadata's resource must match the configured URL. A transport URL with
+The metadata's resource must match the configured URL. For an explicit
+challenge at the HTTP origin, an empty path and `/` are equivalent. Both the
+authorization request and token exchange use the advertised spelling. A transport URL with
 a query may explicitly advertise the same resource without the query. In
 that case OAuth uses the advertised audience and MCP requests keep the query. Its selected
 `authorization_servers` issuer is resolved through RFC 8414 or OIDC metadata,
@@ -50,6 +52,17 @@ the external HTTPS `PRELOOP_URL` and allow anonymous GET requests to
 `/api/v1/mcp-servers/oauth/client.json` through the reverse proxy. The issuer
 must be able to fetch that URL. Preloop checks that it serves the matching
 client document and exact callback before redirecting the browser.
+
+The client home page is the configured public site (`PRELOOP_URL`). The
+frontend serves the brand mark at `/images/mcp-client.png` on that same site.
+For white-label builds, set `branding.mcp_client_logo` in `brands.yaml` to a
+path under the frontend public directory. Use a square PNG of at least 256
+pixels per side and under 100,000 bytes. The default is `/images/favicon.png`.
+
+Vercel MCP uses the public document. Its dynamic registration endpoint
+requires approved redirect URIs. Leave `response_mode` unset for a browser
+redirect and keep S256 PKCE enabled.
+
 A dynamic registration succeeds when its returned `redirect_uris` includes the
 callback and the client uses a compatible `token_endpoint_auth_method` (`none`,
 `client_secret_post`, or `client_secret_basic`). Confidential registration
@@ -122,8 +135,14 @@ query strings for these routes too.
 
 ## Console and disconnect
 
-The Lit tools setup shows disconnected, connecting, connected, and reconnect
-required. Connect/reconnect opens provider consent; cancel/disconnect clears
+Before redirecting the browser, Preloop records **Sign-in not completed**
+and the registration method on the saved server. A personal sign-in leaves
+the discovery connection unchanged. **Retry** replaces the pending transaction
+immediately. A successful callback clears the diagnostic. When the provider
+returns an error, the initiating browser can read its description and follow
+the link back to Tools. Provider text stays out of the server record.
+
+Cancel or disconnect clears
 local access/refresh grants and pending transactions and invalidates pooled
 credentials. Encrypted client registration remains available for reconnect.
 Disconnect intentionally makes no upstream revocation request; revocation is

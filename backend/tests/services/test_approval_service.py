@@ -194,6 +194,8 @@ class TestCreateApprovalRequest:
         self._setup_mock_db_for_create(mock_db, sample_approval_workflow)
         source = {"code": 'fetch("/zones/" + "demo", {method:"PUT"})'}
         reading = {
+            "language": "javascript",
+            "argument": "code",
             "complete": True,
             "requests": [{"method": "PUT", "path": "/zones/demo", "resolved": True}],
         }
@@ -209,6 +211,7 @@ class TestCreateApprovalRequest:
             patch.object(
                 approval_service, "_storage_redacted_tool_args", side_effect=stored
             ),
+            patch.object(approval_service, "_enqueue_lifecycle"),
             patch("preloop.services.approval_service.get_task_publisher"),
         ):
             approval = await approval_service.create_approval_request(
@@ -221,6 +224,51 @@ class TestCreateApprovalRequest:
             )
         assert "code_profile" not in approval.rule_context
         assert approval.rule_context.get("code_inspection") == (
+            reading if withheld == "neither" else None
+        )
+
+    @pytest.mark.parametrize("withheld", ["source", "relation", "neither"])
+    async def test_sql_inspection_respects_storage_visibility(
+        self,
+        approval_service: ApprovalService,
+        mock_db: AsyncMock,
+        sample_approval_workflow: MagicMock,
+        withheld: str,
+    ) -> None:
+        """Both the original source and the derived table name must be visible."""
+        self._setup_mock_db_for_create(mock_db, sample_approval_workflow)
+        source = {"query": "DELETE FROM sales.orders"}
+        reading = {
+            "language": "sql",
+            "argument": "query",
+            "complete": True,
+            "statements": [{"kind": "DELETE", "relations": ["sales.orders"]}],
+        }
+        stored = (
+            [{"query": "[redacted]"}]
+            if withheld == "source"
+            else [
+                source,
+                {} if withheld == "relation" else reading,
+            ]
+        )
+        with (
+            patch.object(
+                approval_service, "_storage_redacted_tool_args", side_effect=stored
+            ),
+            patch.object(approval_service, "_enqueue_lifecycle"),
+            patch("preloop.services.approval_service.get_task_publisher"),
+        ):
+            approval = await approval_service.create_approval_request(
+                account_id="test_account",
+                tool_configuration_id=uuid.uuid4(),
+                approval_workflow_id=sample_approval_workflow.id,
+                tool_name="execute_sql",
+                tool_args=source,
+                rule_context={"sql_profile": {"argument": "query"}},
+            )
+        assert "sql_profile" not in approval.rule_context
+        assert approval.rule_context.get("sql_inspection") == (
             reading if withheld == "neither" else None
         )
 
@@ -1150,6 +1198,7 @@ class TestPostWebhookNotification:
         card = captured["payload"]["attachments"][0]["content"]
         assert card["body"][0]["text"] == "Review agent wants to run test_tool"
         assert card["body"][1]["facts"] == [
+            {"title": "Agent reason", "value": "This is why I need approval"},
             {"title": "Agent", "value": "Review agent"},
             {"title": "Tool", "value": "test_tool"},
             {"title": "Server", "value": "Records"},
@@ -1355,14 +1404,14 @@ class TestPostWebhookNotification:
             assert parts.path == f"/approval/{sample_approval_request.id}/{route}"
             assert parts.query == f"token={sample_approval_request.approval_token}"
 
-    async def test_post_webhook_omits_agent_reasoning(
+    async def test_post_webhook_includes_agent_reasoning(
         self,
         monkeypatch,
         approval_service,
         sample_approval_request,
         sample_approval_workflow,
     ):
-        """Keep free-form agent reasoning out of chat approval previews."""
+        """Show the agent's stated reason as a separate plain-text section."""
         sample_approval_request.agent_reasoning = "Need to update critical issue"
         captured = self._queue(monkeypatch)
 
@@ -1372,7 +1421,7 @@ class TestPostWebhookNotification:
 
         assert result is True
         message = captured["payload"]
-        assert "Need to update critical issue" not in str(message)
+        assert "Agent reason: Need to update critical issue" in str(message)
 
     async def test_send_notifications_request_too_old_skipped(
         self, approval_service, sample_approval_request, sample_approval_workflow

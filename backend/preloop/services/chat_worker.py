@@ -296,6 +296,7 @@ def _approval_prompt(
         tool_name=data.get("tool_name"),
         server_name=data.get("server_name"),
         summary=data.get("summary"),
+        agent_reasoning=data.get("agent_reasoning"),
         rule_context=data.get("rule_context"),
         tool_args=data.get("tool_args"),
         agent_name=data.get("managed_agent_name")

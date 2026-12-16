@@ -68,6 +68,59 @@ describe('ApprovalView', () => {
     };
   }
 
+  it('leads with the stated intent and treats it as text', async () => {
+    const reason = '<img src=x onerror=alert(1)>';
+    fetchStub = createFetchStub({
+      request: pendingRequest({
+        agent_reasoning: reason,
+        summary: 'Check files',
+      }),
+    });
+    const el = await fixture<ApprovalView>(
+      html`<approval-view requestId="req-1"></approval-view>`
+    );
+    await waitUntil(() => el.shadowRoot!.textContent!.includes(reason));
+    expect(
+      el.shadowRoot!.querySelector('.content-section')?.textContent
+    ).to.include(reason);
+    expect(el.shadowRoot!.querySelector('.content-section img')).to.be.null;
+  });
+
+  it('shows SQL statement evidence above the held arguments', async () => {
+    fetchStub = createFetchStub({
+      request: pendingRequest({
+        tool_name: 'execute_sql',
+        tool_args: { query: '/* archive */ DELETE FROM sales.orders' },
+        rule_context: {
+          sql_inspection: {
+            language: 'sql',
+            argument: 'query',
+            statements: [{ kind: 'DELETE', relations: ['sales.orders'] }],
+            complete: true,
+          },
+        },
+      }),
+    });
+    const el = await fixture<ApprovalView>(
+      html`<approval-view requestId="req-1"></approval-view>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('approval-request-content'));
+    const evidence = root.querySelector('section.content-section code');
+    expect(evidence?.textContent).to.equal('DELETE sales.orders');
+    expect(
+      evidence!.compareDocumentPosition(
+        root.querySelector('approval-request-content')!
+      )
+    ).to.equal(Node.DOCUMENT_POSITION_FOLLOWING);
+    const args = root.querySelector('approval-request-content')!;
+    await waitUntil(() => !!args.shadowRoot?.querySelector('approval-code'));
+    expect(args.shadowRoot!.querySelector('approval-code')).to.have.property(
+      'language',
+      'sql'
+    );
+  });
+
   it('shows a saved decline and the remaining approver on reload', async () => {
     fetchStub = createFetchStub({
       request: pendingRequest({
@@ -1703,14 +1756,14 @@ describe('ApprovalView', () => {
       ).to.not.contain('Expires');
     });
 
-    it('puts the command before the reasoning', async () => {
+    it('puts the stated reason before the command', async () => {
       const element = await stripOf();
 
       const headings = Array.from(
         element.shadowRoot!.querySelectorAll('.content-section h2')
       ).map((h) => h.textContent!.trim());
       expect(headings).to.include('Command');
-      expect(headings.indexOf('Command')).to.be.lessThan(
+      expect(headings.indexOf('Command')).to.be.greaterThan(
         headings.indexOf('Why the agent wants this')
       );
     });

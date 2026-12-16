@@ -118,6 +118,36 @@ describe('ServerRuleSuggestions', () => {
 
   const text = (el: Element) => (el.textContent || '').replace(/\s+/g, ' ');
 
+  it('offers SQL presets in multiple-tool authoring without model suggestions', async () => {
+    const name = 'Read-only queries run, anything else needs approval';
+    answers = [
+      {
+        ...SUGGESTIONS,
+        rules: [],
+        checks: [],
+        code_presets: [
+          {
+            tool: 'execute_sql',
+            name,
+            rules: [
+              { ...REFUND, tool: 'execute_sql', expression: 'sql.writes' },
+            ],
+            checks: [],
+          },
+        ],
+      },
+    ];
+    const el = await fixture<ServerRuleSuggestions>(html`
+      <server-rule-suggestions
+        server-id="srv-1"
+        authoring
+      ></server-rule-suggestions>
+    `);
+    await waitUntil(() => !!el.shadowRoot!.querySelector('code-rule-presets'));
+    const presets = el.shadowRoot!.querySelector('code-rule-presets')!;
+    expect(presets.shadowRoot!.textContent).to.contain(name);
+  });
+
   it('says each rule in plain words, what is not covered, and where it comes from', async () => {
     const el = await mount();
     const root = el.shadowRoot!;

@@ -6,6 +6,7 @@ import {
 } from '../../utils/approval-question';
 import '../../components/approval-readiness';
 import { askedByArgumentRule } from '../../utils/talk-control';
+import { sqlStatements } from '../../utils/sql-inspection';
 import { approvalDecisionCause } from '../../utils/approvals';
 import { hasExternalDecision } from '../../actions/approval-actions';
 import { REST_API_PREFIX } from '../../api-path';
@@ -72,7 +73,7 @@ import {
   classifierTiming,
   approvalTarget,
 } from '../../utils/approval-question';
-import '../../components/approval-request-content';
+import { requestOutline } from '../../components/approval-request-content';
 import type { HeldSegment } from '../../components/approval-request-content';
 import { fileEditsFromArgs } from '../../components/args-diff';
 import type { QuestionAnswerDetail } from '../../components/question-answer-panel';
@@ -334,7 +335,8 @@ export class ApprovalView extends AuthedElement {
       }
 
       .reasoning-text {
-        background: var(--sl-color-primary-50);
+        overflow-wrap: anywhere;
+        white-space: pre-wrap;
         border-left: 3px solid var(--sl-color-primary-600);
         padding: 1rem;
         border-radius: 4px;
@@ -1733,15 +1735,26 @@ export class ApprovalView extends AuthedElement {
       !isReference && !request.rule_context?.tool_args_redacted
         ? request.rule_context?.code_inspection
         : undefined;
+    const sql =
+      !isReference &&
+      !request.rule_context?.reference_only &&
+      !request.rule_context?.tool_args_redacted
+        ? request.rule_context?.sql_inspection
+        : undefined;
     const argsSection = html`
+      ${
+        sql
+          ? html`<section class="content-section">
+              <h2>Statements</h2>
+              ${sqlStatements(sql)}
+            </section>`
+          : nothing
+      }
       ${
         inspection
           ? html`<section class="content-section">
               <h2>Requests</h2>
-              <ul>
-                ${inspection.requests.map((r) => html`<li><code>${r.method} ${r.path}</code></li>`)}
-              </ul>
-              ${inspection.complete ? nothing : html`<p>The code could not be fully read.</p>`}
+              ${requestOutline(inspection)}
             </section>`
           : nothing
       }
@@ -1756,6 +1769,7 @@ export class ApprovalView extends AuthedElement {
             : argumentsToShow || segments
               ? html`<approval-request-content
                   .args=${segments ? undefined : argumentsToShow}
+                  .inspection=${sql ?? inspection}
                   .segments=${segments}
                   .argumentSpans=${request.rule_context?.held_spans}
                   .flagged=${target === 'tool.args' && Boolean(request.rule_context?.detector_summary?.['classifier.flagged'])}
@@ -1868,6 +1882,16 @@ export class ApprovalView extends AuthedElement {
         }
       </div>
 
+      ${
+        request.agent_reasoning
+          ? html`
+              <div class="content-section">
+                <h2>Why the agent wants this</h2>
+                <div class="reasoning-text">${request.agent_reasoning}</div>
+              </div>
+            `
+          : ''
+      }
       ${
         this.approvalRequest.status === 'expired'
           ? html`
@@ -2017,21 +2041,7 @@ export class ApprovalView extends AuthedElement {
               : nothing
         }
         ${this.renderPublicationDestinations(request)}
-
-        <!-- A short command reads first; a file diff can run to thousands
-             of lines, so the reasoning and rule context sit above it
-             (#1691) and stay in view of the decision. -->
         ${isFileDiff ? nothing : argsBlock}
-        ${
-          request.agent_reasoning
-            ? html`
-                <div class="content-section">
-                  <h2>Why the agent wants this</h2>
-                  <div class="reasoning-text">${request.agent_reasoning}</div>
-                </div>
-              `
-            : ''
-        }
         ${
           request.rule_context
             ? html`

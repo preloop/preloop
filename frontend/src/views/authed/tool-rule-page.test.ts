@@ -136,6 +136,41 @@ describe('Shared rule page', () => {
       }
     );
   }
+  it('shows the account intent setting only on approval decisions', async () => {
+    const page = await mount(url + '&step=decision');
+    page
+      .shadowRoot!.querySelector<HTMLElement>('button.require_approval')!
+      .click();
+    await page.updateComplete;
+    expect(page.shadowRoot!.querySelector('approval-intent-setting')).to.exist;
+    page.shadowRoot!.querySelector<HTMLElement>('button.allow')!.click();
+    await page.updateComplete;
+    expect(page.shadowRoot!.querySelector('approval-intent-setting')).to.be
+      .null;
+  });
+  it('carries inspected code and the ordered request outline into the call editor', async () => {
+    approval.tool_args = { source: 'runOperation()' };
+    approval.rule_context = {
+      source: 'tool_access_rule',
+      rule_id: 'review',
+      code_inspection: {
+        language: 'typescript',
+        argument: 'source',
+        complete: true,
+        requests: [
+          { method: 'POST', path: '/first' },
+          { method: 'PUT', path: '/second' },
+        ],
+      },
+    };
+    const page = await mount('from_approval=call&step=when');
+    const root = page.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('approval-code'));
+    expect(
+      root.querySelector('approval-code')!.shadowRoot!.textContent
+    ).to.include('TypeScript');
+    expect(root.textContent).to.match(/POST \/first[\s\S]*PUT \/second/);
+  });
   it('pins an approval before its deciding rule and keeps JSON intact when dropping one argument', async () => {
     const page = await fixture<ToolRulePage>(
       html`<tool-rule-page></tool-rule-page>`

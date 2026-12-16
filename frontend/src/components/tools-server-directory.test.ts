@@ -99,6 +99,33 @@ describe('Tools server directory', () => {
     expect(menu.contains(root.elementFromPoint(x, y))).to.equal(true);
   });
 
+  for (const state of ['connecting', 'reconnect_required'] as const) {
+    it(`offers Retry on a zero-tool server after sign-in (${state})`, async () => {
+      const root = await directory();
+      const editor = root.host as ToolsEditorComponent;
+      editor.tools = [];
+      editor.mcpServers = [
+        {
+          ...editor.mcpServers[0],
+          status: 'error',
+          connection_state: state,
+          last_error: 'Sign-in not completed. Client metadata document (CIMD).',
+        },
+      ];
+      await editor.updateComplete;
+      const card = root.querySelector('.server-card')!;
+      expect(card.textContent).to.contain('Sign-in not completed');
+      expect(card.textContent).to.contain('Client metadata document (CIMD)');
+      const retry = sinon.spy();
+      editor.addEventListener('connect-oauth', retry);
+      const button = [...card.querySelectorAll('sl-button')].find(
+        (item) => item.textContent?.trim() === 'Retry'
+      )!;
+      button.click();
+      expect(retry.firstCall.args[0].detail).to.equal('server-0');
+    });
+  }
+
   it('keeps the OAuth live region when the connection state changes', async () => {
     const root = await directory();
     const editor = root.host as ToolsEditorComponent;

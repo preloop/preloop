@@ -39,8 +39,10 @@ from preloop.services.approval_rule_context import (
     SOURCE_TOOL_DEFAULT_WORKFLOW,
     build_rule_context,
 )
-from preloop.services.code_call_inspection import Profile
 from preloop.services.code_call_profiles import (
+    InspectionProfile,
+    inspection_root,
+    empty_inspection,
     inspection_input,
     route_profile,
     inspect_arguments,
@@ -136,29 +138,35 @@ def _simple_matches(value: Any, pattern: str) -> bool:
 
 
 # Bound per evaluation and captured before deferred audit writes leave the call.
-_inspected_code: contextvars.ContextVar[tuple[Profile, dict | None] | None] = (
-    contextvars.ContextVar("policy_inspected_code", default=None)
-)
+_inspected_code: contextvars.ContextVar[
+    tuple[InspectionProfile, dict | None] | None
+] = contextvars.ContextVar("policy_inspected_code", default=None)
 
 
 def _install_code_bindings(
-    context: dict, extra: dict | None, profile: Profile | None, binding: dict | None
+    context: dict,
+    extra: dict | None,
+    profile: InspectionProfile | None,
+    binding: dict | None,
 ) -> None:
-    """Reserve the code root for a reading of this route's actual arguments."""
+    """Reserve the inspection roots for a reading of this route's actual arguments."""
     bindings = dict(extra or {})
     bindings.pop("code", None)
+    bindings.pop("sql", None)
     if profile is not None:
         _inspected_code.set((profile, binding))
         if binding is not None:
-            bindings["code"] = binding
+            bindings[inspection_root(profile)] = binding
     if bindings:
         context[EXTRA_BINDINGS_KEY] = bindings
 
 
 @functools.lru_cache(maxsize=512)
-def references_code(expression: str, *, members_only: bool = False) -> bool:
+def references_code(
+    expression: str, *, members_only: bool = False, name: str = "code"
+) -> bool:
     """Recognize the CEL root without mistaking args.code or a literal for it."""
-    if "code" not in expression:
+    if name not in expression:
         return False
     import celpy
 
@@ -182,7 +190,7 @@ def references_code(expression: str, *, members_only: bool = False) -> bool:
         if (
             root.data in {"dot_ident", "ident"}
             and (not members_only or root is not node)
-            and root.children == ["code"]
+            and root.children == [name]
             and (not shadowed or root.data == "dot_ident")
         ):
             return True
@@ -197,7 +205,7 @@ def references_code(expression: str, *, members_only: bool = False) -> bool:
                     variable.children[0], "data"
                 ):
                     variable = variable.children[0]
-                if variable.data == "ident" and variable.children == ["code"]:
+                if variable.data == "ident" and variable.children == [name]:
                     stack.append((receiver, shadowed))
                     stack.extend((child, True) for child in args.children[1:])
                     continue
@@ -255,7 +263,7 @@ class PolicyDecision(tuple):
         if rule_context is not None and (inspected := _inspected_code.get()):
             rule_context = {
                 **rule_context,
-                "code_profile": asdict(inspected[0])
+                f"{inspection_root(inspected[0])}_profile": asdict(inspected[0])
                 if inspected[1] is not None
                 else None,
             }
@@ -573,8 +581,12 @@ def _log_policy_decision_async(
             if inspected:
                 from preloop.services.code_call_profiles import visible_inspection
 
+                root = inspection_root(inspected[0])
                 summary = visible_inspection(
-                    inspected[1] or {"requests": [], "complete": False}, tool_args, args
+                    inspected[1] or empty_inspection(root),
+                    tool_args,
+                    args,
+                    inspected[0],
                 )
                 # A path assembled from constants can contain a sensitive value
                 # even when no individual source literal triggered redaction.
@@ -585,7 +597,7 @@ def _log_policy_decision_async(
                     if redacted != summary:
                         summary = None
                 if summary is not None:
-                    details = {**(details or {}), "code_inspection": summary}
+                    details = {**(details or {}), f"{root}_inspection": summary}
             fields = dict(
                 account_id=account_id,
                 tool_name=tool_name,
@@ -1503,10 +1515,12 @@ def _evaluate_rule_condition(
         # No expression means always match (catch-all rule)
         return True
 
-    if (
-        action
-        and "code" not in _extra_bindings(context)
-        and references_code(expression, members_only=condition_type == "simple")
+    if action and any(
+        name not in _extra_bindings(context)
+        and references_code(
+            expression, members_only=condition_type == "simple", name=name
+        )
+        for name in ("code", "sql")
     ):
         return action in {"deny", "require_approval"}
 
