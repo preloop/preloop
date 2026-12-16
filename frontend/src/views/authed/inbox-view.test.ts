@@ -17,6 +17,14 @@ import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import type { InboxView } from './inbox-view';
 import { inboxViewName, registerInboxPinHandler } from './inbox-view';
 import './inbox-view';
+import './attention-view';
+import { ConsoleReadCache } from '../../console-read-cache';
+import {
+  beginConsoleSession,
+  setConsoleSession,
+  settleConsoleSession,
+} from '../../console-session';
+import { unifiedInboxKnownOff } from '../../console-inbox-item';
 
 function approval(i: number, extra: Partial<InboxRow> = {}): InboxRow {
   return {
@@ -429,4 +437,32 @@ describe('Inbox, the routed queue', () => {
       }
     });
   }
+
+  it('hands a cold-loaded legacy page to the Inbox once the new frame resolves', async () => {
+    beginConsoleSession();
+    const legacy = await fixture<HTMLElement>(
+      html`<attention-view></attention-view>`
+    );
+    expect(legacy.shadowRoot!.querySelector('inbox-view')).to.equal(null);
+    const cache = new ConsoleReadCache({
+      person: 'p',
+      effectivePerson: 'p',
+      account: 'a',
+      scope: 's',
+      accessRevision: '1',
+    });
+    setNewConsoleForTest(true);
+    setConsoleSession({ enabled: true, permissions: null, cache });
+    settleConsoleSession();
+    await waitUntil(() => legacy.shadowRoot!.querySelector('inbox-view'));
+    setConsoleSession(null);
+  });
+
+  it('keeps the legacy page in the old frame and with classic=1', () => {
+    setNewConsoleForTest(false);
+    expect(unifiedInboxKnownOff('')).to.equal(true);
+    setNewConsoleForTest(true);
+    expect(unifiedInboxKnownOff('')).to.equal(false);
+    expect(unifiedInboxKnownOff('?classic=1')).to.equal(true);
+  });
 });

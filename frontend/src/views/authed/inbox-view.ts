@@ -112,7 +112,9 @@ function rowMeta(row: InboxRow): unknown {
     >`;
   const left = timeLeft(row.deadline);
   if (left) return html`<span class="when">${left}</span>`;
-  const at = row.requested_at;
+  // A failure group is as fresh as its newest failure.
+  const newest = (row.evidence as { newest_at?: string }).newest_at;
+  const at = newest ?? row.requested_at;
   return at
     ? html`<time class="when" datetime=${at} title=${formatLocalDateTime(at)}
         >${formatRelativeTime(at)}</time
@@ -162,15 +164,19 @@ export class InboxView extends LitElement {
         display: block;
       }
       .page {
-        max-width: 1180px;
-        padding: var(--sl-spacing-x-large) var(--sl-spacing-x-large)
-          var(--sl-spacing-3x-large);
+        padding: 0 0 var(--sl-spacing-3x-large);
       }
       header {
         display: flex;
         align-items: flex-start;
         justify-content: space-between;
         gap: var(--sl-spacing-medium);
+      }
+      /* A heading focused on arrival is a reading position, not a control. */
+      h1[tabindex]:focus,
+      h1[tabindex]:focus-visible {
+        outline: none;
+        box-shadow: none;
       }
       h1 {
         margin: 0;
@@ -330,7 +336,7 @@ export class InboxView extends LitElement {
       }
       @media (max-width: 767px) {
         .page {
-          padding: var(--sl-spacing-medium);
+          padding: 0 0 var(--sl-spacing-x-large);
         }
         .filters input[type='search'] {
           flex-basis: 100%;
@@ -342,16 +348,6 @@ export class InboxView extends LitElement {
         }
         .list {
           padding: var(--sl-spacing-x-small) var(--sl-spacing-medium);
-        }
-        .row {
-          grid-template-columns: 20px minmax(0, 1fr) 16px;
-        }
-        .row .meta {
-          grid-column: 2;
-        }
-        .row .chevron {
-          grid-row: 1;
-          grid-column: 3;
         }
       }
     `,

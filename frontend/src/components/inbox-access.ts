@@ -31,6 +31,23 @@ export class InboxAccess extends LitElement {
   static styles = [
     unsafeCSS(consoleStyles),
     css`
+      /* The one decision action reads as a tint, like the mock, not a paint. */
+      sl-button[variant='success']::part(base) {
+        background: color-mix(
+          in srgb,
+          var(--sl-color-success-500) 16%,
+          transparent
+        );
+        border-color: transparent;
+        color: var(--sl-color-success-800);
+      }
+      sl-button[variant='success']::part(base):hover {
+        background: color-mix(
+          in srgb,
+          var(--sl-color-success-500) 24%,
+          transparent
+        );
+      }
       :host {
         display: block;
         min-width: 0;
@@ -61,8 +78,8 @@ export class InboxAccess extends LitElement {
         color: var(--console-link-color);
       }
       @media (max-width: 767px) {
-        sl-button::part(base) {
-          min-height: 44px;
+        sl-button {
+          --sl-input-height-small: 44px;
         }
       }
     `,
