@@ -1,4 +1,5 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import { invalidateApiCaches } from '../../api';
 import type { ConsolePlan } from '../../console-plan-api';
@@ -258,6 +259,53 @@ describe('Home in the new frame', () => {
     expect(
       view.shadowRoot!.querySelector('.head a.start')!.getAttribute('href')
     ).to.equal('/console/start');
+  });
+
+  it('aligns the Home controls and keeps touch targets when the header wraps', async () => {
+    const view = await mount();
+    const root = view.shadowRoot!;
+    await waitUntil(() => root.querySelector('dashboard-view[steps-only]'));
+    root.querySelector('dashboard-view')!.dispatchEvent(
+      new CustomEvent('briefing-header', {
+        detail: { fleetMap: { userId: 'u-1', instanceAdmin: false } },
+      })
+    );
+    await view.updateComplete;
+    const launcher = root.querySelector('fleet-map-launcher')!;
+    await launcher.updateComplete;
+    const trigger = launcher.shadowRoot!.querySelector('sl-button')!;
+    await trigger.updateComplete;
+    const controls = [
+      trigger,
+      root.querySelector('a.start')!,
+      root.querySelector('select.range')!,
+    ];
+    const original = { width: innerWidth, height: innerHeight };
+    try {
+      for (const width of [1440, 1280, 820, 767, 390, 360]) {
+        await setViewport({ width, height: 900 });
+        const visible = width <= 640 ? controls.slice(1) : controls;
+        const boxes = visible.map((item) => item.getBoundingClientRect());
+        expect(
+          new Set(boxes.map((box) => Math.round(box.top))).size,
+          String(width)
+        ).to.equal(1);
+        for (const box of boxes) {
+          expect(box.height).to.be.closeTo(width < 768 ? 44 : 32, 0.01);
+          expect(box.width).to.be.at.least(44);
+        }
+        expect(root.querySelectorAll('h1')).to.have.length(1);
+        if (width <= 640)
+          expect(launcher.getBoundingClientRect().width).to.equal(0);
+      }
+      await setViewport({ width: 1440, height: 900 });
+      view.style.width = '320px';
+      const head = root.querySelector('.head')!;
+      expect(head.scrollWidth).to.be.at.most(320);
+      expect(head.clientHeight).to.be.at.most(2 * 32 + 8);
+    } finally {
+      await setViewport(original);
+    }
   });
 
   it('shows no single-tab row and ages the sections own stamp', async () => {
