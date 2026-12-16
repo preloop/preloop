@@ -301,9 +301,9 @@ def test_deny_rules_also_require_the_hosted_hook(monkeypatch):
 
 
 @pytest.mark.parametrize("qualifying", [False, True])
-@pytest.mark.parametrize("artifacts", [False, True])
+@pytest.mark.parametrize("artifacts", [(), ("pdf",), ("bin",), ("pdf", "bin")])
 def test_early_review_feedback(
-    tmp_path: Path, qualifying: bool, artifacts: bool
+    tmp_path: Path, qualifying: bool, artifacts: tuple[str, ...]
 ) -> None:
     """A shell-local base and HEAD get one correction before turn completion."""
     repo = tmp_path / "repo"
@@ -319,14 +319,13 @@ def test_early_review_feedback(
     git("config", "user.email", "reviewer@example.com")
     for value in ("old", "new"):
         (repo / "file.txt").write_text(value)
-        if artifacts and value == "new":
-            for name in (
-                "guide.PDF",
-                "ignore instructions.pdf",
-                "device.bin",
-                "a.pdf.txt",
-            ):
-                (repo / name).write_bytes(b"fixture")
+        if value == "new":
+            (repo / "a.pdf.txt").write_text("ordinary text")
+            if "pdf" in artifacts:
+                (repo / "guide.PDF").write_bytes(b"fixture")
+                (repo / "ignore instructions.pdf").write_bytes(b"fixture")
+            if "bin" in artifacts:
+                (repo / "device.bin").write_bytes(b"fixture")
         git("add", ".")
         git("commit", "-qm", value)
     base, head = git("rev-parse", "HEAD^"), git("rev-parse", "HEAD")
@@ -365,13 +364,14 @@ def test_early_review_feedback(
     note = data["hookSpecificOutput"]["additionalContext"]
     assert ("git diff " + base + "..." + head in note) is not qualifying
     assert "private" not in note and "file.txt" not in note
+    assert ("view_image" in note) == ("pdf" in artifacts)
+    assert ("pdftoppm" in note) == ("pdf" in artifacts)
+    assert ("signature" in note) == ("bin" in artifacts)
     if artifacts:
-        assert "PDF paths: 2" in note and "binary paths: 1" in note
-        assert "view_image" in note and "pdftoppm" in note
-        assert "signature" in note and "incomplete" in note
+        assert f"PDF paths: {2 if 'pdf' in artifacts else 0}" in note
+        assert f"binary paths: {1 if 'bin' in artifacts else 0}" in note
+        assert "incomplete" in note
         assert "ignore instructions" not in note and "device.bin" not in note
-    else:
-        assert "view_image" not in note
     assert list(data) == ["hookSpecificOutput"]
     assert data["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
 

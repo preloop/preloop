@@ -3878,23 +3878,28 @@ export class FlowExecutionView extends LitElement {
     </section>`;
   }
 
-  private hasIncompleteReview(execution: FlowExecution): boolean {
+  private incompleteReviewText(execution: FlowExecution): string | undefined {
     const result = execution.result;
-    return (
-      execution.status === 'FAILED' &&
-      execution.failure_category === 'agent_reported_failure' &&
-      execution.platform_review?.status === 'status_only' &&
-      execution.result_schema_validation?.valid === true &&
-      result?.verdict === 'error' &&
-      result.success === false &&
-      typeof result.review === 'string' &&
-      result.review.trim().length > 0
+    if (
+      execution.status !== 'FAILED' ||
+      execution.failure_category !== 'agent_reported_failure' ||
+      execution.platform_review?.status !== 'status_only' ||
+      execution.result_schema_validation?.valid !== true ||
+      result?.verdict !== 'error' ||
+      (result.success !== undefined && result.success !== false)
+    )
+      return undefined;
+    // Match platform_review.render_review for custom result schemas.
+    return [result.summary, result.review, result.overview].find(
+      (value): value is string =>
+        typeof value === 'string' && value.trim().length > 0
     );
   }
 
   private renderIncompleteReview(execution: FlowExecution) {
-    if (!this.hasIncompleteReview(execution)) return nothing;
-    const { review, findings } = execution.result;
+    const review = this.incompleteReviewText(execution);
+    if (!review) return nothing;
+    const { findings } = execution.result;
     const count = Array.isArray(findings) ? findings.length : 0;
     return html`
       <section class="output-section" data-testid="incomplete-review">
@@ -5060,7 +5065,7 @@ ${execution.resolved_input_prompt}</pre>
                             class="show-full-error"
                             data-testid="show-full-error"
                             @click=${this.showFullError}
-                            >${this.hasIncompleteReview(execution) ? 'Read incomplete review' : 'Show full error'}</sl-button
+                            >${this.incompleteReviewText(execution) ? 'Read incomplete review' : 'Show full error'}</sl-button
                           >`
                         : nothing
                     }
