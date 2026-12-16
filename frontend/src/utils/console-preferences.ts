@@ -46,6 +46,7 @@ export type ConsolePreferenceUpdate = Partial<
   Omit<ConsolePreferences, 'scope' | 'revision' | 'impersonating'>
 >;
 export interface ConsoleNavigation {
+  outcomes?: readonly string[];
   scope: string;
   permission_revision: string;
   preview_access?: boolean;

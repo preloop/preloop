@@ -65,6 +65,8 @@ catalogue with the forms available in the current navigation. The server supplie
 titles, phrases and permitted aliases. The console owns the links. Selecting a
 form opens its page and the domain handler checks permission again on save.
 
+Find sends name searches in the body of `POST /api/v1/console/search`.
+The invitation form keeps any draft address in memory until the form closes.
 Find sends session searches in the body of `POST /api/v1/sessions/query` and
 requests up to eight matches without transcript excerpts. A hosted result opens
 its conversation. A runtime result opens its exact session. Switching back,
@@ -225,22 +227,28 @@ Every console background comes from one surface ladder declared per theme at doc
 
 Each person can switch to the new console frame from the person menu
 (`console-frame-switch`). The choice is stored per person, never per browser,
-and the old frame stays the default. Phase 1 moves today's page bodies into
-the new frame: a grouped sidebar (`console-navigation`), a top bar where the
-Inbox link carries the waiting count and help sits in the person menu, and
-the new page titles from `consolePage()`. The new page designs arrive in
-phase 2.
+and the old frame stays the default. The shell resolves the signed-in
+membership and the frame choice before mounting a frame-specific page.
+Switching back from Start or Rollout plan returns to the classic dashboard.
 
 - `GET /api/v1/console/me` reads the frame choice, the revealed sidebar
   entries and Show everything. `PATCH /api/v1/console/me` saves sparse
   changes. Writes made while impersonating are refused, and those changes
   last only for the session.
-- `GET /api/v1/console/navigation` returns a scoped mask of which permitted
-  sidebar entries have anything in them. The sidebar grows from it, and empty
-  places wait under More.
-- New paths (`/console/inbox`, `/console/runs`, ...) are aliases of today's
-  routes (`src/console-route-aliases.ts`). Old URLs keep working in both
-  frames.
+- `GET /api/v1/console/navigation` returns the permitted destinations,
+  content indicators and saved account outcomes. The sidebar can reveal a
+  destination for a saved outcome only when the membership can open it.
+- Start saves choices through `PUT /api/v1/console/outcomes`. Home and
+  Rollout plan share `GET /api/v1/console/plan`. A handoff to a new person
+  requires a separate invitation and a revision-checked assignment to the
+  returned invitation ID. The owner changes on acceptance.
+- The Inbox, Home and navigation badge share the routed waiting count.
+  `GET /api/v1/console/inbox/count` reports a partial result when a bounded
+  source has more rows. Direct links to server findings also work on
+  installations that expose them through the optional findings API.
+- Old addresses keep working. The route table selects the Inbox, Home and
+  Sessions views for the active frame before applying aliases.
+
 - In the new frame the shell publishes a `ConsoleSession`
   (`src/console-session.ts`) with a `ConsoleReadCache` scoped to the person,
   account, scope, impersonation and permissions. Changing any of these
@@ -254,7 +262,9 @@ phase 2.
   listed only when the Retired status is chosen. Pausing, resuming, retiring
   or restoring many flows goes through a work selection
   (`src/components/work-selection.ts`): the server freezes the exact list
-  first, then reports one receipt per flow.
+  first, then reports one receipt per flow. Group counts, member pages and
+  selection previews share the search, type, status and statistics window.
+  The grouped view leaves the flat list idle.
 
 ### Tools Page (`src/views/authed/tools-view.ts`)
 

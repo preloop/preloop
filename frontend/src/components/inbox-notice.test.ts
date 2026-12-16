@@ -231,8 +231,20 @@ describe('inbox-notice', () => {
     const decided = sinon.spy();
     approver.addEventListener('inbox-decided', decided);
     approver.shadowRoot!.querySelector<HTMLElement>('sl-button')!.click();
+    const confirm = () =>
+      document
+        .querySelector('confirm-dialog')
+        ?.shadowRoot?.querySelector<HTMLElement>(
+          '[data-testid="confirm-dialog-confirm"]'
+        );
+    await waitUntil(confirm);
+    const writes = () =>
+      fetchStub.getCalls().filter((call) => call.args[1]?.method === 'POST');
+    expect(writes()).to.have.length(0);
+    confirm()!.click();
     await waitUntil(() => decided.called);
-    expect(String(fetchStub.firstCall.args[0])).to.contain(
+    expect(writes()).to.have.length(1);
+    expect(String(writes()[0].args[0])).to.contain(
       '/mcp-findings/finding-1/approve'
     );
     expect(text(approver)).to.contain('Saved.');

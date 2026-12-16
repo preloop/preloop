@@ -1533,6 +1533,12 @@ export class ConsoleShell extends LitElement {
       remountList = true;
     // A frame-only page (the rollout plan) is not found until then.
     if (next && home === 'not-found-view') remountList = true;
+    const leaveSetup =
+      !next && (home === 'start-view' || home === 'rollout-plan');
+    if (leaveSetup) {
+      this._currentPath = '/console';
+      this._currentSearch = '';
+    }
     if (this._permissionsLoaded && this._currentPath === '/console/sessions') {
       const url = new URL(window.location.href);
       const conversations =
@@ -1557,7 +1563,8 @@ export class ConsoleShell extends LitElement {
       if (next) this._loadNavigation();
     }
     // Regenerate frame-dependent links without disconnecting the view.
-    if (remountList)
+    if (leaveSetup) void router.render('/console', { history: 'replace' });
+    else if (remountList)
       void router.render(
         window.location.pathname +
           window.location.search +

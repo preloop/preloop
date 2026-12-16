@@ -40,6 +40,7 @@ function approval(i: number, extra: Partial<InboxRow> = {}): InboxRow {
     detail: 'Refunds over 100 need approval',
     evidence: {
       request_id: `req-${i}`,
+      can_approve: true,
       agent: 'Example agent',
       tool: 'stripe_create_refund',
       server: 'Stripe',
@@ -216,6 +217,89 @@ describe('Inbox, the routed queue', () => {
     expect(actions.querySelector('button,sl-button')).not.to.exist;
   });
 
+  it('opens a linked server finding once, outside the queue count, and clears on scope loss', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'one',
+      person: 'p',
+      effectivePerson: 'p',
+      account: 'a',
+      accessRevision: '1',
+    });
+    setConsoleSession({
+      enabled: true,
+      permissions: ['view_mcp_findings'],
+      cache,
+    });
+    history.replaceState(null, '', '/console/attention#item-mcp%3Afinding-1');
+    try {
+      fetchStub.callsFake(async (input) => {
+        const url = new URL(String(input), location.origin);
+        requests.push(url);
+        if (url.pathname.endsWith('/features'))
+          return json({ features: { mcp_findings: true } });
+        if (url.pathname.endsWith('/mcp-findings'))
+          return json({
+            items: [
+              {
+                id: 'finding-1',
+                server_id: 'server-1',
+                state: 'open',
+                limitation: 'Configuration only',
+              },
+            ],
+          });
+        if (url.pathname.endsWith('/console/inbox/count')) return json(counts);
+        if (url.pathname.endsWith('/console/inbox')) return pages(url);
+        return json({ items: [] });
+      });
+      const view = await mount('/console/attention');
+      await ready(view);
+      const finding = () =>
+        root(view).querySelector(
+          'section[aria-label="Server finding"] inbox-notice'
+        );
+      await waitUntil(finding);
+      expect(finding()!.shadowRoot!.textContent).to.contain('server-1');
+      expect(finding()!.shadowRoot!.querySelector('sl-button')).to.equal(null);
+      expect(root(view).querySelector('.state')!.textContent).to.contain(
+        '3 waiting'
+      );
+      expect(
+        root(view).querySelector('a[href="/console/inbox/approvals"]')
+      ).to.equal(null);
+      expect(
+        requests.filter((u) => u.pathname.endsWith('/mcp-findings'))
+      ).to.have.length(1);
+      cache.dispose();
+      await view.updateComplete;
+      expect(finding()).to.equal(null);
+    } finally {
+      history.replaceState(null, '', '/');
+      setConsoleSession(null);
+    }
+  });
+
+  it('does not present a partial total as an empty Inbox', async () => {
+    counts = { ...counts, waiting: 0, partial: true };
+    pages = () => json({ items: [], next_cursor: null });
+    const view = await mount();
+    await ready(view);
+    await waitUntil(() =>
+      root(view).textContent!.includes('count is incomplete')
+    );
+    expect(root(view).textContent).not.to.contain('Nothing is waiting');
+  });
+
+  it('offers the full approvals list from the Inbox', async () => {
+    const view = await mount();
+    await ready(view);
+    expect(
+      root(view)
+        .querySelector('a[href="/console/inbox/approvals"]')
+        ?.textContent?.trim()
+    ).to.equal('All approvals');
+  });
+
   it('reads the approvals alias as the approvals kind', async () => {
     for (const path of ['/console/approvals', '/console/inbox/approvals']) {
       requests.length = 0;
@@ -303,6 +387,9 @@ describe('Inbox, the routed queue', () => {
     const list = root(view).querySelector('.list')!;
     const offset = () =>
       first.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    // Take both measurements after the page entrance transform settles.
+    const animations = root(view).querySelector('.page')!.getAnimations();
+    await Promise.all(animations.map((animation) => animation.finished));
     const top = offset();
     root(view).querySelector<HTMLElement>('.more sl-button')!.click();
     await waitUntil(() => root(view).querySelectorAll('article').length === 51);
@@ -578,6 +665,14 @@ describe('Inbox, the routed queue', () => {
               evidence: { ...approval(2).evidence, require_reason: true },
             }),
             approval(3, { evidence: { ...approval(3).evidence, own: true } }),
+            approval(4, { evidence: { request_id: 'unverified' } }),
+            {
+              ...discovery(5),
+              evidence: {
+                ...discovery(5).evidence,
+                approval_state: 'unapproved',
+              },
+            },
             failure,
           ],
           next_cursor: null,
@@ -588,7 +683,36 @@ describe('Inbox, the routed queue', () => {
       expect(rows[0].querySelector('.pick input')).to.exist;
       expect(rows[1].querySelector('.pick input')).not.to.exist;
       expect(rows[2].querySelector('.pick input')).not.to.exist;
-      expect(rows[3].querySelector('.pick input')).not.to.exist;
+      for (const row of Array.from(rows).slice(3))
+        expect(row.querySelector('.pick input')).not.to.exist;
+    });
+
+    it('discards an open bulk confirmation on scope loss', async () => {
+      const cache = new ConsoleReadCache({
+        scope: 'one',
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        accessRevision: '1',
+      });
+      setConsoleSession({ enabled: true, permissions: null, cache });
+      try {
+        const view = await mount();
+        await ready(view);
+        checkboxes(view)[0].click();
+        await view.updateComplete;
+        root(view)
+          .querySelector<HTMLElement>('.bulk sl-button[variant="success"]')!
+          .click();
+        await waitUntil(() => document.querySelector('confirm-dialog'));
+        cache.dispose();
+        await confirmYes();
+        await nextFrame();
+        expect(requests.some((url) => url.pathname.endsWith('/decide-batch')))
+          .to.be.false;
+      } finally {
+        setConsoleSession(null);
+      }
     });
 
     it('approves a selection in one batch and keeps failed rows selected', async () => {

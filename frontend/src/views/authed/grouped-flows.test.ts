@@ -314,7 +314,7 @@ describe('Grouped Flows and retirement on the new console', () => {
     expect(body.action).to.equal('retire');
     expect(body.scope).to.deep.equal({
       type: 'query',
-      filters: {},
+      filters: { stats_since: body.scope.filters.stats_since },
       group: null,
     });
     expect(body.exclude_ids).to.deep.equal(['flow-1']);
@@ -397,21 +397,78 @@ describe('Grouped Flows and retirement on the new console', () => {
     );
   });
 
-  it('names the filters only the table applies when grouped', async () => {
+  it('uses the same filters and range for groups, rows, counts and selection without reading the table', async () => {
     await setViewport({ width: 1440, height: 900 });
     localStorage.setItem('preloop.console.flows.group', 'preset');
     const view = await mount();
     (view as unknown as { filters: object }).filters = {
-      query: '',
+      query: 'review',
+      presets: ['custom'],
+      statuses: ['failing', 'scheduled'],
+    };
+    await view.updateComplete;
+    const root = groupRoot(view);
+    await waitUntil(() => button(root, 'Select all 427'));
+    root.querySelector<HTMLButtonElement>('button.toggle')!.click();
+    await waitUntil(() => root.querySelector('.member'));
+    button(root, 'Select all 427').click();
+    await groups(view)!.updateComplete;
+    button(root, 'Pause').click();
+    await waitUntil(() => posts.length === 1);
+    const filters = posts[0].body.scope.filters;
+    expect(filters.stats_since).to.match(/^\d{4}-/);
+    expect(filters).to.deep.equal({
+      search: 'review',
+      type: ['custom'],
+      status: ['failing', 'scheduled'],
+      stats_since: filters.stats_since,
+    });
+    for (const path of ['/groups', '/count', '/reviews/flows']) {
+      const url = reads
+        .filter(
+          (r) =>
+            r.pathname.endsWith(path) &&
+            r.searchParams.get('search') === 'review'
+        )
+        .at(-1)!;
+      expect(url.searchParams.getAll('type')).to.eql(['custom']);
+      expect(url.searchParams.getAll('status')).to.eql(filters.status);
+      expect(url.searchParams.get('stats_since')).to.equal(filters.stats_since);
+    }
+    expect(
+      reads.some(
+        (url) =>
+          /\/flows(\/summary)?$/.test(url.pathname) &&
+          !url.pathname.includes('/groups/')
+      )
+    ).to.be.false;
+  });
+
+  it('restores a filtered group with its original cutoff on Back', async () => {
+    localStorage.setItem('preloop.console.flows.group', 'preset');
+    const view = await mount();
+    (view as unknown as { filters: object }).filters = {
+      query: 'review',
       presets: ['custom'],
       statuses: ['failing'],
     };
     await view.updateComplete;
-    expect(
-      view.shadowRoot!.querySelector('.grouped-note')!.textContent!.trim()
-    ).to.equal(
-      'Groups apply search and one state. The type and status filters apply to the ungrouped list.'
+    await waitUntil(() => groupRoot(view).querySelector('button.toggle'));
+    groupRoot(view).querySelector<HTMLButtonElement>('button.toggle')!.click();
+    await waitUntil(() => groupRoot(view).querySelector('.member'));
+    const since = groups(view)!.filters.stats_since;
+    view.remove();
+    const back = await fixture<FlowsView>(
+      html`<flows-view
+        .consoleSession=${{ enabled: true, cache, permissions: ALL, transitioned: true, back: true }}
+      ></flows-view>`
     );
+    await waitUntil(() => groups(back)?.shadowRoot?.querySelector('.member'));
+    expect(groups(back)!.filters).to.include({
+      search: 'review',
+      stats_since: since,
+    });
+    expect(groups(back)!.filters.status).to.eql(['failing']);
   });
 
   it('leaves selection and changes out for a reader', async () => {

@@ -128,15 +128,7 @@ def _query_ids(db: Session, user: Any, kind: str, scope: Any) -> List[Any]:
         entries, _ = console_groups.flow_entries(
             db,
             user,
-            console_groups.FlowFilter(
-                search=filters.get("search"),
-                state=filters.get("state"),
-                tracker_id=filters.get("tracker_id"),
-                pool=filters.get("pool"),
-                last_run_before=_as_datetime(filters.get("last_run_before")),
-                never_run=_as_optional_bool(filters.get("never_run")),
-                include_retired=_as_bool(filters.get("include_retired"), False),
-            ),
+            console_groups.FlowFilter.model_validate(filters),
         )
         if group is not None:
             if group.by not in console_groups.FLOW_GROUP_DIMENSIONS:

@@ -9,6 +9,7 @@ import {
   type ConsolePlan,
   type PlanStep,
 } from '../console-plan-api';
+import { hasPermission } from '../permissions';
 import { currentConsoleSession } from '../console-session';
 import consoleStyles from '../styles/console-styles.css?inline';
 import './plan-handoff';
@@ -52,6 +53,16 @@ export class PlanStepDialogs extends LitElement {
   @state() private step?: PlanStep;
   @state() private restoreError = '';
   private opener?: HTMLElement | null;
+  private email = '';
+  private invitation?: { id: string; email: string };
+  private release?: () => void;
+
+  private get canInvite(): boolean {
+    const session = currentConsoleSession();
+    return (
+      !!session?.enabled && hasPermission(session.permissions, 'invite_users')
+    );
+  }
 
   static styles = [
     unsafeCSS(consoleStyles),
@@ -103,11 +114,15 @@ export class PlanStepDialogs extends LitElement {
     this.addEventListener('plan-handoff', this.onRow as EventListener);
     this.addEventListener('plan-skip', this.onRow as EventListener);
     this.addEventListener('plan-controls', this.onRow as EventListener);
-    this.addEventListener(
-      'plan-restore',
-      (event) => void this.onRestore(event as CustomEvent<PlanStep>)
-    );
+    this.addEventListener('plan-restore', this.onRestore);
+    this.release = currentConsoleSession()?.cache.onDispose(() => this.close());
     this.addEventListener('plan-invite', this.onInvite as EventListener);
+  }
+
+  disconnectedCallback(): void {
+    this.release?.();
+    this.close();
+    super.disconnectedCallback();
   }
 
   private onRow = (event: CustomEvent<PlanStep>): void => {
@@ -121,12 +136,21 @@ export class PlanStepDialogs extends LitElement {
           : 'controls';
   };
 
-  private onInvite = (): void => {
+  private onInvite = (
+    event: CustomEvent<{ step: PlanStep; email: string }>
+  ): void => {
+    if (
+      !this.canInvite ||
+      event.detail.step !== this.step ||
+      this.open !== 'handoff'
+    )
+      return;
+    this.email = event.detail.email;
     this.open = 'invite';
   };
 
-  private onRestore = async (event: CustomEvent<PlanStep>): Promise<void> => {
-    const step = event.detail;
+  private onRestore = async (event: Event): Promise<void> => {
+    const step = (event as CustomEvent<PlanStep>).detail;
     this.restoreError = '';
     try {
       const plan = await changeStep(step.key, {
@@ -144,6 +168,7 @@ export class PlanStepDialogs extends LitElement {
   };
 
   private saved(plan: ConsolePlan): void {
+    if (!this.isConnected) return;
     this.dispatchEvent(
       new CustomEvent('plan-updated', {
         detail: plan,
@@ -156,6 +181,9 @@ export class PlanStepDialogs extends LitElement {
 
   private close(): void {
     this.open = null;
+    this.email = '';
+    this.invitation = undefined;
+    this.step = undefined;
     const opener = this.opener;
     this.opener = null;
     requestAnimationFrame(() => opener?.focus?.());
@@ -221,6 +249,9 @@ export class PlanStepDialogs extends LitElement {
           : nothing
       }
       <plan-handoff
+        .canInvite=${this.canInvite}
+        .invitation=${this.invitation}
+        @plan-stale=${() => announcePlanChange(currentConsoleSession()?.cache)}
         .step=${this.step}
         ?open=${this.open === 'handoff'}
         @plan-dialog-close=${this.close}
@@ -252,20 +283,29 @@ export class PlanStepDialogs extends LitElement {
           : nothing
       }
       ${
-        this.open === 'invite'
-          ? html`<preloop-invite-dialog
+        this.open === 'invite' && this.canInvite
+          ? html`<invite-person
               open
-              @close=${() => {
-                this.open = 'handoff';
+              .initialEmail=${this.email}
+              @invite-person-sent=${(
+                event: CustomEvent<{ id: string; email: string }>
+              ) => {
+                const { id, email } = event.detail;
+                if (this.open === 'invite' && id && email && this.canInvite)
+                  this.invitation = { id, email };
               }}
-            ></preloop-invite-dialog>`
+              @invite-person-closed=${() => {
+                this.email = '';
+                if (this.open === 'invite') this.open = 'handoff';
+              }}
+            ></invite-person>`
           : nothing
       }`;
   }
 
   protected updated(): void {
     if (this.open === 'budget') void import('./budget-limits-dialog');
-    if (this.open === 'invite') void import('./preloop-invite-dialog');
+    if (this.open === 'invite') void import('./invite-person');
   }
 }
 

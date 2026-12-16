@@ -94,6 +94,7 @@ export interface InboxRow {
 }
 
 export interface InboxCounts {
+  partial?: boolean;
   waiting: number;
   decided: number;
   mine: number;

@@ -5,6 +5,11 @@ import type { PlanStep } from '../console-plan-api';
 import { loadShoelaceTokens } from '../utils/test-shoelace-theme';
 import type { PlanHandoff } from './plan-handoff';
 import './plan-handoff';
+import './plan-step-dialogs';
+import './invite-person';
+import type { PlanStepDialogs } from './plan-step-dialogs';
+import { setConsoleSession } from '../console-session';
+import { ConsoleReadCache } from '../console-read-cache';
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -30,7 +35,7 @@ describe('Hand off', () => {
 
   const mount = async (): Promise<PlanHandoff> => {
     const view = await fixture<PlanHandoff>(
-      html`<plan-handoff .step=${step} open></plan-handoff>`
+      html`<plan-handoff .step=${step} open canInvite></plan-handoff>`
     );
     await waitUntil(() =>
       view.shadowRoot!.querySelector('li[role="option"], .need[role="status"]')
@@ -69,6 +74,7 @@ describe('Hand off', () => {
   });
 
   afterEach(() => {
+    setConsoleSession(null);
     sinon.restore();
     localStorage.clear();
     invalidateApiCaches();
@@ -147,6 +153,54 @@ describe('Hand off', () => {
     );
     expect(primary(view).textContent!.trim()).to.equal('Retry');
     expect(patches).to.have.length(1);
+  });
+
+  it('keeps the sent invitation separate until the editor confirms Hand off', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'one',
+      person: 'p',
+      effectivePerson: 'p',
+      account: 'a',
+      accessRevision: '1',
+    });
+    setConsoleSession({ enabled: true, permissions: ['invite_users'], cache });
+    const host = await fixture<PlanStepDialogs>(
+      html`<plan-step-dialogs></plan-step-dialogs>`
+    );
+    host.dispatchEvent(new CustomEvent('plan-handoff', { detail: step }));
+    await host.updateComplete;
+    const handoff = host.shadowRoot!.querySelector('plan-handoff')!;
+    const input =
+      handoff.shadowRoot!.querySelector<HTMLInputElement>('#person')!;
+    input.value = 'first@example.com';
+    input.dispatchEvent(new Event('input'));
+    await waitUntil(() => handoff.shadowRoot!.querySelector('button.more'));
+    handoff.shadowRoot!.querySelector<HTMLElement>('button.more')!.click();
+    await waitUntil(() => host.shadowRoot!.querySelector('invite-person'));
+    const form = host.shadowRoot!.querySelector('invite-person')!;
+    expect(form.initialEmail).to.equal('first@example.com');
+    form.dispatchEvent(
+      new CustomEvent('invite-person-sent', {
+        detail: { id: 'invite-2', email: 'edited@example.com' },
+      })
+    );
+    form.dispatchEvent(new CustomEvent('invite-person-closed'));
+    await host.updateComplete;
+    await handoff.updateComplete;
+    expect(root(handoff).querySelector('.summary')!.textContent).to.contain(
+      'edited@example.com'
+    );
+    expect(patches).to.be.empty;
+    primary(handoff).click();
+    await waitUntil(() => patches.length === 1);
+    expect(patches[0]).to.eql({
+      action: 'hand_off',
+      revision: 3,
+      invitation_id: 'invite-2',
+    });
+    cache.dispose();
+    await host.updateComplete;
+    expect(host.shadowRoot!.querySelector('invite-person')).to.equal(null);
   });
 
   it('offers an invitation first when nobody matches an email', async () => {

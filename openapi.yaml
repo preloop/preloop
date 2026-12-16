@@ -29104,6 +29104,46 @@ paths:
           minimum: 1
           default: 50
           title: Limit
+      - name: type
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              anyOf:
+              - type: string
+                format: uuid
+              - const: custom
+                type: string
+          - type: 'null'
+          title: Type
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              enum:
+              - enabled
+              - paused
+              - draft
+              - failing
+              - retired
+              - scheduled
+              type: string
+          - type: 'null'
+          title: Status
+      - name: stats_since
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Stats Since
       - name: search
         in: query
         required: false
@@ -29117,8 +29157,11 @@ paths:
         required: false
         schema:
           anyOf:
-          - type: string
-            pattern: ^(enabled|paused|retired)$
+          - enum:
+            - enabled
+            - paused
+            - retired
+            type: string
           - type: 'null'
           title: State
       - name: tracker_id
@@ -29191,6 +29234,46 @@ paths:
       security:
       - bearerAuth: []
       parameters:
+      - name: type
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              anyOf:
+              - type: string
+                format: uuid
+              - const: custom
+                type: string
+          - type: 'null'
+          title: Type
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              enum:
+              - enabled
+              - paused
+              - draft
+              - failing
+              - retired
+              - scheduled
+              type: string
+          - type: 'null'
+          title: Status
+      - name: stats_since
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Stats Since
       - name: search
         in: query
         required: false
@@ -29204,8 +29287,11 @@ paths:
         required: false
         schema:
           anyOf:
-          - type: string
-            pattern: ^(enabled|paused|retired)$
+          - enum:
+            - enabled
+            - paused
+            - retired
+            type: string
           - type: 'null'
           title: State
       - name: tracker_id
@@ -29307,6 +29393,46 @@ paths:
           minimum: 1
           default: 50
           title: Limit
+      - name: type
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              anyOf:
+              - type: string
+                format: uuid
+              - const: custom
+                type: string
+          - type: 'null'
+          title: Type
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              enum:
+              - enabled
+              - paused
+              - draft
+              - failing
+              - retired
+              - scheduled
+              type: string
+          - type: 'null'
+          title: Status
+      - name: stats_since
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Stats Since
       - name: search
         in: query
         required: false
@@ -29320,8 +29446,11 @@ paths:
         required: false
         schema:
           anyOf:
-          - type: string
-            pattern: ^(enabled|paused|retired)$
+          - enum:
+            - enabled
+            - paused
+            - retired
+            type: string
           - type: 'null'
           title: State
       - name: tracker_id
@@ -29914,6 +30043,7 @@ paths:
               - draft
               - failing
               - retired
+              - scheduled
               type: string
           - type: 'null'
           title: Status
@@ -56177,6 +56307,11 @@ components:
             type: string
           type: array
           title: Sections
+        outcomes:
+          items:
+            type: string
+          type: array
+          title: Outcomes
       type: object
       required:
       - scope
@@ -56185,6 +56320,7 @@ components:
       - children
       - exists
       - sections
+      - outcomes
       title: ConsoleNavigation
       description: Children in display order. Missing entries are unavailable.
     ConsoleOutcomes:
@@ -70490,6 +70626,10 @@ components:
         waiting:
           type: integer
           title: Waiting
+        partial:
+          type: boolean
+          title: Partial
+          default: false
         decided:
           type: integer
           title: Decided

@@ -9,7 +9,7 @@ dependency is the human ``get_current_active_user``, never a CI context.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
@@ -337,8 +337,11 @@ class _FlowQuery:
 
     def __init__(
         self,
+        types: list[console_groups.FlowType] | None = Query(None, alias="type"),
+        statuses: list[console_groups.FlowStatus] | None = Query(None, alias="status"),
+        stats_since: datetime | None = None,
         search: Optional[str] = None,
-        state: Optional[str] = Query(None, pattern="^(enabled|paused|retired)$"),
+        state: Literal["enabled", "paused", "retired"] | None = None,
         tracker_id: Optional[str] = None,
         pool: Optional[str] = None,
         last_run_before: Optional[datetime] = None,
@@ -346,6 +349,9 @@ class _FlowQuery:
         include_retired: bool = False,
     ) -> None:
         self.filter = console_groups.FlowFilter(
+            type=types or [],
+            status=statuses or [],
+            stats_since=stats_since,
             search=search,
             state=state,
             tracker_id=tracker_id,

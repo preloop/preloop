@@ -706,6 +706,17 @@ export const groupedStyles = [
       content-visibility: auto;
       contain-intrinsic-size: auto 3.25rem;
     }
+    /* Paint containment clips menus. Only the open row needs to paint
+       outside its bounds. Keep offscreen rows skippable. */
+    .member:has(.menu-list) {
+      content-visibility: visible;
+      contain: none;
+      position: relative;
+      z-index: 6;
+    }
+    .card:has(.menu-list) {
+      overflow: visible;
+    }
     .member:first-child {
       border-top: none;
     }

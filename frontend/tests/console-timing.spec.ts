@@ -51,14 +51,16 @@ const journeys = (frame: Frame): Journey[] => {
       link: modern
         ? 'a[data-entry="home"],console-bottom-bar a[href="/console"]'
         : 'a[href="/console"]',
-      leaf: 'dashboard-view',
+      leaf: modern ? 'briefing-view' : 'dashboard-view',
       useful: modern
         ? 'article[data-id] .title,.gateway-card .header-action-link,.welcome-content a'
         : '.attention-chip-link,.gateway-card .header-action-link,.welcome-content a',
       sections: {
         attention: modern ? 'article[data-id] .title' : '.attention-chip-link',
         usage: '.slot-usage > *',
-        plan: '.slot-next > *',
+        plan: modern
+          ? 'plan-card a, outcome-rail a, a.start, member-home a, .slot-next > *'
+          : '.slot-next > *',
         inventory: '.slot-inventory > *',
         gateway: '.slot-gateway .header-action-link',
         activity: '.slot-fleet > *',
@@ -689,7 +691,10 @@ for (const frame of ['old', 'new'] as const)
                 info.outputPath(prefix + '-timings.json'),
                 JSON.stringify(report)
               );
-              if (result.issues.length)
+              if (
+                result.issues.length ||
+                process.env.CONSOLE_KEEP_FRAMES === '1'
+              )
                 await writeFile(
                   info.outputPath(prefix + '-frames.json'),
                   JSON.stringify(traces)

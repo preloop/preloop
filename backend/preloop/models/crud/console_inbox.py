@@ -24,7 +24,11 @@ from preloop.models import models
 from preloop.models.crud import spend_groups
 from preloop.models.crud.approval_request import crud_approval_request
 from preloop.models.crud.attention_dismissal import crud_attention_dismissal
-from preloop.models.crud.console_inbox_notices import notice_entries
+from preloop.models.crud.console_inbox_notices import (
+    InboxCoverage,
+    bounded,
+    notice_entries,
+)
 from preloop.models.crud.budget import (
     crud_budget_spend,
     get_period_start,
@@ -562,18 +566,24 @@ def _approval_rows(
 
 
 def _discovery_entries(
-    db: Session, user: models.User, access: InboxAccess, now: datetime
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    now: datetime,
+    coverage: InboxCoverage | None = None,
 ) -> list[InboxEntry]:
     """Undecided or changed extensions, one row per decision identity."""
     if not access.manage_agents:
         return []
-    items, _ = crud_discovered_extension.list_for_account(
+    items, cursor = crud_discovered_extension.list_for_account(
         db,
         account_id=user.account_id,
         group="identity",
         verdict="needs_decision",
         limit=GROUP_LIMIT,
     )
+    if cursor and coverage is not None:
+        coverage.partial = True
     entries = []
     for item in items:
         identity = (
@@ -630,7 +640,7 @@ def _discovery_entries(
                 },
             )
         )
-    for decision in _pending_agent_kinds(db, user):
+    for decision in _pending_agent_kinds(db, user, coverage):
         entries.append(decision)
     return entries
 
@@ -639,7 +649,9 @@ def _agent_label(kind: str) -> str:
     return kind.replace("_", " ").replace("-", " ").title()
 
 
-def _pending_agent_kinds(db: Session, user: models.User) -> list[InboxEntry]:
+def _pending_agent_kinds(
+    db: Session, user: models.User, coverage: InboxCoverage | None
+) -> list[InboxEntry]:
     """Agent types reported on devices that nobody has decided on yet."""
     from preloop.models.crud.agent_approval import crud_agent_approval
 
@@ -657,10 +669,10 @@ def _pending_agent_kinds(db: Session, user: models.User) -> list[InboxEntry]:
         )
         .where(model.account_id == user.account_id, model.present.is_(True))
         .group_by(model.agent_kind)
-        .limit(GROUP_LIMIT)
+        .limit(GROUP_LIMIT + 1)
     ).all()
     entries = []
-    for kind, devices, first, last in rows:
+    for kind, devices, first, last in bounded(rows, GROUP_LIMIT, coverage):
         row = decided.get(kind)
         if row is not None and row.approval_state != "unknown":
             continue
@@ -688,7 +700,11 @@ def _pending_agent_kinds(db: Session, user: models.User) -> list[InboxEntry]:
 
 
 def _failure_entries(
-    db: Session, user: models.User, access: InboxAccess, now: datetime
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    now: datetime,
+    coverage: InboxCoverage | None = None,
 ) -> list[InboxEntry]:
     """Failed runs of the last week grouped by flow and cause."""
     if not access.view_flows:
@@ -716,10 +732,12 @@ def _failure_entries(
         )
         .group_by(run.flow_id, flow.name, cause)
         .order_by(func.max(run.start_time).desc())
-        .limit(GROUP_LIMIT)
+        .limit(GROUP_LIMIT + 1)
     ).all()
     entries = []
-    for flow_id, name, category, count, newest, oldest in rows:
+    for flow_id, name, category, count, newest, oldest in bounded(
+        rows, GROUP_LIMIT, coverage
+    ):
         label = str(category).replace("_", " ")
         entries.append(
             InboxEntry(
@@ -758,7 +776,11 @@ STEP_TITLES = {
 
 
 def _assignment_entries(
-    db: Session, user: models.User, access: InboxAccess, now: datetime
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    now: datetime,
+    coverage: InboxCoverage | None = None,
 ) -> list[InboxEntry]:
     """Rollout steps someone handed to this person, one row per step.
 
@@ -793,7 +815,11 @@ def _assignment_entries(
 
 
 def _limit_entries(
-    db: Session, user: models.User, access: InboxAccess, now: datetime
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    now: datetime,
+    coverage: InboxCoverage | None = None,
 ) -> list[InboxEntry]:
     """Budgets past their soft warning or hard stop in the current period."""
     if not access.view_cost:
@@ -801,11 +827,11 @@ def _limit_entries(
     policies = (
         db.query(models.BudgetPolicy)
         .filter(models.BudgetPolicy.account_id == user.account_id)
-        .limit(GROUP_LIMIT)
+        .limit(GROUP_LIMIT + 1)
         .all()
     )
     entries = []
-    for policy in policies:
+    for policy in bounded(policies, GROUP_LIMIT, coverage):
         if policy.hard_limit_usd is None and policy.soft_limit_usd is None:
             continue
         subject_type, subject_id, alias = spend_bucket_for_policy(policy)
@@ -922,6 +948,7 @@ def _grouped(
     kind: str | None,
     search: str | None,
     now: datetime,
+    coverage: InboxCoverage | None = None,
 ) -> list[InboxEntry]:
     sources = {
         "discoveries": _discovery_entries,
@@ -932,11 +959,11 @@ def _grouped(
     entries: list[InboxEntry] = []
     for name, read in sources.items():
         if kind is None or kind == name:
-            entries.extend(read(db, user, access, now))
+            entries.extend(read(db, user, access, now, coverage))
     if kind in (None, "failures", "limits"):
         entries.extend(
             entry
-            for entry in notice_entries(db, user, access, now)
+            for entry in notice_entries(db, user, access, now, coverage)
             if kind is None or entry.kind == kind
         )
     entries = _without_dismissed(db, user, entries, now)
@@ -1109,11 +1136,15 @@ def read_counts(
                 .scalar()
                 or 0
             )
-    for entry in _grouped(db, user, access, kind=None, search=search, now=moment):
+    coverage = InboxCoverage()
+    for entry in _grouped(
+        db, user, access, kind=None, search=search, now=moment, coverage=coverage
+    ):
         by_kind[entry.kind] += 1
     waiting = sum(by_kind.values())
     return {
         "waiting": waiting,
+        "partial": coverage.partial,
         "decided": decided,
         "mine": mine,
         "by_kind": by_kind,

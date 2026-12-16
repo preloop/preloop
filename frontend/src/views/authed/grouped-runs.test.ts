@@ -222,6 +222,33 @@ describe('Runs grouped behind the personal switch', () => {
     expect(selected.textContent!.trim()).to.equal('Cause');
   });
 
+  it('keeps only the open row out of paint containment and restores focus', async () => {
+    const view = await mount(true);
+    await waitUntil(() =>
+      page(view)?.shadowRoot?.querySelector('.group .name')
+    );
+    const root = page(view)!.shadowRoot!;
+    root.querySelector<HTMLButtonElement>('.toggle')!.click();
+    await waitUntil(() => root.querySelector('.member .menu button'));
+    const [row, neighbour] = root.querySelectorAll<HTMLElement>('.member');
+    const trigger = row.querySelector<HTMLButtonElement>('.menu button')!;
+    trigger.click();
+    await waitUntil(
+      () => root.activeElement?.getAttribute('role') === 'menuitem'
+    );
+    expect(getComputedStyle(row).contentVisibility).to.equal('visible');
+    expect(getComputedStyle(neighbour).contentVisibility).to.equal('auto');
+    expect(getComputedStyle(root.querySelector('.card')!).overflow).to.equal(
+      'visible'
+    );
+    root.activeElement!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })
+    );
+    await waitUntil(() => root.activeElement === trigger);
+    expect(root.querySelector('.menu-list')).to.equal(null);
+    expect(getComputedStyle(row).contentVisibility).to.equal('auto');
+  });
+
   it('expands one group in place with its first 50 runs and Show more', async () => {
     const view = await mount(true);
     await waitUntil(

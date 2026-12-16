@@ -1,6 +1,8 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { invalidateApiCaches } from '../../api';
+import { setConsoleSession } from '../../console-session';
+import { ConsoleReadCache } from '../../console-read-cache';
 import { Router } from '../../router';
 import { matchOutcomes, OUTCOME_CARDS } from '../../utils/plan-catalogue';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
@@ -169,6 +171,46 @@ describe('Start: What should Preloop do first?', () => {
     );
     expect(cards(view)[2].getAttribute('aria-pressed')).to.equal('true');
     expect(go.called).to.be.false;
+  });
+
+  it('requires consent before dictation and discards the transcript on scope loss', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'one',
+      person: 'p',
+      effectivePerson: 'p',
+      account: 'a',
+      accessRevision: '1',
+    });
+    setConsoleSession({ enabled: true, permissions: null, cache });
+    const old = Object.getOwnPropertyDescriptor(window, 'SpeechRecognition');
+    const start = sinon.spy(),
+      abort = sinon.spy();
+    Object.defineProperty(window, 'SpeechRecognition', {
+      configurable: true,
+      value: class {
+        start = start;
+        abort = abort;
+      },
+    });
+    try {
+      const consent = sinon.stub(window, 'confirm').returns(false);
+      const view = await mount();
+      const mic = root(view).querySelector<HTMLButtonElement>('.mic')!;
+      mic.click();
+      expect(start.called).to.be.false;
+      consent.returns(true);
+      mic.click();
+      expect(start.calledOnce).to.be.true;
+      cache.dispose();
+      await view.updateComplete;
+      expect(abort.calledOnce).to.be.true;
+      expect(root(view).querySelector('.mic')).to.equal(null);
+      expect(sent.some((row) => row.method !== 'GET')).to.be.false;
+    } finally {
+      if (old) Object.defineProperty(window, 'SpeechRecognition', old);
+      else Reflect.deleteProperty(window, 'SpeechRecognition');
+      setConsoleSession(null);
+    }
   });
 
   it('marks outcomes already chosen', async () => {

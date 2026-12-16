@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Sequence, TypeVar
 
 from sqlalchemy import Text, cast, func, select
 from sqlalchemy.orm import Session
@@ -26,6 +26,25 @@ if TYPE_CHECKING:
 NOTICE_WINDOW = timedelta(days=7)
 MODEL_FAILURE_SAMPLES = 5
 SOURCE_LIMIT = 500
+
+T = TypeVar("T")
+
+
+@dataclass
+class InboxCoverage:
+    """Track a clipped source independently of matching and dismissals."""
+
+    partial: bool = False
+
+
+def bounded(
+    rows: Sequence[T], limit: int, coverage: InboxCoverage | None
+) -> Sequence[T]:
+    """Record overflow before trimming the extra row used to detect it."""
+    if coverage is not None and len(rows) > limit:
+        coverage.partial = True
+    return rows[:limit]
+
 
 InboxSource = Callable[
     [Session, models.User, "InboxAccess", datetime], "list[InboxEntry]"
@@ -76,7 +95,11 @@ def _aware(value: datetime | None, fallback: datetime) -> datetime:
 
 
 def policy_entries(
-    db: Session, user: models.User, access: InboxAccess, now: datetime
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    now: datetime,
+    coverage: InboxCoverage | None = None,
 ) -> list[InboxEntry]:
     """Notify rules that matched in the last week, one row per rule."""
     if not access.view_policies:
@@ -88,7 +111,7 @@ def policy_entries(
         db, user.account_id, now=now, window=NOTICE_WINDOW, group_by="rule"
     )
     entries = []
-    for rule in summary.rules[:SOURCE_LIMIT]:
+    for rule in bounded(summary.rules, SOURCE_LIMIT, coverage):
         if not rule.rule_id or rule.count <= 0:
             continue
         times = "once" if rule.count == 1 else f"{rule.count} times"
@@ -123,7 +146,11 @@ def policy_entries(
 
 
 def spend_outlier_entries(
-    db: Session, user: models.User, access: InboxAccess, now: datetime
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    now: datetime,
+    coverage: InboxCoverage | None = None,
 ) -> list[InboxEntry]:
     """Open spend outliers: unusual daily spend, model mix or session cost."""
     if not access.view_cost:
@@ -132,7 +159,9 @@ def spend_outlier_entries(
     from preloop.services.spend_outliers import list_open_findings
 
     entries = []
-    for finding in list_open_findings(db, user.account_id, now=now)[:SOURCE_LIMIT]:
+    for finding in bounded(
+        list_open_findings(db, user.account_id, now=now), SOURCE_LIMIT, coverage
+    ):
         detected = finding.get("detected_at")
         at = (
             datetime.fromisoformat(detected)
@@ -178,7 +207,11 @@ def spend_outlier_entries(
 
 
 def report_entries(
-    db: Session, user: models.User, access: InboxAccess, now: datetime
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    now: datetime,
+    coverage: InboxCoverage | None = None,
 ) -> list[InboxEntry]:
     """Delivery reports whose proposals wait for a person."""
     if not access.view_flows:
@@ -218,7 +251,11 @@ def report_entries(
 
 
 def model_failure_entries(
-    db: Session, user: models.User, access: InboxAccess, now: datetime
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    now: datetime,
+    coverage: InboxCoverage | None = None,
 ) -> list[InboxEntry]:
     """Failed gateway requests of the last week, one row per model."""
     if not access.view_cost:
@@ -245,10 +282,10 @@ def model_failure_entries(
         .where(*failed)
         .group_by(model_key)
         .order_by(func.max(usage.timestamp).desc())
-        .limit(SOURCE_LIMIT)
+        .limit(SOURCE_LIMIT + 1)
     ).all()
     entries = []
-    for key, count, newest, oldest, model_id in groups:
+    for key, count, newest, oldest, model_id in bounded(groups, SOURCE_LIMIT, coverage):
         samples = db.execute(
             select(
                 usage.timestamp,
@@ -297,7 +334,11 @@ def model_failure_entries(
 
 
 def notice_entries(
-    db: Session, user: models.User, access: InboxAccess, now: datetime
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    now: datetime,
+    coverage: InboxCoverage | None = None,
 ) -> list[InboxEntry]:
     """Every notice source, core and registered, for one caller."""
     entries: list[InboxEntry] = []
@@ -307,7 +348,7 @@ def notice_entries(
         report_entries,
         model_failure_entries,
     ):
-        entries.extend(read(db, user, access, now))
+        entries.extend(read(db, user, access, now, coverage))
     for source in list(_SOURCES):
         entries.extend(source.read(db, user, access, now))
     return entries

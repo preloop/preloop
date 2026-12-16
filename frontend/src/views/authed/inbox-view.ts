@@ -17,6 +17,7 @@ import {
   getUserProfile,
   restoreAttentionItem,
 } from '../../api';
+import { loadMCPFindings, type MCPFinding } from '../../mcp-findings-api';
 import { confirmBulkAction } from '../../components/list-selection';
 import '../../components/inbox-access';
 import '../../components/inbox-notice';
@@ -166,6 +167,10 @@ export class InboxView extends LitElement {
   @state() private dismissed: DismissedRow[] = [];
   @state() private windowStart = 0;
   @state() private notice = '';
+  @state() private linkedFinding?: MCPFinding;
+  @state() private findingUnavailable = false;
+  private findingId?: string;
+  private findingRead?: AbortController;
   @state() private tick = 0;
   /** Rows picked for a bulk decision, by id; kept across a partial failure. */
   @state() private selected = new Map<string, InboxRow>();
@@ -220,6 +225,17 @@ export class InboxView extends LitElement {
         font-size: var(--console-text-meta);
         color: var(--console-meta-color);
         min-height: 1.3em;
+      }
+      header a {
+        display: inline-flex;
+        align-items: center;
+        min-height: 32px;
+        color: var(--console-link-color);
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        header a {
+          min-height: 44px;
+        }
       }
       nav.tabs {
         display: flex;
@@ -502,11 +518,18 @@ export class InboxView extends LitElement {
         this.countAbort?.abort();
         this.counts = undefined;
         this.dismissed = [];
+        this.selected = new Map();
+        this.permissions = undefined;
+        this.readFinding(undefined);
         this.expanded = new Set();
         this.tick++;
       })
     );
     this.readPermissions(session?.permissions);
+    window.addEventListener('hashchange', this.onPopState);
+    this.cleanup.push(() =>
+      window.removeEventListener('hashchange', this.onPopState)
+    );
     this.readLocation();
     const changed = () => this.onChanged();
     window.addEventListener(INBOX_CHANGED_EVENT, changed);
@@ -532,6 +555,7 @@ export class InboxView extends LitElement {
     this.countAbort?.abort();
     clearTimeout(this.liveTimer);
     clearTimeout(this.searchTimer);
+    this.findingRead?.abort();
     if (this.ownCache) this.cache?.dispose();
   }
 
@@ -560,7 +584,8 @@ export class InboxView extends LitElement {
     }
     void getUserProfile()
       .then((profile) => {
-        if (this.isConnected) this.permissions = profile?.permissions ?? null;
+        if (this.isConnected && !this.cache?.disposed)
+          this.permissions = profile?.permissions ?? null;
       })
       .catch(() => {
         // Without a profile the server still refuses what is not allowed.
@@ -574,6 +599,44 @@ export class InboxView extends LitElement {
     );
   }
 
+  /** Older installations expose linked findings through the optional API
+   * only. Never count them a second time or look up a registry by name. */
+  private readFinding(id?: string): void {
+    if (id === this.findingId) return;
+    this.findingRead?.abort();
+    this.findingId = id;
+    this.linkedFinding = undefined;
+    this.findingUnavailable = false;
+    if (!id || this.cache?.disposed) return;
+    const controller = (this.findingRead = new AbortController());
+    void loadMCPFindings(controller.signal).then((items) => {
+      if (controller.signal.aborted || this.cache?.disposed) return;
+      this.linkedFinding = items.find((item) => item.id === id);
+      this.findingUnavailable = !this.linkedFinding;
+    });
+  }
+
+  private renderFinding(): unknown {
+    if (
+      !this.findingId ||
+      this.pager?.rows.some((row) => row.id === 'mcp:' + this.findingId)
+    )
+      return nothing;
+    if (this.findingUnavailable)
+      return html`<p role="status">This server finding is unavailable.</p>`;
+    if (!this.linkedFinding || this.permissions === undefined) return nothing;
+    return keyed(
+      this.linkedFinding.id,
+      html`<section aria-label="Server finding">
+        <h2>Server finding</h2>
+        <inbox-notice
+          .finding=${this.linkedFinding}
+          .permissions=${this.permissions}
+        ></inbox-notice>
+      </section>`
+    );
+  }
+
   private readLocation(): void {
     const where = this.location ?? window.location;
     // Spend links to its outlier alerts with this fragment: show the limits
@@ -581,7 +644,24 @@ export class InboxView extends LitElement {
     const spend = window.location.hash === '#spend-outliers';
     const next = inboxFilters(where.pathname, where.search);
     this.apply(spend ? { ...next, kind: 'limits' } : next, false);
+    const id = this.linkedItem();
+    this.readFinding(id?.startsWith('mcp:') ? id.slice(4) : undefined);
     if (spend) void this.openSpendAlertsWhenAllowed();
+  }
+
+  private linkedItem(): string | null {
+    const linked = new URLSearchParams(
+      (this.location ?? window.location).search
+    ).get('item');
+    if (linked) return linked;
+    const hash = window.location.hash;
+    try {
+      return hash.startsWith('#item-')
+        ? decodeURIComponent(hash.slice(6))
+        : null;
+    } catch {
+      return null;
+    }
   }
 
   private async openSpendAlertsWhenAllowed(): Promise<void> {
@@ -604,6 +684,7 @@ export class InboxView extends LitElement {
       next.range === this.filters.range;
     this.filters = next;
     if (push) {
+      this.readFinding(undefined);
       const href = inboxHref(next);
       if (href !== window.location.pathname + window.location.search)
         history.pushState(history.state, '', href);
@@ -643,12 +724,9 @@ export class InboxView extends LitElement {
     const key = `${this.filters.state}|${this.filters.kind}|${this.filters.q}`;
     if (pager.ready && this.openedFor !== key && pager.rows.length) {
       this.openedFor = key;
-      const linked = new URLSearchParams(
-        (this.location ?? window.location).search
-      ).get('item');
-      const hash = window.location.hash.replace(/^#item-/, '');
+      const linked = this.linkedItem();
       const target =
-        pager.rows.find((row) => row.id === linked || row.id === hash) ??
+        pager.rows.find((row) => row.id === linked) ??
         pager.rows.find(
           (row) => row.eligible || this.filters.state === 'decided'
         );
@@ -859,11 +937,18 @@ export class InboxView extends LitElement {
       confirmLabel: approve ? 'Approve' : 'Deny',
       variant: approve ? 'primary' : 'danger',
     });
-    if (!confirmed) return;
+    if (!confirmed || !this.isConnected || this.cache?.disposed) return;
+    if (
+      rows.some((row) => this.selected.get(row.id)?.revision !== row.revision)
+    ) {
+      this.bulkResult = 'The selection changed. Review it again.';
+      return;
+    }
     this.bulkBusy = true;
     this.bulkResult = '';
     try {
       const { done, failed } = await runBulk(rows, choice);
+      if (!this.isConnected || this.cache?.disposed) return;
       const verb = approve ? 'Approved' : 'Denied';
       const parts: string[] = [];
       if (done.length) parts.push(`${verb} ${done.length}.`);
@@ -903,6 +988,10 @@ export class InboxView extends LitElement {
 
   private sentence(): unknown {
     const counts = this.counts;
+    if (counts?.partial)
+      return counts.waiting
+        ? `At least ${counts.waiting.toLocaleString()} waiting. Some sources reached their limit.`
+        : 'Some sources reached their limit. The count is incomplete.';
     if (!counts)
       return this.countFailed ? 'Could not count the Inbox.' : skeletonStroke();
     if (
@@ -926,6 +1015,16 @@ export class InboxView extends LitElement {
       <div>
         <h1 tabindex="-1">Inbox</h1>
         <div class="state" role="status">${this.sentence()}</div>
+        ${
+          this.permissions !== undefined &&
+          hasPermission(this.permissions, 'view_approvals')
+            ? html`<a
+                href="/console/inbox/approvals"
+                aria-current=${this.filters.kind === 'approvals' ? 'page' : 'false'}
+                >All approvals</a
+              >`
+            : nothing
+        }
       </div>
       ${
         actionable
@@ -1236,6 +1335,8 @@ export class InboxView extends LitElement {
       </div>`;
     if (!pager.ready) return this.renderSkeleton();
     if (!pager.rows.length) {
+      if (this.counts?.partial && this.filters.state === 'waiting')
+        return html`<p class="empty">No matches in the available items.</p>`;
       const filtered = Boolean(
         this.filters.kind || this.filters.q || this.filters.range !== '30d'
       );
@@ -1369,7 +1470,7 @@ export class InboxView extends LitElement {
             ></inbox-summary>`
           : html`<inbox-summary mode="decided"></inbox-summary>`
       }
-      ${this.renderFilters()}
+      ${this.renderFinding()} ${this.renderFilters()}
       ${this.notice ? html`<div role="alert">${this.notice}</div>` : nothing}
       ${this.renderDismissed()} ${this.renderList()}
       <spend-outlier-settings-dialog

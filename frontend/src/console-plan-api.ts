@@ -7,6 +7,7 @@
  */
 import { ApiError, fetchWithAuth } from './api';
 import { REST_API_PREFIX } from './api-path';
+import { INBOX_CHANGED_EVENT, refreshInboxCount } from './console-inbox-item';
 import type { ConsoleReadCache } from './console-read-cache';
 
 const base = REST_API_PREFIX + '/console';
@@ -184,6 +185,16 @@ export function findPeople(
 
 /** Tell every mounted Home, plan and Inbox view to reread. */
 export function announcePlanChange(cache?: ConsoleReadCache): void {
-  cache?.invalidate('console.plan', 'console.inbox');
+  if (cache?.disposed) return;
+  cache?.invalidate(
+    'console.plan',
+    'console.inbox',
+    'console.inbox.count',
+    'console.home.inbox'
+  );
+  if (cache) {
+    window.dispatchEvent(new CustomEvent(INBOX_CHANGED_EVENT));
+    void refreshInboxCount();
+  }
   window.dispatchEvent(new CustomEvent(PLAN_CHANGED_EVENT));
 }

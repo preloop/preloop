@@ -10,11 +10,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Literal, Sequence, cast
 
 from uuid import UUID
 
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
+
+from preloop.api.auth.permissions import has_permission
+from preloop.models import crud, models
+from preloop.models.crud.flow_list import FlowListQuery
 
 from preloop.models.crud import crud_account, crud_flow_execution, crud_flow_runner
 from preloop.models.crud.flow import CRUDFlow
@@ -124,12 +129,100 @@ def check_run_dimension(by: str) -> None:
 # -- Flows -----------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class FlowFilter:
-    """Flow list filters."""
+def _trigger_labels(db: Session, user: models.User) -> dict[UUID, str]:
+    """Match the visible trigger wording, including humanized events and schedules."""
+    names = {}
+    if has_permission(user, "view_trackers", db):
+        names = {
+            str(t.id): str(t.name)
+            for t in crud.crud_tracker.get_for_account(
+                db, account_id=str(user.account_id)
+            )
+        }
+    labels = {}
+    for row in crud_flow.get_multi(
+        db,
+        account_id=str(user.account_id),
+        include_shared=True,
+        lookup="trigger",
+        limit=None,
+    ):
+        labels[row.id] = trigger_label(row, names)
+    return labels
+
+
+def trigger_label(row: models.Flow, names: dict[str, str]) -> str:
+    """Describe the trigger using only tracker names readable by the caller."""
+    source = cast(str | None, row.trigger_event_source)
+    if source == "schedule":
+        schedule = flow_schedule_state(
+            source, cast(dict[str, Any] | None, row.schedule_config), False
+        )
+        label = schedule["description"] if schedule else "Schedule"
+    elif not source or source == "manual":
+        label = "Manual"
+    else:
+        events = ", ".join(
+            event.replace("_", " ").replace("-", " ").strip()
+            for event in cast(list[str] | None, row.trigger_event_types) or []
+            if event.lower() != source.lower()
+        )
+        name = "Webhook" if source == "webhook" else names.get(source)
+        label = " · ".join(filter(None, (name, events))) or "Tracker"
+    return label
+
+
+FlowStatus = Literal["enabled", "paused", "draft", "failing", "retired", "scheduled"]
+FlowType = UUID | Literal["custom"]
+
+
+def flow_catalogue(
+    db: Session,
+    user: models.User,
+    search: str,
+    types: Sequence[FlowType],
+    statuses: Sequence[FlowStatus],
+    since: datetime | None,
+    sort: list[str],
+) -> FlowListQuery | None:
+    """Build the same predicate for table, grouped reads and selection preview."""
+    search = search.strip()
+    if not (search or types or statuses or sort):
+        return None
+    triggers = {}
+    if search or any(key.lstrip("-") == "trigger" for key in sort):
+        triggers = _trigger_labels(db, user)
+    presets = {}
+    if search:
+        presets = {
+            row.id: str(row.name)
+            for row in crud_flow.get_presets_for_account(
+                db, account_id=user.account_id, summary=True
+            )
+        }
+    return FlowListQuery(
+        account_id=user.account_id,
+        since=naive_utc(since)
+        or datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=30),
+        search=search,
+        types=[str(value) for value in types],
+        statuses=list(statuses),
+        sort=sort,
+        triggers=triggers,
+        presets=presets,
+    )
+
+
+class FlowFilter(BaseModel):
+    """Flow list filters. Unknown selection predicates must never widen a write."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    type: list[FlowType] = Field(default_factory=list)
+    status: list[FlowStatus] = Field(default_factory=list)
+    stats_since: datetime | None = None
 
     search: Optional[str] = None
-    state: Optional[str] = None
+    state: Literal["enabled", "paused", "retired"] | None = None
     tracker_id: Optional[str] = None
     pool: Optional[str] = None
     last_run_before: Optional[datetime] = None
@@ -144,6 +237,7 @@ class FlowEntry:
     flow: Any
     keys: Dict[str, Tuple[str, str, Optional[str]]]
     run: Optional[Dict[str, Any]]
+    trigger: str
 
 
 def flow_state(flow: Any) -> str:
@@ -206,22 +300,43 @@ def flow_entries(
     if get_authorizer() is not None:
         rows = filter_viewable(db, user, VISIBLE_FLOW, rows)
     total = sum(1 for row in rows if row.retired_at is None)
-    trackers = {
-        str(row.id): row.name
-        for row in crud_tracker.get_multi(db, account_id=user.account_id, limit=1000)
-    }
+    catalogue = flow_catalogue(
+        db,
+        user,
+        flow_filter.search or "",
+        flow_filter.type,
+        flow_filter.status,
+        flow_filter.stats_since,
+        [],
+    )
+    if catalogue:
+        matched = catalogue.matching_ids(db)
+        rows = [row for row in rows if row.id in matched]
+    trackers = (
+        {
+            str(row.id): str(row.name)
+            for row in crud_tracker.get_for_account(
+                db, account_id=str(user.account_id), limit=1000
+            )
+        }
+        if has_permission(user, "view_trackers", db)
+        else {}
+    )
     account = crud_account.get(db, id=user.account_id)
     default_pool = getattr(account, "default_runner_pool", None)
     presets = crud_flow.names_by_id(
         db, ids=[row.source_preset_id for row in rows if row.source_preset_id]
     )
-    runs = crud_flow_execution.flow_run_summary(db, flow_ids=[row.id for row in rows])
-    search = (flow_filter.search or "").strip().lower()
+    runs = crud_flow_execution.flow_run_summary(
+        db, flow_ids=[row.id for row in rows], since=naive_utc(flow_filter.stats_since)
+    )
     entries: List[FlowEntry] = []
     for row in rows:
         state = flow_state(row)
         if state == "retired" and not (
-            flow_filter.include_retired or flow_filter.state == "retired"
+            flow_filter.include_retired
+            or flow_filter.state == "retired"
+            or "retired" in flow_filter.status
         ):
             continue
         if flow_filter.state and state != flow_filter.state:
@@ -235,11 +350,6 @@ def flow_entries(
         ):
             continue
         if flow_filter.pool and pool_key != flow_filter.pool:
-            continue
-        if search and not any(
-            search in (text or "").lower()
-            for text in (row.name, tracker[2], preset_name)
-        ):
             continue
         run = runs.get(str(row.id))
         if flow_filter.never_run is True and run is not None:
@@ -266,6 +376,7 @@ def flow_entries(
                     "state": (state, state_labels[state], None),
                 },
                 run=run,
+                trigger=trigger_label(row, trackers),
             )
         )
     return entries, total
@@ -278,6 +389,7 @@ def flow_groups(entries: List[FlowEntry], by: str) -> List[Dict[str, Any]]:
     repeats or skips one.
     """
     groups: Dict[str, Dict[str, Any]] = {}
+    triggers: dict[str, set[str]] = {}
     for entry in entries:
         key, label, detail = entry.keys[by]
         group = groups.setdefault(
@@ -294,6 +406,8 @@ def flow_groups(entries: List[FlowEntry], by: str) -> List[Dict[str, Any]]:
             },
         )
         group["flows"] += 1
+        if by == "preset":
+            triggers.setdefault(key, set()).add(entry.trigger)
         state = flow_state(entry.flow)
         group["paused"] += int(state == "paused")
         group["retired"] += int(state == "retired")
@@ -303,6 +417,11 @@ def flow_groups(entries: List[FlowEntry], by: str) -> List[Dict[str, Any]]:
         ):
             group["latest_run_at"] = entry.run["start_time"]
             group["latest_status"] = entry.run["status"]
+    for key, labels in triggers.items():
+        first = min(labels)
+        groups[key]["detail"] = (
+            first if len(labels) == 1 else f"{first} +{len(labels) - 1} more"
+        )
     return sorted(
         groups.values(),
         key=lambda g: (-int(g["flows"]), str(g["label"]).lower(), g["key"]),
@@ -519,7 +638,7 @@ def flows_routed_to(
     ]
     result = []
     for flow in crud_flow.grouping_rows(db, account_id=runner.account_id):
-        if not flow.is_enabled or flow.retired_at is not None:
+        if flow.is_preset or not flow.is_enabled or flow.retired_at is not None:
             continue
         pool, _ = _pool_key(flow.runner_pool, default_pool)
         if pool in ("auto", "server") or not runner_matches_pool(runner, pool):

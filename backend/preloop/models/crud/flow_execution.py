@@ -6734,13 +6734,14 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         return list(query.all())
 
     def flow_run_summary(
-        self, db: Session, *, flow_ids: List[Any]
+        self, db: Session, *, flow_ids: List[Any], since: datetime | None = None
     ) -> Dict[str, Dict[str, Any]]:
         """Total runs and the newest run of each flow, in one statement.
 
         Args:
             db: Database session.
             flow_ids: Flows to summarise.
+            since: Count non-skipped runs in this window. Keep the latest run overall.
 
         Returns:
             ``{flow_id: {"total_runs", "id", "status", "start_time"}}``;
@@ -6748,13 +6749,20 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         """
         if not flow_ids:
             return {}
+        count = (
+            func.count().filter(
+                FlowExecution.start_time >= since, FlowExecution.status != "SKIPPED"
+            )
+            if since is not None
+            else func.count()
+        )
         ranked = (
             select(
                 FlowExecution.flow_id,
                 FlowExecution.id,
                 FlowExecution.status,
                 FlowExecution.start_time,
-                func.count().over(partition_by=FlowExecution.flow_id).label("total"),
+                count.over(partition_by=FlowExecution.flow_id).label("total"),
                 func.row_number()
                 .over(
                     partition_by=FlowExecution.flow_id,

@@ -91,11 +91,15 @@ describe('Flows shared list behind the personal switch', () => {
   });
 
   it('opens Pause without selecting a target or sending a write', async () => {
+    page = async () =>
+      response([{ ...flow(0), trigger_event_source: 'manual' }]);
     const view = await mount(cache, ['view_flows', 'edit_flows']);
     await waitUntil(() => !!list(view)?.rows.length);
     const request = new AbortController();
     await view.openConsoleForm({ id: 'flow.pause', signal: request.signal });
     const dialog = view.shadowRoot!.querySelector('sl-dialog')!;
+    await waitUntil(() => dialog.querySelector('sl-option'));
+    expect(dialog.querySelector('sl-option')!.textContent).to.contain('Manual');
     expect(dialog.open).to.be.true;
     expect(dialog.querySelector('sl-select')!.value).to.equal('');
     expect(
