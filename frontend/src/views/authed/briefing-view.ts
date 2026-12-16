@@ -16,15 +16,36 @@ import {
 } from '../../console-plan-api';
 import { currentConsoleSession } from '../../console-session';
 import { enterConsolePage } from '../../console-transition';
-import { Router, type RouterLocation } from '../../router';
+import { Router, router } from '../../router';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../../styles/reduced-motion';
+import {
+  getConsolePreferences,
+  getNavigation,
+} from '../../utils/console-preferences';
 import './member-home';
 
 /**
  * Whether a Home visit may be sent to Start. Only a bare `/console` with no
  * query or fragment: an explicit return link always wins.
  */
+/**
+ * Whether an unqualified Home visit opens Map. Only a bare `/console`, only
+ * when the person chose Map and the server still allows it (it masks the
+ * choice until Map is eligible and while a source stays readable).
+ */
+export function homeTabTarget(
+  homeTab: 'briefing' | 'map' | null,
+  location: Pick<Location, 'pathname' | 'search' | 'hash'>
+): string | null {
+  return homeTab === 'map' &&
+    location.pathname.replace(/\/$/, '') === '/console' &&
+    !location.search &&
+    !location.hash
+    ? '/console/map'
+    : null;
+}
+
 export function mayRedirectToStart(
   landing: Landing,
   location: Pick<Location, 'pathname' | 'search' | 'hash'>
@@ -93,10 +114,14 @@ export class BriefingView extends LitElement {
       }
       nav.tabs a {
         padding: var(--sl-spacing-x-small) 0;
-        color: var(--sl-color-neutral-1000);
+        color: var(--console-meta-color);
         text-decoration: none;
-        border-bottom: 2px solid var(--sl-color-primary-600);
+        border-bottom: 2px solid transparent;
         margin-bottom: -1px;
+      }
+      nav.tabs a[aria-current='page'] {
+        color: var(--sl-color-neutral-1000);
+        border-bottom-color: var(--sl-color-primary-600);
       }
       .stack {
         display: flex;
@@ -178,6 +203,16 @@ export class BriefingView extends LitElement {
     );
     if (!customElements.get('dashboard-view'))
       void import('./dashboard-control-plane-view');
+    const home = homeTabTarget(
+      getConsolePreferences().home_tab,
+      window.location
+    );
+    if (home) {
+      // One history replacement: Back never returns to the bare Home.
+      history.replaceState(history.state, '', home);
+      void router.render(home, { history: 'replace' });
+      return;
+    }
     void this.readOutcomes();
     void this.readPlan();
     void getAccountDetails()
@@ -316,6 +351,11 @@ export class BriefingView extends LitElement {
       </div>
       <nav class="tabs" aria-label="Home">
         <a href="/console" aria-current="page">Briefing</a>
+        ${
+          getNavigation()?.children.home?.includes('map')
+            ? html`<a href="/console/map">Map</a>`
+            : nothing
+        }
       </nav>
       <div class="stack">
         ${

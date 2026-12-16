@@ -126,7 +126,7 @@ describe('console route aliases', () => {
       // A frame-only leaf (new Home, Start, plan) yields to the old page
       // while the old frame is selected.
       if (
-        ['briefing-view', 'start-view', 'rollout-plan'].includes(
+        ['briefing-view', 'start-view', 'rollout-plan', 'home-map'].includes(
           leafRoute.component
         )
       ) {
@@ -151,6 +151,7 @@ describe('console route aliases', () => {
         ['', 'briefing-view'],
         ['/start', 'start-view'],
         ['/plan', 'rollout-plan'],
+        ['/map?view=table', 'home-map'],
       ]) {
         await router.render('/console' + path);
         expect(leaf().localName).to.equal(tag);
@@ -159,6 +160,9 @@ describe('console route aliases', () => {
       setNewConsoleForTest(false);
     }
     await router.render('/console');
+    expect(leaf().localName).to.equal('dashboard-view');
+    // In the old frame a Map bookmark lands on today's dashboard.
+    await router.render('/console/map?view=table');
     expect(leaf().localName).to.equal('dashboard-view');
   });
 

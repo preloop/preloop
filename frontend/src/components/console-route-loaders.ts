@@ -5,6 +5,7 @@ export const consoleRouteLoaders = {
   'dashboard-view': () =>
     import('../views/authed/dashboard-control-plane-view'),
   'briefing-view': () => import('../views/authed/briefing-view'),
+  'home-map': () => import('../views/authed/home-map'),
   'start-view': () => import('../views/authed/start-view'),
   'rollout-plan': () => import('../views/authed/rollout-plan'),
   'trackers-view': () => import('../views/authed/trackers-view'),

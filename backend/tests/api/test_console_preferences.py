@@ -59,13 +59,15 @@ def test_defaults_and_sparse_writes(
     assert state.frame is None and state.account is None
     _save(client, new_console=False)
     assert crud.get(db_session, test_user).account is None
-    _save(client, sections={"activity": False}, show_everything=True, home_tab="map")
+    _save(
+        client, sections={"activity": False}, show_everything=True, home_tab="briefing"
+    )
     _save(client, sections={"usage": True}, revealed=["tools", "tools"])
     saved = _save(client, show_everything=False, revealed=[])
     assert saved["new_console"] is False
     assert saved["sections"] == {"activity": False, "usage": True}
     assert saved["revealed"] == ["tools"]
-    assert saved["home_tab"] == "map"
+    assert saved["home_tab"] == "briefing"
     assert client.get(ME).json() == saved
 
 
