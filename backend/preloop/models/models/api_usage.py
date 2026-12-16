@@ -233,6 +233,22 @@ class ApiUsage(Base):
 
     __table_args__ = (
         Index(
+            "ix_console_positive_cost",
+            "account_id",
+            postgresql_where=text("estimated_cost > 0"),
+        ),
+        Index(
+            "ix_console_model_traffic",
+            "account_id",
+            postgresql_where=text(
+                "action_type = 'model_gateway' AND "
+                "(total_tokens IS NOT NULL OR prompt_tokens IS NOT NULL OR "
+                "completion_tokens IS NOT NULL OR cache_read_tokens IS NOT NULL OR "
+                "cache_creation_tokens IS NOT NULL OR reasoning_tokens IS NOT NULL OR "
+                "estimated_cost IS NOT NULL)"
+            ),
+        ),
+        Index(
             "ix_api_usage_admin_platform",
             "timestamp",
             "account_id",
