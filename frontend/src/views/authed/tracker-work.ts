@@ -778,6 +778,36 @@ function selectable(items: Record<string, string>, value: string): unknown {
   );
 }
 
+interface HookPreview {
+  tracker_id: string;
+  tracker_type: string;
+  name: string;
+  matched: number;
+  continuation: string | null;
+}
+
+interface HookBatch {
+  checked: number;
+  outcomes: Record<string, number>;
+  remaining: number;
+  continuation: string | null;
+  failed: boolean;
+  changed?: boolean;
+}
+
+const hookOutcomes: Record<string, string> = {
+  registered: 'registered, waiting for an event',
+  provider: 'provider-managed',
+  manual: 'need manual setup',
+  denied: 'refused',
+  pending: 'still unconfirmed',
+};
+
+const changedHooks =
+  'The scope changed or confirmation expired. Review missing hooks again.';
+const unknownHooks =
+  'The last batch has an unknown result. Check the provider before trying again.';
+
 @customElement('tracker-work')
 export class TrackerWork extends LitElement {
   static styles = styles;
@@ -1418,112 +1448,181 @@ export class TrackerWork extends LitElement {
     this.refresh();
   }
   private confirming = false;
-  /**
-   * Count and confirm outside the busy state, so the button stays enabled
-   * and Escape can return focus to it.
-   */
+
+  /** Keep consent with the original page, session and tracker through every await. */
+  private onTracker(id: string, signal: AbortSignal): boolean {
+    return (
+      this.active &&
+      !signal.aborted &&
+      this.isConnected &&
+      this.tracker === id &&
+      this.detail?.id === id &&
+      can('view_trackers') &&
+      !this.denied
+    );
+  }
+
+  private canRegisterHooks(): boolean {
+    return (
+      can('view_trackers') &&
+      can('edit_trackers') &&
+      !needsReconnect(this.detail)
+    );
+  }
+
+  /** Keep the trigger focusable until the dialog closes, including on Escape. */
   private async confirmMissing(
     row: WorkItem,
-    trigger?: HTMLElement
+    trigger: HTMLElement
   ): Promise<void> {
-    if (!can('edit_trackers') || !this.cache || this.busy || this.confirming)
+    const { signal } = this.lifetime;
+    const id = row.id;
+    if (
+      this.busy ||
+      this.confirming ||
+      !this.onTracker(id, signal) ||
+      !this.canRegisterHooks()
+    )
       return;
     this.confirming = true;
-    this.notice = '';
+    this.notice = 'Counting missing hooks…';
     try {
-      const missing = await this.missingCount(row, trigger);
-      if (missing && this.active)
-        await this.run(() => this.checkMissing(row, missing));
-    } catch {
-      if (this.active) this.notice = 'Could not count missing hooks. Refresh.';
+      const preview = await workRequest<HookPreview>(
+        '/work/trackers?tracker_id=' +
+          encodeURIComponent(id) +
+          '&projects=true&state=pending&count=true&hook_preview=true',
+        signal
+      );
+      if (!this.onTracker(id, signal)) return;
+      this.notice = '';
+      if (!this.canRegisterHooks()) return;
+      const { matched, continuation } = preview;
+      if (
+        preview.tracker_id !== id ||
+        preview.tracker_type !== row.tracker_type ||
+        preview.name !== row.name ||
+        !Number.isSafeInteger(matched) ||
+        matched < 0 ||
+        (matched > 0 && !continuation)
+      ) {
+        this.notice = changedHooks;
+        this.refresh();
+        return;
+      }
+      if (!matched || !continuation) {
+        this.notice =
+          'No repository is missing a hook registration. Registered hooks are verified when their first event arrives.';
+        return;
+      }
+      const provider = providers[row.tracker_type] || 'the provider';
+      const confirmed = await confirmDialog({
+        signal,
+        returnFocusOnCancel: trigger,
+        consoleForm: true,
+        title:
+          'Register ' +
+          matched +
+          (matched === 1 ? ' missing hook?' : ' missing hooks?'),
+        message: `${trackerName(provider, preview.name)}\nPreloop will try to register one hook per repository with no registration on record, across all pages.`,
+        detail:
+          'Verified, registered, provider-managed, manual and refused hooks are not changed. Only a later event verifies delivery.',
+        confirmLabel: 'Try to register hooks',
+      });
+      if (confirmed && this.onTracker(id, signal))
+        await this.run(() =>
+          this.checkMissing(id, matched, continuation, signal)
+        );
+    } catch (error) {
+      if (this.onTracker(id, signal))
+        this.notice =
+          readStatus(error) === 409
+            ? changedHooks
+            : 'Could not count missing hooks. Refresh.';
     } finally {
       this.confirming = false;
     }
   }
-  /** How many to check, after consent; 0 when nothing or cancelled. */
-  private async missingCount(
-    row: WorkItem,
-    trigger?: HTMLElement
-  ): Promise<number> {
-    const id = row.id;
-    const count = await workRequest<{ matched: number }>(
-      '/work/trackers?tracker_id=' +
-        id +
-        '&projects=true&state=pending&count=true',
-      this.lifetime.signal
-    );
-    if (!this.active) return 0;
-    const missing = count.matched;
-    if (!missing) {
-      this.notice =
-        'No repository is missing a hook registration. Registered hooks are verified when their first event arrives.';
-      return 0;
-    }
-    const provider = providers[row.tracker_type] || 'the provider';
-    if (
-      !(await confirmDialog({
-        signal: this.lifetime.signal,
-        returnFocusOnCancel: trigger,
-        title:
-          'Check ' +
-          missing +
-          (missing === 1 ? ' missing hook?' : ' missing hooks?'),
-        message:
-          'Preloop asks ' +
-          provider +
-          ' to register a hook on each repository with no registration on record.',
-        detail:
-          'Verified, registered, provider-managed, manual and refused hooks are not changed. A registration does not prove delivery: a hook is verified when its first event arrives.',
-        confirmLabel: 'Check missing hooks',
-      }))
-    )
-      return 0;
-    return this.active && can('edit_trackers') ? missing : 0;
-  }
-  /**
-   * Ask the provider for hooks only where none is on record. The server walks
-   * the unconfirmed repositories in batches of ten and never touches
-   * verified, registered, provider-managed, manual or refused hooks. Nothing
-   * here claims delivery.
-   */
-  private async checkMissing(row: WorkItem, missing: number): Promise<void> {
-    const id = row.id;
+
+  /** Only a successful batch may authorize the next request. Never retry a write. */
+  private async checkMissing(
+    id: string,
+    missing: number,
+    continuation: string,
+    signal: AbortSignal
+  ): Promise<void> {
     const outcomes: Record<string, number> = {};
-    let after: string | null = null;
     let checked = 0;
-    let failed = false;
-    for (;;) {
-      this.notice = `Checking missing hooks… ${checked} of ${missing}`;
-      const batch: {
-        checked: number;
-        outcomes: Record<string, number>;
-        after: string | null;
-        remaining: number;
-        failed: boolean;
-      } = await workRequest('/work/trackers/' + id + '/hooks', undefined, {
-        after,
-      });
-      if (!this.active) return;
+    let stopped = '';
+    while (checked < missing) {
+      if (!this.onTracker(id, signal)) return;
+      if (!this.canRegisterHooks()) {
+        stopped = 'Check your connection and permission to edit this tracker.';
+        break;
+      }
+      this.notice = `Trying to register hooks… ${checked} of ${missing}`;
+      let batch: HookBatch;
+      try {
+        batch = await workRequest(
+          '/work/trackers/' + encodeURIComponent(id) + '/hooks',
+          signal,
+          { continuation }
+        );
+      } catch (error) {
+        const status = readStatus(error);
+        stopped =
+          status === 409 || status === 404
+            ? changedHooks
+            : status === 403
+              ? 'You no longer have permission to edit this tracker.'
+              : unknownHooks;
+        break;
+      }
+      if (!this.onTracker(id, signal)) return;
+      if (
+        !Number.isInteger(batch?.checked) ||
+        batch.checked < 0 ||
+        batch.checked > 10 ||
+        batch.remaining < 0 ||
+        checked + batch.checked + batch.remaining !== missing ||
+        !batch.outcomes ||
+        typeof batch.failed !== 'boolean' ||
+        Object.entries(batch.outcomes).some(
+          ([state, n]) =>
+            typeof hookOutcomes[state] !== 'string' ||
+            !Number.isInteger(n) ||
+            n < 0
+        ) ||
+        Object.values(batch.outcomes).reduce((sum, n) => sum + n, 0) !==
+          batch.checked
+      ) {
+        stopped = unknownHooks;
+        break;
+      }
       checked += batch.checked;
       for (const [state, n] of Object.entries(batch.outcomes))
         outcomes[state] = (outcomes[state] || 0) + n;
-      after = batch.after;
-      failed = batch.failed;
-      if (failed || !batch.remaining || !batch.checked) break;
+      if (batch.failed) {
+        stopped = batch.changed ? changedHooks : unknownHooks;
+        break;
+      }
+      if (!batch.remaining) break;
+      if (
+        !batch.checked ||
+        !batch.continuation ||
+        batch.continuation === continuation
+      ) {
+        stopped = unknownHooks;
+        break;
+      }
+      continuation = batch.continuation;
     }
-    const words: Record<string, string> = {
-      registered: 'registered, waiting for an event',
-      provider: 'provider-managed',
-      manual: 'need manual setup',
-      denied: 'refused',
-      pending: 'still unconfirmed',
-    };
+    if (!this.onTracker(id, signal)) return;
     const parts = Object.entries(outcomes)
       .filter(([, n]) => n)
-      .map(([state, n]) => n + ' ' + (words[state] || state));
+      .map(([state, n]) => n + ' ' + hookOutcomes[state]);
     this.notice =
-      (failed
-        ? `The provider stopped answering after ${checked} of ${missing}. Checked repositories keep their result; try again later.`
+      (stopped
+        ? `Stopped after ${checked} of ${missing}. ${stopped}`
         : `Checked ${checked} of ${missing}.`) +
       (parts.length ? ' ' + parts.join(', ') + '.' : '') +
       ' Hooks are verified when their first event arrives.';

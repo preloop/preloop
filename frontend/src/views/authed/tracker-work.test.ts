@@ -636,6 +636,19 @@ describe('Tracker work in the new console', () => {
     expect(labels.some((label) => label.startsWith('Synced since'))).to.be.true;
   });
 
+  const previewHooks = (matched: number) => ({
+    matched,
+    name: 'Example',
+    tracker_id: 'example',
+    tracker_type: 'github',
+    continuation: matched ? 'initial' : null,
+  });
+  const hookDialog = () => document.querySelector('confirm-dialog')?.shadowRoot;
+  const confirmHooks = () =>
+    hookDialog()?.querySelector<HTMLElement>(
+      '[data-testid=confirm-dialog-confirm]'
+    );
+
   it('opens projects unconfirmed first and checks only missing hooks after consent', async () => {
     history.replaceState({}, '', root + '/example?sort=attention');
     const posts: unknown[] = [];
@@ -653,15 +666,15 @@ describe('Tracker work in the new console', () => {
             posts.length === 1
               ? { registered: 9, denied: 1 }
               : { registered: checked },
-          after: 'p' + posts.length,
+          continuation: pending ? 'next' : null,
           remaining: pending,
           failed: false,
         });
       }
       if (address.searchParams.get('count') === 'true')
         return json(
-          address.searchParams.get('state') === 'pending'
-            ? { matched: 12, total: 44 }
+          address.searchParams.has('hook_preview')
+            ? previewHooks(12)
             : { matched: 44, total: 44 }
         );
       if (address.searchParams.get('projects') === 'true')
@@ -697,7 +710,14 @@ describe('Tracker work in the new console', () => {
     button(page, 'Check missing hooks')!.click();
     const dialog = () => document.querySelector('confirm-dialog')?.shadowRoot;
     await waitUntil(() => !!dialog()?.querySelector('.detail'));
-    expect(dialog()!.textContent).to.contain('Check 12 missing hooks?');
+    expect(dialog()!.textContent).to.contain('Register 12 missing hooks?');
+    expect(dialog()!.textContent).to.contain('Example');
+    expect(confirmHooks()!.textContent!.trim()).to.equal(
+      'Try to register hooks'
+    );
+    expect(
+      dialog()!.querySelector('sl-dialog')!.hasAttribute('data-console-form')
+    ).to.be.true;
     expect(dialog()!.textContent).to.contain(
       'Verified, registered, provider-managed, manual and refused hooks are not changed'
     );
@@ -706,7 +726,10 @@ describe('Tracker work in the new console', () => {
       .querySelector<HTMLElement>('[data-testid=confirm-dialog-confirm]')!
       .click();
     await waitUntil(() => ui.textContent!.includes('Checked 12 of 12'));
-    expect(posts).to.deep.equal([{ after: null }, { after: 'p1' }]);
+    expect(posts).to.deep.equal([
+      { continuation: 'initial' },
+      { continuation: 'next' },
+    ]);
     const notice = ui.querySelector('.notice')!.textContent!;
     expect(notice).to.contain('11 registered, waiting for an event');
     expect(notice).to.contain('1 refused');
@@ -714,11 +737,177 @@ describe('Tracker work in the new console', () => {
     expect(notice).not.to.match(/delivered|posted/i);
   });
 
+  for (const change of [
+    'scope',
+    'permission',
+    'account',
+    'revision',
+    'disconnect',
+    'unknown',
+    'provider',
+    'malformed',
+    'unverified',
+  ]) {
+    it(
+      'stops the batch and ignores duplicate clicks on ' + change,
+      async () => {
+        history.replaceState({}, '', root + '/example?tab=connection');
+        let previews = 0;
+        const posts: string[] = [];
+        let release!: () => void;
+        const wait = new Promise<void>((done) => {
+          release = done;
+        });
+        request.callsFake(async (url: string, init?: RequestInit) => {
+          if (String(url).includes('hook_preview=true')) {
+            previews++;
+            return json(previewHooks(24));
+          }
+          if (init?.method !== 'POST')
+            return json({
+              items: [{ ...rows[0], id: 'example', projects: 24, verified: 0 }],
+            });
+          posts.push(JSON.parse(String(init.body)).continuation);
+          if (posts.length === 1) {
+            await wait;
+            return json({
+              checked: 10,
+              remaining: 14,
+              outcomes: { registered: 10 },
+              continuation: 'second',
+              failed: false,
+            });
+          }
+          if (change === 'unknown') throw new TypeError('Network error');
+          if (change === 'provider')
+            return json({
+              checked: 1,
+              remaining: 13,
+              outcomes: { manual: 1 },
+              failed: true,
+              continuation: null,
+            });
+          if (change === 'unverified')
+            return json({
+              checked: 10,
+              remaining: 4,
+              outcomes: { verified: 10 },
+              failed: false,
+              continuation: 'third',
+            });
+          if (change === 'malformed')
+            return json({
+              checked: 10,
+              remaining: 6,
+              outcomes: { registered: 10 },
+              failed: false,
+              continuation: 'third',
+            });
+          return json({}, 409);
+        });
+        const page = await fixture<TrackerWork>(
+          html`<tracker-work tracker="example" page="tracker"></tracker-work>`
+        );
+        await waitUntil(() => !!button(page, 'Check missing hooks'));
+        const trigger = button(page, 'Check missing hooks')!;
+        trigger.click();
+        trigger.click();
+        await waitUntil(() => !!confirmHooks());
+        expect(previews).to.equal(1);
+        confirmHooks()!.click();
+        confirmHooks()!.click();
+        await waitUntil(() => posts.length === 1);
+        expect(page.shadowRoot!.textContent).to.contain('0 of 24');
+        if (change === 'permission') enable(['view_trackers']);
+        if (change === 'account' || change === 'revision')
+          setConsoleSession({
+            enabled: true,
+            permissions: null,
+            cache: new ConsoleReadCache({
+              person: 'viewer',
+              effectivePerson: 'viewer',
+              account: change === 'account' ? 'other' : 'example',
+              scope: 'read',
+              accessRevision: change === 'revision' ? '2' : '1',
+            }),
+          });
+        if (change === 'disconnect') page.remove();
+        release();
+        await waitUntil(() => !(page as any).busy);
+        const stopped = [
+          'permission',
+          'disconnect',
+          'account',
+          'revision',
+        ].includes(change);
+        expect(posts).to.deep.equal(
+          stopped ? ['initial'] : ['initial', 'second']
+        );
+        if (!stopped || change === 'permission') {
+          const notice =
+            page.shadowRoot!.querySelector('.notice')!.textContent!;
+          expect(notice).to.contain(
+            change === 'provider' ? '11 of 24' : '10 of 24'
+          );
+          expect(notice).to.contain('10 registered, waiting for an event');
+          if (change === 'scope')
+            expect(notice).to.contain('Review missing hooks again');
+          else if (change === 'permission')
+            expect(notice).to.contain('permission');
+          else expect(notice).to.contain('unknown');
+        }
+      }
+    );
+  }
+
+  for (const change of [
+    'replaced',
+    'unbound',
+    'no missing hooks',
+    'permission',
+    'account',
+  ]) {
+    it(
+      'does not send a registration request for a preview with ' + change,
+      async () => {
+        history.replaceState({}, '', root + '/example?tab=connection');
+        request.callsFake(async (url: string) =>
+          String(url).includes('count=true')
+            ? json({
+                ...previewHooks(change === 'no missing hooks' ? 0 : 2),
+                ...(change === 'replaced' ? { tracker_id: 'other' } : {}),
+                ...(change === 'unbound' ? { continuation: undefined } : {}),
+              })
+            : json({
+                items: [
+                  { ...rows[0], id: 'example', projects: 2, verified: 0 },
+                ],
+              })
+        );
+        const page = await fixture<TrackerWork>(
+          html`<tracker-work tracker="example" page="tracker"></tracker-work>`
+        );
+        await waitUntil(() => !!button(page, 'Check missing hooks'));
+        button(page, 'Check missing hooks')!.click();
+        if (change === 'permission' || change === 'account') {
+          await waitUntil(() => !!confirmHooks());
+          if (change === 'permission') {
+            enable(['view_trackers']);
+            confirmHooks()!.click();
+          } else cache.dispose();
+        }
+        await waitUntil(() => !(page as any).confirming);
+        expect(request.getCalls().some((c) => c.args[1]?.method === 'POST')).to
+          .be.false;
+      }
+    );
+  }
+
   it('cancels the missing-hook check without a write, and hides it without the grant', async () => {
     history.replaceState({}, '', root + '/example?tab=connection');
     request.callsFake(async (url: string) =>
       String(url).includes('count=true')
-        ? json({ matched: 3, total: 3 })
+        ? json(previewHooks(3))
         : json({
             items: [{ ...rows[0], id: 'example', projects: 3, verified: 0 }],
           })

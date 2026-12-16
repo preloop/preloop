@@ -11474,7 +11474,12 @@ paths:
       tags:
       - Trackers
       summary: Tracker Inventory
-      description: Read the scoped list or its count without credential-bearing fields.
+      description: 'Read the scoped list or its count without credential-bearing fields.
+
+
+        Use hook_preview with a single tracker''s pending project count for a
+
+        short-lived continuation. No hook is attempted during this read.'
       operationId: tracker_inventory_api_v1_work_trackers_get
       security:
       - bearerAuth: []
@@ -11546,6 +11551,13 @@ paths:
           type: boolean
           default: false
           title: Count
+      - name: hook_preview
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Hook Preview
       - name: cursor
         in: query
         required: false
@@ -11638,17 +11650,15 @@ paths:
       tags:
       - Trackers
       summary: Check Missing Hooks
-      description: 'Check up to ten visible repositories that have no registration
-        on record.
+      description: 'Attempt registration for up to ten repositories in the confirmed
+        scope.
 
 
-        Verified, registered, provider-managed, manual and refused hooks are left
+        Only a pending count preview or the last successful batch can authorize
 
-        alone. The caller pages with ``after`` so each repository is checked at
+        the next page. A changed scope or uncertain result ends this pass.
 
-        most once per pass. A provider failure stops the batch and reports what
-
-        was checked; nothing claims delivery.'
+        Registration alone never verifies delivery.'
       operationId: check_missing_hooks_api_v1_work_trackers__tracker_id__hooks_post
       security:
       - bearerAuth: []
@@ -85503,15 +85513,17 @@ components:
       description: Non-sensitive factor state.
     MissingHookCheck:
       properties:
-        after:
-          anyOf:
-          - type: string
-            format: uuid
-          - type: 'null'
-          title: After
+        continuation:
+          type: string
+          maxLength: 1024
+          minLength: 1
+          title: Continuation
+      additionalProperties: false
       type: object
+      required:
+      - continuation
       title: MissingHookCheck
-      description: Continue a check of missing hooks after the last handled repository.
+      description: Consent from the pending count or the last completed batch.
     MobileDeviceRegistration:
       properties:
         platform:
