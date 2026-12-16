@@ -645,6 +645,26 @@ def _unique_tracker_name(db: Session, *, base_name: str, account_id: str) -> str
     return candidate
 
 
+class TrackerRegistrationBody(BaseModel):
+    """Document the JSON parsed by register_tracker, including legacy config."""
+
+    name: str
+    type: str
+    url: str | None = None
+    auth_type: str = "api_token"
+    api_key: str | None = Field(
+        None,
+        description="Required for API tokens",
+        json_schema_extra={"writeOnly": True},
+    )
+    github_installation_id: int | str | None = Field(
+        None, description="Required for GitHub App and OAuth App connections"
+    )
+    connection_details: dict[str, Any] | None = None
+    config: dict[str, Any] | None = None
+    scope_rules: list[dict[str, Any]] | None = None
+
+
 class TrackerCreateResponse(BaseModel):
     """Response model for tracker creation."""
 
@@ -659,6 +679,16 @@ class TrackerCreateResponse(BaseModel):
     "/trackers",
     status_code=status.HTTP_201_CREATED,
     response_model=TrackerCreateResponse,
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {
+                    "schema": TrackerRegistrationBody.model_json_schema()
+                }
+            },
+        }
+    },
 )
 @require_permission("create_trackers")
 async def register_tracker(
