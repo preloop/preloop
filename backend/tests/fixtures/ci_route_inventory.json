@@ -822,6 +822,8 @@
   "POST /api/v1/work-selections/{selection_id}/apply": "deny",
   "POST /api/v1/work/link": "deny",
   "POST /api/v1/work/resolve": "deny",
+  "POST /api/v1/work/trackers/preset-preview": "deny",
+  "POST /api/v1/work/trackers/preview": "deny",
   "POST /api/v1/work/trackers/{tracker_id}/hooks/{project_id}": "deny",
   "POST /approval/{request_id}/{route}": "deny",
   "POST /gemini/v1beta/models/{model_name:path}:generateContent": "deny",

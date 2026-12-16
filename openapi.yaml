@@ -10607,6 +10607,77 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/work/trackers/preview:
+    post:
+      tags:
+      - Trackers
+      summary: Preview Tracker Scope
+      description: Compare proposed and saved project rules without contacting the
+        provider.
+      operationId: preview_tracker_scope_api_v1_work_trackers_preview_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TrackerDraft'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrackerPreview'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/work/trackers/preset-preview:
+    post:
+      tags:
+      - Trackers
+      summary: Preview Tracker Preset
+      description: Evaluate the bound preset without creating a flow, key or execution.
+      operationId: preview_tracker_preset_api_v1_work_trackers_preset_preview_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PresetDraft'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PresetPreview'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/work/trackers:
     get:
       tags:
@@ -50840,6 +50911,42 @@ components:
       required:
       - file
       title: Body_validate_policy_api_v1_policies_validate_post
+    BoundTarget:
+      properties:
+        kind:
+          type: string
+          enum:
+          - issue
+          - pull_request
+          title: Kind
+        issue_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Issue Id
+        project_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Project Id
+        number:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Number
+        tracker_id:
+          type: string
+          format: uuid
+          title: Tracker Id
+      additionalProperties: false
+      type: object
+      required:
+      - kind
+      - tracker_id
+      title: BoundTarget
+      description: Require the tracker displayed alongside the target.
     BrowserScreenshotIn:
       properties:
         content_type:
@@ -77835,6 +77942,39 @@ components:
       - hours
       title: PrecheckSinceHours
       description: A fixed look-back window.
+    PresetDraft:
+      properties:
+        preset_slug:
+          type: string
+          enum:
+          - pull-request-reviewer
+          - automated-issue-implementation
+          - issue-triage-assistant
+          title: Preset Slug
+        target:
+          anyOf:
+          - $ref: '#/components/schemas/BoundTarget'
+          - type: 'null'
+        targets:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/BoundTarget'
+            type: array
+            maxItems: 25
+            minItems: 1
+          - type: 'null'
+          title: Targets
+        confirm_create:
+          type: boolean
+          const: false
+          title: Confirm Create
+          default: false
+      additionalProperties: false
+      type: object
+      required:
+      - preset_slug
+      title: PresetDraft
+      description: This request can never confirm dispatch or create a flow.
     PresetGitSummary:
       properties:
         enabled:
@@ -77848,6 +77988,67 @@ components:
       type: object
       title: PresetGitSummary
       description: Only badges shown by the picker.
+    PresetPreview:
+      properties:
+        revision:
+          type: string
+          title: Revision
+        mode:
+          type: string
+          enum:
+          - create
+          - run
+          - disabled
+          title: Mode
+        flow_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Flow Id
+        flow_name:
+          type: string
+          title: Flow Name
+        sign_in:
+          type: string
+          title: Sign In
+        target:
+          type: string
+          title: Target
+        runner:
+          type: string
+          title: Runner
+        model:
+          type: string
+          title: Model
+        model_missing:
+          type: boolean
+          title: Model Missing
+        authorization:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+        samples:
+          items:
+            $ref: '#/components/schemas/ToolSample'
+          type: array
+          title: Samples
+      type: object
+      required:
+      - revision
+      - mode
+      - flow_id
+      - flow_name
+      - sign_in
+      - target
+      - runner
+      - model
+      - model_missing
+      - authorization
+      - samples
+      title: PresetPreview
+      description: Execution identity and sample effects, without downstream writes.
     PreviewRequest:
       properties:
         subject:
@@ -78503,6 +78704,31 @@ components:
       - updated_at
       title: ProjectResponse
       description: Response model for project data.
+    ProjectSample:
+      properties:
+        organization:
+          type: string
+          maxLength: 255
+          minLength: 1
+          title: Organization
+        identifier:
+          type: string
+          maxLength: 255
+          minLength: 1
+          title: Identifier
+        slug:
+          anyOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Slug
+      additionalProperties: false
+      type: object
+      required:
+      - organization
+      - identifier
+      title: ProjectSample
+      description: An identity already returned by discovery, never looked up by name.
     ProjectTransferReceipt:
       properties:
         project_id:
@@ -85687,6 +85913,49 @@ components:
       - next_run_times
       title: SchedulePreviewResponse
       description: Computed preview of a schedule trigger configuration.
+    ScopeComparison:
+      properties:
+        saved:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Saved
+        proposed:
+          type: boolean
+          title: Proposed
+      type: object
+      required:
+      - saved
+      - proposed
+      title: ScopeComparison
+      description: Whether a supplied project falls within each scope.
+    ScopeRule:
+      properties:
+        scope_type:
+          type: string
+          enum:
+          - ORGANIZATION
+          - PROJECT
+          title: Scope Type
+        rule_type:
+          type: string
+          enum:
+          - INCLUDE
+          - EXCLUDE
+          title: Rule Type
+        identifier:
+          type: string
+          maxLength: 255
+          minLength: 1
+          title: Identifier
+      additionalProperties: false
+      type: object
+      required:
+      - scope_type
+      - rule_type
+      - identifier
+      title: ScopeRule
+      description: Match the persisted string values used by project_scope_denial.
     ScopeType:
       type: string
       enum:
@@ -92409,6 +92678,34 @@ components:
         rule editor''s tool picker need the tool''s identity and its configuration
 
         only, and the full catalogue is several times larger.'
+    ToolSample:
+      properties:
+        action:
+          type: string
+          title: Action
+        outcome:
+          type: string
+          enum:
+          - allowed
+          - approval_required
+          - blocked
+          - indeterminate
+          title: Outcome
+        rule:
+          type: string
+          title: Rule
+        workflow:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Workflow
+      type: object
+      required:
+      - action
+      - outcome
+      - rule
+      title: ToolSample
+      description: Safe projection of the decision on a single sample call.
     ToolSummaryResponse:
       properties:
         missing_tool:
@@ -92625,6 +92922,87 @@ components:
       - id
       title: TrackerCreateResponse
       description: Response model for tracker creation.
+    TrackerDraft:
+      properties:
+        provider:
+          $ref: '#/components/schemas/TrackerType'
+        tracker_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tracker Id
+        rules:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/ScopeRule'
+            type: array
+            maxItems: 20000
+          - type: 'null'
+          title: Rules
+        samples:
+          items:
+            $ref: '#/components/schemas/ProjectSample'
+          type: array
+          maxItems: 5
+          title: Samples
+        preferred:
+          type: string
+          maxLength: 255
+          title: Preferred
+          default: ''
+      additionalProperties: false
+      type: object
+      required:
+      - provider
+      title: TrackerDraft
+      description: Only proposed identifiers cross this boundary, never tracker credentials.
+    TrackerPreview:
+      properties:
+        revision:
+          type: string
+          title: Revision
+        authorization:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+        samples:
+          items:
+            $ref: '#/components/schemas/ScopeComparison'
+          type: array
+          title: Samples
+        project:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Project
+        saved_includes:
+          type: integer
+          title: Saved Includes
+          default: 0
+        saved_excludes:
+          type: integer
+          title: Saved Excludes
+          default: 0
+        saved_organizations:
+          type: integer
+          title: Saved Organizations
+          default: 0
+        flows:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Flows
+      type: object
+      required:
+      - revision
+      - authorization
+      - samples
+      title: TrackerPreview
+      description: Scope and grant version, independent of upstream permissions.
     TrackerResponse:
       properties:
         name:

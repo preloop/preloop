@@ -477,6 +477,39 @@ class CRUDTracker(CRUDBase[Tracker]):
             query = query.filter(Tracker.is_deleted.is_(False))
         return query.first()
 
+    def preview_project(
+        self, db: Session, account_id: Any, tracker_id: Any, preferred: str
+    ) -> models.Project | None:
+        """Choose a visible example, never substituting a missing request."""
+        project = models.Project
+        query = visible_projects(db, account_id).filter(models.Tracker.id == tracker_id)
+        if preferred:
+            query = query.filter(
+                or_(
+                    cast(project.id, String) == preferred,
+                    project.identifier == preferred,
+                )
+            )
+        return query.order_by(project.name, project.id).first()
+
+    def affected_flow_names(
+        self, db: Session, account_id: Any, tracker_id: Any
+    ) -> list[str]:
+        """Only show active user-visible tracker bindings in a reconnect preview."""
+        flow = models.Flow
+        rows: Query = (
+            db.query(flow.name)
+            .filter(
+                flow.account_id == account_id,
+                flow.trigger_event_source == str(tracker_id),
+                ~flow.builtin_agent,
+                ~flow.is_preset,
+                flow.retired_at.is_(None),
+            )
+            .order_by(flow.name, flow.id)
+        )
+        return [name for (name,) in rows]
+
     def delete_scope_rules(self, db: Session, *, tracker_id: str) -> None:
         """Delete all scope rules for a tracker."""
         from ..models.tracker_scope_rule import TrackerScopeRule

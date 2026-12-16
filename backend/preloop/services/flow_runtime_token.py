@@ -9,6 +9,7 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from preloop.models import models
 from preloop.models.crud import (
     crud_account,
     crud_api_key,
@@ -189,6 +190,23 @@ def execution_model_id(
     return str(flow_model_id) if flow_model_id else None
 
 
+def flow_runtime_owner(
+    db: Session, account: models.Account, owner_user_id: UUID | str | None = None
+) -> models.User | None:
+    """Resolve the runtime owner for token creation and read-only previews."""
+    if owner_user_id is not None:
+        owner = crud_user.get(db, id=owner_user_id)
+        if not owner or owner.account_id != account.id or not owner.is_active:
+            return None
+        return owner
+    if account.primary_user_id:
+        primary = crud_user.get(db, id=account.primary_user_id)
+        if primary and primary.is_active:
+            return primary
+    users = crud_user.get_by_account(db, account_id=str(account.id))
+    return next((user for user in users if user.is_active), None)
+
+
 def create_flow_runtime_token(
     db: Session,
     *,
@@ -233,24 +251,7 @@ def create_flow_runtime_token(
             ):
                 return None, None
             live_owner(db, thread, attempt_id=attempt_id)
-        principal_user = None
-        if owner_user_id is not None:
-            principal_user = crud_user.get(db, id=owner_user_id)
-            if (
-                not principal_user
-                or principal_user.account_id != account.id
-                or not principal_user.is_active
-            ):
-                return None, None
-        if principal_user is None and account.primary_user_id:
-            principal_user = crud_user.get(db, id=account.primary_user_id)
-            if principal_user and not principal_user.is_active:
-                principal_user = None
-
-        if not principal_user:
-            users = crud_user.get_by_account(db, account_id=account_id)
-            principal_user = next((user for user in users if user.is_active), None)
-
+        principal_user = flow_runtime_owner(db, account, owner_user_id)
         if not principal_user:
             logger.warning(
                 "No active users found for account %s, cannot create API token",

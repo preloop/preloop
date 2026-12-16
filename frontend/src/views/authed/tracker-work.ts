@@ -22,6 +22,12 @@ import {
   syncTracker,
 } from '../../api';
 import { confirmDialog } from '../../components/confirm-dialog';
+import {
+  presetEvidence,
+  previewPreset,
+  previewStyles,
+  type PresetPreview,
+} from '../../components/tracker-preview';
 import { openRunPresetDialog } from '../../components/run-preset-dialog';
 import '../../components/console-windowed-list';
 import '../../components/delivery-report-policy-settings';
@@ -50,7 +56,6 @@ import {
   issueHref,
   issuePath,
   providers,
-  previewRule,
   readDetail,
   root,
   safeSubject,
@@ -65,6 +70,7 @@ const anchors = new WeakMap<ConsoleReadCache, Map<string, ListAnchor>>();
 const styles = [
   unsafeCSS(consoleStyles),
   consoleDialogStyles,
+  previewStyles,
   css`
     :host {
       display: block;
@@ -644,7 +650,8 @@ export class TrackerWork extends LitElement {
   @state() private grant?: BitbucketConnectionStatus | JiraConnectionStatus;
   @state() private grantFailed = false;
   @state() private manual?: { url: string; events: string[]; secret?: string };
-  @state() private ruleSamples: string[] = [];
+  @state() private triagePreview?: PresetPreview | null;
+  private sampleRequest?: AbortController;
   @state() private policy = '';
   @state() private selected = new Set<string>();
   @state() private dialog = '';
@@ -782,6 +789,8 @@ export class TrackerWork extends LitElement {
     super.disconnectedCallback();
   }
   private release(): void {
+    this.sampleRequest?.abort();
+    this.triagePreview = undefined;
     this.lifetime.abort();
     window.clearTimeout(this.timer);
     this.pager?.disconnect();
@@ -1181,6 +1190,9 @@ export class TrackerWork extends LitElement {
       root +
         '?dialog=connect&edit=' +
         id +
+        (this.tracker && this.project
+          ? '&project=' + encodeURIComponent(this.project)
+          : '') +
         '&returnTo=' +
         encodeURIComponent(location.pathname + location.search + location.hash)
     );
@@ -1192,6 +1204,7 @@ export class TrackerWork extends LitElement {
       issue_id: row.issue_id || row.id,
     }));
     void openRunPresetDialog({
+      trackers: rows.map((row) => row.tracker_id || this.tracker),
       presetSlug: implement
         ? 'automated-issue-implementation'
         : 'issue-triage-assistant',
@@ -2134,7 +2147,7 @@ export class TrackerWork extends LitElement {
       ${!pull && can('execute_flows') ? this.checkbox(row) : nothing}
       ${link ? html`<a class="grow" href=${link} rel="noopener noreferrer" @pointerenter=${warm} @focus=${warm}>${subject}</a>` : html`<span class="grow">${subject}</span>`}
       ${chip(row.draft ? 'Draft' : row.status || row.state)}
-      ${can('execute_flows') ? html`<button @click=${() => (pull ? openRunPresetDialog({ presetSlug: 'pull-request-reviewer', target: { kind: 'pull_request', project_id: row.project_id, number: row.number! }, issueKey: '#' + row.number, role: 'reviewer' }) : this.presets([row], true))}>${pull ? 'Run reviewer' : 'Run implementer'}</button>` : nothing}
+      ${can('execute_flows') ? html`<button @click=${() => (pull ? openRunPresetDialog({ trackers: [this.tracker], presetSlug: 'pull-request-reviewer', target: { kind: 'pull_request', project_id: row.project_id, number: row.number! }, issueKey: '#' + row.number, role: 'reviewer' }) : this.presets([row], true))}>${pull ? 'Run reviewer' : 'Run implementer'}</button>` : nothing}
     </div>`;
   }
   private evidenceRow(row: WorkItem): TemplateResult {
@@ -2457,15 +2470,19 @@ export class TrackerWork extends LitElement {
       ${!this.issue && can('view_issues') ? link(issuePath('similar', this.project), 'Similar issues', 'list-ul') : nothing}
     </aside>`;
   }
-  private async issueRules(row: WorkItem): Promise<void> {
-    const samples = await Promise.all([
-      previewRule('get_issue', 'Read issue', { issue: row.key }),
-      previewRule('add_comment', 'Post comment', {
-        target: row.key,
-        comment: 'Triage',
-      }),
-    ]);
-    if (this.active && this.detail?.id === row.id) this.ruleSamples = samples;
+  private async issueRules(row: WorkItem, open: boolean): Promise<void> {
+    this.sampleRequest?.abort();
+    this.triagePreview = undefined;
+    if (!open) return;
+    const request = (this.sampleRequest = new AbortController());
+    const result = await previewPreset(
+      'issue-triage-assistant',
+      [{ kind: 'issue', issue_id: row.id }],
+      [this.tracker],
+      request.signal
+    ).catch(() => null);
+    if (!request.signal.aborted && this.active && this.detail?.id === row.id)
+      this.triagePreview = result;
   }
   private body(): unknown {
     const row = this.detail;
@@ -2492,17 +2509,23 @@ export class TrackerWork extends LitElement {
                   can('execute_flows')
                     ? html`<details
                         @toggle=${(event: Event) => {
-                          if ((event.target as HTMLDetailsElement).open)
-                            void this.issueRules(row);
+                          void this.issueRules(
+                            row,
+                            (event.target as HTMLDetailsElement).open
+                          );
                         }}
                       >
-                        <summary>What this allows</summary>
-                        <p>Current rules for your sign-in</p>
-                        ${this.ruleSamples.length ? this.ruleSamples.map((sample) => html`<p>${sample}</p>`) : html`<span class="stroke"></span>`}
-                        <p>
-                          Flow access · Cannot tell yet. The preset uses its own
-                          sign-in and tools.
-                        </p>
+                        <summary>Triage access</summary>
+                        ${
+                          this.triagePreview
+                            ? presetEvidence(this.triagePreview)
+                            : this.triagePreview === null
+                              ? html`<p role="status">
+                                  Cannot tell yet. Check access to this tracker
+                                  and preset.
+                                </p>`
+                              : html`<span class="stroke"></span>`
+                        }
                       </details>`
                     : nothing
                 }`

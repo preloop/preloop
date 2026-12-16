@@ -256,6 +256,8 @@ export class TrackersView extends LitElement {
     this.bitbucketConnectHandle = this.jiraConnectHandle = null;
     this.bitbucketReconnectTrackerId = this.jiraReconnectTrackerId = null;
     this.githubError = this.bitbucketError = this.jiraError = null;
+    this.returnTo = '';
+    this.requestedProject = '';
     this.launchingTracker = true;
     this._openAddTrackerForm();
     signal.addEventListener(
@@ -392,7 +394,7 @@ export class TrackersView extends LitElement {
     this.bitbucketError = null;
   }
 
-  private returnTo = '';
+  @state() private returnTo = '';
   @state() private requestedProject = '';
   private async openConnection(): Promise<void> {
     const entry = (this.entry = location.href);
@@ -424,6 +426,7 @@ export class TrackersView extends LitElement {
       }
     }
     const edit = params.get('edit');
+    const session = currentConsoleSession();
     if (edit && can('edit_trackers')) {
       try {
         const tracker = await workRequest<Tracker>(
@@ -432,15 +435,23 @@ export class TrackersView extends LitElement {
         if (
           !this.isConnected ||
           entry !== this.entry ||
-          !currentConsoleSession()?.enabled
+          !session?.enabled ||
+          currentConsoleSession()?.cache !== session.cache
         )
           return;
         const { jira_manual_webhook: _manual, ...connection } =
           tracker as Tracker & { jira_manual_webhook?: unknown };
         this.editingTracker = connection;
       } catch {
-        this.githubError = 'We could not verify this connection.';
+        if (
+          entry === this.entry &&
+          this.isConnected &&
+          currentConsoleSession()?.cache === session?.cache
+        )
+          this.githubError = 'We could not verify this connection.';
       }
+    } else if (edit) {
+      this.githubError = 'You cannot edit this tracker.';
     } else if (params.get('dialog') === 'connect') this.isAddingTracker = true;
   }
   private draftKey(): string {
@@ -530,6 +541,7 @@ export class TrackersView extends LitElement {
               </p>`
             : ''
       }
+      ${this.returnTo && (!open || !allowed) ? html`<sl-button @click=${() => this.closeConnection(new CustomEvent('close-modal'))}>Return without changes</sl-button>` : ''}
       <unlocked-tools-review-dialog
         .open=${this.showUnlockReview}
         .toolNames=${this.unlockReviewToolNames}
