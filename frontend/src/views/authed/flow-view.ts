@@ -491,7 +491,8 @@ export class FlowView extends LitElement {
         }
         .flow-actions {
           display: flex;
-          flex-wrap: wrap;
+          flex-wrap: nowrap;
+          flex: none;
           gap: var(--sl-spacing-small);
           align-items: center;
           justify-content: flex-end;
@@ -707,9 +708,6 @@ export class FlowView extends LitElement {
           .flow-grid {
             grid-template-columns: minmax(0, 1fr);
           }
-          .flow-related {
-            order: -1;
-          }
         }
         @media (max-width: 767px) {
           .flow-head {
@@ -877,6 +875,7 @@ export class FlowView extends LitElement {
   @state() private casesTotal: number | null = null;
   @state() private casesFailed = false;
   private casesRead?: AbortController;
+  private casesFlowId?: string;
   @state() private editStep: 1 | 2 | 3 = 1;
   @state() private editReview: FlowEditReview | null = null;
   @state() private editBusy = false;
@@ -975,6 +974,18 @@ export class FlowView extends LitElement {
       let flow: Flow;
       this.loadProblem = null;
       this.resetEdit();
+      // Cases need only the flow id: read them beside the flow, not after.
+      if (this.consolePage && !this.isEditing) {
+        if (this.casesFlowId !== this.flowId) {
+          // Another flow: start from its newest cases, all results.
+          this.casesFlowId = this.flowId;
+          this.casesFilter = 'all';
+          this.casesPage = 0;
+        }
+        this.cases = null;
+        this.casesTotal = null;
+        void this.loadCases(generation);
+      }
       try {
         flow = await this.readFlow(this.flowId, generation);
       } catch (error) {
@@ -1002,7 +1013,6 @@ export class FlowView extends LitElement {
 
       if (!this.isEditing) {
         void this.loadScheduleNextRuns();
-        if (this.consolePage) void this.loadCases(generation);
         void getFlowExecutions({ flowId: this.flowId, limit: 10 })
           .then((executions) => {
             if (generation !== this.flowLoadGeneration) return;
@@ -1120,22 +1130,45 @@ export class FlowView extends LitElement {
     const controller = (this.casesRead = new AbortController());
     this.casesFailed = false;
     const filter = CASE_FILTERS.find((f) => f.id === this.casesFilter)!;
-    try {
-      const page = await getFlowExecutionsPage({
+    const load = (signal: AbortSignal) =>
+      getFlowExecutionsPage({
         flowId,
         limit: CASES_PAGE_SIZE,
         skip: this.casesPage * CASES_PAGE_SIZE,
         status: filter.statuses.length ? [...filter.statuses] : undefined,
-        signal: controller.signal,
+        signal,
       });
-      if (controller.signal.aborted || generation !== this.flowLoadGeneration)
-        return;
+    const stale = () =>
+      controller.signal.aborted || generation !== this.flowLoadGeneration;
+    try {
+      // Recent cases are warm: a saved page paints at once and the server
+      // read replaces it, so a return visit never waits on the count.
+      const cache = currentConsoleSession()?.cache;
+      let page: Awaited<ReturnType<typeof load>>;
+      if (cache) {
+        const { hit, refresh } = cache.read(
+          {
+            resource: 'flow-cases',
+            filters: { flow: flowId, result: filter.id },
+            cursor: String(this.casesPage),
+          },
+          load,
+          controller.signal
+        );
+        if (hit && !stale()) {
+          this.cases = hit.value.rows;
+          this.casesTotal = hit.value.total;
+        }
+        page = await refresh;
+      } else {
+        page = await load(controller.signal);
+      }
+      if (stale()) return;
       this.cases = page.rows;
       this.casesTotal = page.total;
     } catch {
-      if (controller.signal.aborted || generation !== this.flowLoadGeneration)
-        return;
-      this.casesFailed = true;
+      if (stale()) return;
+      if (this.cases === null) this.casesFailed = true;
     }
   }
 
@@ -1905,17 +1938,6 @@ export class FlowView extends LitElement {
             : nothing
         }
         ${
-          loading
-            ? nothing
-            : html`<resource-actions
-                menu-only
-                data-testid="flow-more"
-                .actions=${this.getFlowActions().filter(
-                  (action) => action.id !== 'edit'
-                )}
-              ></resource-actions>`
-        }
-        ${
           canEdit
             ? html`<sl-button
                 variant="primary"
@@ -1930,6 +1952,17 @@ export class FlowView extends LitElement {
                 href=${runsHref}
                 >Open runs</sl-button
               >`
+        }
+        ${
+          loading
+            ? nothing
+            : html`<resource-actions
+                menu-only
+                data-testid="flow-more"
+                .actions=${this.getFlowActions().filter(
+                  (action) => action.id !== 'edit'
+                )}
+              ></resource-actions>`
         }
       </div>
     </header>`;
@@ -2190,9 +2223,9 @@ export class FlowView extends LitElement {
             ></flow-conversation-list>`
           : nothing
       }
-      ${this.renderFailingSince()}
+      ${this.renderFailingSince()} ${this.renderCases()}
+      ${this.renderSkippedTriggers()}
       <flow-ci-health-card .flowId=${this.flowId || ''}></flow-ci-health-card>
-      ${this.renderCases()} ${this.renderSkippedTriggers()}
     `;
   }
 

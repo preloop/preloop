@@ -2,6 +2,8 @@ import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import './flow-view';
 import { setNewConsoleForTest } from '../../utils/console-preferences';
+import { setConsoleSession } from '../../console-session';
+import { ConsoleReadCache } from '../../console-read-cache';
 import type { FlowView } from './flow-view';
 
 /** Synthetic data only. */
@@ -240,6 +242,54 @@ describe('FlowView in the new console', () => {
     expect(
       q(el, '[data-case-filter="failed"]')!.getAttribute('aria-pressed')
     ).to.equal('true');
+  });
+
+  it('paints saved flow and cases at once on a return visit, then refreshes', async () => {
+    const cache = new ConsoleReadCache({
+      person: 'p',
+      effectivePerson: 'p',
+      account: 'a',
+      scope: 's',
+      accessRevision: 'r',
+    });
+    setConsoleSession({ enabled: true, permissions: null, cache });
+    let hold = false;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    fetch = stubApi({
+      runs: () => ({ rows: RUNS, total: 2 }),
+      flow: async () => {
+        if (hold) await held;
+        return json(FLOW);
+      },
+    });
+    try {
+      const first = await mount();
+      await waitUntil(() => (first as any).cases?.length === 2);
+      first.remove();
+      hold = true;
+      fetch.restore();
+      fetch = stubApi({
+        runs: () => {
+          throw new Error('not yet');
+        },
+        flow: async () => {
+          await held;
+          return json(FLOW);
+        },
+      });
+      const second = await mount();
+      await second.updateComplete;
+      // Before any read resolves: the saved flow and its saved cases.
+      expect(text(q(second, '[data-testid="flow-title"]'))).to.equal(
+        'Review every pull request'
+      );
+      await waitUntil(() => (second as any).cases?.length === 2);
+      expect((second as any).casesFailed).to.equal(false);
+    } finally {
+      release();
+      setConsoleSession(null);
+    }
   });
 
   it('says the flow waits for its first event and links the trigger', async () => {

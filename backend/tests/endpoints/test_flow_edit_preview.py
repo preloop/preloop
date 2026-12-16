@@ -257,6 +257,10 @@ def test_tool_change_decides_samples_for_the_draft_with_the_evaluator(
     assert removed["reason"] == "outside"
     assert removed["preview"]["outcome"] == "blocked"
     assert removed["preview"]["controlling"]["key"] == "flow_tools"
+    # A default-off built-in the draft lists is not refused as disabled: a
+    # flow run's allow-list opts into it, as at the gateway.
+    proposed = samples["propose_flow_change"]["preview"]["stages"]
+    assert {s["key"]: s["outcome"] for s in proposed}["enabled"] == "pass"
     kept = samples["get_pull_request"]
     stages = {s["key"]: s["outcome"] for s in kept["preview"]["stages"]}
     assert stages["flow_tools"] == "pass"
