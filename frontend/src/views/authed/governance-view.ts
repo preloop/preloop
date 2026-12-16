@@ -1,3 +1,4 @@
+import { readPinOptions, pinControl } from '../../components/pin-view';
 import {
   mountReports,
   reportStyles,
@@ -1519,6 +1520,7 @@ class WeeklyFindings extends ReportsPage<WeeklyRow, WeeklyRow> {
       this.bind(
         FINDINGS,
         {
+          ...readPinOptions('weekly'),
           ...(run ? { run_id: run } : {}),
           ...(category && category in SECTIONS
             ? {
@@ -1787,7 +1789,7 @@ class WeeklyFindings extends ReportsPage<WeeklyRow, WeeklyRow> {
       selectField(label, String(this.filters[key] ?? ''), options, (v) =>
         this.filter(key, v)
       );
-    const filters = html`${filter('State', 'state', { '': 'Any state', open: 'Open', reviewed: 'Reviewed', dismissed: 'Dismissed' })}
+    const filters = html`${pinControl('weekly', { ...this.filters, q: undefined })}${filter('State', 'state', { '': 'Any state', open: 'Open', reviewed: 'Reviewed', dismissed: 'Dismissed' })}
       <details class="advanced">
         <summary>Filters</summary>
         <div class="actions">

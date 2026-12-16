@@ -1,3 +1,4 @@
+import { pinControl } from '../../components/pin-view';
 import { agentsRoute } from './agent-routes';
 import '../../components/view-header';
 import '../../components/copilot-activity-panel';
@@ -466,21 +467,26 @@ export class AgentInventory extends AgentCollection<AgentRow> {
       ${this.review()}
       <div class="bar">
         ${this.search(agentsRoute.filters[0])}
-        ${this.filterButton([f.kind, f.owner, f.seen, f.source, f.coverage, f.state].filter(Boolean).length)}
-        <div class="quick" ?data-open=${this.filtersOpen}>
-          ${this.pick('state', 'All states', [
-            ['active', 'Active'],
-            ['suspended', 'Paused'],
-            ['decommissioned', 'Decommissioned'],
-            ['discovered', 'Discovered'],
-            ['ignored', 'Ignored'],
-          ])}
-          <sl-button
-            size="small"
-            @click=${() => this.change('group', f.group ? '' : 'true')}
-            >${f.group ? 'Ungroup' : 'Group by kind'}</sl-button
-          >
-        </div>
+        ${this.pick('state', 'All states', [
+          ['active', 'Active'],
+          ['suspended', 'Paused'],
+          ['decommissioned', 'Decommissioned'],
+          ['discovered', 'Discovered'],
+          ['ignored', 'Ignored'],
+        ])}
+        <sl-button
+          size="small"
+          @click=${() => (this.filtersOpen = !this.filtersOpen)}
+          aria-expanded=${String(this.filtersOpen)}
+          >Filters
+          ${[f.kind, f.owner, f.seen, f.source, f.coverage].filter(Boolean).length || ''}</sl-button
+        >
+        <sl-button
+          size="small"
+          @click=${() => this.change('group', f.group ? '' : 'true')}
+          >${f.group ? 'Ungroup' : 'Group by kind'}</sl-button
+        >
+        ${pinControl('agents', { ...f, query: undefined, kind: undefined, kinds: f.kind })}
         ${this.count('agents')}
         ${
           this.filtersOpen

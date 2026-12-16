@@ -1,3 +1,5 @@
+import { isNewConsole } from '../../utils/console-preferences';
+import { pinControl, readPinOptions } from '../../components/pin-view';
 import { consoleHref, legacyConsolePath } from '../../console-route-aliases';
 import { claimedBadge } from '../../utils/claimed-identity';
 import { getDiscoveryDevices } from '../../discovery-devices-api';
@@ -276,6 +278,7 @@ export class DeviceFleetView extends LitElement {
    * Present extensions per device fingerprint. Null when the viewer may not
    * read the inventory or the counts could not be loaded: no column then.
    */
+  @state() private loadingCounts = false;
   @state() private extensionCounts: Map<string, DeviceExtensionCounts> | null =
     null;
   @state() private roster: FleetRoster | null = null;
@@ -312,7 +315,9 @@ export class DeviceFleetView extends LitElement {
     // Keep host/person searches and map scope out of copied URLs.
     const saved = history.state?.fleetList;
     this.search = typeof saved?.search === 'string' ? saved.search : '';
-    this.mapIncludeIdle = saved?.idle === true;
+    const options = readPinOptions('devices');
+    if (options.window) this.mapWindow = options.window as FleetMapWindow;
+    this.mapIncludeIdle = saved?.idle ?? options.idle === '1';
     this.mapUsers = Array.isArray(saved?.users) ? saved.users : [];
     this.mapUserIds = Array.isArray(saved?.userIds) ? saved.userIds : [];
     this.runnerState = choice('runner', RUNNER_STATES);
@@ -935,6 +940,7 @@ export class DeviceFleetView extends LitElement {
    * Extensions column.
    */
   private async loadExtensionCounts(signal: AbortSignal): Promise<void> {
+    this.loadingCounts = true;
     try {
       const access = await extensionAccess();
       if (signal.aborted) return;
@@ -946,6 +952,8 @@ export class DeviceFleetView extends LitElement {
       if (!signal.aborted) this.extensionCounts = counts;
     } catch {
       if (!signal.aborted) this.extensionCounts = null;
+    } finally {
+      if (!signal.aborted) this.loadingCounts = false;
     }
   }
   /** The map is its own request, so a slow graph never holds the table. */
@@ -1371,6 +1379,18 @@ export class DeviceFleetView extends LitElement {
     if (this.view === 'canvas') return this.renderMap();
     const page = this.page;
     if (!page) return nothing;
+    if (this.extensionFilter && !this.extensionCounts && isNewConsole())
+      return this.loadingCounts
+        ? html`<sl-skeleton
+            aria-label="Loading extension counts"
+            effect="none"
+          ></sl-skeleton>`
+        : html`<p role="status">
+            Extension counts are unavailable for this filter.
+            <button @click=${() => (this.extensionFilter = '')}>
+              Clear filter
+            </button>
+          </p>`;
     const firstDevice = html`<span
         >No devices yet. A device appears when a runner registers on it or a
         collector reports from it.</span
@@ -1471,6 +1491,7 @@ export class DeviceFleetView extends LitElement {
               </label>`
             : nothing
         }
+        ${pinControl('devices', { runner: this.runnerState, agents: this.governance, roster: this.rosterState, inventory: this.extensionFilter, attention: this.attention, sort: this.sortKey, desc: this.sortDescending ? '1' : '', view: this.view })}
         <span class="count" aria-live="polite"
           >${filtered ? `${devices.length} of ${page.total}` : page.total}
           device${page.total === 1 ? '' : 's'}</span
@@ -2287,7 +2308,25 @@ ${JSON.stringify(finding.evidence, null, 2)}</pre>
               >`
             : nothing
         }
-        ${!onDevice && this.tab === 'devices' ? html`<div slot="main-column">${this.renderViewSwitch()}</div>` : nothing}
+        ${
+          !onDevice && this.tab === 'devices'
+            ? html`<div slot="main-column">
+                ${this.renderViewSwitch()}
+                ${
+                  this.view === 'canvas'
+                    ? pinControl('devices', {
+                        view: 'canvas',
+                        window: this.mapWindow,
+                        idle: this.mapIncludeIdle ? '1' : '0',
+                        restricted:
+                          this.mapUsers.length > 0 ||
+                          this.mapUserIds.length > 0,
+                      })
+                    : nothing
+                }
+              </div>`
+            : nothing
+        }
         <div slot="description">
           ${
             device

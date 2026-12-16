@@ -1,4 +1,4 @@
-import { directoryColumns, pendingSetActions } from './tools-route';
+import { pinControl } from './pin-view';
 import { html, css, LitElement, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { pageTitle } from '../utils/page-title';
@@ -1315,6 +1315,7 @@ export class ToolSetDirectory extends LitElement {
                   ],
                   (key) => this.changeFilter('state', key)
                 )}
+                ${pinControl('sets', { state: this.stateFilter, sort: this.sort })}
                 <span class="count" role="status"
                   >${count ? count.matched + ' of ' + count.total + ' tool sets' : html`<sl-skeleton data-skeleton-count effect="none"></sl-skeleton>`}</span
                 >

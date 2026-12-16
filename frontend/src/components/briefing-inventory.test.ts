@@ -44,6 +44,26 @@ function json(body: unknown, status = 200): Response {
 }
 
 describe('Home Inventory body', () => {
+  it('keeps a pinned empty tab and refuses an unavailable sort instead of opening a populated tab', async () => {
+    const el = await fixture<BriefingInventory>(
+      html`<briefing-inventory
+        .selection=${{ tab: 'flows', sort: 'runs', direction: 'desc' }}
+        .data=${env({ counts: { agents: 20, flows: 0 }, sorts: { agents: ['name'], flows: ['runs', 'name'] } })}
+      ></briefing-inventory>`
+    );
+    expect(
+      el
+        .shadowRoot!.querySelector('[aria-selected=true]')
+        ?.getAttribute('data-tab')
+    ).to.equal('flows');
+    el.data = env({
+      counts: { agents: 20, flows: 10 },
+      sorts: { agents: ['name'], flows: ['name'] },
+    });
+    await el.updateComplete;
+    expect(el.shadowRoot!.textContent).to.contain('no longer available');
+    expect(fetch.called).to.be.false;
+  });
   let fetch: sinon.SinonStub;
   beforeEach(() => {
     localStorage.setItem('accessToken', 'test-only');

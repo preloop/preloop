@@ -1,3 +1,4 @@
+import { pinControl } from './pin-view';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { keyed } from 'lit/directives/keyed.js';
 import { repeat } from 'lit/directives/repeat.js';
@@ -212,6 +213,9 @@ export function chooseTab(
 export class BriefingInventory extends LitElement {
   @property({ attribute: false }) data?: CountsRead;
   @property({ type: String }) range: BriefingRange = '30d';
+  @property({ attribute: false }) selection?: Record<string, string>;
+  private pinnedTab?: InventoryTab;
+  @state() private unavailable = false;
   @state() private tab: InventoryTab | null = null;
   @state() private sorts: Partial<Record<InventoryTab, string>> = {};
   @state() private page?: PageRead;
@@ -419,6 +423,12 @@ export class BriefingInventory extends LitElement {
     this.sorts = saved.sort ?? {};
     this.directions = saved.directions ?? {};
     this.remembered = saved.tab;
+    if (this.selection) {
+      const { tab, sort, direction } = this.selection;
+      this.pinnedTab = INVENTORY_TABS.find((t) => t === tab);
+      this.sorts = { ...this.sorts, [tab]: sort };
+      this.directions = { ...this.directions, [tab]: direction };
+    }
     window.addEventListener('resize', this.onResize);
   }
 
@@ -469,7 +479,22 @@ export class BriefingInventory extends LitElement {
       (changed.has('data') || changed.has('range') || changed.has('cap')) &&
       this.data
     ) {
-      const tab = chooseTab(this.data.details, this.tab ?? this.remembered);
+      const tab =
+        this.pinnedTab ??
+        chooseTab(this.data.details, this.tab ?? this.remembered);
+      const details = this.data.details;
+      this.unavailable =
+        !!this.pinnedTab &&
+        (!(this.pinnedTab in (details.counts ?? {})) ||
+          !details.sorts?.[this.pinnedTab]?.includes(
+            this.sorts[this.pinnedTab] ?? ''
+          ));
+      if (this.unavailable) {
+        this.abort?.abort();
+        this.page = undefined;
+        this.tab = null;
+        return;
+      }
       const moved = tab !== this.tab;
       this.tab = tab;
       if (moved || changed.has('range')) this.page = undefined;
@@ -551,6 +576,7 @@ export class BriefingInventory extends LitElement {
 
   private select(tab: InventoryTab, focus = false): void {
     if (tab === this.tab) return;
+    this.pinnedTab = undefined;
     this.tab = tab;
     this.page = undefined;
     this.save();
@@ -583,6 +609,10 @@ export class BriefingInventory extends LitElement {
   render() {
     const data = this.data;
     if (!data) return nothing;
+    if (this.unavailable)
+      return html`<p role="status">
+        This inventory view is no longer available.
+      </p>`;
     const counts = data.details.counts ?? {};
     const tabs = INVENTORY_TABS.filter((tab) => tab in counts);
     const tab = this.tab;
@@ -640,6 +670,7 @@ export class BriefingInventory extends LitElement {
                       )
                     : nothing
                 }
+                ${this.sort ? pinControl('objects', { tab, sort: this.sort, direction: this.direction, range: this.range }) : nothing}
                 ${this.sort && !!counts[tab] ? html`<button class="quiet" aria-label="Reverse sort direction" @click=${() => this.sortBy(this.sort!)}>${this.direction === 'desc' ? 'Descending' : 'Ascending'}</button>` : nothing}
                 <span class="meta" role="status"
                   >${RANGE_LABEL[this.range]}${page && counts[tab] != null ? ' · ' + page.items.length + ' of ' + counts[tab]!.toLocaleString() : ''}</span

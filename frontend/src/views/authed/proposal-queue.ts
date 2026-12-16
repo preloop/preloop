@@ -1,3 +1,4 @@
+import { pinControl, readPinOptions } from '../../components/pin-view';
 import '../../components/console-route-skeleton';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -111,6 +112,17 @@ export class ProposalQueue extends LitElement {
     }
     this.visit = decisionVisit();
     const saved = position.get(cache);
+    const o = readPinOptions('proposals');
+    this.range = o.days || '';
+    this.filters = {
+      ...defaults,
+      status: o.status === 'all' ? '' : o.status || 'pending',
+      group: o.group === 'true',
+      order: o.order || 'pending',
+      since: this.range
+        ? new Date(Date.now() - Number(this.range) * 86400000).toISOString()
+        : '',
+    };
     const flow = new URLSearchParams(location.search).get('flow_id');
     if (saved && saved.visit === this.visit) {
       this.filters = saved.filters;
@@ -118,7 +130,7 @@ export class ProposalQueue extends LitElement {
       this.target = saved.target;
       this.restore = saved.anchor;
     } else if (flow && /^[a-f0-9-]{36}$/i.test(flow)) {
-      this.filters = { ...defaults, flow_id: flow };
+      this.filters = { ...this.filters, flow_id: flow };
       this.target = 'Selected flow';
     }
     this.start();
@@ -640,6 +652,7 @@ ${d.after == null ? 'Not set' : format(d.after)}</pre>
               </button>`
         }
       </div>
+      ${pinControl('proposals', { status: f.status || 'all', group: f.group, days: this.range, order: f.order, flow_id: f.flow_id })}
       <span class="waiting"
         >${this.pager?.count?.total ? statusBadge((this.pager.count as Totals).pending.toLocaleString() + ' waiting', (this.pager.count as Totals).pending ? 'warning' : 'neutral') : nothing}</span
       >

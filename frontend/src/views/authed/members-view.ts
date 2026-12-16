@@ -1,9 +1,4 @@
-import {
-  peopleControls,
-  peopleSearch,
-  peopleFilters,
-  peopleSelect,
-} from './people-controls';
+import { pinControl } from '../../components/pin-view';
 import { focusFormTitle, type FormRequest } from '../../services/console-form';
 import { Router } from '../../router';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
@@ -367,7 +362,8 @@ export class MembersView extends LitElement {
     this.query = { ...this.query, ...next };
     const url = new URL(location.href);
     for (const [key, value] of Object.entries(this.query)) {
-      if (value) url.searchParams.set(key, value);
+      if (value || (key === 'state' && this.pending))
+        url.searchParams.set(key, value || '');
       else url.searchParams.delete(key);
     }
     history.replaceState(history.state, '', url);
@@ -579,26 +575,38 @@ export class MembersView extends LitElement {
 
   private renderFilters() {
     return html`<div slot="filters" class="filters">
-      ${peopleSearch('Search people', this.query.q, (q) => {
-        clearTimeout(this.searchTimer);
-        this.searchTimer = window.setTimeout(() => this.setQuery({ q }), 250);
-      })}
-      ${peopleFilters(
-        this.filtersOpen,
-        () => (this.filtersOpen = !this.filtersOpen),
-        html`
-          ${peopleSelect('State', this.query.state, STATE_FILTERS, (state) => this.setQuery({ state }))}
-          ${peopleSelect(
-            'Sort people',
-            this.query.descending ?? '',
-            [
-              ['', 'Name A–Z'],
-              ['true', 'Name Z–A'],
-            ],
-            (descending) => this.setQuery({ descending })
-          )}
-        `
-      )}
+      <input
+        type="search"
+        placeholder="Search people"
+        aria-label="Search people"
+        .value=${this.query.q}
+        @input=${(e: Event) => {
+          const q = (e.target as HTMLInputElement).value;
+          clearTimeout(this.searchTimer);
+          this.searchTimer = window.setTimeout(() => this.setQuery({ q }), 250);
+        }}
+      />
+      <select
+        aria-label="State"
+        .value=${this.query.state}
+        @change=${(e: Event) => this.setQuery({ state: (e.target as HTMLSelectElement).value })}
+      >
+        ${STATE_FILTERS.map(
+          ([value, label]) =>
+            html`<option value=${value} ?selected=${value === this.query.state}>
+              ${label}
+            </option>`
+        )}
+      </select>
+      ${pinControl(this.pending ? 'invitations' : 'people', { ...this.query, q: undefined, state: this.query.state || (this.pending ? 'all' : '') })}
+      <select
+        aria-label="Sort people"
+        .value=${this.query.descending ?? ''}
+        @change=${(e: Event) => this.setQuery({ descending: (e.target as HTMLSelectElement).value })}
+      >
+        <option value="">Name A–Z</option>
+        <option value="true">Name Z–A</option>
+      </select>
       ${
         this.pending ||
         this.query.team_id ||

@@ -1,4 +1,4 @@
-import { formatCount, formatCountExact } from '../../utils/count-format';
+import { pinControl } from '../../components/pin-view';
 import { connectionsRoute } from './agent-routes';
 import '../../components/effective-access-preview';
 import '../../components/view-header';
@@ -468,42 +468,27 @@ export class ConnectionsView extends AgentCollection<Connection> {
       ${this.providers ? html`<upstream-connections></upstream-connections>` : nothing}
       <div class="bar">
         ${this.search(connectionsRoute.filters[0])}
-        ${this.filterButton([this.filters.kind, this.filters.seen, this.filters.state !== 'active'].filter(Boolean).length, true)}
-        <div class="quick" ?data-open=${this.filtersOpen}>
-          ${this.pick(
-            'kind',
-            'All types',
-            Object.entries(label)
-              .filter(([k]) => k !== 'ci' || this.ci)
-              .map(([v, t]) => [v, t])
-          )}
-          <sl-select
-            aria-label="Connection state"
-            size="small"
-            .value=${this.filters.state}
-            @sl-change=${(e: Event) => this.change('state', (e.target as HTMLSelectElement).value)}
-          >
-            ${[
-              ['active', 'Active'],
-              ['all', 'All states'],
-              ['revoked', 'Revoked'],
-              ['expired', 'Expired'],
-              ['inactive', 'Inactive'],
-              ...(this.ci
-                ? [
-                    ['paused', 'Paused'],
-                    ['retired', 'Retired'],
-                    ['no_key', 'No key'],
-                  ]
-                : []),
-            ].map(
-              ([value, label]) =>
-                html`<sl-option value=${value}>${label}</sl-option>`
-            )}
-          </sl-select>
-          ${this.seen('Last used')}${this.phoneSort(connectionsRoute.columns)}
-        </div>
-        ${this.stateCount()}
+        ${this.pick(
+          'kind',
+          'All types',
+          Object.entries(label)
+            .filter(([k]) => k !== 'ci' || this.ci)
+            .map(([v, t]) => [v, t])
+        )}
+        ${this.pick('state', 'All states', [
+          ['active', 'Active'],
+          ['revoked', 'Revoked'],
+          ['expired', 'Expired'],
+          ...(this.ci
+            ? [
+                ['paused', 'Paused'],
+                ['retired', 'Retired'],
+                ['no_key', 'No key'],
+              ]
+            : []),
+        ])}
+        ${this.seen('Last used')}
+        ${pinControl('connections', { ...this.filters, query: undefined })}${this.count('connections')}
       </div>
       ${this.notice ? html`<p role="status">${this.notice}</p>` : nothing}
       ${d.render(

@@ -1,3 +1,5 @@
+import { pinControl, readPinOptions } from '../../components/pin-view';
+import { hasPermission } from '../../permissions';
 import { pressConsoleLink } from '../../console-transition';
 import type SlDialog from '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import {
@@ -1265,12 +1267,26 @@ export class FlowsView extends LitElement {
         this.isLoading = busy;
         this.requestUpdate();
       }));
-      window.addEventListener('popstate', this.onGroupingPop);
-      this.defaultApplied = !!(addressGrouping() || savedGrouping());
-      this.groupBy = addressGrouping()
-        ? readGrouping()
-        : (paged.backGrouping ?? readGrouping());
-      const back = paged.backQuery;
+      const options = readPinOptions('flows');
+      if (options.group)
+        this.groupBy =
+          options.group === 'none' ? '' : (options.group as FlowGroupBy);
+      if (options.view === 'cards' || options.view === 'list')
+        this.currentView = options.view;
+      const back =
+        paged.backQuery ??
+        (Object.keys(options).length
+          ? {
+              range: (options.range || 'month') as FlowRange,
+              sort: options.sort?.split(',') || ['-last_run'],
+              filters: {
+                query: '',
+                statuses: (options.status?.split(',') ||
+                  []) as FlowStatusFilter[],
+                presets: options.preset?.split(',') || [],
+              },
+            }
+          : undefined);
       if (back) {
         this.filters = back.filters;
         this.range = back.range;
@@ -3457,6 +3473,7 @@ export class FlowsView extends LitElement {
               >`
             : this.renderFilters()
         }
+        ${this.paged ? pinControl('flows', { group: this.groupBy || 'none', status: this.filters.statuses, preset: this.filters.presets, range: this.range, sort: this.query.sort, view: this.currentView }) : nothing}
         ${this.paged ? nothing : html` <span slot="count">${this.isLoading ? '' : this.resultsLabel}</span>`}
         ${this.renderBulkBar()}
       </list-toolbar>

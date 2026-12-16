@@ -1,3 +1,4 @@
+import { pinControl } from '../../components/pin-view';
 import {
   LitElement,
   css,
@@ -829,6 +830,10 @@ export class TrackerWork extends LitElement {
     this.lifetime = new AbortController();
     void consoleSessionReady().then((session) => {
       if (!session?.enabled || !this.isConnected) return;
+      if (this.page === 'trackers' && this.params.has('view')) {
+        const mode = this.params.get('view');
+        if (mode === 'list' || mode === 'cards') this.cards = mode === 'cards';
+      }
       this.cache = session.cache;
       this.requestUpdate();
       this.unsubscribe = this.cache.onDispose(() => {
@@ -2003,6 +2008,41 @@ export class TrackerWork extends LitElement {
       </header>
       ${unavailable ? nothing : this.tabs()}`;
   }
+  private pin(): unknown {
+    const list = this.listing;
+    const filters = {
+      status: this.status,
+      since: this.since,
+      sort: this.sort || 'name',
+    };
+    if (list === 'trackers')
+      return pinControl(list, {
+        ...filters,
+        provider: this.provider,
+        view: this.cards ? 'cards' : 'list',
+      });
+    if (list === 'projects')
+      return pinControl(list, { ...filters, tracker: this.tracker });
+    const issues = { ...filters, sort: this.sort || '-updated' };
+    if (list === 'issues' || list === 'pull-requests') {
+      return pinControl(list === 'issues' ? list : 'pulls', {
+        ...(list === 'issues' ? issues : {}),
+        tracker: this.tracker,
+        project: this.project,
+      });
+    }
+    const selected = { ...issues, projects: this.project };
+    if (list === 'similar')
+      return pinControl(list, {
+        ...selected,
+        threshold: this.score,
+        resolution: this.outcome,
+      });
+    if (list === 'compliance')
+      return pinControl('requirements', { ...selected, prompt: this.prompt });
+    if (list === 'dependencies') return pinControl(list, selected);
+    return nothing;
+  }
   private toolbar(): unknown {
     const trackers = this.page === 'trackers';
     const project = !trackers && this.listing !== 'projects';
@@ -2012,6 +2052,7 @@ export class TrackerWork extends LitElement {
         ${this.listing === 'pull-requests' ? html`<button @click=${() => this.refresh()}>Refresh</button>` : html`<label class="search"><sl-icon name="search"></sl-icon><input type="search" aria-label="Search" placeholder=${trackers ? 'Find a tracker' : project ? 'Find an issue' : 'Find a project'} .value=${this.search} @input=${(e: Event) => this.change(textInput(e))} /></label>`}
         ${trackers && can('view_issues') ? html`<a class="btn" href=${root + '/issues'}>Issues</a>` : nothing}
         ${this.analysis && current ? html`<a class="btn" href=${root + '/' + current.tracker_id}>Tracker</a>` : nothing}
+        ${this.pin()}
         ${!this.tracker ? html`<button aria-label="Filters" aria-expanded=${this.filters} @click=${() => (this.filters = !this.filters)}><sl-icon name="sliders"></sl-icon></button>` : nothing}
         ${trackers ? this.viewSwitch() : nothing}
         ${
