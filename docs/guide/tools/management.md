@@ -102,7 +102,13 @@ proposed values, schema checks, available examples and replay summary.
 including changes whose effect cannot be proven from the sample.
 
 Approval email and chat links lead back to the console. Only an interactive
-session with policy edit permission can apply or decline. Normal approval
-votes, batch actions and chat responses cannot decide a proposal. Proposals
-expire after 24 hours. If policy changed in the meantime, request a new diff
-against a fresh export. The audit trail identifies the proposer and reviewer.
+session with policy edit permission can apply or decline. Applying tool set
+changes also requires account management permission. Workflow changes require
+permission to manage approval workflows. If you lack either permission, the
+proposal stays pending for another reviewer. If an update is in progress,
+wait for it to finish and try again.
+
+Normal approval votes, batch actions and chat responses cannot decide a
+proposal. Proposals expire after 24 hours. If policy changed in the meantime,
+request a new diff against a fresh export. The audit trail identifies the
+proposer and reviewer.

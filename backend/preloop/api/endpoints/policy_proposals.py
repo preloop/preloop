@@ -8,9 +8,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
-from preloop.api.endpoints.policies import _record_applied_version
+from preloop.api.endpoints.policies import (
+    _record_applied_version,
+    handle_policy_contention,
+)
 from preloop.models import models
 from preloop.models.crud import policy_proposal as queue
+from preloop.models.crud import tool_sets
 from preloop.models.db.session import get_db_session
 from preloop.schemas.management_tools import Change
 from preloop.services.policy import PolicyApplier, export_current_policy
@@ -103,9 +107,24 @@ def decline(pid: UUID, db: Db, current_user: Human) -> dict[str, Any]:
 @require_permission("manage_policies")
 def apply(pid: UUID, db: Db, current_user: Human) -> dict[str, Any]:
     """Revalidate the exact reviewed change under lock and commit once."""
+    with handle_policy_contention():
+        return _apply(pid, db, current_user)
+
+
+def _apply(pid: UUID, db: Session, current_user: models.User) -> dict[str, Any]:
+    """Check reviewer authority before deciding whether the stored diff is stale."""
     row = locked(db, current_user, pid)
     account = current_user.account_id
     actor = current_user.id
+    if row.patch.get("tool_sets") and not tool_sets.can_manage(db, current_user):
+        queue.record_attempt(db, account, actor, pid)
+        raise HTTPException(403, "Permission to manage tool sets required")
+    if row.patch.get("approval_workflows"):
+        if not current_user.is_superuser and not user_holds_permission(
+            db, current_user, "manage_approval_workflows"
+        ):
+            queue.record_attempt(db, account, actor, pid)
+            raise HTTPException(403, "Permission to manage approval workflows required")
     queue.lock_policy(db, account)
     live = export_current_policy(db, account_id=account, include_credentials=False)
     if base_digest(live) != row.base_digest:
@@ -125,11 +144,6 @@ def apply(pid: UUID, db: Db, current_user: Human) -> dict[str, Any]:
     ):
         queue.finish(db, row, "conflict", actor)
         raise HTTPException(409, "The reviewed diff changed. Request a fresh proposal.")
-    if patch.approval_workflows:
-        if not current_user.is_superuser and not user_holds_permission(
-            db, current_user, "manage_approval_workflows"
-        ):
-            raise HTTPException(403, "Permission to manage approval workflows required")
     if row.expires_at <= datetime.now(UTC):
         queue.finish(db, row, "expired", None)
         raise HTTPException(409, "Proposal expired")

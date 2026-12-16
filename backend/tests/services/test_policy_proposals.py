@@ -8,6 +8,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 from fastmcp.exceptions import ToolError
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from preloop.models import models, schemas
@@ -211,7 +212,11 @@ def test_decision_direction(prior: str, after: str, loosens: bool) -> None:
 
 @pytest.mark.asyncio
 async def test_server_and_set(
-    caller: UserContext, db_session: Session, test_user: models.User, client: TestClient
+    caller: UserContext,
+    db_session: Session,
+    test_user: models.User,
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Expand a server against its schemas and apply each set decision by identity."""
     from preloop.models.crud import crud_mcp_server, crud_mcp_tool
@@ -271,6 +276,16 @@ async def test_server_and_set(
     )
     assert first["summary"]["added"] == 3
     vars(test_user)["_auth_session_digest"] = "session"
+    with monkeypatch.context() as editor:
+        editor.setattr(tool_sets, "can_manage", lambda *_: False)
+        denied = client.post(f"{ROOT}/{first['id']}/apply")
+        assert denied.status_code == 403
+    events = crud_audit_log.get_by_account(
+        db_session, account_id=test_user.account_id, resource_id=first["id"]
+    )
+    assert any(event.action == "policy_proposal_denied" for event in events)
+    pending = await mcp._read("list_policy_proposals", {}, None)
+    assert pending[0]["status"] == "pending"
     result = client.post(f"{ROOT}/{first['id']}/apply")
     assert result.status_code == 200, result.text
     wider = dict(
@@ -404,3 +419,48 @@ def test_delivery(
         "policy_proposal_proposed",
         "policy_proposal_notification_requested",
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("writer", ["review", "upload"])
+async def test_busy_policy(
+    caller: UserContext,
+    client: TestClient,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    writer: str,
+) -> None:
+    """Lock conflicts are retryable, and validation never takes writer locks."""
+    from unittest.mock import Mock
+    from preloop.models.crud import crud_account, policy_proposal
+
+    proposal = await mcp._read("propose_policy_change", {"operations": [ADD]}, None)
+    vars(test_user)["_auth_session_digest"] = "session"
+    url = f"{ROOT}/{proposal['id']}/apply"
+    with monkeypatch.context() as busy:
+        driver = Mock(sqlstate="55P03" if writer == "review" else "40P01")
+        lock = Mock(side_effect=OperationalError(None, None, driver))
+        if writer == "review":
+            busy.setattr(policy_proposal, "lock_policy", lock)
+            response = client.post(url)
+        else:
+            busy.setattr(crud_account, "lock_for_update", lock)
+            files = {
+                "file": (
+                    "sample.yaml",
+                    "metadata: {name: Example}\ntools: [{name: read, source: builtin}]",
+                )
+            }
+            upload = "/api/v1/policies/upload"
+            assert (
+                client.post(upload, files=files, data={"dry_run": "true"}).status_code
+                == 200
+            )
+            lock.assert_not_called()
+            response = client.post(upload, files=files)
+        assert response.status_code == 409
+        assert response.headers["Retry-After"] == "1"
+    assert (await mcp._read("list_policy_proposals", {}, None))[0][
+        "status"
+    ] == "pending"
+    assert client.post(url).status_code == 200

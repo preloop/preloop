@@ -19,7 +19,10 @@ from preloop.models.schemas.webhook_urls import workflow_urls
 
 import yaml
 from pydantic import BaseModel, ValidationError
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
+
+from preloop.models.crud.audit_chain import postgres_sqlstate
 
 from preloop.services.policy.defaults import POLICY_DEFAULTS_META_KEY, parse_defaults
 from preloop.services.policy.schema import (
@@ -856,6 +859,15 @@ def invalid_default_settings(
     return errors
 
 
+def policy_write_conflict(error: BaseException) -> bool:
+    """Identify lock contention, deadlock and serialization failures."""
+    return isinstance(error, DBAPIError) and postgres_sqlstate(error) in {
+        "55P03",
+        "40P01",
+        "40001",
+    }
+
+
 class PolicyApplier:
     """Apply a policy document to the database.
 
@@ -920,6 +932,12 @@ class PolicyApplier:
         self._skipped_tools = []
 
         try:
+            if not dry_run:
+                # Match proposal review's account-first lock order. No tool or
+                # workflow write may precede the lock on the account defaults.
+                from preloop.models.crud import crud_account
+
+                crud_account.lock_for_update(self.db, account_id=self.account_id)
             policy = self._resolve_server_labels(policy)
             if policy.tool_sets:
                 from preloop.models.crud import tool_sets
@@ -1044,6 +1062,8 @@ class PolicyApplier:
             self._result.tools_skipped = len(self._skipped_tools)
 
         except Exception as e:
+            if policy_write_conflict(e):
+                raise
             logger.error(f"Failed to apply policy: {type(e).__name__}")
             self._result.errors.append(str(e))
             if not dry_run:

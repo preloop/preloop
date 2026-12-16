@@ -123,7 +123,9 @@ def lock_policy(db: Session, account: UUID) -> None:
     Refresh the identity map before re-exporting the reviewed base.
     """
     db.execute(
-        select(models.Account.id).where(models.Account.id == account).with_for_update()
+        select(models.Account.id)
+        .where(models.Account.id == account)
+        .with_for_update(nowait=True)
     )
     for model in (
         models.MCPServer,
@@ -137,19 +139,21 @@ def lock_policy(db: Session, account: UUID) -> None:
             select(model.id)
             .where(model.account_id == account)
             .order_by(model.id)
-            .with_for_update()
+            .with_for_update(nowait=True)
         ).all()
     for share in (models.ResourceShare, models.ResourceShareRecipient):
         db.execute(
             select(share.id)
             .where(share.owner_account_id == account)
             .order_by(share.id)
-            .with_for_update()
+            .with_for_update(nowait=True)
         ).all()
     sets = select(models.ToolSet.id).where(models.ToolSet.account_id == account)
     for child in (models.ToolSetMember, models.ToolSetRule):
         db.execute(
-            select(child.id).where(child.tool_set_id.in_(sets)).with_for_update()
+            select(child.id)
+            .where(child.tool_set_id.in_(sets))
+            .with_for_update(nowait=True)
         ).all()
     db.expire_all()
 

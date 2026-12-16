@@ -178,7 +178,7 @@ export class PolicyProposals extends LitElement {
           typeof body.detail === 'string'
             ? body.detail
             : 'Could not record this decision.';
-        if (response.status === 409)
+        if (response.status === 409 && !response.headers.has('Retry-After'))
           this.rows = this.rows.map((r) =>
             r === row ? { ...row, status: 'Conflict' } : r
           );
