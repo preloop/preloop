@@ -13,6 +13,11 @@ import {
 } from '../../utils/console-preferences';
 import type { ApprovalCase } from '../../work-case-api';
 
+/** Rendered text with template line wrapping collapsed. */
+function text(node: Node | null | undefined): string {
+  return (node?.textContent ?? '').replace(/\s+/g, ' ');
+}
+
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
@@ -194,13 +199,13 @@ describe('ApprovalView in the new console', () => {
     // One primary only: the old decision bar keeps its comment but no buttons.
     expect(root.querySelector('.decision-buttons')).not.to.exist;
     expect(root.querySelector('.decision-comment')).to.exist;
-    expect(frame.shadowRoot!.textContent).to.include(
+    expect(text(frame.shadowRoot)).to.include(
       'Jane Doe or John Doe can decide in Inbox.'
     );
-    expect(frame.shadowRoot!.textContent).to.include(
+    expect(text(frame.shadowRoot)).to.include(
       'Refunds over 100 need approval.'
     );
-    expect(frame.shadowRoot!.textContent).to.include('Waiting for a decision.');
+    expect(text(frame.shadowRoot)).to.include('Waiting for a decision.');
     expect(
       root.querySelector(
         'a[href="/console/rule-editor?from_approval=req-1"], sl-button[href="/console/rule-editor?from_approval=req-1"]'
@@ -232,7 +237,7 @@ describe('ApprovalView in the new console', () => {
     const { view } = await mount();
     const root = view.shadowRoot!;
     expect(root.querySelector('work-case > sl-button.approve')).not.to.exist;
-    expect(root.textContent).to.include('Agents cannot decide approvals.');
+    expect(text(root)).to.include('Agents cannot decide approvals.');
   });
 
   it('shows my recorded vote and keeps both decisions away after voting', async () => {
@@ -262,7 +267,7 @@ describe('ApprovalView in the new console', () => {
     expect(view.shadowRoot!.querySelector('work-case > sl-button.approve')).not
       .to.exist;
     expect(
-      frame.shadowRoot!.querySelector('[data-step="approval"]')!.textContent
+      text(frame.shadowRoot!.querySelector('[data-step="approval"]'))
     ).to.include('2 approvals are needed.');
   });
 
@@ -281,7 +286,7 @@ describe('ApprovalView in the new console', () => {
     )!;
     expect(primary.textContent!.trim()).to.equal('Ask for access');
     expect(frame.chip).to.equal('Denied');
-    expect(frame.shadowRoot!.textContent).to.include('The call did not run.');
+    expect(text(frame.shadowRoot)).to.include('The call did not run.');
   });
 
   it('opens a decided request in the audit log and says when no receipt came back', async () => {
@@ -301,7 +306,7 @@ describe('ApprovalView in the new console', () => {
     expect(primary.getAttribute('href')).to.equal(
       '/console/audit?approval_id=req-1'
     );
-    expect(frame.shadowRoot!.textContent).to.include(
+    expect(text(frame.shadowRoot)).to.include(
       'Cannot tell yet. No tool receipt'
     );
   });

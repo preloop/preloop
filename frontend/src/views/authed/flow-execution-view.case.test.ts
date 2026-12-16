@@ -12,6 +12,11 @@ import {
 import { executionCaseSentence } from '../../utils/execution-subject';
 import type { RunCase } from '../../work-case-api';
 
+/** Rendered text with template line wrapping collapsed. */
+function text(node: Node | null | undefined): string {
+  return (node?.textContent ?? '').replace(/\s+/g, ' ');
+}
+
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
@@ -211,7 +216,7 @@ describe('FlowExecutionView in the new console', () => {
     expect(actions).to.have.length(1);
     expect(actions[0]!.textContent!.trim()).to.equal('Fix and run again');
     expect(
-      frame.shadowRoot!.querySelector('[data-step="cost"]')!.textContent
+      text(frame.shadowRoot!.querySelector('[data-step="cost"]'))
     ).to.include('for this attempt');
     expect(frame.tabs.map((tab) => tab.label)).to.include.members([
       'Timeline',
@@ -230,10 +235,8 @@ describe('FlowExecutionView in the new console', () => {
       .click();
     await waitUntil(() => view.shadowRoot!.querySelector('sl-dialog[open]'));
     const dialog = view.shadowRoot!.querySelector('sl-dialog')!;
-    expect(dialog.textContent).to.include('The tracker sign-in expired.');
-    expect(dialog.textContent).to.include(
-      'Running again uses the original event'
-    );
+    expect(text(dialog)).to.include('The tracker sign-in expired.');
+    expect(text(dialog)).to.include('Running again uses the original event');
     expect(retries).to.equal(0);
   });
 
@@ -250,10 +253,8 @@ describe('FlowExecutionView in the new console', () => {
       'PR reviewer finished on #482 Add idempotency keys'
     );
     expect(frame.facts.join(' ')).to.include('(partial)');
-    expect(frame.shadowRoot!.textContent).to.include('2 requests unpriced');
-    expect(frame.shadowRoot!.textContent).to.include(
-      'Review delivery unconfirmed.'
-    );
+    expect(text(frame.shadowRoot)).to.include('2 requests unpriced');
+    expect(text(frame.shadowRoot)).to.include('Review delivery unconfirmed.');
   });
 
   it('links retry attempts both ways', async () => {

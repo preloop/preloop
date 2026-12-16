@@ -5954,7 +5954,13 @@ ${execution.resolved_input_prompt}</pre>
     const flowName = this.flow?.name || execution.flow_name || 'This flow';
     const stroke = html`<span class="case-stroke"></span>`;
     const retried = data?.attempts.find((item) => item.relation === 'retried');
-    const triggered = html`${renderExecutionSubject(execution)}${
+    const triggered = html`${
+      isSubjectFallback(execution) &&
+      !execution.trigger_event_details?.source &&
+      !execution.trigger_event_details?.triggered_by
+        ? html`<span class="meta">The trigger was not recorded.</span>`
+        : renderExecutionSubject(execution)
+    }${
       retried
         ? html`<div class="meta">
             Run again from
@@ -5966,7 +5972,7 @@ ${execution.resolved_input_prompt}</pre>
         href=${consoleHref(`/console/flows/${execution.flow_id}`)}
         >${flowName}</a
       >${
-        execution.runner
+        execution.runner && execution.runner.kind !== 'unknown'
           ? html` · ${renderExecutionRunner(execution.runner)}`
           : nothing
       }`;
@@ -5983,16 +5989,20 @@ ${execution.resolved_input_prompt}</pre>
           cost.api_requests ? `${cost.api_requests} model requests` : null,
         ].filter(Boolean)
       : [];
-    const calls = html`<b
-        >${renderExecutionModel(this.getExecutionModelSource(execution))}</b
-      >${tokens.length ? html`<div class="meta">${tokens.join(' · ')}</div>` : nothing}
-      <sl-button
-        variant="text"
-        size="small"
-        class="inspect"
-        @click=${() => this.selectCaseTab('transcript')}
-        >Inspect model reply</sl-button
-      >`;
+    const noCalls =
+      !!cost && !cost.api_requests && !cost.tool_calls && !cost.total_tokens;
+    const calls = noCalls
+      ? html`<span class="meta">No model or tool calls were recorded.</span>`
+      : html`<b
+            >${renderExecutionModel(this.getExecutionModelSource(execution))}</b
+          >${tokens.length ? html`<div class="meta">${tokens.join(' · ')}</div>` : nothing}
+          <sl-button
+            variant="text"
+            size="small"
+            class="inspect"
+            @click=${() => this.selectCaseTab('transcript')}
+            >Inspect model reply</sl-button
+          >`;
     const published = data?.publications ?? [];
     const result =
       errorLine ||
