@@ -1,3 +1,5 @@
+import { pageTitle } from '../../utils/page-title';
+import { sessionDocumentTitle } from '../../utils/session-title';
 import { consoleHref } from '../../console-route-aliases';
 import '../../components/session-resume-info';
 import {
@@ -853,10 +855,21 @@ export class AgentTalkView extends LitElement {
    * them, so it names the agent and the session, not the product.
    */
   private syncDocumentTitle(): void {
-    document.title = talkWindowTitle(
-      this.agent?.display_name || 'Agent',
-      this.sessionSubject
-    );
+    // A pinned session gets the shared session title, with its herdr tab
+    // label and short id, so two windows of one agent read apart.
+    const agentName = this.agent?.display_name || 'Agent';
+    document.title = this.currentSession
+      ? pageTitle(
+          sessionDocumentTitle(
+            {
+              ...this.currentSession,
+              title: this.sessionSubject || null,
+            },
+            agentName,
+            ''
+          )
+        )
+      : talkWindowTitle(agentName, this.sessionSubject);
   }
 
   /**

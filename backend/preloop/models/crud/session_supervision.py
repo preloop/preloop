@@ -256,16 +256,24 @@ def _owned_sessions(account_id: str, owner_id: UUID) -> Any:
     return select(session.id).where(session.account_id == account_id, owner == owner_id)
 
 
-def worker_results(
-    db: Session,
+def _worker_query(
     account_id: str,
     *,
-    owner_id: UUID | None = None,
-    result: str | None = None,
-    limit: int = 20,
-    offset: int = 0,
-) -> list[tuple[models.SessionSpawn, models.SessionOutcome | None]]:
-    """Page invocations by start time, filtering their latest declaration first."""
+    owner_id: UUID | None,
+    parent_id: UUID | None = None,
+    search: str | None = None,
+) -> tuple[Any, Any]:
+    """Visible invocations with a result, and the derived result column.
+
+    Args:
+        account_id: Account whose invocations are read.
+        owner_id: Restrict to sessions this person owns (own-work rule).
+        parent_id: Only children of this parent session.
+        search: Case-insensitive match on task or alias.
+
+    Returns:
+        The select over (spawn, latest outcome) and its result expression.
+    """
     spawn = models.SessionSpawn
     outcome = models.SessionOutcome
     latest = (
@@ -294,10 +302,45 @@ def worker_results(
     if owner_id is not None:
         target = func.coalesce(spawn.runtime_session_id, spawn.parent_session_id)
         query = query.where(target.in_(_owned_sessions(account_id, owner_id)))
-    if result == "exceptions":
-        query = query.where(
-            status.in_(["needs_owner", "failed", "ended_without_outcome"])
+    if parent_id is not None:
+        query = query.where(spawn.parent_session_id == parent_id)
+    if search:
+        pattern = (
+            "%"
+            + search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            + "%"
         )
+        query = query.where(
+            or_(
+                spawn.task.ilike(pattern, escape="\\"),
+                spawn.alias.ilike(pattern, escape="\\"),
+            )
+        )
+    return query, status
+
+
+#: Results grouped under "exceptions"; Stopped stays separate.
+EXCEPTION_RESULTS = ("needs_owner", "failed", "ended_without_outcome")
+
+
+def worker_results(
+    db: Session,
+    account_id: str,
+    *,
+    owner_id: UUID | None = None,
+    result: str | None = None,
+    parent_id: UUID | None = None,
+    search: str | None = None,
+    limit: int = 20,
+    offset: int = 0,
+) -> list[tuple[models.SessionSpawn, models.SessionOutcome | None]]:
+    """Page invocations by start time, filtering their latest declaration first."""
+    spawn = models.SessionSpawn
+    query, status = _worker_query(
+        account_id, owner_id=owner_id, parent_id=parent_id, search=search
+    )
+    if result == "exceptions":
+        query = query.where(status.in_(EXCEPTION_RESULTS))
     elif result:
         query = query.where(status == result)
     page = (
@@ -306,6 +349,77 @@ def worker_results(
         .limit(limit)
     )
     return [(run, declaration) for run, declaration in db.execute(page)]
+
+
+def worker_result_counts(
+    db: Session,
+    account_id: str,
+    *,
+    owner_id: UUID | None = None,
+    parent_id: UUID | None = None,
+    search: str | None = None,
+) -> dict[str, int]:
+    """Count visible results per outcome with the same scope as the page.
+
+    Args:
+        db: Database session.
+        account_id: Account whose invocations are counted.
+        owner_id: Restrict to sessions this person owns.
+        parent_id: Only children of this parent session.
+        search: Case-insensitive match on task or alias.
+
+    Returns:
+        Counts by result, plus ``exceptions`` and ``all``.
+    """
+    query, status = _worker_query(
+        account_id, owner_id=owner_id, parent_id=parent_id, search=search
+    )
+    grouped = query.with_only_columns(status.label("result"), func.count()).group_by(
+        status
+    )
+    counts = {str(name): int(total) for name, total in db.execute(grouped)}
+    counts["exceptions"] = sum(counts.get(name, 0) for name in EXCEPTION_RESULTS)
+    counts["all"] = sum(
+        total for name, total in counts.items() if name not in ("exceptions",)
+    )
+    return counts
+
+
+def worker_by_spawn(
+    db: Session,
+    account_id: str,
+    spawn_id: UUID,
+    *,
+    owner_id: UUID | None = None,
+) -> tuple[models.SessionSpawn, models.SessionOutcome | None] | None:
+    """Read one visible invocation by spawn id, registered or not.
+
+    Args:
+        db: Database session.
+        account_id: Account the caller acts in.
+        spawn_id: The invocation to read.
+        owner_id: Restrict to sessions this person owns; an unclaimed worker
+            is visible through its parent.
+
+    Returns:
+        The invocation and its latest declaration, or None when hidden.
+    """
+    spawn = models.SessionSpawn
+    row = db.scalar(
+        select(spawn).where(spawn.account_id == account_id, spawn.id == spawn_id)
+    )
+    if row is None:
+        return None
+    if owner_id is not None:
+        target = row.runtime_session_id or row.parent_session_id
+        visible = db.scalar(
+            _owned_sessions(account_id, owner_id).where(
+                models.RuntimeSession.id == target
+            )
+        )
+        if visible is None:
+            return None
+    return row, latest_outcome(db, row.id)
 
 
 def tree_sessions(

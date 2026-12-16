@@ -9,9 +9,49 @@ export function runtimeSessionPathRedirect(
   search = '',
   hash = ''
 ): string {
+  if (isNewConsole()) return sessionCasePath(sessionId, search, hash);
+  return legacySessionReader(sessionId, search, hash);
+}
+
+/** Today's reader selects a session from the list page's query. */
+export function legacySessionReader(
+  sessionId: string,
+  search = '',
+  hash = ''
+): string {
   const params = new URLSearchParams(search);
   params.set('sessionId', sessionId);
-  return `/console/${isNewConsole() ? 'sessions' : 'runtime-sessions'}?${params.toString()}${hash}`;
+  return `/console/runtime-sessions?${params.toString()}${hash}`;
+}
+
+/**
+ * The new console's case for a session named by an old address. The path
+ * wins over `?sessionId=`; positions and the fragment are kept, search text
+ * is not (it stays in Back history only).
+ */
+export function sessionCasePath(
+  sessionId: string,
+  search = '',
+  hash = ''
+): string {
+  const params = new URLSearchParams(search);
+  params.delete('sessionId');
+  params.delete('q');
+  params.delete('searchRef');
+  if (!params.has('mode')) {
+    const replay = params.get('replay');
+    params.set(
+      'mode',
+      replay === 'replay' || replay === 'optimize' ? replay : 'live'
+    );
+  }
+  return (
+    '/console/sessions/' +
+    encodeURIComponent(sessionId) +
+    '?' +
+    params.toString() +
+    hash
+  );
 }
 
 /** Only portable filters and positions travel with a session. Never copy search text. */

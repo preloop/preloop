@@ -90,6 +90,11 @@ export class WorkCase extends LitElement {
   @property() empty = '';
   @property() noAccess = '';
   @property({ attribute: false }) retry?: () => void;
+  /**
+   * A session window: no breadcrumb, no "In this case" column and a compact
+   * header. The host puts a link back to the full console in `actions`.
+   */
+  @property({ type: Boolean, reflect: true }) compact = false;
   @state() private medium = false;
 
   private query?: MediaQueryList;
@@ -154,6 +159,15 @@ export class WorkCase extends LitElement {
       }
       .grid > * {
         min-width: 0;
+      }
+      :host([compact]) .grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      :host([compact]) header {
+        margin-bottom: 12px;
+      }
+      :host([compact]) h1 {
+        font-size: var(--console-text-card);
       }
       .card {
         background: var(--console-surface);
@@ -517,13 +531,14 @@ export class WorkCase extends LitElement {
   }
 
   render(): TemplateResult {
-    const crumb = this.crumb
-      ? html`<nav class="crumb" aria-label="Breadcrumb">
-          <a href=${this.crumbHref}>${this.crumb}</a>
-          <sl-icon name="chevron-right"></sl-icon>
-          <span aria-current="page">Case</span>
-        </nav>`
-      : nothing;
+    const crumb =
+      this.crumb && !this.compact
+        ? html`<nav class="crumb" aria-label="Breadcrumb">
+            <a href=${this.crumbHref}>${this.crumb}</a>
+            <sl-icon name="chevron-right"></sl-icon>
+            <span aria-current="page">Case</span>
+          </nav>`
+        : nothing;
     if (this.noAccess)
       return html`${crumb}
         <header>
@@ -585,10 +600,14 @@ export class WorkCase extends LitElement {
           }
           <slot></slot>
         </div>
-        <div class="stack">
-          ${this.renderLinks()}
-          <slot name="side"></slot>
-        </div>
+        ${
+          this.compact
+            ? nothing
+            : html`<div class="stack">
+                ${this.renderLinks()}
+                <slot name="side"></slot>
+              </div>`
+        }
       </div>
     `;
   }

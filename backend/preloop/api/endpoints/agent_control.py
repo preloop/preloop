@@ -2853,6 +2853,79 @@ async def _require_session_start_consent(
     )
 
 
+#: How long a client request id deduplicates a retried prompt.
+CLIENT_REQUEST_WINDOW = timedelta(hours=24)
+
+
+def _client_request_receipt(
+    db: Session,
+    *,
+    agent: Any,
+    request: AgentControlSendMessageRequest,
+    current_user: models.User,
+) -> Optional[AgentControlCommandResponse]:
+    """Answer a retried prompt with the receipt it already has.
+
+    The client binds the target and a request id before its first await. A
+    retry after a lost response must not type the prompt twice, and the same
+    id naming another message or session is a client bug, not a new prompt.
+
+    Args:
+        db: Database session.
+        agent: The visible, active target agent (admission already passed).
+        request: The prompt as sent.
+        current_user: The sender.
+
+    Returns:
+        The first receipt, marked ``deduplicated``, or None for a new id.
+
+    Raises:
+        HTTPException: 409 when the id was used for a different prompt.
+    """
+    if request.client_request_id is None:
+        return None
+    since = (datetime.now(UTC) - CLIENT_REQUEST_WINDOW).replace(tzinfo=None)
+    record = crud_agent_control_command.get_by_client_request_id(
+        db,
+        account_id=current_user.account_id,
+        managed_agent_id=agent.id,
+        created_by_user_id=current_user.id,
+        client_request_id=str(request.client_request_id),
+        since=since,
+    )
+    if record is None:
+        return None
+    envelope = dict(record.envelope or {})
+    payload = envelope.get("payload") or {}
+    target = str(request.target_session_id) if request.target_session_id else None
+    if payload.get("text") != request.message or (
+        target is not None and payload.get("target_session_id") != target
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "client_request_conflict",
+                "message": "This request id was already used for another prompt.",
+                "command_id": record.command_id,
+            },
+        )
+    delivery_state, _ = command_delivery_state(record)
+    mode = payload.get("session_mode")
+    return AgentControlCommandResponse(
+        command_id=record.command_id,
+        managed_agent_id=record.managed_agent_id or agent.id,
+        runtime_session_id=record.runtime_session_id,
+        target_session_id=request.target_session_id,
+        session_mode=mode if mode in ("existing", "new", "current") else "existing",
+        published=record.status != "pending",
+        command_status=record.status,
+        expires_at=record.expires_at,
+        command_envelope=AgentControlEnvelope.model_validate(envelope),
+        delivery="queued" if delivery_state == "queued" else "immediate",
+        deduplicated=True,
+    )
+
+
 async def _route_managed_agent_prompt(
     *,
     agent_id: str,
@@ -2875,6 +2948,13 @@ async def _route_managed_agent_prompt(
             status_code=status.HTTP_409_CONFLICT,
             detail="Managed agent is not active",
         )
+    # Visibility and lifecycle were rechecked above, so a retry after lost
+    # access is refused rather than answered from the earlier receipt.
+    receipt = _client_request_receipt(
+        db, agent=agent, request=request, current_user=current_user
+    )
+    if receipt is not None:
+        return receipt
     if getattr(agent, "agent_kind", None) in CONTROL_NEW_SESSION_UNSUPPORTED_KINDS and (
         request.start_new_session
         or request.spawn_worktree
@@ -2991,6 +3071,9 @@ async def _route_managed_agent_prompt(
     metadata = dict(request.metadata)
     metadata.pop("daemon_thread_id", None)
     metadata.pop("daemon_connection_id", None)
+    metadata.pop("client_request_id", None)
+    if request.client_request_id is not None:
+        metadata["client_request_id"] = str(request.client_request_id)
     if daemon_thread:
         # The daemon uses the loaded thread's cwd and checks approval hooks
         # there. No new or resumed session directory may be supplied here.

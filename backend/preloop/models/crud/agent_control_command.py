@@ -155,6 +155,46 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         db.add(command)
         db.flush()
 
+    def get_by_client_request_id(
+        self,
+        db: Session,
+        *,
+        account_id: Union[uuid.UUID, str],
+        managed_agent_id: Union[uuid.UUID, str],
+        created_by_user_id: Union[uuid.UUID, str],
+        client_request_id: str,
+        since: datetime,
+    ) -> Optional[AgentControlCommand]:
+        """Find the caller's prompt admitted under one client request id.
+
+        Args:
+            db: Database session.
+            account_id: Account the caller acts in (owner or consumer).
+            managed_agent_id: Agent the prompt was sent to.
+            created_by_user_id: Person who sent it; ids are per sender.
+            client_request_id: The id the client chose before sending.
+            since: Oldest creation time considered, which bounds the scan.
+
+        Returns:
+            The first matching command, or None.
+        """
+        client_id = self.model.envelope["payload"]["metadata"]["client_request_id"]
+        return db.scalar(
+            select(self.model)
+            .where(
+                or_(
+                    self.model.account_id == account_id,
+                    self.model.consuming_account_id == account_id,
+                ),
+                self.model.managed_agent_id == managed_agent_id,
+                self.model.created_by_user_id == created_by_user_id,
+                self.model.created_at >= since,
+                client_id.astext == client_request_id,
+            )
+            .order_by(self.model.created_at.asc())
+            .limit(1)
+        )
+
     def get_by_command_id(
         self,
         db: Session,

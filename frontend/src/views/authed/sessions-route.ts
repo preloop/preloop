@@ -5,6 +5,7 @@ import {
 } from '../../console-session';
 import type { ConsoleRouteShape } from '../../components/console-route-skeleton';
 import { router } from '../../router';
+import { sessionCasePath } from '../../utils/runtime-session-route';
 
 export const sessionsShape: ConsoleRouteShape = {
   heading: 'Sessions',
@@ -69,14 +70,21 @@ export class SessionsRoute implements ReactiveController {
     return this.legacy && !this.collection && !this.hostedPath();
   }
 
-  /** Until the unified reader mounts, a typed thread belongs to the hosted reader. */
+  /**
+   * A selected runtime id opens its case. Until the case adopts hosted
+   * modes, a typed thread belongs to the hosted reader.
+   */
   private hostedPath(): string {
     if (!currentConsoleSession()?.enabled) return '';
     const params = new URLSearchParams(this.search);
     const thread = /^thread-([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})$/i.exec(
       params.get('sessionId') ?? ''
     );
-    if (!thread) return '';
+    if (!thread) {
+      // A selected id goes to the case; search text stays in Back history.
+      const id = params.get('sessionId');
+      return id ? sessionCasePath(id, this.search, location.hash) : '';
+    }
     params.delete('sessionId');
     params.delete('q');
     return (

@@ -3,7 +3,7 @@ import type { Route, RouterLocation, RouterCommands } from './router';
 import type { CapabilityRoute } from './lazy-routes';
 import type { Capability } from './capabilities';
 import { isNewConsole } from './utils/console-preferences';
-import { runtimeSessionPathRedirect } from './utils/runtime-session-route';
+import { legacySessionReader } from './utils/runtime-session-route';
 
 /**
  * One page of today's console at its path in the new navigation.
@@ -433,16 +433,20 @@ export function consoleHref(href: string): string {
 function redirectAliases(): Route[] {
   return [
     {
-      // Select the session in the existing reader, keeping its position.
+      // The session case. With the new console off it hands the address to
+      // today's reader, keeping the position and the fragment.
       path: 'sessions/:sessionId',
+      component: 'session-case-view',
       action: (context: RouterLocation, commands: RouterCommands) =>
-        commands.redirect(
-          runtimeSessionPathRedirect(
-            String(context.params.sessionId),
-            context.search,
-            context.hash
-          )
-        ),
+        isNewConsole()
+          ? undefined
+          : commands.redirect(
+              legacySessionReader(
+                String(context.params.sessionId),
+                context.search,
+                context.hash
+              )
+            ),
     },
   ];
 }

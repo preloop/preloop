@@ -890,7 +890,7 @@ describe('console frame in the shell', () => {
     expect(links()[1].textContent).to.contain('Tab · Build');
     expect(links().map((row) => row.dataset.href)).to.eql([
       '/console/flow-conversations/2/talk',
-      '/console/sessions?sessionId=runtime-1',
+      '/console/sessions/runtime-1?mode=live',
     ]);
     expect(JSON.parse(sessions.firstCall.args[1].body)).to.include({
       query: 'build',
