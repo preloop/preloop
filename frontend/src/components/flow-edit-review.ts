@@ -3,6 +3,7 @@ import { customElement, property } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import './what-this-allows';
+import { diffLines } from '../utils/line-diff';
 import consoleStyles from '../styles/console-styles.css?inline';
 import {
   fieldLabel,
@@ -124,6 +125,14 @@ export class FlowEditReviewStep extends LitElement {
       .label {
         color: var(--console-meta-color);
       }
+      ins {
+        color: var(--sl-color-success-700);
+        font-weight: 600;
+      }
+      del {
+        color: var(--sl-color-danger-700);
+        margin-inline-end: var(--sl-spacing-2x-small);
+      }
       .before {
         text-decoration: line-through;
         color: var(--console-meta-color);
@@ -203,10 +212,33 @@ export class FlowEditReviewStep extends LitElement {
     return nothing;
   }
 
+  private renderDescription(before: string, after: string) {
+    // Preserve whitespace and punctuation. The shared diff bounds its matrix.
+    const words = (value: string) =>
+      value.match(/[\p{L}\p{N}\p{M}]+|\s+|[^\p{L}\p{N}\p{M}\s]+/gu) ?? [];
+    const changes = diffLines(words(before), words(after));
+    return html`<span
+      >${changes.map(({ type, text }) =>
+        type === 'context'
+          ? text
+          : type === 'removed'
+            ? html`<del>${text}</del>`
+            : html`<ins>${text}</ins>`
+      )}</span
+    >`;
+  }
+
   private renderChanges(review: FlowEditReview) {
+    const setting = (field: string, value: unknown) =>
+      field === 'git_clone_config.ci_project_selection' &&
+      typeof value === 'boolean'
+        ? value
+          ? 'On'
+          : 'Off'
+        : valueText(value);
     if (!review.changes.length)
       return html`<p class="note" data-testid="edit-no-changes">
-        Nothing changes. Edit a field first.
+        Nothing changed.
       </p>`;
     return html`<ul data-testid="edit-changes">
       ${review.changes.map(
@@ -215,14 +247,21 @@ export class FlowEditReviewStep extends LitElement {
             <span class="label">${fieldLabel(change.field)}</span>
             <span class="value"
               >${
-                change.kind === 'removed'
-                  ? html`<span class="before">${valueText(change.before)}</span
-                      ><span class="meta">Removed by this save</span>`
-                  : change.kind === 'added'
-                    ? html`<span>${valueText(change.after)}</span>`
-                    : html`<span class="before"
-                          >${valueText(change.before)}</span
-                        ><span>${valueText(change.after)}</span>`
+                change.field === 'description' &&
+                typeof change.before === 'string' &&
+                typeof change.after === 'string'
+                  ? this.renderDescription(change.before, change.after)
+                  : change.kind === 'removed'
+                    ? html`<span class="before"
+                          >${setting(change.field, change.before)}</span
+                        ><span class="meta">Removed by this save</span>`
+                    : change.kind === 'added'
+                      ? html`<span
+                          >${setting(change.field, change.after)}</span
+                        >`
+                      : html`<span class="before"
+                            >${setting(change.field, change.before)}</span
+                          ><span>${setting(change.field, change.after)}</span>`
               }</span
             >
           </li>`

@@ -6,6 +6,7 @@ import {
   trackInputModality,
 } from '../../utils/input-modality';
 import { setConsoleSession } from '../../console-session';
+import { flowListSession, backToFlows } from './flows-route';
 import { Router } from '../../router';
 import { invalidateApiCaches } from '../../api';
 import { ConsoleReadCache } from '../../console-read-cache';
@@ -300,6 +301,34 @@ describe('Flows shared list behind the personal switch', () => {
     expect(list(back)).to.equal(null);
     expect(back.shadowRoot!.textContent).to.include(
       'Access to flows is unavailable'
+    );
+  });
+
+  it('returns to a pointer-opened row when focus was still on the heading', async () => {
+    const session = { enabled: true, cache, permissions: null };
+    setConsoleSession(session);
+    const first = await mount(cache);
+    await waitUntil(() => !!list(first)?.rows.length);
+    const link = list(first)!.shadowRoot!.querySelector<HTMLAnchorElement>(
+      '[data-id="flow-2"] .name a'
+    )!;
+    link.addEventListener('click', (event) => event.preventDefault());
+    link.click();
+    first.remove();
+    const state = history.state;
+    const goBack = sinon.stub(history, 'back');
+    history.replaceState({ preloopInAppDepth: 1 }, '');
+    backToFlows(new MouseEvent('click', { ctrlKey: true }), 'flow-2');
+    backToFlows(new MouseEvent('click'), 'another');
+    expect(goBack.called).to.equal(false);
+    backToFlows(new MouseEvent('click'), 'flow-2');
+    expect(goBack.calledOnce).to.equal(true);
+    history.replaceState(state, '');
+    const back = await fixture<FlowsView>(
+      html`<flows-view .consoleSession=${flowListSession()}></flows-view>`
+    );
+    await waitUntil(() =>
+      list(back)?.shadowRoot?.activeElement?.textContent?.includes('Review 2')
     );
   });
 

@@ -443,20 +443,26 @@ def test_only_a_matching_provider_receipt_counts_as_posted(
         run.trigger_event_details = previous
 
 
-def _usage(db_session, test_user, execution, cost, source="catalog"):
-    db_session.add(
-        models.ApiUsage(
-            account_id=test_user.account_id,
-            flow_execution_id=execution.id,
-            endpoint="/v1/responses",
-            method="POST",
-            status_code=200,
-            duration=0.1,
-            action_type="model_request",
-            estimated_cost=cost,
-            cost_source=source,
-        )
+def _usage(
+    db_session: Session,
+    test_user: models.User,
+    execution: models.FlowExecution,
+    cost: float | None,
+    source: str = "catalog",
+) -> models.ApiUsage:
+    usage = models.ApiUsage(
+        account_id=test_user.account_id,
+        flow_execution_id=execution.id,
+        endpoint="/v1/responses",
+        method="POST",
+        status_code=200,
+        duration=0.1,
+        action_type="model_request",
+        estimated_cost=cost,
+        cost_source=source,
     )
+    db_session.add(usage)
+    return usage
 
 
 def _attempt(db_session, flow_id, status="SUCCEEDED"):
@@ -477,6 +483,8 @@ def _post(
     test_user: models.User,
     execution: models.FlowExecution,
     pull: int,
+    tracker: models.Tracker,
+    project: models.Project,
     provider: str = "github",
     review: int = 1,
 ) -> None:
@@ -486,11 +494,25 @@ def _post(
         account_id=test_user.account_id,
         execution_id=execution.id,
         provider=provider,
-        repository="example/api",
+        repository=project.slug,
         pull_request=pull,
         review_action="comment",
         provider_review_id=review,
     )
+    if provider == "github":
+        execution.trigger_event_details = {
+            "source": "github",
+            "tracker_id": str(tracker.id),
+            "project_id": str(project.id),
+            "payload": {
+                "repository": {"full_name": project.slug},
+                "pull_request": {"number": pull, "head": {"sha": "a" * 40}},
+            },
+        }
+        execution.result = {
+            "review_publication": {"status": "published", "receipt_id": str(receipt.id)}
+        }
+        receipt.head_sha = "a" * 40
     # PostgreSQL now() is constant across the test's savepoints.
     crud_review_publication_receipt.update(
         db_session,
@@ -515,12 +537,14 @@ def test_cost_per_review_divides_metered_attempts_by_distinct_posts(
     _usage(db_session, test_user, first, 0.03)
     _usage(db_session, test_user, retry, 0.05)
     _usage(db_session, test_user, other, 0.02)
-    _post(db_session, test_user, first, 7, review=1)
+    _post(db_session, test_user, first, 7, tracker, project, review=1)
     # A duplicate delivery on the same pull request counts once.
-    _post(db_session, test_user, retry, 7, review=2)
-    _post(db_session, test_user, other, 8, review=3)
+    _post(db_session, test_user, retry, 7, tracker, project, review=2)
+    _post(db_session, test_user, other, 8, tracker, project, review=3)
     # Another provider's receipt is not this reviewer's post.
-    _post(db_session, test_user, other, 9, provider="gitlab", review=4)
+    _post(
+        db_session, test_user, other, 9, tracker, project, provider="gitlab", review=4
+    )
     db_session.flush()
 
     body = client.get(url).json()
@@ -543,7 +567,7 @@ def test_unpriced_attempts_make_the_subtotal_partial(
     run = _attempt(db_session, flow_id)
     _usage(db_session, test_user, run, 0.04)
     _usage(db_session, test_user, run, None, source="unpriced")
-    _post(db_session, test_user, run, 7)
+    _post(db_session, test_user, run, 7, tracker, project)
 
     body = client.get(f"/api/v1/flows/{flow_id}/review-cost").json()
 
@@ -551,6 +575,125 @@ def test_unpriced_attempts_make_the_subtotal_partial(
     assert body["complete"] is False
     assert body["per_review"] is None
     assert body["cost"] == pytest.approx(0.04)
+
+
+def test_cost_needs_worker_proof_and_full_case_coverage(
+    client: Any, db_session: Session, test_user: models.User, model: Any, preset: Any
+) -> None:
+    """A case with no meter or mismatched publication cannot imply a free post."""
+    tracker = _tracker(db_session, test_user, "github")
+    project = _project(db_session, tracker)
+    flow_id = _enable(client, tracker, project, model).json()["flow_id"]
+    url = f"/api/v1/flows/{flow_id}/review-cost?days=7"
+    run = _attempt(db_session, flow_id)
+    _post(db_session, test_user, run, 7, tracker, project)
+    db_session.flush()
+    missing = client.get(url).json()
+    assert missing["unmetered_cases"] == 1
+    assert missing["per_review"] is None and not missing["complete"]
+    _usage(db_session, test_user, run, 0)
+    db_session.flush()
+    free = client.get(url).json()
+    assert free["posted"] == 1 and free["per_review"] == 0
+    proof, event = run.result, run.trigger_event_details
+    run.result = {}
+    db_session.flush()
+    assert client.get(url).json()["posted"] == 0
+    run.result = proof
+    for field in ("source", "tracker_id", "project_id"):
+        run.trigger_event_details = {**event, field: "other"}
+        db_session.flush()
+        assert client.get(url).json()["first_posted"] is None
+    run.trigger_event_details = {
+        **event,
+        "payload": {
+            **event["payload"],
+            "pull_request": {"number": 7, "head": {"sha": "b" * 40}},
+        },
+    }
+    db_session.flush()
+    assert client.get(url).json()["posted"] == 0
+    run.trigger_event_details = event
+    failed = _attempt(db_session, flow_id, "FAILED")
+    _usage(db_session, test_user, failed, 0.02)
+    _usage(db_session, test_user, failed, 5, "unpriced")
+    _usage(db_session, test_user, failed, None, "unpriced")
+    skipped = _attempt(db_session, flow_id, "SKIPPED")
+    _usage(db_session, test_user, skipped, 50)
+    db_session.flush()
+    partial = client.get(url).json()
+    assert partial["posted"] == 1 and partial["attempts"] == 2
+    assert partial["unpriced_cases"] == 1 and partial["unpriced_requests"] == 2
+    assert partial["cost"] == pytest.approx(0.02)
+    assert partial["per_review"] is None
+
+
+def test_cost_scopes_metering_dates_currency_and_bounded_receipts(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    model: Any,
+    preset: Any,
+) -> None:
+    """Only real model calls in range contribute to a USD cost per post."""
+    tracker = _tracker(db_session, test_user, "github")
+    project = _project(db_session, tracker)
+    flow_id = _enable(client, tracker, project, model).json()["flow_id"]
+    url = f"/api/v1/flows/{flow_id}/review-cost?days="
+    first = _attempt(db_session, flow_id)
+    _post(db_session, test_user, first, 3, tracker, project)
+    _usage(db_session, test_user, first, 0.00002).action_type = "model_gateway"
+    _usage(db_session, test_user, first, 20).action_type = "read"
+    _usage(db_session, test_user, first, 30).meta_data = {
+        "purpose": "replay_validation"
+    }
+    old = _attempt(db_session, flow_id)
+    old.start_time -= timedelta(days=8)
+    _post(db_session, test_user, old, 4, tracker, project, review=2)
+    _usage(db_session, test_user, old, 10).currency = "EUR"
+    db_session.flush()
+    week = client.get(url + "7").json()
+    assert week["posted"] == week["attempts"] == week["priced_requests"] == 1
+    assert week["per_review"] == pytest.approx(0.00002)
+    month = client.get(url + "30").json()
+    assert month["posted"] == month["attempts"] == 2
+    assert month["per_review"] is None and month["unpriced_cases"] == 1
+    assert month["cost"] == pytest.approx(0.00002)
+    with patch("preloop.services.flow_cost.MAX_PUBLICATIONS", 1):
+        capped = client.get(url + "90").json()
+    assert capped["posted"] == 1 and capped["posts_truncated"]
+    assert capped["latest_posted"] is None and capped["per_review"] is None
+
+
+def test_cost_keeps_case_links_without_revealing_hidden_repositories(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    model: Any,
+    preset: Any,
+) -> None:
+    """An authorized aggregate need not name a restricted repository."""
+    tracker = _tracker(db_session, test_user, "github")
+    project = _project(db_session, tracker)
+    flow_id = _enable(client, tracker, project, model).json()["flow_id"]
+    run = _attempt(db_session, flow_id)
+    _usage(db_session, test_user, run, 0.01)
+    _post(db_session, test_user, run, 7, tracker, project)
+    db_session.flush()
+    url = f"/api/v1/flows/{flow_id}/review-cost"
+
+    def allowed(db: Session, user: models.User, permission: str) -> bool:
+        return permission != "view_projects"
+
+    with patch("preloop.services.work_selection.holds_permission", side_effect=allowed):
+        hidden = client.get(url).json()
+    assert hidden["posted"] == 1 and hidden["per_review"] == pytest.approx(0.01)
+    assert hidden["first_posted"]["execution_id"] == str(run.id)
+    assert hidden["first_posted"]["repository"] is None
+    assert hidden["latest_posted"]["pull_request"] is None
+    project.is_active = False
+    db_session.flush()
+    assert project.slug not in client.get(url).text
 
 
 def test_setup_prices_complete_runs_and_binds_the_preview(

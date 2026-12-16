@@ -103,6 +103,9 @@ export interface FlowScheduleState {
 
 export interface FlowExecutionStats {
   total_execs?: number;
+  first_execution_id?: string | null;
+  has_ci_health?: boolean;
+  unpriced_requests?: number | null;
   /** When the account governor (#2542) began holding this flow; null if not held. */
   held_since?: string | null;
   /** The governor rule holding this flow; null if not held. */

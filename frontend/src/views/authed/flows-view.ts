@@ -22,6 +22,7 @@ import '../../components/work-selection';
 import { renderHeaderColumnPicker, renderListHeaders } from '../../table';
 import {
   flowListSession,
+  rememberFlow,
   flowsRoute,
   resolvedFlowListSession,
   type FlowListSession,
@@ -2857,6 +2858,7 @@ export class FlowsView extends LitElement {
                   href=${row.detailUrl}
                   title=${row.name}
                   @pointerdown=${pressConsoleLink}
+                  @click=${(event: MouseEvent) => rememberFlow(this.consoleSession!.cache, row.id, event)}
                   @pointerenter=${paged.warmRow}
                   @focus=${paged.warmRow}
                   >${row.name}</a
@@ -3524,6 +3526,8 @@ export class FlowsView extends LitElement {
         return;
       }
     }
+    if (this.paged && this.consoleSession)
+      rememberFlow(this.consoleSession.cache, row.id, event);
     Router.go(row.detailUrl);
   }
 

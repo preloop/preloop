@@ -204,6 +204,22 @@ describe('FlowExecutionView in the new console', () => {
     history.replaceState(null, '', '/');
   });
 
+  it('opens the timeline and details without a recovery request or any write', async () => {
+    stubFetch(execution(), runCase());
+    const { view } = await mount();
+    const details =
+      view.shadowRoot!.querySelector<HTMLDetailsElement>('.case-run-details')!;
+    details.open = true;
+    await view.updateComplete;
+    expect(
+      fetchStub
+        .getCalls()
+        .filter((c) => (c.args[1]?.method || 'GET') !== 'GET')
+        .map((c) => String(c.args[0]))
+    ).to.deep.equal([]);
+    expect(details.querySelector('execution-refinalize')).to.exist;
+  });
+
   it('makes no metrics request or unmetered claim for a restricted case', async () => {
     stubFetch(
       execution({ estimated_cost: null }),

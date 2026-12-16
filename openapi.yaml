@@ -37055,7 +37055,9 @@ paths:
 
         `X-Total-Count` carries how many executions the filters matched, so a
 
-        console page of 25 can say "25 of 1,412 executions" honestly.'
+        console page of 25 can say "25 of 1,412 executions" honestly.
+
+        A console can request just the count or page so neither waits for the other.'
       operationId: read_flow_executions_api_v1_flows_executions_get
       security:
       - bearerAuth: []
@@ -37124,6 +37126,17 @@ paths:
             format: date-time
           - type: 'null'
           title: Started After
+      - name: part
+        in: query
+        required: false
+        schema:
+          enum:
+          - both
+          - page
+          - count
+          type: string
+          default: both
+          title: Part
       responses:
         '200':
           description: Successful Response
