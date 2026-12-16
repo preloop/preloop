@@ -5170,3 +5170,93 @@ def test_stream_flat_mcp_declaration_keeps_flat_call_shape(tool_name: str) -> No
     for item in [added, completed]:
         assert item["name"] == "mcp__preloop__lookup"
         assert "namespace" not in item
+
+
+@pytest.mark.parametrize("second_status", [200, 401])
+def test_codex_expired_handshake_refreshes_once(second_status: int) -> None:
+    from io import BytesIO
+    from urllib.error import HTTPError
+    from urllib.request import Request
+
+    service = _codex_service()
+    model = _codex_ai_model()
+    attempts: list[str] = []
+
+    def open_response(request: Request, timeout: int) -> BytesIO:
+        attempts.append(str(request.get_header("Authorization")))
+        if len(attempts) == 1 or second_status == 401:
+            raise HTTPError(
+                request.full_url,
+                401,
+                "Unauthorized",
+                {},
+                BytesIO(
+                    b'{"error":{"message":"Your authentication token has expired. Please try refreshing it."}}'
+                ),
+            )
+        return BytesIO(
+            b'data: {"type":"response.completed","response":{"id":"ok"}}\n\n'
+        )
+
+    with (
+        patch.object(service, "_codex_upstream_ws_enabled", return_value=False),
+        patch.object(
+            service,
+            "_resolve_openai_codex_credentials",
+            side_effect=[
+                SimpleNamespace(value=value, payload={"account_id": "acct"})
+                for value in ("old", "new")
+            ],
+        ) as resolve,
+        patch("preloop.services.openai_gateway.urllib_request.urlopen", open_response),
+    ):
+        payload = {"model": "gpt-5.6-sol", "input": "hello"}
+        if second_status == 401:
+            with pytest.raises(ModelGatewayAPIError) as error:
+                service._create_openai_codex_response(model, payload)
+            assert error.value.status_code == 401
+        else:
+            assert service._create_openai_codex_response(model, payload)["id"] == "ok"
+        resolve.assert_called_with(model, rejected_access="old")
+        assert attempts == ["Bearer old", "Bearer new"]
+
+
+@pytest.mark.parametrize(
+    ("code", "access", "account", "resolutions"),
+    [
+        ("access_denied", "new", "acct", 1),
+        ("token_expired", "old", "acct", 2),
+        ("token_expired", "new", "different", 2),
+    ],
+)
+def test_codex_rejects_unsafe_replay(
+    code: str, access: str, account: str, resolutions: int
+) -> None:
+    from io import BytesIO
+    from urllib.error import HTTPError
+
+    service = _codex_service()
+    body = json.dumps({"error": {"code": code}}).encode()
+    rejection = HTTPError("https://example.com", 401, "Unauthorized", {}, BytesIO(body))
+    with (
+        patch.object(service, "_codex_upstream_ws_enabled", return_value=False),
+        patch.object(
+            service,
+            "_resolve_openai_codex_credentials",
+            side_effect=[
+                SimpleNamespace(value="old", payload={"account_id": "acct"}),
+                SimpleNamespace(value=access, payload={"account_id": account}),
+            ],
+        ) as resolve,
+        patch(
+            "preloop.services.openai_gateway.urllib_request.urlopen",
+            side_effect=rejection,
+        ) as send,
+        pytest.raises(ModelGatewayAPIError) as error,
+    ):
+        service._create_openai_codex_response(
+            _codex_ai_model(), {"model": "gpt-5.6-sol", "input": "hello"}
+        )
+    assert error.value.status_code == 401
+    assert resolve.call_count == resolutions
+    send.assert_called_once()
