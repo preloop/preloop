@@ -160,6 +160,7 @@ export function localInput(instant: string): string {
 
 @customElement('export-evidence')
 export class ExportEvidence extends LitElement {
+  @state() private active = false;
   @state() private review?: Review;
   @state() private error = '';
   @state() private busy = false;
@@ -186,6 +187,7 @@ export class ExportEvidence extends LitElement {
     file?: FileChoice,
     session = ''
   ): Promise<void> {
+    this.active = true;
     this.filters = { ...filters };
     this.period = false;
     this.full = false;
@@ -200,6 +202,7 @@ export class ExportEvidence extends LitElement {
     this.detach?.();
     this.detach = currentConsoleSession()?.cache.onDispose(() => this.close());
     await this.updateComplete;
+    if (!this.active || !this.isConnected) return;
     this.dialog.showModal();
     await this.preview();
   }
@@ -219,6 +222,7 @@ export class ExportEvidence extends LitElement {
   }
 
   private close(): void {
+    this.active = false;
     this.request?.abort();
     this.detach?.();
     this.filters = {};
@@ -416,6 +420,7 @@ export class ExportEvidence extends LitElement {
   }
 
   render(): unknown {
+    if (!this.active) return nothing;
     const m = this.review?.manifest;
     const empty = m && !Object.values(m.counts).some(Boolean);
     return html`<dialog

@@ -3,7 +3,11 @@ import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 
 import { ConsoleReadCache } from '../../console-read-cache';
-import { setConsoleSession } from '../../console-session';
+import {
+  beginConsoleSession,
+  setConsoleSession,
+  settleConsoleSession,
+} from '../../console-session';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import { auditRange, type AuditView } from './audit-view';
 import {
@@ -95,6 +99,85 @@ describe('Audit evidence in the new console', () => {
     localStorage.removeItem('accessToken');
     sinon.restore();
     history.replaceState(null, '', original);
+  });
+
+  it('leaves the outlet skeleton in charge until the frame is known', async () => {
+    beginConsoleSession();
+    try {
+      const view = await fixture<AuditView>(html`<audit-view></audit-view>`);
+      expect(!!view.shadowRoot!.querySelector('view-header')).to.be.false;
+      expect(requests).to.be.empty;
+      settleConsoleSession();
+      await waitUntil(() => !!table(view)?.querySelector('.name a'));
+      expect(
+        requests.filter(({ url }) => url.includes('/events/page'))
+      ).to.have.length(1);
+      expect(
+        requests.filter(({ url }) => url.endsWith('/events/count'))
+      ).to.have.length(1);
+    } finally {
+      settleConsoleSession();
+    }
+  });
+
+  it('does not rebuild the classic timeline when the pager disconnects', async () => {
+    const view = await fixture<AuditView>(html`<audit-view></audit-view>`);
+    await waitUntil(() => !!table(view)?.querySelector('.name a'));
+    view.remove();
+    await view.updateComplete;
+    expect(!!view.shadowRoot!.querySelector('.audit-view')).to.be.false;
+  });
+
+  it('renders the Records skeleton on the first update in a resolved frame', async () => {
+    setConsoleSession({ enabled: true, permissions: ['view_policies'], cache });
+    fetchStub.callsFake(async (url) =>
+      String(url).includes('settings')
+        ? reply({ classes: [{ record_class: 'audit', days: 180 }] })
+        : reply({ total: 0 })
+    );
+    const host = await fixture(html`<div></div>`);
+    const view = document.createElement('records-view');
+    host.append(view);
+    await view.updateComplete;
+    const root = view.shadowRoot!;
+    expect(!!root.querySelector('[data-skeleton-row]')).to.be.true;
+    expect(root.querySelector('sl-spinner')).not.to.exist;
+    await waitUntil(() => !!root.querySelector('button.class-row'));
+    expect(root.textContent).to.contain('180 days');
+  });
+
+  it('builds the export form on demand and returns focus on close', async () => {
+    const view = await fixture<AuditView>(html`<audit-view></audit-view>`);
+    await waitUntil(() => !!table(view)?.querySelector('.name a'));
+    const root = view.shadowRoot!;
+    const panel = root.querySelector<ExportEvidence>('export-evidence')!;
+    const trigger = root.querySelector<HTMLButtonElement>('aside button.link')!;
+    expect(!!panel.shadowRoot!.querySelector('dialog')).to.be.false;
+    for (let i = 0; i < 2; i++) {
+      trigger.focus();
+      trigger.click();
+      await waitUntil(() => !!panel.shadowRoot!.querySelector('dialog[open]'));
+      panel
+        .shadowRoot!.querySelector<HTMLButtonElement>('[aria-label="Close"]')!
+        .click();
+      await panel.updateComplete;
+      expect(root.activeElement === trigger).to.be.true;
+    }
+    expect(
+      requests.filter(({ url }) => url.endsWith('/preview'))
+    ).to.have.length(2);
+  });
+
+  it('cancels a pending export open when the scope goes away', async () => {
+    const view = await fixture<AuditView>(html`<audit-view></audit-view>`);
+    await waitUntil(() => !!table(view)?.querySelector('.name a'));
+    const panel =
+      view.shadowRoot!.querySelector<ExportEvidence>('export-evidence')!;
+    const opening = panel.open({ start: instant, end: '2025-03-31T12:00:00Z' });
+    cache.dispose();
+    await opening;
+    expect(requests.some(({ url }) => url.endsWith('/preview'))).to.be.false;
+    expect(!!panel.shadowRoot!.querySelector('dialog[open]')).to.be.false;
   });
 
   for (const width of [390, 820, 1280, 1440]) {

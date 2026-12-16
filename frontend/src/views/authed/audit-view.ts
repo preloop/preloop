@@ -1,4 +1,8 @@
-import { consoleSessionReady } from '../../console-session';
+import {
+  consoleSessionReady,
+  consoleSessionResolving,
+  currentConsoleSession,
+} from '../../console-session';
 import { type ExportEvidence } from '../../components/export-evidence';
 import '../../components/export-evidence';
 import { type ConsoleRow } from '../../components/console-windowed-list';
@@ -352,7 +356,9 @@ export class AuditView extends AuthedElement {
   // ── Lifecycle ──────────────────────────────────────────────────────
 
   @state() private moreFilters = false;
-  private timeline?: RecordList<AuditEvent>;
+  // Undefined while the shell owns the skeleton or the view is detached.
+  // Only a resolved classic session needs the legacy controls.
+  @state() private timeline?: RecordList<AuditEvent> | null;
   @state() private extra: Record<string, string> = {};
   @state() private range = '24h';
   @state() private selected?: GroupPage;
@@ -951,7 +957,9 @@ export class AuditView extends AuthedElement {
   async connectedCallback(): Promise<void> {
     super.connectedCallback();
 
-    const session = await consoleSessionReady();
+    const session = consoleSessionResolving()
+      ? await consoleSessionReady()
+      : currentConsoleSession();
     if (!this.isConnected) return;
     if (session?.enabled) {
       this.timeline = new RecordList(
@@ -976,6 +984,7 @@ export class AuditView extends AuthedElement {
       this._connectRealtime();
       return;
     }
+    this.timeline = null;
     this._readFilterLocation();
     window.addEventListener('popstate', this._onFilterPopState);
     this._loadUsers();
@@ -2412,6 +2421,7 @@ export class AuditView extends AuthedElement {
   }
 
   render() {
+    if (this.timeline === undefined) return nothing;
     if (this.timeline) return this.renderRecords();
     return html`
       <view-header

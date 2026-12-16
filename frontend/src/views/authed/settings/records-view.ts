@@ -1,5 +1,7 @@
 import {
   consoleSessionReady,
+  consoleSessionResolving,
+  currentConsoleSession,
   type ConsoleSession,
 } from '../../../console-session';
 import { type ExportEvidence } from '../../../components/export-evidence';
@@ -761,7 +763,9 @@ export class RecordsView extends LitElement {
       this.rangeStart = params.get('start_seq') || '';
       this.rangeEnd = params.get('end_seq') || '';
     }
-    const session = await consoleSessionReady();
+    const session = consoleSessionResolving()
+      ? await consoleSessionReady()
+      : currentConsoleSession();
     if (!this.isConnected) return;
     if (session?.enabled) {
       this.session = session;
