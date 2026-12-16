@@ -1,0 +1,417 @@
+/** One in-memory snapshot for the current authenticated console membership. */
+import { ApiError } from '../api';
+import {
+  fetchConsoleNavigation,
+  fetchConsolePreferences,
+  patchConsolePreferences,
+} from '../console-preferences-api';
+import { LOCATION_CHANGED, router } from '../router';
+
+export const revealableEntries = [
+  'agents',
+  'people',
+  'devices',
+  'tools',
+  'models',
+  'rules',
+  'flows',
+  'runs',
+  'sessions',
+  'spend',
+  'reports',
+] as const;
+export type RevealableEntry = (typeof revealableEntries)[number];
+export type NavigationEntry =
+  | RevealableEntry
+  | 'home'
+  | 'inbox'
+  | 'audit'
+  | 'settings'
+  | 'invite'
+  | 'emergency';
+export type ConsoleSection =
+  'usage' | 'activity' | 'delivery' | 'compliance' | 'gateway' | 'inventory';
+
+export interface ConsolePreferences {
+  scope: string;
+  revision: string;
+  impersonating: boolean;
+  new_console: boolean | null;
+  revealed: RevealableEntry[];
+  show_everything: boolean;
+  sections: Partial<Record<ConsoleSection, boolean>>;
+  home_tab: 'briefing' | 'map' | null;
+}
+export type ConsolePreferenceUpdate = Partial<
+  Omit<ConsolePreferences, 'scope' | 'revision' | 'impersonating'>
+>;
+export interface ConsoleNavigation {
+  scope: string;
+  permission_revision: string;
+  children: Partial<Record<NavigationEntry, string[]>>;
+  exists: Partial<Record<NavigationEntry, boolean>>;
+  sections: ConsoleSection[];
+}
+
+const defaults: ConsolePreferences = {
+  scope: '',
+  revision: '',
+  impersonating: false,
+  new_console: null,
+  revealed: [],
+  show_everything: false,
+  sections: {},
+  home_tab: null,
+};
+const listeners = new Set<() => void>();
+const invalidationKey = 'preloop.console.changed';
+let framesReady = false;
+let preferences = defaults;
+const optimistic = new Set<ConsolePreferenceUpdate>();
+let navigation: ConsoleNavigation | null = null;
+let identity = new AbortController();
+let reading: Promise<void> | undefined;
+let projecting: Promise<ConsoleNavigation | null> | undefined;
+let writes = Promise.resolve();
+let version = 0;
+let stale = false;
+let pending = false;
+let returnTo: { from: string; to: string } | undefined;
+
+export function getConsolePreferences(): Readonly<ConsolePreferences> {
+  let snapshot = preferences;
+  for (const change of optimistic) snapshot = merge(snapshot, change);
+  // A revoked destination stays in the saved union for later restoration.
+  if (!navigation) return snapshot;
+  const { children } = navigation;
+  return {
+    ...snapshot,
+    revealed: snapshot.revealed.filter((id) => children[id]?.length),
+  };
+}
+
+export function isNewConsole(): boolean {
+  return framesReady && preferences.new_console === true;
+}
+
+export function getNavigation(): ConsoleNavigation | null {
+  return navigation;
+}
+
+export function consoleSwitchState():
+  'hidden' | 'loading' | 'ready' | 'saving' {
+  if (!framesReady) return 'hidden';
+  if (!preferences.scope) return reading ? 'loading' : 'hidden';
+  return pending ? 'saving' : 'ready';
+}
+
+export function subscribeConsolePreferences(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+export { subscribeConsolePreferences as subscribe };
+
+function notify(): void {
+  listeners.forEach((listener) => listener());
+}
+
+function reset(): void {
+  identity.abort();
+  identity = new AbortController();
+  preferences = defaults;
+  optimistic.clear();
+  navigation = null;
+  reading = projecting = returnTo = undefined;
+  writes = Promise.resolve();
+  stale = pending = false;
+  version++;
+  notify();
+}
+
+/** The shared shell opts in only once it can render BOTH frames. */
+export function setConsoleFramesAvailable(ready: boolean): Promise<void> {
+  framesReady = ready;
+  if (!ready) reset();
+  return ready ? loadConsolePreferences() : Promise.resolve();
+}
+
+/** Await alongside identity on boot. A missing or unreachable server starts old. */
+export function loadConsolePreferences(): Promise<void> {
+  if (reading) return reading;
+  if (!localStorage.getItem('accessToken')) {
+    if (preferences.scope) reset();
+    return Promise.resolve();
+  }
+  const { signal } = identity;
+  const start = version;
+  reading = fetchConsolePreferences(signal)
+    .then((data) => {
+      if (signal.aborted || start !== version) return;
+      if (!data || !data.revision) {
+        reset();
+        return;
+      }
+      if (preferences.scope && preferences.scope !== data.scope) {
+        reset();
+        preferences = data;
+        notify();
+        return;
+      }
+      if (!data.impersonating || preferences.scope !== data.scope)
+        preferences = data;
+      if (!isNewConsole()) navigation = null;
+      stale = false;
+    })
+    .catch((error: unknown) => {
+      if (
+        !signal.aborted &&
+        error instanceof ApiError &&
+        [401, 403].includes(error.status)
+      )
+        reset();
+    })
+    .finally(() => {
+      if (!signal.aborted) {
+        reading = undefined;
+        notify();
+      }
+    });
+  notify();
+  return reading;
+}
+
+/** Refresh the authorized mask without replacing a valid hit on a transient error. */
+export function loadNavigation(): Promise<ConsoleNavigation | null> {
+  if (projecting) return projecting;
+  if (!isNewConsole()) return Promise.resolve(null);
+  const { signal } = identity;
+  projecting = fetchConsoleNavigation(signal)
+    .then((data) => {
+      if (signal.aborted || !isNewConsole()) return null;
+      if (!data || data.scope !== preferences.scope) {
+        reset();
+        return null;
+      }
+      navigation = data;
+      notify();
+      return data;
+    })
+    .catch((error: unknown) => {
+      if (signal.aborted) return null;
+      if (error instanceof ApiError && [401, 403].includes(error.status))
+        reset();
+      throw error;
+    })
+    .finally(() => {
+      if (!signal.aborted) projecting = undefined;
+    });
+  return projecting;
+}
+
+function merge(
+  base: ConsolePreferences,
+  patch: ConsolePreferenceUpdate
+): ConsolePreferences {
+  return {
+    ...base,
+    ...patch,
+    sections: { ...base.sections, ...patch.sections },
+    revealed: [...new Set([...base.revealed, ...(patch.revealed ?? [])])],
+  };
+}
+
+/** Serialize this tab's intents. Rebase once on a concurrent tab's revision. */
+export function updateConsolePreferences(
+  patch: ConsolePreferenceUpdate
+): Promise<void> {
+  const { signal } = identity;
+  // Pins and the reversible overlay respond immediately. Frame changes
+  // wait for confirmation because they may replace the surrounding chrome.
+  const preview = patch.revealed || patch.show_everything !== undefined;
+  if (preview) optimistic.add(patch);
+  const save = async (): Promise<void> => {
+    signal.throwIfAborted();
+    const { scope, impersonating } = preferences;
+    if (!scope) throw new Error('Console preferences unavailable.');
+    let saved: ConsolePreferences | null;
+    if (impersonating) {
+      saved = merge(preferences, patch);
+    } else {
+      const send = (revision: string) =>
+        patchConsolePreferences({ ...patch, revision }, signal);
+      try {
+        saved = await send(preferences.revision);
+      } catch (error) {
+        if (!(error instanceof ApiError) || error.status !== 409) throw error;
+        const latest = await fetchConsolePreferences(signal);
+        signal.throwIfAborted();
+        if (latest?.scope !== scope || latest.impersonating) throw error;
+        saved = await send(latest.revision);
+      }
+    }
+    signal.throwIfAborted();
+    if (!saved || saved.scope !== scope)
+      throw new Error('Console preferences unavailable.');
+    version++;
+    // A pin can conflict with another tab's choice. Keep this frame until
+    // the next safe navigation, even after rebasing the pin.
+    if (
+      !('new_console' in patch) &&
+      saved.new_console !== preferences.new_console
+    ) {
+      stale = true;
+      saved = { ...saved, new_console: preferences.new_console };
+    }
+    preferences = saved;
+    if (!isNewConsole()) navigation = null;
+    if (!impersonating) {
+      try {
+        // Other tabs receive only an invalidation, never a choice or identity.
+        localStorage.setItem(invalidationKey, String(Date.now()));
+      } catch {
+        /* Cross-tab notifications are optional. */
+      }
+    }
+  };
+  const result = writes.then(save).finally(() => {
+    if (signal.aborted) return;
+    optimistic.delete(patch);
+    notify();
+  });
+  writes = result.catch(() => undefined);
+  if (preview) notify();
+  return result;
+}
+
+/** Persist visits, outcome sets and presence bits as one monotone patch. */
+export async function revealEntries(
+  ids: readonly RevealableEntry[]
+): Promise<void> {
+  const revealed = [...new Set(ids)].filter(
+    (id) => !preferences.revealed.includes(id)
+  );
+  if (!revealed.length) return;
+  if (
+    !isNewConsole() ||
+    revealed.some((id) => !navigation?.children[id]?.length)
+  ) {
+    throw new Error('This destination is unavailable.');
+  }
+  await updateConsolePreferences({ revealed });
+}
+
+/** Safe to call from a route listener. False lets a Pin button offer Retry. */
+export async function revealEntry(id: string): Promise<boolean> {
+  const entry = revealableEntries.find((name) => name === id);
+  if (!entry || !isNewConsole() || pending) return false;
+  const { signal } = identity;
+  try {
+    if (!navigation) await loadNavigation();
+    if (signal.aborted || !navigation?.children[entry]?.length) return false;
+    await revealEntries([entry]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function setShowEverything(on: boolean): Promise<void> {
+  return updateConsolePreferences({ show_everything: on });
+}
+
+/** Only fixed destinations can become a return pointer. Never retain URL credentials. */
+function legacyTarget(): string | undefined {
+  switch (location.pathname) {
+    case '/console/map':
+    case '/console/plan':
+    case '/console/start': // The dashboard owns setup eligibility.
+      return '/console';
+    case '/console/inbox/approvals':
+      return '/console/approvals';
+    case '/console/inbox': {
+      const filters = new URLSearchParams(location.search);
+      return filters.get('filter') === 'approvals' ||
+        filters.get('kind') === 'approvals'
+        ? '/console/approvals'
+        : '/console/attention';
+    }
+  }
+}
+
+/** Replace mode assumes the address already names the requested route. */
+async function replaceRoute(to: string, signal: AbortSignal): Promise<boolean> {
+  const current = location.href;
+  const previous = router.location;
+  history.replaceState(history.state, '', to);
+  try {
+    await router.render(to, { history: 'replace' });
+  } finally {
+    // Restore the original address if a guard cancelled the navigation.
+    if (
+      !signal.aborted &&
+      router.location === previous &&
+      location.pathname === to
+    )
+      history.replaceState(history.state, '', current);
+  }
+  return !signal.aborted && location.pathname === to;
+}
+
+/** Shared pages never navigate. The router runs a departing page's draft guard. */
+export async function setNewConsole(on: boolean): Promise<boolean> {
+  if (consoleSwitchState() !== 'ready' || on === isNewConsole()) return false;
+  const { signal } = identity;
+  const from = location.pathname;
+  const to = on
+    ? returnTo?.to === from
+      ? returnTo.from
+      : undefined
+    : legacyTarget();
+  pending = true;
+  notify();
+  try {
+    if (to && !(await replaceRoute(to, signal))) return false;
+    const target = router.location;
+    try {
+      await updateConsolePreferences({ new_console: on });
+    } catch (error) {
+      // Do not move a user who has since left the fallback or changed accounts.
+      if (
+        to &&
+        !signal.aborted &&
+        router.location === target &&
+        location.pathname === to
+      )
+        await replaceRoute(from, signal);
+      throw error;
+    }
+    if (signal.aborted) return false;
+    returnTo =
+      !on && to && router.location === target
+        ? {
+            from:
+              to === '/console/approvals' ? '/console/inbox/approvals' : from,
+            to,
+          }
+        : undefined;
+    return true;
+  } finally {
+    if (!signal.aborted) {
+      pending = false;
+      notify();
+    }
+  }
+}
+
+window.addEventListener('auth-change', () => {
+  reset();
+  if (framesReady) void loadConsolePreferences();
+});
+window.addEventListener('storage', (event) => {
+  if (event.key === invalidationKey && !preferences.impersonating) stale = true;
+});
+window.addEventListener(LOCATION_CHANGED, () => {
+  if (pending) return;
+  returnTo = undefined;
+  if (framesReady && stale && !legacyTarget()) void loadConsolePreferences();
+});
