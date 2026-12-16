@@ -8,6 +8,7 @@ from .account import Account
 from .account_halt import AccountHalt, HALT_SCOPES
 from .flow_governor_policy import FlowGovernorPolicy
 from .agent_control_command import AgentControlCommand
+from .agent_hold import AgentHold
 from .api_key import ApiKey
 from .gateway_subject import GatewaySubject
 from .telemetry_ingest import TelemetryIngestDedup, TelemetryMetricSeries
@@ -337,6 +338,7 @@ __all__ = [
     "SubscriptionQuota",
     "HALT_SCOPES",
     "AgentControlCommand",
+    "AgentHold",
     "Tracker",
     "TrackerType",
     "Organization",
