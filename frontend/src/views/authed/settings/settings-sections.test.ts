@@ -261,6 +261,61 @@ describe('Settings in the new console', () => {
     expect(root.querySelector('sl-copy-button')).not.to.exist;
   });
 
+  it('previews 30-day example calls for the reviewed caller before a tool key is issued', async () => {
+    const samples: unknown[] = [];
+    sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/effective-access/samples')) {
+        samples.push(JSON.parse(String(init?.body)));
+        return response({
+          samples: [
+            {
+              tool_id: 'server/list_items',
+              tool_name: 'list_items',
+              server_name: 'Example server',
+              reason: 'recent',
+              read_only: true,
+              preview: {
+                outcome: 'allowed',
+                scope: 'saved',
+                controlling: null,
+                stages: [],
+                assignments: [],
+                credential: { upstream: { mode: 'none', auth_type: 'none' } },
+                approval_route: null,
+                unknowns: [],
+                signin: [],
+                if_signed_in: null,
+              },
+            },
+          ],
+        });
+      }
+      if (url.includes('api-keys/')) throw new Error('no key may be issued');
+      return response([]);
+    });
+    const el = await fixture<IssueKey>(html`<issue-key></issue-key>`);
+    el.show();
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    expect(root.querySelector('what-this-allows')).not.to.exist;
+    const scope = root.querySelector<HTMLSelectElement>(
+      'sl-select[label=Access]'
+    )!;
+    scope.value = 'write';
+    scope.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    const block = root.querySelector('what-this-allows');
+    expect(block).to.exist;
+    await waitUntil(() => samples.length === 1);
+    expect(samples[0]).to.eql({ subject: { kind: 'member', id: 'member' } });
+    await waitUntil(
+      () =>
+        !!block!.shadowRoot?.querySelector('li[data-tool="server/list_items"]')
+    );
+    expect(block!.shadowRoot!.textContent).not.to.contain('Test a call');
+  });
+
   it('shows pending stops, starts with no selection and resumes only the reviewed gateway', async () => {
     const activated_at = '2026-01-02T03:04:05Z';
     let areas = ['gateway', 'tools', 'flows'];
