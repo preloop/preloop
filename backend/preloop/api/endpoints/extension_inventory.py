@@ -11,12 +11,15 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import get_current_active_user
 from preloop.api.common import get_account_for_user
+from preloop.api.endpoints.extension_policy import _delivered_current, _policy
 from preloop.models import models
 from preloop.models.crud import (
     crud_discovered_extension,
     crud_extension_approval,
     crud_extension_decision_event,
     crud_extension_load_evidence,
+    extension_directory,
+    extension_review,
 )
 from preloop.models.crud.extension_approval import (
     PinConflictError,
@@ -36,13 +39,17 @@ from preloop.schemas.discovered_extension import (
     ExtensionApprovalSummary,
     ExtensionApprovalUpdate,
     ExtensionDecisionList,
-    ExtensionStateCounts,
-    ExtensionVerdict,
+    ExtensionDirectoryQuery,
+    ExtensionIdentity,
     ExtensionKind,
     ExtensionPinCreate,
     ExtensionPinSummary,
     ExtensionPolicyEntry,
     ExtensionPolicyFile,
+    ExtensionReportIdentity,
+    ExtensionStateCounts,
+    ExtensionVerdict,
+    ReviewedBulk,
     SourceKind,
 )
 from preloop.schemas.extension_capabilities import CapabilityKey
@@ -52,6 +59,47 @@ from preloop.utils.permissions import ensure_permission_in_oss, require_permissi
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+@router.get("/agents/discovery-extensions/directory")
+@require_permission("view_agents")
+def extension_directory_page(
+    filters: Annotated[ExtensionDirectoryQuery, Query()],
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Page authorized summaries or count them independently of the cursor."""
+    ensure_permission_in_oss(db, current_user, "view_agents")
+    if filters.person_id:
+        ensure_permission_in_oss(db, current_user, "view_users")
+    if account.id != current_user.account_id:
+        raise HTTPException(403, "Account changed")
+    try:
+        current: set[str] = set()
+        if (
+            not filters.count
+            and filters.view in ("installations", "review")
+            and filters.agent_kind == "claude_code"
+        ):
+            _, current = _delivered_current(db, account, _policy(db, account))
+        if filters.view == "review":
+            key = ExtensionReportIdentity.model_validate(
+                filters.model_dump(
+                    include={"agent_kind", "extension_kind", "extension_id"}
+                )
+            )
+            result = extension_review.review(db, account.id, key, current=current)
+            return {
+                **result,
+                "account": account.organization_name
+                or extension_policy_account_ref(account.id),
+            }
+        return extension_directory.directory(db, current_user, filters, current)
+    except PermissionError as exc:
+        raise HTTPException(403, "This agent is unavailable") from exc
+    except ValueError as exc:
+        raise HTTPException(422, "Invalid identity or cursor") from exc
 
 
 @router.get("/agents/discovery-extensions/count")
@@ -439,7 +487,7 @@ def export_approvals(
     rows = crud_extension_approval.list_all(db, account_id=account.id)
     pins = crud_extension_approval.pins_for(db, approval_ids=[row.id for row in rows])
     return ExtensionPolicyFile(
-        policy_schema="preloop.extension-policy.v1",
+        schema="preloop.extension-policy.v1",
         account_ref=extension_policy_account_ref(account.id),
         generated_at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         entries=[
@@ -528,13 +576,62 @@ def current_hashes(
 @router.post("/agents/extension-approvals/bulk")
 @require_permission("manage_agents")
 def bulk_set_approvals(
-    payload: BulkExtensionApproval,
+    payload: BulkExtensionApproval | ReviewedBulk,
     account: Annotated[models.Account, Depends(get_account_for_user)],
     current_user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """Apply account-wide name decisions and evaluate findings once after commit."""
     ensure_permission_in_oss(db, current_user, "manage_agents")
+    if isinstance(payload, ReviewedBulk):
+        results = []
+        changed = []
+        if current_user.account_id != account.id:
+            raise HTTPException(403, "Account changed")
+        for reviewed in payload.decisions:
+            key = ExtensionIdentity.model_validate(
+                reviewed.model_dump(exclude={"decision"})
+            )
+            try:
+                with db.begin_nested():
+                    result, previous, saved = extension_review.apply_review(
+                        db,
+                        account_id=account.id,
+                        actor_id=current_user.id,
+                        identity=key,
+                        decision=reviewed.decision,
+                        bulk=True,
+                    )
+                results.append(dict(**key.model_dump(), status="saved", result=result))
+                if saved:
+                    changed.append((key, previous, result))
+            except (PinConflictError, PinStateError) as exc:
+                results.append(
+                    dict(
+                        **key.model_dump(),
+                        status="conflicted"
+                        if isinstance(exc, PinConflictError)
+                        else "skipped",
+                        reason=str(exc),
+                    )
+                )
+        db.commit()
+        for key, previous, result in changed:
+            _audit_decision(
+                db,
+                current_user,
+                "updated",
+                key.model_dump(),
+                previous,
+                {
+                    "approval_state": result.approval_state,
+                    "revision": result.revision,
+                    "content_hashes": [p.content_hash for p in result.pins],
+                },
+            )
+        if changed:
+            evaluate_fleet_findings(db, account_id=account.id)
+        return {"count": len(changed), "items": results}
     try:
         applied = crud_extension_approval.set_bulk_state(
             db,
@@ -585,6 +682,41 @@ def set_approval(
         "extension_kind": extension_kind,
         "extension_id": extension_id,
     }
+    if payload.idempotency_key is not None:
+        if current_user.account_id != account.id:
+            raise HTTPException(403, "Account changed")
+        try:
+            result, old_state, saved = extension_review.apply_review(
+                db,
+                account_id=account.id,
+                actor_id=current_user.id,
+                identity=ExtensionIdentity.model_validate(identity),
+                decision=payload,
+            )
+        except (PinConflictError, PinStateError) as exc:
+            db.rollback()
+            raise HTTPException(
+                409 if isinstance(exc, PinConflictError) else 422, str(exc)
+            ) from exc
+        db.commit()
+        if saved:
+            _audit_decision(
+                db,
+                current_user,
+                "updated",
+                identity,
+                old_state,
+                {
+                    "approval_state": result.approval_state,
+                    "revision": result.revision,
+                    "note": payload.note,
+                    "content_scope": result.content_scope,
+                    "version_constraint": result.version_constraint,
+                    "content_hashes": [p.content_hash for p in result.pins],
+                },
+            )
+            evaluate_fleet_findings(db, account_id=account.id)
+        return result
     existing = crud_extension_approval.get(db, account_id=account.id, **identity)
     old_state = existing.approval_state if existing is not None else None
     try:

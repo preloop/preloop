@@ -153,6 +153,7 @@ import '../../components/capability-extension';
 import '../../components/desktop-view';
 import '../../components/desktop-enable';
 import '../../components/extension-inventory';
+import '../../components/extension-context';
 import {
   canResumeSetup,
   gatewayExample,
@@ -4356,6 +4357,21 @@ export class AgentDetailView extends LitElement {
     const kind =
       this.agent?.agent_kind || this.agent?.session_source_type || '';
     if (!kind) return nothing;
+    const session = currentConsoleSession();
+    if (isNewConsole() && session?.enabled) {
+      return this.activeTab === 'extensions'
+        ? html`<extension-context
+            data-testid="agent-extensions"
+            .session=${session}
+            .agentId=${this.agentId}
+            @extensions-loaded=${(
+              e: CustomEvent<{ count: number; more: boolean }>
+            ) => {
+              this.extensionCount = e.detail;
+            }}
+          ></extension-context>`
+        : nothing;
+    }
     return html`<section
       data-testid="agent-extensions"
       ?hidden=${this.activeTab !== 'extensions'}

@@ -16,6 +16,12 @@ import { legacyConsolePath } from './console-route-aliases';
 import { currentConsoleSession } from './console-session';
 import { Router, type LoadingRenderer, type LoadingSlot } from './router';
 import { sessionsShape, sessionsPath } from './views/authed/sessions-route';
+import {
+  agentsRoute,
+  extensionsRoute,
+  connectionsRoute,
+  ciRoute,
+} from './views/authed/agent-routes';
 import { decisionRoute, flowsRoute } from './views/authed/flows-route';
 
 export function trackerRoute(path: string): ConsoleRouteShape | undefined {
@@ -61,14 +67,33 @@ function opted(slot: LoadingSlot): LoadingRenderer | null {
   const path = slot.pathname;
   if (!session?.enabled || !path || slot.atOutlet) return null;
   const legacy = legacyConsolePath(path);
+  if (
+    /^\/console\/(agents|settings\/compliance)\/extensions\/[^/]+\/[^/]+\/[^/]+$/.test(
+      path
+    )
+  ) {
+    return consoleLoadingRenderer(
+      () => ({
+        heading: 'Extension',
+        reader: true,
+        tabs: ['Content', 'Devices', 'History'].map((label) => ({
+          label,
+          href: path + '?tab=' + label.toLowerCase(),
+        })),
+      }),
+      () => Router.go(path + location.search + location.hash)
+    );
+  }
   const directory =
-    path === '/console/agents'
-      ? agentsRoute
-      : path === '/console/agents/connections'
-        ? connectionsRoute
-        : legacy === '/console/settings/ci-identities'
-          ? ciRoute
-          : undefined;
+    path === '/console/agents/extensions'
+      ? extensionsRoute
+      : path === '/console/agents'
+        ? agentsRoute
+        : path === '/console/agents/connections'
+          ? connectionsRoute
+          : legacy === '/console/settings/ci-identities'
+            ? ciRoute
+            : undefined;
   if (directory)
     return consoleLoadingRenderer(
       () => directory,

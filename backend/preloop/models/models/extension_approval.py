@@ -50,6 +50,7 @@ class ExtensionApproval(Base):
     agent_kind: Mapped[str] = mapped_column(String(64))
     extension_kind: Mapped[str] = mapped_column(String(16))
     extension_id: Mapped[str] = mapped_column(String(128))
+    revision: Mapped[int] = mapped_column(server_default="1")
     approval_state: Mapped[str] = mapped_column(String(16))
     version_constraint: Mapped[str | None] = mapped_column(String(64))
     note: Mapped[str | None] = mapped_column(String(512))
