@@ -190,13 +190,18 @@ describe('Add descriptors', () => {
   it('matches task words only where the destination or form is available', () => {
     const allowed = access([
       ...ALL_PERMISSIONS,
-      'view_access_grants',
+      'manage_users',
       'manage_kill_switch',
     ]);
     allowed.capability = (key) => key === 'account_hierarchy';
+    allowed.ciSetup = true;
+    const member = access(['view_users']);
+    member.capability = allowed.capability;
+    expect(findGroups('access', launchers(member).pages, [])).to.be.empty;
     const { pages, actions } = launchers(allowed);
     for (const [query, path] of Object.entries({
       access: 'people/access',
+      'ci connections': 'agents/connections/ci',
       connections: 'agents/connections',
       'create flow': 'flows/new',
       presets: 'flows/new',

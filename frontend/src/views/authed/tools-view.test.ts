@@ -745,6 +745,29 @@ describe('ToolsView (approvals + conditions)', () => {
     }
   });
 
+  it('preserves a tab explicitly selected after restoring the old Tools tab', async () => {
+    const previous = location.href;
+    history.replaceState({}, '', '/console/tools?scope=all#section');
+    localStorage.setItem('preloop.tools.tab', 'clients');
+    resetConsolePreferencesForTest();
+    try {
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(() => !el['loading']);
+      el['_handleTabShow'](
+        new CustomEvent('sl-tab-show', { detail: { name: 'workflows' } })
+      );
+      setNewConsoleForTest(true);
+      await el.updateComplete;
+      expect(el['activeTab']).to.equal('workflows');
+      expect(location.search).to.equal('?scope=all&tab=workflows');
+      expect(location.hash).to.equal('#section');
+    } finally {
+      localStorage.removeItem('preloop.tools.tab');
+      resetConsolePreferencesForTest();
+      history.replaceState({}, '', previous);
+    }
+  });
+
   it('opens the workflow editor from an approval readiness fix link', async () => {
     const previous = location.href;
     history.replaceState({}, '', '/console/tools?tab=mcp&edit_workflow=new');

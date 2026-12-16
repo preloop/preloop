@@ -84,6 +84,13 @@ export class AccountSwitcher extends LitElement {
       padding: var(--sl-spacing-2x-small) var(--sl-spacing-medium);
       font-size: var(--sl-font-size-small);
     }
+    @media (max-width: 767px), (pointer: coarse) {
+      :host([new-frame]) [data-testid='account-trigger']::part(base),
+      :host([new-frame]) sl-menu-item::part(base) {
+        min-height: 44px;
+        min-width: 44px;
+      }
+    }
     @media (max-width: 767px) {
       :host([new-frame]) .trigger-name {
         max-width: 28vw;

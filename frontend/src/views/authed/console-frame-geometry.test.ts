@@ -859,10 +859,11 @@ describe('console frame in the shell', () => {
   it('fits a four-digit waiting count inside the 820 px rail', async () => {
     await setViewport({ width: 820, height: 800 });
     choice = true;
+    fetchStub
+      .withArgs(sinon.match(/\/console\/inbox\/count$/))
+      .callsFake(async () => json({ scope: 'synthetic-scope', count: 1251 }));
     const el = await mount();
-    window.dispatchEvent(
-      new CustomEvent(PENDING_APPROVALS_EVENT, { detail: 1251 })
-    );
+    await waitUntil(() => nav(el).waiting === 1251);
     await el.updateComplete;
     await nav(el).updateComplete;
     const root = nav(el).shadowRoot!;
@@ -882,10 +883,11 @@ describe('console frame in the shell', () => {
     await setViewport({ width: 1440, height: 900 });
     window.history.replaceState({}, '', '/console/inbox');
     choice = true;
+    fetchStub
+      .withArgs(sinon.match(/\/console\/inbox\/count$/))
+      .callsFake(async () => json({ scope: 'synthetic-scope', count: 3 }));
     const el = await mount();
-    window.dispatchEvent(
-      new CustomEvent(PENDING_APPROVALS_EVENT, { detail: 3 })
-    );
+    await waitUntil(() => nav(el).waiting === 3);
     await el.updateComplete;
     const navigation = nav(el);
     await navigation.updateComplete;
@@ -1097,6 +1099,97 @@ describe('console frame in the shell', () => {
     el.remove();
     expect(session.cache.disposed).to.equal(true);
     expect(currentConsoleSession()).to.equal(null);
+  });
+
+  for (const path of [
+    '/console/people/access',
+    '/console/settings/access-grants',
+  ]) {
+    it(`refuses ${path} without reading grants until the previous frame is chosen`, async () => {
+      await import('./hierarchy/access-grants-view');
+      choice = true;
+      history.replaceState({}, '', path);
+      fetchStub.withArgs(sinon.match(/auth\/users\/me$/)).callsFake(async () =>
+        json({
+          id: 'member-1',
+          account_id: 'account-1',
+          permissions: ['view_users'],
+        })
+      );
+      const shell = await fixture<ConsoleShell>(
+        html`<console-shell
+          ><access-grants-view></access-grants-view
+        ></console-shell>`
+      );
+      await waitUntil(() => currentConsoleSession()?.enabled);
+      await shell.updateComplete;
+      const denied = () => shell.shadowRoot!.querySelector('permission-denied');
+      const reads = () =>
+        fetchStub
+          .getCalls()
+          .filter((c) =>
+            /\/(access-grants|subaccounts|users|teams)$/.test(String(c.args[0]))
+          );
+      expect(reads()).to.have.length(0);
+      expect(denied()?.requiredPermission).to.equal('manage_users');
+      expect(shell.shadowRoot!.querySelector('slot:not([name])')).not.to.exist;
+      await setNewConsole(false);
+      await waitUntil(() => reads().length > 0);
+      expect(denied()).not.to.exist;
+      await setNewConsole(true);
+      await shell.updateComplete;
+      expect(denied()?.requiredPermission).to.equal('manage_users');
+      expect(shell.firstElementChild!.shadowRoot!.querySelector('form')).not.to
+        .exist;
+    });
+  }
+
+  it('retires the grants response when manage_users is revoked during the read', async () => {
+    await import('./hierarchy/access-grants-view');
+    choice = true;
+    history.replaceState({}, '', '/console/people/access');
+    let complete!: (value: Response) => void;
+    fetchStub.withArgs(sinon.match(/\/access-grants$/)).callsFake(
+      () =>
+        new Promise<Response>((resolve) => {
+          complete = resolve;
+        })
+    );
+    const shell = await fixture<ConsoleShell>(
+      html`<console-shell
+        ><access-grants-view></access-grants-view
+      ></console-shell>`
+    );
+    await waitUntil(() => !!complete);
+    fetchStub
+      .withArgs(sinon.match(/auth\/users\/me$/))
+      .callsFake(async () =>
+        json({ id: 'member-1', account_id: 'account-1', permissions: [] })
+      );
+    window.dispatchEvent(
+      new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
+    );
+    await waitUntil(
+      () => !!shell.shadowRoot!.querySelector('permission-denied')
+    );
+    complete(
+      json({
+        items: [
+          {
+            id: 'g1',
+            subject_name: 'Private subject',
+            level: 'read',
+            target: 'all',
+          },
+        ],
+      })
+    );
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    const page = shell.firstElementChild!.shadowRoot!;
+    expect(page.textContent).not.to.contain('Private subject');
+    expect(page.querySelector('form')).not.to.exist;
+    expect(fetchStub.calledWithMatch(sinon.match(/\/(users|teams)$/))).to.be
+      .false;
   });
 
   it('drops the old cache and forbidden destinations on a permission recheck', async () => {

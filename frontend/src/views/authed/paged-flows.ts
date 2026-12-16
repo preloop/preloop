@@ -15,7 +15,6 @@ import {
 import { REST_API_PREFIX } from '../../api-path';
 import { consoleRouteLoaders } from '../../components/console-route-loaders';
 import { type ConsoleRouteSkeleton } from '../../components/console-route-skeleton';
-import '../../components/console-route-skeleton';
 import {
   type ConsoleWindowedList,
   type ListAnchor,

@@ -875,6 +875,7 @@ export class ToolsView extends LitElement {
     if (!isToolsTab(name)) {
       return;
     }
+    if (name !== this.activeTab) this._tabFromMemory = false;
     this.activeTab = name;
     if (!isNewConsole()) this._rememberTab(name);
   }
