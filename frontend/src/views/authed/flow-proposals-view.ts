@@ -1,3 +1,4 @@
+import { consoleHref } from '../../console-route-aliases';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { fetchWithAuth } from '../../api';
@@ -198,7 +199,7 @@ export class FlowProposalsView extends LitElement {
             </p>`
           : html`<p>Historical proposal with caller-reported evidence.</p>`
       }
-      ${e.execution_ids?.map((id) => html`<a href=${'/console/flows/executions/' + id}>${id}</a> `)}
+      ${e.execution_ids?.map((id) => html`<a href=${consoleHref('/console/flows/executions/' + id)}>${id}</a> `)}
       <p>
         <strong>Expected in ${doc.evaluation_window_days} days</strong> ·
         ${doc.expected_outcome}

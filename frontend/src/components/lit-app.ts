@@ -2,7 +2,8 @@ import { withWeeklyReportRoutes } from '../weekly-report-routes';
 import { REST_API_PREFIX } from '../api-path';
 import { installSupportAssistant } from '../support-loader';
 import { runtimeSessionPathRedirect } from '../utils/runtime-session-route';
-import { withConsoleAliases } from '../console-route-aliases';
+import { isNewConsole } from '../utils/console-preferences';
+import { consoleHref, withConsoleAliases } from '../console-route-aliases';
 import { consumeLoginReturn } from '../utils/login-return';
 import { releaseBlogFallback } from '../release-blog';
 import { LitElement, html, css } from 'lit';
@@ -22,7 +23,7 @@ import {
   pagesFromRuntimeConfig,
   type StaticMarkdownPage,
 } from '../static-markdown-pages';
-import { getFeatures } from '../api';
+import { getFeatures, getUserProfile, hasAnyPermission } from '../api';
 import { enrollmentOnly } from '../services/mfa';
 import '../views/public/landing-view';
 import './static-view-wrapper';
@@ -34,6 +35,16 @@ import './app-footer';
 import './update-banner';
 import './licence-banner';
 import { unifiedWebSocketManager } from '../services/unified-websocket-manager';
+
+/** Preserve bookmark filters and fragments on routes which already redirected. */
+function consoleRedirect(destination: string, tab?: string): Route['action'] {
+  return (context, commands) => {
+    const params = context.searchParams;
+    if (tab) params.set('tab', tab);
+    const search = tab ? '?' + params.toString() : context.search;
+    return commands.redirect(consoleHref(destination) + search + context.hash);
+  };
+}
 
 /**
  * Today's console pages, relative to `/console`. The route table mounts
@@ -59,7 +70,7 @@ export function consoleChildRoutes(): Route[] {
       component: 'tool-rule-page',
     },
     { path: 'tools', component: 'tools-view' },
-    { path: 'policies', component: 'policies-view' },
+    { path: 'policies', component: 'policies-view', reuseAcrossAliases: true },
     {
       path: 'issues',
       children: [
@@ -71,8 +82,8 @@ export function consoleChildRoutes(): Route[] {
         },
         // Two removed placeholder pages; an old bookmark lands on
         // Similar issues.
-        { path: 'duplicates', redirect: '/console/issues' },
-        { path: 'assignments', redirect: '/console/issues' },
+        { path: 'duplicates', action: consoleRedirect('/console/issues') },
+        { path: 'assignments', action: consoleRedirect('/console/issues') },
       ],
     },
     {
@@ -91,11 +102,17 @@ export function consoleChildRoutes(): Route[] {
     },
     {
       path: 'runners',
-      action: (_context, commands) => {
-        return commands.redirect('/console/settings/runners');
-      },
+      action: consoleRedirect('/console/settings/runners'),
     },
-    { path: '/sessions', component: 'agent-sessions-view' },
+    {
+      path: '/sessions',
+      component: 'agent-sessions-view',
+      matchesSearch: (params) =>
+        !params.has('sessionId') &&
+        (params.get('view') === 'continue' ||
+          (!isNewConsole() && params.get('view') !== 'all')),
+    },
+    { path: '/sessions', component: 'runtime-sessions-view' },
     { path: '/runtime-sessions', component: 'runtime-sessions-view' },
     { path: '/worker-results', component: 'worker-results-view' },
     {
@@ -140,31 +157,40 @@ export function consoleChildRoutes(): Route[] {
     // Work items and issues are tabs on Spend now; old links land there.
     {
       path: 'cost/by-issue',
-      action: (_context, commands) =>
-        commands.redirect('/console/cost/spend?tab=issues'),
+      action: consoleRedirect('/console/cost/spend', 'issues'),
     },
     {
       path: 'cost/work-items',
-      action: (_context, commands) =>
-        commands.redirect('/console/cost/spend?tab=work-items'),
+      action: consoleRedirect('/console/cost/spend', 'work-items'),
     },
     { path: 'cost/spend', component: 'cost-view' },
     { path: 'cost/gateway', component: 'api-usage-view' },
     {
       path: 'cost',
-      action: (context, commands) =>
-        commands.redirect(
-          `/console/cost/spend${context.search}${context.hash}`
-        ),
+      action: consoleRedirect('/console/cost/spend'),
     },
     {
       path: '/api-usage',
-      action: (context, commands) =>
-        commands.redirect(
-          `/console/cost/gateway${context.search}${context.hash}`
-        ),
+      action: consoleRedirect('/console/cost/gateway'),
     },
-    { path: 'settings', redirect: '/console/settings/profile' },
+    {
+      path: 'settings',
+      action: async (context, commands) => {
+        let target = '/console/settings/profile';
+        if (isNewConsole()) {
+          const user = await getUserProfile().catch(() => null);
+          target =
+            user &&
+            hasAnyPermission(user.permissions, [
+              'manage_account',
+              'view_billing',
+            ])
+              ? '/console/settings/account'
+              : '/console/settings/personal';
+        }
+        return commands.redirect(target + context.search + context.hash);
+      },
+    },
     { path: 'settings/profile', component: 'profile-view' },
     { path: 'settings/security', component: 'security-view' },
     { path: 'settings/ci-identities', component: 'ci-identities-view' },
@@ -224,8 +250,7 @@ export function consoleChildRoutes(): Route[] {
       // The plan page shows the same cards as the public one, with the
       // account's current plan marked on them.
       path: 'pricing',
-      action: (_context, commands) =>
-        commands.redirect('/console/settings/plan'),
+      action: consoleRedirect('/console/settings/plan'),
     },
     { path: 'approvals', component: 'approvals-view' },
     { path: 'approval/:requestId', component: 'approval-view' },
@@ -247,7 +272,9 @@ export function consoleChildRoutes(): Route[] {
           await import('../views/authed/governance-view');
           return commands.component('governance-view');
         }
-        return commands.redirect('/console/policies');
+        return commands.redirect(
+          consoleHref('/console/policies') + context.search + context.hash
+        );
       },
     },
     { path: 'audit', component: 'audit-view' },
@@ -255,7 +282,7 @@ export function consoleChildRoutes(): Route[] {
     // The bell used to link here; the list lives under flows.
     {
       path: 'flow-executions',
-      redirect: '/console/flows/executions',
+      action: consoleRedirect('/console/flows/executions'),
     },
     // Must stay the last console child: an unknown /console/* path (a
     // typo, a stale bookmark, a capability route this deployment does

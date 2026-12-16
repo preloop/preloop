@@ -1,3 +1,5 @@
+import { consoleHref, consolePanel } from '../../console-route-aliases';
+import { isNewConsole } from '../../utils/console-preferences';
 export {
   MODEL_IO_PRESETS,
   conditionTypeFor,
@@ -277,6 +279,10 @@ export class PoliciesView extends LitElement {
     consoleDialogStyles,
     unsafeCSS(consoleStyles),
     css`
+      sl-tab-group[page-tabs]::part(nav) {
+        display: none;
+      }
+
       :host {
         display: block;
       }
@@ -847,8 +853,14 @@ export class PoliciesView extends LitElement {
    * An unsaved YAML draft is not lost to a click on the nav (03-25): the
    * same discard question the flow form asks.
    */
-  async onBeforeLeave(_location: RouterLocation, commands: RouterCommands) {
+  async onBeforeLeave(next: RouterLocation, commands: RouterCommands) {
     if (!this._yamlDirty) return;
+    if (
+      isNewConsole() &&
+      next.route?.reuseAcrossAliases &&
+      next.route.component === this.localName
+    )
+      return;
     if (!(await this._confirmDiscardYaml())) return commands.prevent();
     this._yamlDirty = false;
   }
@@ -877,16 +889,9 @@ export class PoliciesView extends LitElement {
   connectedCallback() {
     super.connectedCallback();
     window.addEventListener('beforeunload', this._beforeUnload);
-    const accessTab = new URLSearchParams(window.location.search).get('tab');
-    if (
-      accessTab === 'access-rules' ||
-      accessTab === 'files' ||
-      accessTab === 'governance' ||
-      accessTab === 'sensitive-data'
-    )
-      this._activeTab = accessTab;
-    // Settings > Compliance links straight to the redaction settings.
-    if (accessTab === 'sensitive-data') void this._loadSensitiveOptions();
+    this._activeTab = this._linkedPanel(
+      new URLSearchParams(window.location.search)
+    );
     void this._loadIfPermitted();
   }
 
@@ -982,8 +987,10 @@ export class PoliciesView extends LitElement {
     const params = new URLSearchParams(location.search);
     if (params.has('from_approval') && this._canManageTools) {
       Router.go(
-        '/console/rule-editor?from_approval=' +
-          encodeURIComponent(params.get('from_approval')!)
+        consoleHref(
+          '/console/rule-editor?from_approval=' +
+            encodeURIComponent(params.get('from_approval')!)
+        )
       );
       return;
     }
@@ -991,10 +998,32 @@ export class PoliciesView extends LitElement {
     if (!this._error) this._openRuleLink(params);
   }
 
-  /** A query-only link in the Policies editor reuses the mounted view. */
+  private _linkedPanel(params: URLSearchParams): string {
+    const panel = consolePanel(window.location.pathname, params);
+    return panel &&
+      [
+        'access-rules',
+        'files',
+        'governance',
+        'sensitive-data',
+        'tools-seen',
+      ].includes(panel)
+      ? panel
+      : 'rules';
+  }
+
+  /** A query-only panel change reuses both the view and its tab group. */
   onAfterEnter(location: RouterLocation): void {
-    if (!this._loading && !this._permissionDenied && !this._error)
-      this._openRuleLink(location.searchParams);
+    if (this._permissionDenied) return;
+    const panel = this._linkedPanel(location.searchParams);
+    if (this._loading) {
+      this._activeTab = panel;
+      return;
+    }
+    const group = this.renderRoot.querySelector('sl-tab-group');
+    const available = group?.querySelector(`sl-tab[panel="${panel}"]`);
+    group?.show(available ? panel : 'rules');
+    if (!this._error) this._openRuleLink(location.searchParams);
   }
 
   private _openRuleLink(params: URLSearchParams): void {
@@ -1080,11 +1109,16 @@ export class PoliciesView extends LitElement {
       this._approvalPolicies = policies;
       this._features = featuresResponse.features || {};
       if (
-        this._activeTab === 'governance' &&
-        !hasCapability(this._features, 'governance_review')
+        (this._activeTab === 'governance' &&
+          !hasCapability(this._features, 'governance_review')) ||
+        (this._activeTab === 'access-rules' &&
+          !hasCapability(this._features, 'abac_rules'))
       ) {
         this._activeTab = 'rules';
       }
+      if (this._activeTab === 'sensitive-data')
+        void this._loadSensitiveOptions();
+      if (this._activeTab === 'tools-seen') void this._loadRegistry();
       this._modelIORules = modelIORules;
 
       // One row per access rule. Tools with a config but no rules keep a
@@ -1726,6 +1760,17 @@ export class PoliciesView extends LitElement {
     name: 'rules' | 'files',
     focusDefaults = false
   ): Promise<void> {
+    if (
+      isNewConsole() &&
+      this._linkedPanel(new URLSearchParams(location.search)) !== name
+    ) {
+      Router.go(
+        name === 'files'
+          ? '/console/rules/policy-file'
+          : '/console/rules?defaults=1'
+      );
+      return;
+    }
     this.shadowRoot
       ?.querySelector<HTMLElement & { show: (panel: string) => void }>(
         'sl-tab-group'
@@ -2692,8 +2737,10 @@ export class PoliciesView extends LitElement {
 
   private _workflowEditorHref(workflow?: ApprovalWorkflow): string {
     return workflow
-      ? `/console/tools?tab=workflows&edit_workflow=${encodeURIComponent(workflow.id)}`
-      : '/console/tools?tab=workflows';
+      ? consoleHref(
+          `/console/tools?tab=workflows&edit_workflow=${encodeURIComponent(workflow.id)}`
+        )
+      : consoleHref('/console/tools?tab=workflows');
   }
 
   private renderPolicyFilesTab() {
@@ -3648,7 +3695,8 @@ defaults:
     if (this._activeTab === 'sensitive-data')
       this._sensitivePanelVisited = true;
     this._activeTab = name;
-    if (name === 'tools-seen') void this._loadRegistry();
+    if (name === 'tools-seen' && !this._registryLoading)
+      void this._loadRegistry();
     if (name === 'files' && !this._yamlDirty) {
       void this._refreshCurrentExport();
     }
@@ -3796,7 +3844,10 @@ defaults:
                   </div>
                 `
               : html`
-                  <sl-tab-group @sl-tab-show=${this._handleTabShow}>
+                  <sl-tab-group
+                    ?page-tabs=${isNewConsole()}
+                    @sl-tab-show=${this._handleTabShow}
+                  >
                     <sl-tab
                       slot="nav"
                       panel="rules"

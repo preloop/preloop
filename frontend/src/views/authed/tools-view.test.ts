@@ -1,3 +1,7 @@
+import {
+  setNewConsole,
+  resetConsolePreferencesForTest,
+} from '../../utils/console-preferences';
 import type { ToolWithRules } from '../../components/tools-editor-component';
 import { Router } from '../../router';
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
@@ -591,6 +595,33 @@ describe('ToolsView (approvals + conditions)', () => {
     expect(notice.textContent).to.contain('1 rule already exists');
     expect(notice.textContent).not.to.contain('143');
   });
+
+  for (const [path, panel] of [
+    ['agents/connections', 'clients'],
+    ['tools/native', 'native'],
+    ['rules/approval-workflows?edit_workflow=policy-2', 'workflows'],
+    ['tools?server=s%2F1', 'mcp'],
+  ] as const) {
+    it(`places the existing ${panel} panel at ${path}`, async () => {
+      const previous = location.href;
+      history.replaceState({}, '', '/console/' + path + '#row');
+      setNewConsole(true);
+      try {
+        const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        await waitUntil(() => !el['loading']);
+        expect(el['activeTab']).to.equal(panel);
+        if (panel === 'workflows') {
+          expect(el['showPolicyDialog']).to.equal(true);
+          expect(el['editingPolicy']?.id).to.equal('policy-2');
+        }
+        if (panel === 'mcp') expect(el['detailId']).to.equal('s/1');
+        expect(location.hash).to.equal('#row');
+      } finally {
+        resetConsolePreferencesForTest();
+        history.replaceState({}, '', previous);
+      }
+    });
+  }
 
   it('opens the workflow editor from an approval readiness fix link', async () => {
     const previous = location.href;

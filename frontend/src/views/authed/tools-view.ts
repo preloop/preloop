@@ -1,4 +1,5 @@
-import { toolSetRequest, type MemberAccess } from '../../services/tool-sets';
+import { consoleHref, consolePanel } from '../../console-route-aliases';
+import { isNewConsole } from '../../utils/console-preferences';
 import '../../components/approval-readiness';
 import { REST_API_PREFIX } from '../../api-path';
 import { ConsoleStatus } from '../../controllers/console-status';
@@ -385,6 +386,10 @@ export class ToolsView extends LitElement {
     consoleDialogStyles,
     unsafeCSS(consoleStyles),
     css`
+      sl-tab-group[page-tabs]::part(nav) {
+        display: none;
+      }
+
       .access-actions {
         display: flex;
         flex-wrap: wrap;
@@ -774,7 +779,7 @@ export class ToolsView extends LitElement {
       }
     }
 
-    this._rememberTab(this.activeTab);
+    if (!isNewConsole()) this._rememberTab(this.activeTab);
     this._syncFilterLocation();
     this.loadData();
   }
@@ -792,11 +797,14 @@ export class ToolsView extends LitElement {
 
   private _resolveInitialTab(): ToolsTab {
     const params = new URLSearchParams(window.location.search);
-    const fromUrl = params.get('tab');
+    const fromUrl =
+      !isNewConsole() && location.pathname === '/console/tools'
+        ? params.get('tab')
+        : consolePanel(location.pathname, params);
     if (isToolsTab(fromUrl)) {
       return fromUrl;
     }
-    if (params.get('setup') === 'mcp') return 'mcp';
+    if (isNewConsole() || params.get('setup') === 'mcp') return 'mcp';
     try {
       const remembered = window.localStorage.getItem(TAB_STORAGE_KEY);
       if (isToolsTab(remembered)) {
@@ -815,7 +823,12 @@ export class ToolsView extends LitElement {
       // Remembering the tab is a convenience, not a requirement.
     }
     const url = new URL(window.location.href);
-    if (url.searchParams.get('tab') !== tab) {
+    const pinned = consolePanel(url.pathname, new URLSearchParams());
+    if (isToolsTab(pinned) && pinned !== tab) url.pathname = '/console/tools';
+    if (
+      url.searchParams.get('tab') !== tab ||
+      url.pathname !== location.pathname
+    ) {
       url.searchParams.set('tab', tab);
       window.history.replaceState(
         window.history.state,
@@ -831,7 +844,7 @@ export class ToolsView extends LitElement {
       return;
     }
     this.activeTab = name;
-    this._rememberTab(name);
+    if (!isNewConsole()) this._rememberTab(name);
   }
 
   private toolsLoadGeneration = 0;
@@ -2164,7 +2177,7 @@ export class ToolsView extends LitElement {
     if (!confirmed) {
       showToast('Nothing was imported.', 'neutral', {
         label: 'Preview on Policies',
-        onClick: () => Router.go('/console/policies'),
+        onClick: () => Router.go(consoleHref('/console/policies')),
       });
       return;
     }
@@ -2284,7 +2297,7 @@ export class ToolsView extends LitElement {
     const params = new URLSearchParams(window.location.search);
     const detailId = params.get('server');
     if (detailId !== this.detailId) this.detailQuery = '';
-    this.detailId = detailId;
+    this.detailId = this.activeTab === 'mcp' ? detailId : null;
     this.filters = {
       query: params.get('mcp_q') ?? '',
       statuses: params.getAll('mcp_status'),
@@ -2486,8 +2499,7 @@ export class ToolsView extends LitElement {
   private _onFilterPopState = (): void => {
     this._cancelFilterSearch();
     this._readMcpSetupLocation();
-    const tab = new URLSearchParams(window.location.search).get('tab');
-    this.activeTab = isToolsTab(tab) ? tab : 'mcp';
+    this.activeTab = this._resolveInitialTab();
     this._readFilterLocation();
     this._openWorkflowDeepLink();
   };
@@ -2942,6 +2954,8 @@ export class ToolsView extends LitElement {
     const url = new URL(window.location.href);
     const id = url.searchParams.get('edit_workflow');
     if (!id) return;
+    if (isNewConsole() && url.pathname === '/console/tools')
+      url.searchParams.set('tab', 'workflows');
     url.searchParams.delete('edit_workflow');
     window.history.replaceState(window.history.state, '', url);
     const workflow = this.approvalPolicies.find((item) => item.id === id);
@@ -3721,7 +3735,10 @@ export class ToolsView extends LitElement {
       ${Array.from({ length: 8 }, () => html`<sl-skeleton></sl-skeleton>`)}
     </div>`;
     return html`
-      <sl-tab-group @sl-tab-show=${this._handleTabShow}>
+      <sl-tab-group
+        ?page-tabs=${isNewConsole()}
+        @sl-tab-show=${this._handleTabShow}
+      >
         <sl-tab slot="nav" panel="mcp" ?active=${this.activeTab === 'mcp'}
           >MCP tools ${count(this._mcpTools().length)}</sl-tab
         >
@@ -3760,6 +3777,9 @@ export class ToolsView extends LitElement {
   }
 
   render() {
+    const sets =
+      consolePanel(location.pathname, new URLSearchParams(location.search)) ===
+      'tool-sets';
     const detail = this.detailId
       ? this.visibleServers.find((s) => s.id === this.detailId)
       : undefined;
@@ -3901,7 +3921,7 @@ export class ToolsView extends LitElement {
                     this.starterNotice.server
                       ? html`<div>
                           <a
-                            href=${`/console/policies?server=${encodeURIComponent(this.starterNotice.server.id)}`}
+                            href=${consoleHref(`/console/policies?server=${encodeURIComponent(this.starterNotice.server.id)}`)}
                             >View rules for ${this.starterNotice.server.name}</a
                           >
                         </div>`
@@ -3961,33 +3981,7 @@ export class ToolsView extends LitElement {
           }
           ${this._renderMcpSetup()}
           ${
-            !this.detailId && this.assignments.length
-              ? html` <section aria-label="Your tool sets">
-                  <strong>Your tool sets</strong>
-                  ${this.assignments.map((a) => html`<div>${a.name} · ${a.source === 'team' ? 'Team ' + a.label : 'Direct assignment'}${a.enabled ? '' : ' · Disabled'}</div>`)}
-                  <p>
-                    Only tools in every assigned set are available. Account
-                    rules and upstream permissions still apply.
-                  </p>
-                  ${
-                    this.can('view_tools')
-                      ? html`<sl-button
-                          size="small"
-                          data-catalogue
-                          aria-pressed=${this.fullCatalogue}
-                          @click=${() => {
-                            this.fullCatalogue = !this.fullCatalogue;
-                            this._clearFilters();
-                          }}
-                          >${this.fullCatalogue ? 'Show what you can call' : 'View full account catalogue'}</sl-button
-                        >`
-                      : nothing
-                  }
-                </section>`
-              : nothing
-          }
-          ${
-            !this.detailId && this.memberAccess?.can_manage
+            !this.detailId && (!isNewConsole() || sets)
               ? html`<div
                   id="mcp-setup-tool-sets"
                   tabindex="-1"
@@ -4023,7 +4017,8 @@ export class ToolsView extends LitElement {
                       This server is unavailable. Return to All tools to see the
                       servers you can access.
                     </p>`
-                : this.toolSetSlug && this.activeTab !== 'clients'
+                : (sets && isNewConsole()) ||
+                    (this.toolSetSlug && this.activeTab !== 'clients')
                   ? nothing
                   : this._renderTabs()
           }

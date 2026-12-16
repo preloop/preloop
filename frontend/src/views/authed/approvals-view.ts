@@ -1,4 +1,4 @@
-import { argumentInspection } from '../../utils/argument-language';
+import { consoleHref } from '../../console-route-aliases';
 import { approvalRuleHref } from '../../utils/approval-question';
 import { testedArguments } from '../../utils/rule-words';
 import { approvalDecisionCause } from '../../utils/approvals';
@@ -849,7 +849,7 @@ export class ApprovalsView extends AuthedElement {
 
     if (key === 'Enter') {
       event.preventDefault();
-      Router.go(`/console/approval/${focused.id}`);
+      Router.go(consoleHref(`/console/approval/${focused.id}`));
       return;
     }
     if (key === 'a' || key === 'A') {
@@ -1839,14 +1839,14 @@ export class ApprovalsView extends AuthedElement {
                  tab it names instead of on whichever one was open last.
                  The destination lives on the item so it can be read. -->
             <sl-menu-item
-              data-href="/console/tools?tab=mcp"
+              data-href=${consoleHref('/console/tools?tab=mcp')}
               @click=${this.openConfigLink}
             >
               <sl-icon slot="prefix" name="tools"></sl-icon>
               MCP tool access rules
             </sl-menu-item>
             <sl-menu-item
-              data-href="/console/tools?tab=native"
+              data-href=${consoleHref('/console/tools?tab=native')}
               @click=${this.openConfigLink}
             >
               <sl-icon slot="prefix" name="shield-lock"></sl-icon>
@@ -1883,7 +1883,8 @@ export class ApprovalsView extends AuthedElement {
                     A native tool approval had no mobile or chat destination.
                     Email alone may leave an agent waiting. Review pending
                     requests here, configure
-                    <a href="/console/settings/notification-preferences"
+                    <a
+                      href=${consoleHref('/console/settings/notification-preferences')}
                       >notifications</a
                     >, or run <code>preloop agents pause</code> on the agent's
                     machine to temporarily turn off the local gate.
@@ -2050,7 +2051,9 @@ export class ApprovalsView extends AuthedElement {
       )}
       ${failures.length === 1 && failures[0].count === 1 ? 'This request is' : 'These requests are'}
       waiting for a decision.
-      <a href="/console/settings/chat">Review chat connections</a>
+      <a href=${consoleHref('/console/settings/chat')}
+        >Review chat connections</a
+      >
     </sl-alert>`;
   }
 

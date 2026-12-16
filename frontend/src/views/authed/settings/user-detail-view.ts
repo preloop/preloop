@@ -1,3 +1,4 @@
+import { consoleHref } from '../../../console-route-aliases';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import type { TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -140,9 +141,9 @@ const SECTION_ERRORS: Record<SectionKey, string> = {
 const agentHref = (id: string): string =>
   `/console/agents/${encodeURIComponent(id)}`;
 const runnerHref = (id: string): string =>
-  `/console/settings/runners?runner=${encodeURIComponent(id)}`;
+  consoleHref(`/console/settings/runners?runner=${encodeURIComponent(id)}`);
 const sessionHref = (id: string): string =>
-  `/console/runtime-sessions?sessionId=${encodeURIComponent(id)}`;
+  consoleHref(`/console/runtime-sessions?sessionId=${encodeURIComponent(id)}`);
 
 /**
  * The name a person goes by here: full name, then username, then email.
@@ -541,7 +542,9 @@ export class UserDetailView extends LitElement {
     if (!section) return nothing;
     const header = html`<div slot="header" class="card-title">
       Devices, agents and extensions
-      <a class="meta" href="/console/settings/compliance">Compliance</a>
+      <a class="meta" href=${consoleHref('/console/settings/compliance')}
+        >Compliance</a
+      >
     </div>`;
     if (section.status !== 'ready')
       return html`<sl-card data-testid="user-compliance">
@@ -647,7 +650,7 @@ export class UserDetailView extends LitElement {
                   ${
                     pending.length > 8
                       ? html`<li>
-                          <a href="/console/settings/compliance"
+                          <a href=${consoleHref('/console/settings/compliance')}
                             >${pending.length - 8} more on the Compliance
                             page</a
                           >
@@ -951,7 +954,9 @@ export class UserDetailView extends LitElement {
               (team) =>
                 html`<li>
                   <div class="row-main">
-                    <a href="/console/settings/teams">${team.name}</a>
+                    <a href=${consoleHref('/console/settings/teams')}
+                      >${team.name}</a
+                    >
                     ${team.description ? html`<span class="meta">${team.description}</span>` : nothing}
                   </div>
                 </li>`
@@ -1132,7 +1137,9 @@ export class UserDetailView extends LitElement {
           .join(' · ')
       : '';
     return html`<view-header headerText=${name} width="wide">
-      <a slot="top" class="back" href="/console/settings/users">← All users</a>
+      <a slot="top" class="back" href=${consoleHref('/console/settings/users')}
+        >← All users</a
+      >
       ${
         user
           ? html`<span slot="title-prefix" class="title-avatar"

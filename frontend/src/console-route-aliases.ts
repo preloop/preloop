@@ -2,6 +2,7 @@ import { compilePath, normalizePath } from './router';
 import type { Route, RouterLocation, RouterCommands } from './router';
 import type { CapabilityRoute } from './lazy-routes';
 import type { Capability } from './capabilities';
+import { isNewConsole } from './utils/console-preferences';
 import { runtimeSessionPathRedirect } from './utils/runtime-session-route';
 
 /**
@@ -21,6 +22,8 @@ export interface ConsoleRouteAlias {
   component: string;
   /** Present when the legacy route registers only with a capability. */
   capability?: Capability;
+  /** The existing host panel addressed by this path. */
+  panel?: string;
 }
 
 /**
@@ -40,6 +43,56 @@ export const CONSOLE_ROUTE_ALIASES: readonly ConsoleRouteAlias[] = [
     legacy: 'approval/:requestId',
     path: 'approvals/:requestId',
     component: 'approval-view',
+  },
+  // Panels that share a component with another page. Their host still
+  // owns its permissions, data and dialogs in both frames.
+  {
+    legacy: 'agents',
+    path: 'agents/extensions',
+    component: 'agents-view',
+    panel: 'extensions',
+  },
+  {
+    legacy: 'tools',
+    path: 'agents/connections',
+    component: 'tools-view',
+    panel: 'clients',
+  },
+  {
+    legacy: 'tools',
+    path: 'tools/native',
+    component: 'tools-view',
+    panel: 'native',
+  },
+  {
+    legacy: 'tools',
+    path: 'tools/tool-sets',
+    component: 'tools-view',
+    panel: 'tool-sets',
+  },
+  {
+    legacy: 'tools',
+    path: 'rules/approval-workflows',
+    component: 'tools-view',
+    panel: 'workflows',
+  },
+  {
+    legacy: 'policies',
+    path: 'rules/sensitive-data',
+    component: 'policies-view',
+    panel: 'sensitive-data',
+  },
+  {
+    legacy: 'policies',
+    path: 'rules/policy-file',
+    component: 'policies-view',
+    panel: 'files',
+  },
+  {
+    legacy: 'cost/spend',
+    path: 'spend/budgets',
+    component: 'cost-view',
+    panel: 'budgets',
   },
   // Who
   {
@@ -285,12 +338,97 @@ export const CONSOLE_ROUTE_ALIASES: readonly ConsoleRouteAlias[] = [
   },
 ];
 
+// Compile once. The shell checks the active route for every sidebar link,
+// and lists can render hundreds of hrefs in one update.
+const matchers = CONSOLE_ROUTE_ALIASES.map((alias) => ({
+  alias,
+  forward: compilePath('/console/' + alias.path),
+  reverse: compilePath('/console/' + alias.legacy),
+}));
+
+function substitute(
+  path: string,
+  keys: string[],
+  match: RegExpExecArray
+): string {
+  return (
+    '/console/' +
+    path.replace(/:(\w+)/g, (_, key: string) => match[keys.indexOf(key) + 1]!)
+  );
+}
+
+/** Resolve both literal panel paths and old query links without changing history. */
+export function consolePanel(
+  pathname: string,
+  params: URLSearchParams
+): string | undefined {
+  const path = normalizePath(pathname);
+  const pinned = CONSOLE_ROUTE_ALIASES.find(
+    (a) => a.panel && '/console/' + a.path === path
+  );
+  if (pinned) return pinned.panel;
+  if (path === '/console/agents') return params.get('section') ?? undefined;
+  if (path === '/console/tools' && params.has('edit_workflow'))
+    return 'workflows';
+  if (path === '/console/spend' || path === '/console/cost/spend')
+    return params.get('panel') ?? undefined;
+  return params.get('tab') ?? undefined;
+}
+
+// Redirect-only bookmarks have no reusable route of their own.
+const previousDestinations: Readonly<Record<string, string>> = {
+  '/console/runners': '/console/flows/runners',
+  '/console/flow-executions': '/console/runs',
+  '/console/cost': '/console/spend',
+  '/console/api-usage': '/console/spend/gateway',
+  '/console/pricing': '/console/settings/account/plan',
+  '/console/issues/duplicates': '/console/flows/trackers/issues',
+  '/console/issues/assignments': '/console/flows/trackers/issues',
+  '/console/runtime-sessions': '/console/sessions',
+};
+
+/** Build an in-console link. External URLs and the previous frame are untouched. */
+export function consoleHref(href: string): string {
+  if (!href.startsWith('/console/') || !isNewConsole()) return href;
+  const end = href.search(/[?#]/);
+  const path = end < 0 ? href : href.slice(0, end);
+  const rest = href.slice(path.length);
+  const destination = previousDestinations[path];
+  if (destination) return destination + rest;
+  if (path.startsWith('/console/runtime-sessions/'))
+    return href.replace('/runtime-sessions/', '/sessions/');
+  if (
+    path === '/console/cost/by-issue' ||
+    path === '/console/cost/work-items'
+  ) {
+    const url = new URL(href, window.location.origin);
+    url.searchParams.set(
+      'tab',
+      path.endsWith('by-issue') ? 'issues' : 'work-items'
+    );
+    return '/console/spend' + url.search + url.hash;
+  }
+  const panel = rest.startsWith('?')
+    ? consolePanel(path, new URLSearchParams(rest.split('#', 1)[0]))
+    : undefined;
+  for (const { alias, reverse } of matchers) {
+    if (alias.panel && alias.panel !== panel) continue;
+    if (
+      alias.path === 'settings/integrations' ||
+      alias.path === 'settings/personal'
+    )
+      continue;
+    const match = reverse.pattern.exec(path);
+    if (match) return substitute(alias.path, reverse.keys, match) + rest;
+  }
+  return href;
+}
+
 /** New paths that only redirect, keeping the query and the hash. */
 function redirectAliases(): Route[] {
   return [
     {
-      // The full session list stays at /console/runtime-sessions in phase 1;
-      // a session's own path selects it there, with its position.
+      // Select the session in the existing reader, keeping its position.
       path: 'sessions/:sessionId',
       action: (context: RouterLocation, commands: RouterCommands) =>
         commands.redirect(
@@ -311,15 +449,9 @@ function redirectAliases(): Route[] {
  */
 export function legacyConsolePath(pathname: string): string {
   const normalized = normalizePath(pathname);
-  for (const alias of CONSOLE_ROUTE_ALIASES) {
-    const compiled = compilePath(normalizePath(`/console/${alias.path}`));
-    const match = compiled.pattern.exec(normalized);
-    if (!match) continue;
-    let legacy = `/console/${alias.legacy}`;
-    compiled.keys.forEach((key, index) => {
-      legacy = legacy.replace(`:${key}`, match[index + 1] ?? '');
-    });
-    return legacy;
+  for (const { alias, forward } of matchers) {
+    const match = forward.pattern.exec(normalized);
+    if (match) return substitute(alias.legacy, forward.keys, match);
   }
   if (/^\/console\/sessions\/[^/]+$/.test(normalized)) {
     return normalized.replace(

@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { Router } from '../router';
 import { sessionSearchPath } from '../utils/session-search-context';
 import {
@@ -3674,7 +3675,7 @@ export class PreloopSessionObserver extends LitElement {
             ? html`<div>
                 <a
                   data-parent-session
-                  href=${`/console/runtime-sessions?sessionId=${encodeURIComponent(parentId)}`}
+                  href=${consoleHref(`/console/runtime-sessions?sessionId=${encodeURIComponent(parentId)}`)}
                 >
                   Parent: ${parent?.title || parentId.slice(0, 8)}</a
                 >
@@ -3685,7 +3686,7 @@ export class PreloopSessionObserver extends LitElement {
           (row) =>
             html`<div>
               <a
-                href=${`/console/runtime-sessions?sessionId=${encodeURIComponent(row.id)}`}
+                href=${consoleHref(`/console/runtime-sessions?sessionId=${encodeURIComponent(row.id)}`)}
               >
                 ${row.parentSessionId === session.id ? 'Subagent' : 'Sibling'}:
                 ${row.title || row.id.slice(0, 8)}</a

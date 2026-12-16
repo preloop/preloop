@@ -1,3 +1,4 @@
+import { consoleHref } from '../../../console-route-aliases';
 import '../../../components/claude-org-seats';
 import {
   deliveryOptions,
@@ -846,10 +847,10 @@ export class ClaudeOrganizationView extends LitElement {
         Each member restarts Claude Code and accepts the managed settings prompt
         once. To use Preloop tools, they sign in to Preloop from
         <code>/mcp</code>, so each one needs a Preloop login:
-        <a href="/console/settings/invitations">invite them</a>. In Claude Code,
-        <code>/status</code> lists “Enterprise managed settings (remote)” when
-        the block arrived; exporting a custom <code>ANTHROPIC_BASE_URL</code> in
-        the shell stops that fetch.
+        <a href=${consoleHref('/console/settings/invitations')}>invite them</a>.
+        In Claude Code, <code>/status</code> lists “Enterprise managed settings
+        (remote)” when the block arrived; exporting a custom
+        <code>ANTHROPIC_BASE_URL</code> in the shell stops that fetch.
         <a
           href="https://code.claude.com/docs/en/server-managed-settings"
           target="_blank"
@@ -895,7 +896,7 @@ export class ClaudeOrganizationView extends LitElement {
                       (offset) => void this.loadDevices(offset)
                     )
               }
-              <a href="/console/settings/compliance"
+              <a href=${consoleHref('/console/settings/compliance')}
                 >See extensions on Compliance</a
               >
               <p class="meta">

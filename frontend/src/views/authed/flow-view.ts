@@ -1,3 +1,4 @@
+import { consoleHref } from '../../console-route-aliases';
 import '../../components/flow-review-grant';
 import '../../components/flow-conversation-list';
 import '../../components/flow-ci-health-card';
@@ -1453,7 +1454,7 @@ export class FlowView extends LitElement {
                                 >
                                   <a
                                     class="row-link"
-                                    href=${`/console/flows/executions/${exec.id}`}
+                                    href=${consoleHref(`/console/flows/executions/${exec.id}`)}
                                     >${formatRelativeTime(exec.start_time)}</a
                                   >
                                 </td>
@@ -1489,7 +1490,7 @@ export class FlowView extends LitElement {
                           A run already exists for commit
                           <code>${skip.commit_sha.slice(0, 8)}</code>.
                           <a
-                            href=${`/console/flows/executions/${encodeURIComponent(skip.existing_execution_id)}`}
+                            href=${consoleHref(`/console/flows/executions/${encodeURIComponent(skip.existing_execution_id)}`)}
                             >Open existing run</a
                           >
                         </li>
@@ -1807,7 +1808,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
         return;
       }
     }
-    Router.go(`/console/flows/executions/${executionId}`);
+    Router.go(consoleHref(`/console/flows/executions/${executionId}`));
   }
 
   /**
@@ -1914,9 +1915,11 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
     return html`
       <div class="all-executions">
         <a
-          href=${`/console/flows/executions?flow_id=${encodeURIComponent(
-            this.flowId || ''
-          )}`}
+          href=${consoleHref(
+            `/console/flows/executions?flow_id=${encodeURIComponent(
+              this.flowId || ''
+            )}`
+          )}
           title=${total > 0 ? `${formatCountExact(total)} executions` : nothing}
           >${label}</a
         >
@@ -2213,7 +2216,9 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
         m.triggerFlowExecution(this.flowId!, triggerEventData)
       );
       // Navigate to execution view
-      window.location.href = `/console/flows/executions/${execution.id}`;
+      window.location.href = consoleHref(
+        `/console/flows/executions/${execution.id}`
+      );
     } catch (error) {
       console.error('Failed to trigger flow execution:', error);
       // The server says why (a read-only review flow names its CI route).

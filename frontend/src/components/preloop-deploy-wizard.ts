@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import {
   toolSetRequest,
   type Caller,
@@ -1304,7 +1305,9 @@ export class PreloopDeployWizard extends LitElement {
                           composed: true,
                         })
                       );
-                      const path = '/console/settings/claude-organization';
+                      const path = consoleHref(
+                        '/console/settings/claude-organization'
+                      );
                       if (!Router.go(path)) window.location.assign(path);
                     }
                   )}
@@ -1803,7 +1806,7 @@ ${snippet}</pre>
                 </div>
                 ${
                   this.call
-                    ? html`<a href=${this.call.href}
+                    ? html`<a href=${consoleHref(this.call.href)}
                         >Inspect latest call · ${this.call.time} ·
                         ${this.call.outcome}</a
                       >`

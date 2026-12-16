@@ -1,3 +1,4 @@
+import { consoleHref } from '../../../console-route-aliases';
 import '../../../components/chat-setup-wizard';
 import {
   createFlow,
@@ -523,7 +524,8 @@ export class ChatConnectionsView extends LitElement {
           ? html`<p>
               Approval DMs to ${connection.external_user_id} are
               ${connection.approval_notifications ? 'on' : 'off'}.
-              <a href="/console/settings/notification-preferences"
+              <a
+                href=${consoleHref('/console/settings/notification-preferences')}
                 >Notification preferences</a
               >
             </p>`
@@ -713,7 +715,7 @@ export class ChatConnectionsView extends LitElement {
           Link your own account to use your existing permissions. Slack
           workflows can send approval requests to a channel, to approvers’ DMs,
           or both.
-          <a href="/console/settings/notification-preferences"
+          <a href=${consoleHref('/console/settings/notification-preferences')}
             >Personal notification preferences</a
           >
         </p>

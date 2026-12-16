@@ -1,3 +1,4 @@
+import { consoleHref } from '../../../console-route-aliases';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, query, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -304,7 +305,9 @@ export class SubaccountAccessDialog extends LitElement {
           : nothing
       }
       <p class="hint">
-        <a href="/console/settings/access-grants">All access grants</a>
+        <a href=${consoleHref('/console/settings/access-grants')}
+          >All access grants</a
+        >
       </p>
     `;
   }

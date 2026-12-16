@@ -1,3 +1,4 @@
+import { consoleHref } from '../../../console-route-aliases';
 import '../../../components/preloop-invite-dialog';
 import './invitation-management-view';
 import type { InvitationManagementView } from './invitation-management-view';
@@ -725,7 +726,8 @@ export class UserManagementView extends LitElement {
           ${
             this.editPermissions.allows('view_users') ||
             this.editPermissions.allows('invite_users')
-              ? html`<a href="/console/settings/invitations?tab=accepted"
+              ? html`<a
+                  href=${consoleHref('/console/settings/invitations?tab=accepted')}
                   >Accepted invitations</a
                 >`
               : nothing

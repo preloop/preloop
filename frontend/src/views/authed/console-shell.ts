@@ -62,6 +62,7 @@ import {
   revealEntry,
   subscribeConsolePreferences,
 } from '../../utils/console-preferences';
+import { consolePage, type ConsolePage } from '../../components/console-page';
 import { legacyConsolePath } from '../../console-route-aliases';
 
 /** Nav items that require at least one of the listed permissions when RBAC is on. */
@@ -226,6 +227,7 @@ export class ConsoleShell extends LitElement {
 
   @state()
   private _currentPath = window.location.pathname;
+  @state() private _currentSearch = window.location.search;
 
   @state()
   private _windowMode = isWindowChromeRequested(window.location.search);
@@ -734,6 +736,7 @@ export class ConsoleShell extends LitElement {
     );
     this._newFrame = isNewConsole();
     this._currentPath = window.location.pathname;
+    this._currentSearch = window.location.search;
 
     void ciAdministration
       .capabilities()
@@ -930,7 +933,28 @@ export class ConsoleShell extends LitElement {
   private _handlePreferencesChanged = () => {
     const next = isNewConsole();
     if (next === this._newFrame) return;
+    // Some views update their filters with replaceState.
+    this._currentPath = window.location.pathname;
+    this._currentSearch = window.location.search;
+    // A bare Sessions address has a different default in each frame.
+    // Pin the open list before a switch so reloading keeps the same reader.
+    if (this._currentPath === '/console/sessions') {
+      const url = new URL(window.location.href);
+      if (next && this.firstElementChild?.localName === 'agent-sessions-view')
+        url.searchParams.set('view', 'continue');
+      if (
+        !next &&
+        this.firstElementChild?.localName === 'runtime-sessions-view'
+      )
+        url.pathname = '/console/runtime-sessions';
+      window.history.replaceState(window.history.state, '', url);
+      this._currentPath = url.pathname;
+      this._currentSearch = url.search;
+    }
     this._newFrame = next;
+    // Regenerate frame-dependent links without disconnecting the view.
+    if (this.firstElementChild instanceof LitElement)
+      this.firstElementChild.requestUpdate();
     this._drawerOpen = false;
     this._navigationAnnouncement = next
       ? 'New console. Switch back from your person menu.'
@@ -1096,8 +1120,9 @@ export class ConsoleShell extends LitElement {
   private _handleLocationChanged = (event?: Event) => {
     this._fullBleed = false;
     this._currentPath = window.location.pathname;
+    this._currentSearch = window.location.search;
     this._drawerOpen = false;
-    const owner = navOwner(this._currentPath);
+    const owner = navOwner(this._currentPath, this._currentSearch);
     if (owner) revealEntry(owner);
     this.outletTransitionHook(this._currentPath);
     this._windowMode = isWindowChromeRequested(window.location.search);
@@ -1249,8 +1274,39 @@ export class ConsoleShell extends LitElement {
     `;
   }
 
+  /** Shared with the routed page header. No extra profile or feature reads. */
+  get pageNavigation(): ConsolePage | undefined {
+    if (
+      !this._newFrame ||
+      this._windowMode ||
+      !this._permissionsLoaded ||
+      !this._featuresLoaded
+    )
+      return;
+    return consolePage(
+      this._currentPath,
+      this._currentSearch,
+      this._navAccess()
+    );
+  }
+
   updated(changedProperties: Map<string, unknown>) {
     super.updated?.(changedProperties);
+    if (
+      [
+        '_newFrame',
+        '_currentPath',
+        '_currentSearch',
+        '_windowMode',
+        '_permissionsLoaded',
+        '_featuresLoaded',
+        '_permissions',
+        'features',
+        '_ciSetupAvailable',
+      ].some((key) => changedProperties.has(key))
+    ) {
+      this.dispatchEvent(new Event('console-page-changed'));
+    }
     if (
       changedProperties.has('_sidebarOpen') ||
       changedProperties.has('_isMobile')
@@ -1905,7 +1961,7 @@ export class ConsoleShell extends LitElement {
           ${
             this._newFrame && !this._windowMode
               ? html`<console-bottom-bar
-                  .owner=${navOwner(this._currentPath)}
+                  .owner=${navOwner(this._currentPath, this._currentSearch)}
                   .waiting=${this._pendingApprovalsCount}
                   @console-nav-open=${this._openDrawer}
                   @console-find-open=${this._openFind}
@@ -1924,7 +1980,7 @@ export class ConsoleShell extends LitElement {
     return html`<console-navigation
       .tree=${loading ? [] : navigationTree(access)}
       .foot=${loading ? [] : navigationFoot(access)}
-      .owner=${navOwner(this._currentPath)}
+      .owner=${navOwner(this._currentPath, this._currentSearch)}
       .waiting=${this._pendingApprovalsCount}
       ?open=${this._drawerOpen}
       ?loading=${loading}

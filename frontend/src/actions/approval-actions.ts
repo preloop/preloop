@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 /**
  * What an approval request offers, by status and expiry.
  *
@@ -71,7 +72,7 @@ export function isDecidableRequest(
 }
 
 export function approvalDetailUrl(request: ApprovalRequest): string {
-  return `/console/approval/${encodeURIComponent(request.id)}`;
+  return consoleHref(`/console/approval/${encodeURIComponent(request.id)}`);
 }
 
 export function approvalActions(
