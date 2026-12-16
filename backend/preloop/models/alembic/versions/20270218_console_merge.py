@@ -1,14 +1,18 @@
-"""Join console preferences, management holds and session bindings."""
+"""Keep the existing console stamp at the end of the linear upgrade path.
+
+Databases at this revision already have preferences, holds and session bindings.
+Retaining the stamp lets them upgrade without replaying those changes.
+"""
 
 revision = "20270218_console_merge"
-down_revision = ("20270218_console_preference", "agent_holds", "work_16")
+down_revision = "work_16"
 branch_labels = None
 depends_on = None
 
 
 def upgrade() -> None:
-    """Join the three independent branches without changing their tables."""
+    """Record the same schema version for newly upgraded databases."""
 
 
 def downgrade() -> None:
-    """Restore the independent heads."""
+    """Return to the session binding revision without changing the schema."""

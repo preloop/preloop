@@ -2010,8 +2010,18 @@ export class ConsoleHeader extends LitElement {
 
   /** Help in the new frame's person menu: the same links as the bar's menu. */
   private renderPersonHelp() {
-    const links = personHelpLinks(this.serverVersion, this.cloudSupport);
-    if (!links.length) return nothing;
+    let brand;
+    try {
+      brand = getBrandConfig();
+    } catch {
+      return nothing;
+    }
+    const links = [
+      ['Documentation', brand.docs_url],
+      ["What's new", releaseBlogUrl(brand.changelog_url, this.serverVersion)],
+      ['Report an issue', brand.report_issue_url],
+    ].filter(([, url]) => url) as [string, string][];
+    if (!links.length && !this.cloudSupport) return nothing;
     return html`<sl-menu-item data-testid="person-help">
       <sl-icon name="question-circle" slot="prefix"></sl-icon>
       Help
@@ -2020,9 +2030,14 @@ export class ConsoleHeader extends LitElement {
         aria-label="Help"
         @sl-select=${(event: CustomEvent<{ item: { value: string } }>) => {
           event.stopPropagation();
-          openPersonHelp(event.detail.item.value);
+          if (event.detail.item.value === 'cloud-support') {
+            window.dispatchEvent(new Event('preloop-open-support'));
+            return;
+          }
+          window.open(event.detail.item.value, '_blank', 'noopener');
         }}
       >
+        ${this.cloudSupport ? html`<sl-menu-item value="cloud-support">Ask Preloop support</sl-menu-item>` : nothing}
         ${links.map(
           ([label, url]) =>
             html`<sl-menu-item value=${url}>${label}</sl-menu-item>`
@@ -2100,56 +2115,34 @@ export class ConsoleHeader extends LitElement {
               : nothing
           }
           <!-- Notification Center -->
-          ${
-            this.newFrame
-              ? nothing
-              : html`<sl-dropdown
-                  distance="8"
-                  placement="bottom-end"
-                  @sl-show=${this.openBell}
-                >
-                  <div
-                    slot="trigger"
-                    class="notification-button"
-                    @click=${() => this.requestNotificationPermission()}
-                  >
-                    <sl-icon-button name="bell" label=${label}></sl-icon-button>
-                    ${
-                      bellCount > 0
-                        ? html`<span
-                            aria-hidden="true"
-                            class="notification-badge"
-                            >${bellCount > 99 ? '99+' : bellCount}</span
-                          >`
-                        : ''
-                    }
-                  </div>
-                  <div class="notification-dropdown">
-                    ${checking ? html`<div class="bell-status" role="status"><sl-spinner></sl-spinner>Checking notifications…</div>` : nothing}
-                    ${
-                      failed.length
-                        ? html`<div class="bell-status" role="alert">
-                            Could not check ${failed.join(', ')}.
-                            <sl-button size="small" @click=${this.retryChecks}
-                              >Retry</sl-button
-                            >
-                          </div>`
-                        : nothing
-                    }
-                    ${
-                      hasContent
-                        ? html`
-                            ${this.renderNotificationsSection()}
-                            ${this.renderApprovalsSection()}
-                            ${this.renderExecutionsSection()}
-                          `
-                        : checking || failed.length
-                          ? nothing
-                          : this.renderEmptyState()
-                    }
-                    <div class="dropdown-footer">
-                      <a href="/console/attention"
-                        >Everything needing attention →</a
+          <sl-dropdown
+            distance="8"
+            placement="bottom-end"
+            ?hidden=${this.newFrame}
+            @sl-show=${this.openBell}
+          >
+            <div
+              slot="trigger"
+              class="notification-button"
+              @click=${() => this.requestNotificationPermission()}
+            >
+              <sl-icon-button name="bell" label=${label}></sl-icon-button>
+              ${
+                bellCount > 0
+                  ? html`<span aria-hidden="true" class="notification-badge"
+                      >${bellCount > 99 ? '99+' : bellCount}</span
+                    >`
+                  : ''
+              }
+            </div>
+            <div class="notification-dropdown">
+              ${checking ? html`<div class="bell-status" role="status"><sl-spinner></sl-spinner>Checking notifications…</div>` : nothing}
+              ${
+                failed.length
+                  ? html`<div class="bell-status" role="alert">
+                      Could not check ${failed.join(', ')}.
+                      <sl-button size="small" @click=${this.retryChecks}
+                        >Retry</sl-button
                       >
                     </div>
                   </div>
@@ -2210,18 +2203,6 @@ export class ConsoleHeader extends LitElement {
                 <sl-icon name="bell" slot="prefix"></sl-icon>
                 ${this.newFrame ? 'Notifications' : 'Notification preferences'}
               </sl-menu-item>
-              ${
-                this.offersReview
-                  ? html` <sl-menu-item
-                      aria-keyshortcuts="Alt+I"
-                      @click=${() => this.openReview()}
-                    >
-                      <sl-icon name="inbox" slot="prefix"></sl-icon>
-                      Review Inbox
-                      <span slot="suffix">Alt+I</span>
-                    </sl-menu-item>`
-                  : nothing
-              }
               ${this.newFrame ? this.renderPersonHelp() : nothing}
               <sl-divider></sl-divider>
               <console-frame-switch

@@ -37,8 +37,8 @@ import type { Membership } from '../../hierarchy-api';
 import { hasCapability } from '../../capabilities';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import {
-  ApiError,
-  currentUserProfile,
+  getAccountDetails,
+  getFeatures,
   getPlanChoice,
   getUserProfile,
   onUserProfileRead,
@@ -281,6 +281,9 @@ export class ConsoleShell extends LitElement {
   private _drawerTrigger: HTMLElement | null = null;
   private _unsubscribePreferences?: () => void;
   private _profile: UserProfile | null = null;
+  /** The account's name for the new top bar (a single membership). */
+  @state() private _accountName = 'Your account';
+  private _accountNameRead = false;
   private _cancelOutletMotion?: () => void;
   private _onResize = () => this._publishMainOffset();
 
@@ -404,6 +407,29 @@ export class ConsoleShell extends LitElement {
       }
       .frame-new .main-view .main-content {
         scroll-padding: 18px;
+      }
+      /* Account and scope with a single membership: the name, as text. */
+      .frame-account {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+        max-width: 220px;
+        padding: 0 10px;
+        font-size: var(--console-text-body, 14px);
+        font-weight: 500;
+        color: var(--console-body-color);
+      }
+      .frame-account span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      @media (max-width: 767px) {
+        .frame-account {
+          max-width: 120px;
+          padding: 0 4px;
+        }
       }
 
       .main-view {
@@ -1178,6 +1204,15 @@ export class ConsoleShell extends LitElement {
 
   /** Entering the new frame or a new scope reads the permitted tree once. */
   private _loadNavigation(): void {
+    if (!this._accountNameRead) {
+      this._accountNameRead = true;
+      void getAccountDetails()
+        .then((details: { organization_name?: string | null }) => {
+          const name = details?.organization_name?.trim();
+          if (name && this.isConnected) this._accountName = name;
+        })
+        .catch(() => undefined);
+    }
     void loadNavigation()
       .catch(() => null)
       .then(() => {
@@ -2438,31 +2473,25 @@ export class ConsoleShell extends LitElement {
                       <sl-icon name="list" aria-hidden="true"></sl-icon>
                     </button>
                     ${
-                      this._newFrame
-                        ? this._renderNewTopBarSlots()
-                        : html`<button
-                            id="console-nav-toggle"
-                            class="nav-toggle-button"
-                            slot="nav-toggle"
-                            type="button"
-                            aria-controls="console-nav"
-                            aria-expanded=${this._sidebarOpen ? 'true' : 'false'}
-                            aria-label=${
-                              this._sidebarOpen
-                                ? 'Hide navigation'
-                                : 'Show navigation'
-                            }
-                            @click=${this._handleSidebarToggle}
-                          >
-                            <sl-icon name="list" aria-hidden="true"></sl-icon>
-                          </button>`
-                    }
-                    ${
                       this._newFrame &&
-                      (!hasCapability(this.features, 'multi_account') ||
-                        this._memberships === null)
+                      !hasCapability(this.features, 'multi_account')
                         ? html`<div
                             class="frame-account"
+                            slot="account-switcher"
+                            data-testid="frame-account"
+                            title=${this._accountName}
+                          >
+                            <sl-icon
+                              name="building"
+                              aria-hidden="true"
+                            ></sl-icon>
+                            <span>${this._accountName}</span>
+                          </div>`
+                        : nothing
+                    }
+                    ${
+                      hasCapability(this.features, 'multi_account')
+                        ? html`<capability-extension
                             slot="account-switcher"
                             name="account-switcher"
                             .context=${this._accountContext()}
@@ -2566,6 +2595,7 @@ export class ConsoleShell extends LitElement {
       ?open=${this._drawerOpen}
       ?loading=${loading}
       .warm=${this._warmLink}
+      account=${this._accountName}
       @console-nav-open=${this._openDrawer}
       @console-nav-close=${this._closeDrawer}
     ></console-navigation>`;

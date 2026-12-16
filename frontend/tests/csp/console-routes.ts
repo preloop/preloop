@@ -162,19 +162,38 @@ function routeTable(
 
 /** Every leaf route of the console router, public and authenticated. */
 export function consoleRoutes(): SweepRoute[] {
-  const app = 'components/lit-app.ts';
-  const patterns = [
-    ...routeTable(app, /const routes: Route\[\] = \[/, ''),
-    ...routeTable(
-      app,
-      /function consoleChildRoutes\(\): Route\[\] \{\s*return \[/
-    ),
-    ...routeTable(
-      'console-route-aliases.ts',
-      /const CONSOLE_ROUTE_ALIASES:[^=]+= \[/
-    ),
-    ...routeTable('lazy-routes.ts', /const LEGACY_CAPABILITY_ROUTES:[^=]+= \[/),
-  ];
+  const litApp = fs.readFileSync(
+    path.join(FRONTEND, 'src', 'components', 'lit-app.ts'),
+    'utf-8'
+  );
+  const marker = 'const routes: Route[] = [';
+  const start = litApp.indexOf(marker);
+  if (start < 0) throw new Error(`lit-app.ts no longer contains "${marker}"`);
+  const patterns = readRouteArray(litApp, start + marker.length - 1);
+  // The console's children live in their own table, mounted under /console
+  // (and again at their new-navigation paths through withConsoleAliases).
+  const childMarker =
+    'export function consoleChildRoutes(): Route[] {\n  return [';
+  const childStart = litApp.indexOf(childMarker);
+  if (childStart < 0) {
+    throw new Error(`lit-app.ts no longer contains "${childMarker}"`);
+  }
+  patterns.push(
+    ...readRouteArray(litApp, childStart + childMarker.length - 1, '/console')
+  );
+
+  const lazy = fs.readFileSync(
+    path.join(FRONTEND, 'src', 'lazy-routes.ts'),
+    'utf-8'
+  );
+  const lazyMarker = 'CAPABILITY_ROUTES: readonly CapabilityRoute[] = [';
+  const lazyStart = lazy.indexOf(lazyMarker);
+  if (lazyStart < 0) {
+    throw new Error(`lazy-routes.ts no longer contains "${lazyMarker}"`);
+  }
+  patterns.push(
+    ...readRouteArray(lazy, lazyStart + lazyMarker.length - 1, '/console')
+  );
 
   const seen = new Set<string>();
   return patterns
