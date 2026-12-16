@@ -53,6 +53,7 @@ PRIORITY = {
     "discoveries": 3,
     "failures": 4,
     "limits": 5,
+    "assignments": 6,
     "mine": 9,
 }
 FAR_FUTURE = datetime(9999, 12, 31, tzinfo=UTC)
@@ -742,6 +743,51 @@ def _failure_entries(
     return entries
 
 
+STEP_TITLES = {
+    "team": "Bring the team",
+    "agents": "Onboard agents",
+    "review": "First flow, code review",
+    "presets": "More flows from presets",
+    "controls": "Controls",
+    "reports": "Reports",
+}
+
+
+def _assignment_entries(
+    db: Session, user: models.User, access: InboxAccess, now: datetime
+) -> list[InboxEntry]:
+    """Rollout steps someone handed to this person, one row per step.
+
+    Derived from the step's owner, so routing is idempotent: handing the
+    same step twice still yields exactly one row, and reassigning moves it.
+    """
+    from preloop.models.crud import console_plan
+
+    entries = []
+    for step in console_plan.assigned_to(db, user):
+        sender = db.get(models.User, step.assigned_by_id)
+        name = (sender.full_name or sender.username) if sender else "Someone"
+        entries.append(
+            InboxEntry(
+                id=f"assignment:{step.step_key}",
+                kind="assignments",
+                priority=PRIORITY["assignments"],
+                deadline=None,
+                requested=_aware(step.updated_at) or now,
+                revision=f"step:{step.step_key}:{step.revision}",
+                eligible=True,
+                title=f"{name} handed you {STEP_TITLES[step.step_key]}",
+                detail="Open the step in the rollout plan.",
+                evidence={
+                    "step": step.step_key,
+                    "sender": name,
+                    "href": f"/console/plan#{step.step_key}",
+                },
+            )
+        )
+    return entries
+
+
 def _limit_entries(
     db: Session, user: models.User, access: InboxAccess, now: datetime
 ) -> list[InboxEntry]:
@@ -869,6 +915,7 @@ def _grouped(
         "discoveries": _discovery_entries,
         "failures": _failure_entries,
         "limits": _limit_entries,
+        "assignments": _assignment_entries,
     }
     entries: list[InboxEntry] = []
     for name, read in sources.items():
