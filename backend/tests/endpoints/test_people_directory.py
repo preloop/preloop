@@ -23,7 +23,12 @@ User = models.User
 
 
 def _member(
-    db: Session, account_id: UUID, name: str, *, active: bool = True
+    db: Session,
+    account_id: UUID,
+    name: str,
+    *,
+    active: bool = True,
+    verified: bool = True,
 ) -> models.User:
     slug = name.lower().replace(" ", ".")
     user = crud_user.create(
@@ -34,7 +39,7 @@ def _member(
             "username": slug,
             "full_name": name,
             "is_active": active,
-            "email_verified": True,
+            "email_verified": verified,
             "hashed_password": "x",
             "user_source": "local",
         },
@@ -331,7 +336,12 @@ def test_without_role_controls_every_label_states_full_access(
 
 def test_role_label_lists_extra_grants_separately() -> None:
     label = people_directory.role_label(
-        ["executor", "tracker_manager"], approver=False, role_controls=True
+        [
+            people_directory.RoleIdentity("executor", True),
+            people_directory.RoleIdentity("tracker_manager", True),
+        ],
+        approver=False,
+        role_controls=True,
     )
     assert label == {
         "label": "member",
@@ -354,3 +364,128 @@ def test_descending_people_cursor(
     assert [r["key"] for r in first["items"] + rest["items"]] == [
         r["key"] for r in reversed(ascending)
     ]
+
+
+def test_people_sign_in_follows_canonical_visibility(
+    client: TestClient, test_user: User, db_session: Session
+) -> None:
+    """Only available member profiles report the membership's sign-in facts."""
+    from preloop.models.crud import crud_person
+    from preloop.models.crud.base import CRUDBase
+
+    clock = datetime(2026, 1, 15, tzinfo=timezone.utc)
+    member = _member(db_session, test_user.account_id, "External", verified=False)
+    crud_user.update(
+        db_session,
+        db_obj=member,
+        obj_in={
+            "user_source": "oauth",
+            "oauth_provider": "google",
+            "last_login": clock,
+        },
+    )
+    hidden = _member(db_session, test_user.account_id, "Hidden")
+    person = crud_person.resolve_for_membership(db_session, membership_id=hidden.id)
+    CRUDBase(models.Person).update(
+        db_session, db_obj=person, obj_in={"identity_status": "quarantined"}
+    )
+    invite = _invite(db_session, test_user, "pending@example.com")
+    with patch.object(crud_user, "get_by_ids", wraps=crud_user.get_by_ids) as batch:
+        rows = {r["id"]: r for r in _get(client, part="page")["items"]}
+        assert batch.call_count == 1
+        counts = _get(client, part="count")
+        assert batch.call_count == 1
+    assert counts["items"] == []
+    assert counts["counts"]["members"] == 3
+    assert rows[str(member.id)]["sign_in"] == {
+        "user_source": "oauth",
+        "oauth_provider": "google",
+        "email_verified": False,
+        "last_login": "2026-01-15T00:00:00Z",
+    }
+    assert rows[str(test_user.id)]["sign_in"]["email_verified"] is True
+    assert rows[str(test_user.id)]["sign_in"]["last_login"] is None
+    for target in [hidden, invite]:
+        assert rows[str(target.id)]["sign_in"] is None
+        assert rows[str(target.id)]["last_activity"] is None
+    assert rows[str(hidden.id)]["email"] is None
+
+
+def test_people_role_origin_and_filter_use_scoped_ids(
+    client: TestClient, test_user: User, db_session: Session
+) -> None:
+    """An account role cannot acquire a system label through its spelling."""
+    from preloop.models.crud import crud_team_role
+
+    built_in = crud_role.get_by_name(db_session, name="owner")
+    assert built_in is not None
+    other = crud_account.create(
+        db_session, obj_in={"organization_name": "Another account"}
+    )
+
+    def create_role(account_id: UUID) -> models.Role:
+        return crud_role.create(
+            db_session,
+            obj_in={
+                "name": "owner",
+                "account_id": account_id,
+                "is_system_role": False,
+            },
+        )
+
+    custom = create_role(test_user.account_id)
+    foreign = create_role(other.id)
+    member = _member(db_session, test_user.account_id, "Directory")
+    crud_user_role.create(
+        db_session, obj_in={"user_id": member.id, "role_id": custom.id}
+    )
+    invited = _invite(
+        db_session, test_user, "custom@example.com", role_ids=str(custom.id)
+    )
+    malformed = _invite(
+        db_session, test_user, "other@example.com", role_ids=f"bad-{built_in.id}"
+    )
+    via = _member(db_session, test_user.account_id, "Via")
+    team = crud_team.create(
+        db_session, obj_in={"account_id": test_user.account_id, "name": "Operators"}
+    )
+    crud_team.add_member(db_session, team_id=team.id, user_id=via.id)
+    crud_team_role.create(
+        db_session, obj_in={"team_id": team.id, "role_id": built_in.id}
+    )
+    params = {"role_origin": [str(r.id) for r in (built_in, custom, foreign)]}
+    with patch(
+        "preloop.api.endpoints.users.multiuser.access_control", return_value=object()
+    ):
+        origins = _get(client, **params)
+        assert origins["items"] == []
+        assert origins["role_origins"] == {
+            str(built_in.id): True,
+            str(custom.id): False,
+        }
+        admins = _get(client, role="admin")
+        assert {r["id"] for r in admins["items"]} == {str(test_user.id), str(via.id)}
+        assert admins["counts"]["members"] == 2
+        assert admins["counts"]["invitations"] == 0
+        others = _get(client, role="member")["items"]
+        assert {r["id"] for r in others} == {
+            str(member.id),
+            str(invited.id),
+            str(malformed.id),
+        }
+        for row in others:
+            if row["id"] == str(malformed.id):
+                assert row["role"]["extra"] == []
+                continue
+            assert row["role"] == {
+                "label": "member",
+                "owner": False,
+                "extra": ["owner"],
+                "enforced": True,
+            }
+    with patch(
+        "preloop.api.endpoints.users.multiuser.access_control", return_value=None
+    ):
+        assert _get(client, **params)["role_origins"] is None
+        assert _get(client, role="member")["items"] == []
+        assert len(_get(client, role="admin")["items"]) == 5

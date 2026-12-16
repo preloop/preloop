@@ -78,6 +78,122 @@ describe('roles-view', () => {
     localStorage.removeItem('accessToken');
   });
 
+  for (const origin of ['missing', 'false']) {
+    it(`checks exact catalogue IDs for same-name roles with a ${origin} origin flag`, async () => {
+      localStorage.setItem('accessToken', 'local');
+      session(['view_users']);
+      const system = '00000000-0000-4000-8000-000000000001';
+      const custom = '00000000-0000-4000-8000-000000000002';
+      const roles = [custom, system].map((id) => ({
+        id,
+        name: 'owner',
+        description:
+          'Read the project list and check the status of each scheduled review.',
+        ...(origin === 'missing' ? {} : { is_system_role: false }),
+        permissions: ['view_projects'],
+      }));
+      sinon.stub(window, 'fetch').callsFake(async (input) => {
+        const url = new URL(String(input), location.origin);
+        if (url.pathname.endsWith('/features'))
+          return Response.json({ features: { rbac: true } });
+        if (url.pathname.endsWith('/roles'))
+          return Response.json({ roles, total: 2 });
+        expect(url.searchParams.getAll('role_origin')).to.have.members([
+          system,
+          custom,
+        ]);
+        return Response.json({
+          role_origins: { [system]: true, [custom]: false },
+        });
+      });
+      const el = await fixture<RolesView>(html`<roles-view></roles-view>`);
+      await waitUntil(() => text(el).includes('Built in'));
+      const list = el.shadowRoot!.querySelector(
+        'console-windowed-list'
+      )!.shadowRoot!;
+      const rows = [...list.querySelectorAll('tr[data-id]')];
+      expect(rows[0]!.getAttribute('data-id')).to.equal(system);
+      expect(rows[0]!.textContent).to.contain('Admin');
+      expect(rows[1]!.textContent).to.contain('Custom');
+      expect(rows[1]!.textContent).not.to.contain('Admin');
+      rows[1]!.querySelector('a')!.click();
+      await waitUntil(() => rows[1]!.querySelector('.details'));
+      expect(rows[1]!.querySelector('.details')!.textContent).to.contain(
+        'View projects'
+      );
+      const fact = rows[0]!.querySelector<HTMLElement>('.fact:nth-child(3)')!;
+      expect(fact.scrollWidth).to.be.at.most(fact.clientWidth + 1);
+      expect(
+        el.shadowRoot!.querySelector('#labels')?.parentElement?.textContent
+      ).not.to.contain('Approver');
+      expect(
+        el
+          .shadowRoot!.querySelector('console-route-skeleton')!
+          .shadowRoot!.querySelector('.primary')
+      ).to.equal(null);
+    });
+  }
+  it('explains only visible custom roles and distinguishes unavailable permissions', async () => {
+    history.replaceState({}, '', '/console/people/roles?dialog=assign');
+    localStorage.setItem('accessToken', 'local');
+    session(['view_users']);
+    sinon.stub(window, 'fetch').callsFake(async (input) =>
+      String(input).includes('/features')
+        ? Response.json({ features: { rbac: true } })
+        : Response.json({
+            roles: [
+              {
+                id: 'custom',
+                name: 'admin',
+                is_system_role: false,
+                permissions: ['view_tools'],
+              },
+              { id: 'unknown', name: 'executor' },
+            ],
+            total: 2,
+          })
+    );
+    const el = await fixture<RolesView>(html`<roles-view></roles-view>`);
+    await waitUntil(() => text(el).includes('Custom'));
+    expect(text(el)).to.contain('Can view tools.');
+    expect(text(el)).to.contain('Permissions unavailable');
+    expect(text(el)).to.contain('Unknown');
+    expect(text(el)).not.to.contain('Grants no permissions');
+    expect(text(el)).not.to.contain('Member (Executor)');
+    expect(text(el)).not.to.contain('What the labels mean');
+    expect(el.shadowRoot!.querySelector('role-assign-dialog')).to.equal(null);
+  });
+
+  it('keeps an unknown total blank and checks a stale custom description against grants', async () => {
+    localStorage.setItem('accessToken', 'local');
+    session(['view_users']);
+    sinon.stub(window, 'fetch').callsFake(async (input) =>
+      String(input).includes('/features')
+        ? Response.json({ features: { rbac: true } })
+        : Response.json({
+            roles: [
+              {
+                id: 'custom',
+                name: 'owner',
+                description: 'Read the project directory.',
+                is_system_role: false,
+                permissions: [],
+              },
+            ],
+          })
+    );
+    const el = await fixture<RolesView>(html`<roles-view></roles-view>`);
+    await waitUntil(() => text(el).includes('Grants no permissions.'));
+    expect(el.shadowRoot!.querySelector('console-route-skeleton')!.count).to.be
+      .undefined;
+    expect(text(el)).not.to.contain('Read the project directory.');
+    const list = el.shadowRoot!.querySelector(
+      'console-windowed-list'
+    )!.shadowRoot!;
+    list.querySelector('button')!.click();
+    await waitUntil(() => text(el).includes('Read the project directory.'));
+  });
+
   it('discards a delayed role catalogue on access loss', async () => {
     localStorage.setItem('accessToken', 'local');
     session(['view_users', 'assign_roles']);
@@ -148,7 +264,8 @@ describe('roles-view', () => {
     const skeleton = el.shadowRoot!.querySelector('console-route-skeleton')!;
     skeleton.shadowRoot!.querySelector<HTMLAnchorElement>('.primary')!.click();
     await el.updateComplete;
-    expect(el.shadowRoot!.querySelector('role-assign-dialog')).to.exist;
+    const modal = el.shadowRoot!.querySelector('role-assign-dialog')!;
+    await waitUntil(() => modal.shadowRoot?.activeElement?.matches('.title'));
     expect(location.pathname).to.not.equal('/console/people');
     expect(location.search).to.contain('dialog=assign');
     el.shadowRoot!.querySelector('role-assign-dialog')!.dispatchEvent(

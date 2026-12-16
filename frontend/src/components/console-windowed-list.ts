@@ -16,6 +16,8 @@ import type { ConsoleCount } from '../console-paging';
 export interface ConsoleColumn {
   label: string;
   numeric?: boolean;
+  /** Keep a consequence or multi-line fact readable in the collapsed row. */
+  wrap?: boolean;
   sort?: string;
 }
 
@@ -39,6 +41,8 @@ export interface ConsoleRow {
   /** Intercept plain clicks for in-place disclosure. Keep the link shareable. */
   activate?: () => void;
   annotation?: unknown;
+  /** Additional summary when the lower-priority columns move to details. */
+  compactSummary?: unknown;
   /**
    * Repeat the row's facts in its expanded details (default). Rows whose
    * facts already show as columns can turn this off where they are visible.
@@ -47,6 +51,9 @@ export interface ConsoleRow {
 }
 
 const narrowRows = css`
+  .compact-summary {
+    display: inline;
+  }
   .fact:nth-child(n + 4),
   thead {
     display: none;
@@ -329,6 +336,11 @@ export class ConsoleWindowedList<
     this.dispatchEvent(new CustomEvent('load-more'));
   }
 
+  /** A name link may disclose the same details as the row menu. */
+  toggleDetails(id: string, open = this.expanded !== id): void {
+    this.expanded = open ? id : undefined;
+  }
+
   private sortBy(sort: string): void {
     this.dispatchEvent(new CustomEvent('sort-change', { detail: sort }));
   }
@@ -388,7 +400,7 @@ export class ConsoleWindowedList<
           >${row.name}</a
         >${row.annotation}
       </td>
-      ${row.facts.map((value, i) => html`<td class="fact ${this.columns[i + 1]?.numeric ? 'number' : ''}"><span class="label">${this.columns[i + 1]?.label} · </span>${value}</td>`)}
+      ${row.facts.map((value, i) => html`<td class="fact ${this.columns[i + 1]?.wrap ? 'wrap' : ''} ${this.columns[i + 1]?.numeric ? 'number' : ''}"><span class="label">${this.columns[i + 1]?.label} · </span>${value}${i === 1 && row.compactSummary ? html`<span class="compact-summary">${row.compactSummary}</span>` : nothing}</td>`)}
       <td class="action">
         <button
           type="button"
@@ -396,7 +408,7 @@ export class ConsoleWindowedList<
           aria-controls=${ifDefined(open ? detailId : undefined)}
           aria-label=${'Actions and details for ' + row.name}
           @click=${() => {
-            this.expanded = open ? undefined : row.id;
+            this.toggleDetails(row.id);
           }}
         >
           •••
@@ -607,6 +619,15 @@ export class ConsoleWindowedList<
         overflow: hidden;
         text-overflow: ellipsis;
       }
+      .fact.wrap {
+        white-space: normal;
+        overflow-wrap: anywhere;
+        line-height: 1.4;
+        padding-block: var(--sl-spacing-x-small);
+      }
+      .compact-summary {
+        display: none;
+      }
       .name a,
       .stroke {
         display: block;
@@ -720,6 +741,9 @@ export class ConsoleWindowedList<
         }
       }
       @media (max-width: 1199px) {
+        .compact-summary {
+          display: inline;
+        }
         tr {
           grid-template-columns:
             minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1.5fr)

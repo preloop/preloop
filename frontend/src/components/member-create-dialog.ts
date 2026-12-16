@@ -37,6 +37,13 @@ export class MemberCreateDialog extends LitElement {
   @state() private busy = false;
   private session = currentConsoleSession();
 
+  protected async firstUpdated(): Promise<void> {
+    // An initially open Shoelace dialog skips its initial focus event.
+    const dialog = this.renderRoot.querySelector('sl-dialog')!;
+    await dialog.updateComplete;
+    if (this.isConnected && !this.session?.cache.disposed) await dialog.show();
+  }
+
   private close(): void {
     this.dispatchEvent(new CustomEvent('member-create-close'));
   }
@@ -105,7 +112,6 @@ export class MemberCreateDialog extends LitElement {
 
   render() {
     return html`<sl-dialog
-      open
       label="Create a member account"
       @sl-initial-focus=${(e: Event) => {
         e.preventDefault();
