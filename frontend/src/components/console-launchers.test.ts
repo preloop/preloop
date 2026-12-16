@@ -10,7 +10,6 @@ import {
   normalizeFindText,
   pageResults,
   rankFindLabel,
-  nameSearch,
   searchAgents,
   NO_MATCH,
   FIND_DEBOUNCE_MS,
@@ -66,7 +65,7 @@ function launchers(a: NavAccess) {
   const tree = navigationTree(a);
   const foot = navigationFoot(a);
   const actions = addActionsFor(a, tree, foot);
-  return { tree, foot, actions, pages: pageResults(tree, foot, a) };
+  return { tree, foot, actions, pages: pageResults(tree, foot) };
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -107,57 +106,9 @@ describe('plain-text matching', () => {
         href: '/console/agents/1',
       },
     ]);
-    expect(groups.map((g) => g.label)).to.eql(['Pages', 'Agents', 'Actions']);
-    expect(groups[1].results.map((r) => r.label)).to.include('Flow bot');
-    expect(groups[2].results.map((r) => r.label)).to.eql(['New flow']);
-  });
-
-  it('puts all exact object names ahead of pages and partial matches', () => {
-    const { pages, actions } = launchers(access());
-    const object = (label: string, group: string): FindResult => ({
-      kind: 'object',
-      id: group + label,
-      group,
-      label,
-      detail: group,
-      icon: 'robot',
-      href: '/console/flows/example',
-    });
-    const results = findGroups('  Ｆlow ', pages, actionResults(actions), [
-      object('Flow report', 'Sessions'),
-      object('Flow', 'Flows'),
-      object('Flow bot', 'Agents'),
-      object('FLOW', 'Agents'),
-    ]).flatMap((group) => group.results);
-    expect(results.slice(0, 2).map((row) => row.id)).to.have.members([
-      'FlowsFlow',
-      'AgentsFLOW',
-    ]);
-    expect(results.filter((row) => row.kind === 'object')).to.have.length(4);
-    expect(results[2].kind).to.equal('page');
-  });
-
-  it('does not match an acronym inside an unrelated name', () => {
-    const { pages } = launchers(access([...ALL_PERMISSIONS, 'manage_account']));
-    const matches = findGroups(
-      'sso',
-      pages,
-      [],
-      [
-        {
-          kind: 'object',
-          id: 'example',
-          group: 'Flows',
-          label: 'Lesson review',
-          detail: 'Flow',
-          icon: 'diagram-2',
-          href: '/console/flows/example',
-        },
-      ]
-    );
-    expect(
-      matches.flatMap((group) => group.results.map((row) => row.href))
-    ).to.eql(['/console/settings/account?tab=sso']);
+    expect(groups.map((g) => g.label)).to.eql(['Pages and objects', 'Actions']);
+    expect(groups[0].results.map((r) => r.label)).to.include('Flow bot');
+    expect(groups[1].results.map((r) => r.label)).to.eql(['New flow']);
   });
 
   it('keeps duplicate names apart by id and drops exact duplicates', () => {
@@ -205,65 +156,6 @@ describe('Add descriptors', () => {
         (a) => a.id
       )
     ).to.eql(['model.create']);
-  });
-
-  it('finds old names and moved tabs without revealing forbidden pages', () => {
-    const { pages } = launchers(access([...ALL_PERMISSIONS, 'manage_account']));
-    const restricted = launchers(access([])).pages;
-    for (const [text, path] of Object.entries({
-      users: 'people',
-      policies: 'rules',
-      cost: 'spend',
-      executions: 'runs',
-      budget: 'spend/budgets',
-      'tool set': 'tools/tool-sets',
-      'approval workflow': 'rules/approval-workflows',
-      extension: 'agents/extensions',
-      'sign-on': 'settings/account?tab=sso',
-      sso: 'settings/account?tab=sso',
-      yaml: 'rules/policy-file',
-      preview: 'rules/policy-file',
-      'connected clients': 'agents/connections',
-    })) {
-      const match = findGroups(text, pages, [])[0]?.results[0];
-      expect(match?.href, text).to.equal('/console/' + path);
-      expect(findGroups(text, restricted, []), text).to.deep.equal([]);
-    }
-    expect(findGroups('overview', restricted, [])[0].results[0].href).to.equal(
-      '/console'
-    );
-    expect(new Set(pages.map((row) => row.href)).size).to.equal(pages.length);
-  });
-
-  it('matches task words only where the destination or form is available', () => {
-    const allowed = access([
-      ...ALL_PERMISSIONS,
-      'manage_users',
-      'manage_kill_switch',
-    ]);
-    allowed.capability = (key) => key === 'account_hierarchy';
-    allowed.ciSetup = true;
-    const member = access(['view_users']);
-    member.capability = allowed.capability;
-    expect(findGroups('access', launchers(member).pages, [])).to.be.empty;
-    const { pages, actions } = launchers(allowed);
-    for (const [query, path] of Object.entries({
-      access: 'people/access',
-      'ci connections': 'agents/connections/ci',
-      connections: 'agents/connections',
-      'create flow': 'flows/new',
-      presets: 'flows/new',
-      build: 'flows/new',
-      pause: 'flows',
-      'connect a model': 'models',
-    })) {
-      const match = findGroups(query, pages, actionResults(actions)).flatMap(
-        (g) => g.results
-      );
-      expect(match[0]?.href, query).to.equal('/console/' + path);
-      expect(findGroups(query, launchers(access([])).pages, []), query).to.be
-        .empty;
-    }
   });
 
   it('only finds pages of the permitted tree', () => {
@@ -373,54 +265,18 @@ describe('console-find-dialog', () => {
     const el = await render();
     await el.open();
     await type(el, 'flow');
-    const warm = sinon.spy();
-    const opened = sinon.spy();
-    el.addEventListener('find-open', opened);
-    el.warm = warm;
     const first = options(el)[0];
-    first.dispatchEvent(new PointerEvent('pointerenter'));
-    expect(warm.calledWith(first.dataset.href)).to.be.true;
     expect(first.getAttribute('aria-selected')).to.equal('true');
     expect(input(el).getAttribute('aria-activedescendant')).to.equal(first.id);
     key(el, 'ArrowDown');
     await el.updateComplete;
     const second = options(el)[1];
-    expect(warm.calledWith(second.dataset.href)).to.be.true;
     expect(second.getAttribute('aria-selected')).to.equal('true');
     key(el, 'Enter');
     await el.updateComplete;
     expect(go.calledOnceWith(second.dataset.href)).to.equal(true);
-    expect(opened.firstCall.args[0].detail).to.equal(second.dataset.href);
     expect(el.isOpen).to.equal(false);
   });
-
-  for (const move of [false, true]) {
-    it(`opens the ${move ? 'chosen row' : 'exact name'} when server results arrive`, async () => {
-      const el = await render(async () => [
-        {
-          kind: 'object',
-          group: 'Flows',
-          label: 'Flow',
-          id: 'example',
-          detail: 'Flow',
-          icon: 'diagram-2',
-          href: '/console/flows/example',
-        },
-      ]);
-      await el.open();
-      await type(el, 'flow');
-      const target = move
-        ? options(el)[1].dataset.href
-        : '/console/flows/example';
-      if (move) key(el, 'ArrowDown');
-      await waitUntil(() =>
-        options(el).some((o) => o.dataset.kind === 'object')
-      );
-      expect(options(el)[0].dataset.kind).to.equal('object');
-      key(el, 'Enter');
-      expect(go.firstCall.args[0]).to.equal(target);
-    });
-  }
 
   it('opens an action as its existing form and never writes', async () => {
     const fetchSpy = sinon.spy(window, 'fetch');
@@ -450,7 +306,7 @@ describe('console-find-dialog', () => {
       'button.primary'
     ) as HTMLButtonElement;
     expect(primary.disabled).to.equal(true);
-    expect(root(el).textContent).to.contain('No matches');
+    expect(root(el).textContent).to.contain('No matching page or action');
   });
 
   it('closes with Escape, keeps the page and returns focus', async () => {
@@ -520,18 +376,6 @@ describe('console-find-dialog', () => {
       '/console/agents/agent',
     ]);
     expect(seen).to.include('agent');
-  });
-
-  it('promises an open match only when a local result exists', async () => {
-    const el = await render(async () => []);
-    await el.open();
-    await type(el, 'zzqx');
-    const text = () =>
-      root(el).querySelector('[data-testid=find-server-row]')?.textContent;
-    expect(text()).to.contain('Searching');
-    expect(text()).not.to.contain('open');
-    await type(el, 'agents');
-    expect(text()).to.contain('open');
   });
 
   it('keeps the words and offers Retry when server matches fail', async () => {
@@ -648,109 +492,28 @@ describe('console-find-dialog', () => {
 });
 
 describe('agent name search', () => {
-  it('only submits permitted searches, carries cancellation and keeps partial matches', async () => {
-    const urls: string[] = [];
-    const controller = new AbortController();
-    const stub = sinon.stub(window, 'fetch').callsFake(async (input, init) => {
-      const url = String(input);
-      if (url.includes('/flows/summary?') || url.includes('/agents?')) {
-        urls.push(url);
-        expect(init?.signal).to.equal(controller.signal);
-      }
-      if (url.includes('/flows/summary?'))
-        return Response.json([
-          { name: 'Example Flow', id: 'aa 1', is_enabled: true },
-        ]);
-      return new Response(null, { status: 503 });
-    });
-    localStorage.setItem('accessToken', 'test-access-token');
-    try {
-      expect(nameSearch(access([]))).to.equal(null);
-      const rows = await nameSearch(access(['view_flows']))!(
-        'example flow',
-        controller.signal
-      );
-      expect(urls).to.have.length(1);
-      expect(urls[0]).to.contain('q=example+flow');
-      expect(rows[0]).to.include({
-        group: 'Flows',
-        href: '/console/flows/aa%201',
-      });
-      const result = await nameSearch(access())!(
-        'example flow',
-        controller.signal
-      ).catch((error) => error);
-      expect(result.matches).to.deep.equal(rows);
-      expect(urls).to.have.length(3);
-    } finally {
-      stub.restore();
-      localStorage.removeItem('accessToken');
-    }
-  });
-
-  it('distinguishes same-titled sessions and keeps prompts out of results', async () => {
-    const controller = new AbortController();
-    const stub = sinon.stub(window, 'fetch').callsFake(async (url, options) => {
-      expect(String(url)).to.match(/runtime-sessions\?name_only=true&limit=8$/);
-      expect(options?.signal).to.equal(controller.signal);
-      expect(JSON.parse(String(options?.body))).to.deep.equal({
-        query: 'Review',
-      });
-      return Response.json({
-        items: ['one', 'two'].map((id) => ({
-          id,
-          title: 'Review',
-          agent_name: 'Agent ' + id,
-          activity_status: 'ended',
-          started_at: new Date().toISOString(),
-          first_prompt: 'private prompt',
-        })),
-      });
-    });
-    localStorage.setItem('accessToken', 'test-token');
-    try {
-      const rows = await nameSearch(access(['view_runtime_sessions']))!(
-        'Review',
-        controller.signal
-      );
-      expect(rows.map((r) => r.group)).to.eql(['Sessions', 'Sessions']);
-      expect(rows[0].detail).to.contain('Agent one').and.contain('ended');
-      expect(rows[1].detail).to.contain('Agent two');
-      expect(rows[0].href).to.equal('/console/sessions?sessionId=one');
-      expect(JSON.stringify(rows)).not.to.contain('private prompt');
-    } finally {
-      stub.restore();
-      localStorage.removeItem('accessToken');
-    }
-  });
-
   it('reads the scoped agents list and links each agent', async () => {
-    const stub = sinon.stub(window, 'fetch').callsFake(
-      async () =>
-        new Response(
-          JSON.stringify({
-            items: [
-              {
-                id: 'a 1',
-                display_name: 'Review bot',
-                agent_kind: 'claude_code',
-              },
-            ],
-            total: 1,
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        )
+    const stub = sinon.stub(window, 'fetch').resolves(
+      new Response(
+        JSON.stringify({
+          items: [
+            {
+              id: 'a 1',
+              display_name: 'Review bot',
+              agent_kind: 'claude_code',
+            },
+          ],
+          total: 1,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
     );
     localStorage.setItem('accessToken', 'test-access-token');
     try {
       const rows = await searchAgents('review', new AbortController().signal);
-      const url = String(
-        stub.getCalls().find(({ args }) => String(args[0]).includes('/agents?'))
-          ?.args[0]
-      );
+      const url = String(stub.firstCall.args[0]);
       expect(url).to.contain('/agents?');
       expect(url).to.contain('query=review');
-      expect(url).to.contain('name_only=true');
       expect(rows).to.have.length(1);
       expect(rows[0]).to.include({
         kind: 'object',
@@ -973,97 +736,6 @@ describe('launchers in the console shell', () => {
 
   const findIn = (el: HTMLElement) =>
     el.shadowRoot!.querySelector('console-find-dialog');
-
-  it('finds only configured Help choices and opens a link without routing', async () => {
-    (window as any).BRAND_CONFIG.docs_url = 'https://example.com/docs';
-    const el = await mount(true);
-    const find = findIn(el)!;
-    await find.open();
-    const input = find.shadowRoot!.querySelector('input')!;
-    input.value = 'help';
-    input.dispatchEvent(new Event('input'));
-    await find.updateComplete;
-    const choices = find.shadowRoot!.querySelectorAll('[role=option]');
-    expect(choices).to.have.length(1);
-    expect(choices[0].textContent).to.contain('Documentation');
-    const open = sinon.stub(window, 'open');
-    const go = sinon.stub(Router, 'go');
-    try {
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
-      expect(
-        open.calledOnceWithExactly(
-          'https://example.com/docs',
-          '_blank',
-          'noopener'
-        )
-      ).to.be.true;
-      expect(go.called).to.be.false;
-      expect(find.isOpen).to.be.false;
-    } finally {
-      go.restore();
-      open.restore();
-    }
-  });
-
-  it('keeps Help out of Find when the person menu has no destinations', async () => {
-    const find = findIn(await mount(true))!;
-    expect(findGroups('help', find.pages, find.actions)).to.be.empty;
-  });
-
-  it('only offers support with its feature and mounted assistant', async () => {
-    fetchStub.withArgs(sinon.match(/\/features$/)).callsFake(
-      async () =>
-        new Response(
-          JSON.stringify({
-            features: { policies_console: true, cloud_support: true },
-          })
-        )
-    );
-    const find = findIn(await mount(true))!;
-    const results = () => findGroups('help', find.pages, find.actions);
-    expect(results()).to.be.empty;
-    const assistant = document.createElement('support-assistant');
-    document.body.append(assistant);
-    try {
-      expect(results()[0]?.results[0]?.label).to.equal('Ask Preloop support');
-    } finally {
-      assistant.remove();
-    }
-    expect(results()).to.be.empty;
-  });
-
-  it('requires session read, runner read and execution, and drops a stale choice', async () => {
-    const el = await mount(true);
-    const find = findIn(el)!;
-    const allowed = ['view_runtime_sessions', 'view_flows', 'execute_flows'];
-    const matches = () => findGroups('new session', find.pages, find.actions);
-    expect(matches()[0]?.results[0]?.label).to.equal('New session');
-    await find.open();
-    const input = find.shadowRoot!.querySelector('input')!;
-    input.value = 'new session';
-    input.dispatchEvent(new Event('input'));
-    await find.updateComplete;
-    const stale = find.shadowRoot!.querySelector<HTMLElement>('[role=option]')!;
-    const go = sinon.stub(Router, 'go');
-    try {
-      for (const omitted of allowed) {
-        (el as any)._applyProfile({
-          id: 'u1',
-          account_id: 'acc1',
-          permissions: allowed.filter((p) => p !== omitted),
-        });
-        await (el as any).updateComplete;
-        await find.updateComplete;
-        expect(matches(), omitted).to.be.empty;
-        expect(input.value).to.equal('');
-      }
-      stale.click();
-      expect(go.called).to.be.false;
-    } finally {
-      go.restore();
-      find.close();
-    }
-  });
 
   it('opens Find with Cmd/Ctrl+K', async () => {
     const el = await mount(true);

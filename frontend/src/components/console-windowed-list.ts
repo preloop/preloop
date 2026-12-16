@@ -30,8 +30,12 @@ export interface ConsoleRow {
   href: string;
   /** State, primary metadata, then any lower priority facts. */
   facts: readonly unknown[];
+  busy?: boolean;
   warm?: () => void;
   actions?: unknown;
+  /** Intercept plain clicks for in-place disclosure. Keep the link shareable. */
+  activate?: () => void;
+  annotation?: unknown;
 }
 
 const narrowRows = css`
@@ -100,8 +104,8 @@ export class ConsoleWindowedList<
   @state() private expanded?: string;
   @state() private first = 0;
   @state() private end = 20;
-  @state() protected pinned?: string;
-  protected lastFocused?: string;
+  @state() private pinned?: string;
+  private lastFocused?: string;
   // A detached scroller reports zero in disconnectedCallback.
   private lastScrollTop = 0;
 
@@ -266,20 +270,6 @@ export class ConsoleWindowedList<
     }
   }
 
-  /** Bring an offscreen item into the window before keyboard focus moves. */
-  protected async focusRow(index: number): Promise<void> {
-    const body = this.scroller;
-    const id = this.rows[index]?.id;
-    if (!body || !id) return;
-    if (this.offsets[index] < body.scrollTop)
-      body.scrollTop = this.offsets[index];
-    else if (this.offsets[index + 1] > body.scrollTop + body.clientHeight)
-      body.scrollTop = this.offsets[index + 1] - body.clientHeight;
-    this.windowRows();
-    await this.updateComplete;
-    body.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)?.focus();
-  }
-
   private windowRows(): void {
     const body = this.scroller;
     if (!body || this.loading) return;
@@ -291,7 +281,7 @@ export class ConsoleWindowedList<
     );
   }
 
-  protected handleScroll(): void {
+  private handleScroll(): void {
     this.windowRows();
     const body = this.scroller!;
     if (
@@ -301,7 +291,7 @@ export class ConsoleWindowedList<
       this.requestMore();
   }
 
-  protected requestMore(event?: MouseEvent): void {
+  private requestMore(event?: MouseEvent): void {
     if (!this.more || this.fetching) return;
     if (event?.detail === 0) this.focusAfterLoad = this.rows.length;
     this.dispatchEvent(new CustomEvent('load-more'));
@@ -311,7 +301,7 @@ export class ConsoleWindowedList<
     this.dispatchEvent(new CustomEvent('sort-change', { detail: sort }));
   }
 
-  protected renderRow(row: ConsoleRow, index: number): unknown {
+  private renderRow(row: ConsoleRow, index: number): unknown {
     const open = this.expanded === row.id;
     const detailId = 'row-' + index;
     return html`<tr
@@ -328,10 +318,25 @@ export class ConsoleWindowedList<
       <td class="name">
         <a
           href=${row.href}
+          aria-busy=${ifDefined(row.busy ? 'true' : undefined)}
+          @click=${(event: MouseEvent) => {
+            if (
+              !row.activate ||
+              event.ctrlKey ||
+              event.shiftKey ||
+              event.altKey ||
+              event.metaKey ||
+              event.button
+            )
+              return;
+            event.preventDefault();
+            event.stopPropagation();
+            row.activate();
+          }}
           @pointerenter=${row.warm ?? nothing}
           @focus=${row.warm ?? nothing}
           >${row.name}</a
-        >
+        >${row.annotation}
       </td>
       ${row.facts.map((value, i) => html`<td class="fact ${this.columns[i + 1]?.numeric ? 'number' : ''}"><span class="label">${this.columns[i + 1]?.label} · </span>${value}</td>`)}
       <td class="action">
@@ -359,7 +364,7 @@ export class ConsoleWindowedList<
     </tr>`;
   }
 
-  protected renderBody(): unknown {
+  private renderBody(): unknown {
     if (this.loading)
       return Array.from(
         { length: 16 },
@@ -540,6 +545,38 @@ export class ConsoleWindowedList<
       .name a {
         line-height: var(--hit);
         font-weight: var(--sl-font-weight-semibold);
+      }
+      :host([records]) .name {
+        overflow-wrap: anywhere;
+        padding-block: var(--sl-spacing-x-small);
+      }
+      :host([records]) .name a {
+        display: flex;
+        align-items: center;
+        white-space: normal;
+        color: inherit;
+        line-height: 1.4;
+        min-height: var(--hit);
+        font-weight: 500;
+      }
+      :host([records]) .name a:not(:first-child) {
+        color: var(--console-link-color);
+        font-size: var(--console-text-meta);
+      }
+      :host([records]) .name a[aria-busy],
+      :host([records]) .name a:active {
+        background: var(--console-hover-tint);
+      }
+      :host([records]) .name a:hover {
+        color: var(--console-link-color);
+      }
+      :host([records]) .name span,
+      :host([records]) .fact {
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+      }
+      :host([records]) sl-badge {
+        max-width: 100%;
       }
       .stroke {
         height: var(--sl-spacing-small);

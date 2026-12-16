@@ -37,16 +37,6 @@ export function consolePage(
   const allowed = (id: string): boolean =>
     tree.some((entry) => entry.id === id);
   switch (owner) {
-    case 'home':
-      if (legacy === '') page.title = 'Home';
-      break;
-    case 'inbox':
-      if (legacy === 'attention') page.title = 'Inbox';
-      break;
-    case 'sessions':
-      if (legacy === 'sessions' || legacy === 'runtime-sessions')
-        page.title = 'Sessions';
-      break;
     case 'agents': {
       if (legacy.startsWith('agents/')) break;
       const ci = links.find((item) => item.href.endsWith('/ci'));
@@ -66,8 +56,6 @@ export function consolePage(
           ? 'Extensions'
           : 'Agents';
       if (!extension) page.title = page.current;
-      // One name for the CI page: its title, its section link and Find.
-      if (legacy === 'settings/ci-identities') page.title = 'CI identities';
       if (connections && ci && allowed('tools')) {
         page.sections = [link('Agent connections', 'agents/connections'), ci];
         page.section = legacy === 'tools' ? 'Agent connections' : ci.label;
@@ -80,18 +68,14 @@ export function consolePage(
       if (members || invitations)
         page.tabs.push({ ...(members ?? invitations)!, label: 'Members' });
       page.tabs.push(
-        ...links.filter((item) =>
-          ['Roles', 'Teams', 'Access'].includes(item.label)
-        )
+        ...links.filter((item) => ['Teams', 'Access'].includes(item.label))
       );
       page.current =
-        legacy === 'settings/roles'
-          ? 'Roles'
-          : legacy === 'settings/teams'
-            ? 'Teams'
-            : legacy === 'settings/access-grants'
-              ? 'Access'
-              : 'Members';
+        legacy === 'settings/teams'
+          ? 'Teams'
+          : legacy === 'settings/access-grants'
+            ? 'Access'
+            : 'Members';
       if (legacy === 'settings/users') page.title = 'People';
       if (page.current === 'Access') page.title = 'Access';
       if (page.current === 'Members' && members && invitations) {
@@ -255,17 +239,6 @@ export function consolePage(
             page.section = 'Single sign-on';
         }
         if (legacy === 'settings/subaccounts') page.title = 'Sub-accounts';
-      }
-      // A page whose own link is hidden (Plan without billing) still sits
-      // under one tab: the one its address is filed under.
-      if (!page.current) {
-        const filed =
-          legacy === 'settings/plan'
-            ? '/console/settings/account/plan'
-            : pathname;
-        page.current = page.tabs.find((tab) =>
-          filed.startsWith('/console/settings/' + tab.label.toLowerCase() + '/')
-        )?.label;
       }
       break;
     }

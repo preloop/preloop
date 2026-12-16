@@ -16657,6 +16657,40 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+    post:
+      tags:
+      - Retention
+      summary: Preview Proposed Retention
+      description: Preview proposed days with the same hold exclusions as a purge.
+      operationId: preview_proposed_retention_api_v1_retention_purge_preview_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RetentionSettingsUpdate'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RetentionPurgePreview'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/retention/holds:
     get:
       tags:
@@ -16867,6 +16901,13 @@ paths:
           description: Period end, exclusive (YYYY-MM-DD)
           title: End
         description: Period end, exclusive (YYYY-MM-DD)
+      - name: include_files
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: true
+          title: Include Files
       - name: runtime_session_id
         in: query
         required: false
@@ -16883,6 +16924,188 @@ paths:
       responses:
         '200':
           description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/retention/evidence/preview:
+    post:
+      tags:
+      - Retention
+      summary: Preview Evidence
+      description: Describe exactly which records and omissions would be signed.
+      operationId: preview_evidence_api_v1_retention_evidence_preview_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EvidenceSelection'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Preview Evidence Api V1 Retention Evidence Preview
+                  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/retention/evidence/jobs:
+    post:
+      tags:
+      - Retention
+      summary: Create Evidence
+      description: Confirm and sign a reviewed selection.
+      operationId: create_evidence_api_v1_retention_evidence_jobs_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewedSelection'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Create Evidence Api V1 Retention Evidence Jobs Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/retention/evidence/jobs/{job_id}/download:
+    post:
+      tags:
+      - Retention
+      summary: Download Evidence
+      description: Consume one signed job. Never place the claim in a shareable GET
+        URL.
+      operationId: download_evidence_api_v1_retention_evidence_jobs__job_id__download_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: job_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Job Id
+      responses:
+        '200':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/retention/evidence/jobs/{job_id}:
+    delete:
+      tags:
+      - Retention
+      summary: Cancel Evidence
+      description: Discard a review without retrieving any payload.
+      operationId: cancel_evidence_api_v1_retention_evidence_jobs__job_id__delete
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: job_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Job Id
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/retention/holds/count:
+    get:
+      tags:
+      - Retention
+      summary: Hold Count
+      description: Count active holds without retrieving their private reasons.
+      operationId: hold_count_api_v1_retention_holds_count_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: active_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: true
+          title: Active Only
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: integer
+                title: Response Hold Count Api V1 Retention Holds Count Get
         '422':
           description: Validation Error
           content:
@@ -17673,6 +17896,143 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/audit-logs/events/page:
+    post:
+      summary: Read Events
+      description: Read one grouped window. Counts settle independently.
+      operationId: read_events_api_v1_audit_logs_events_page_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventSelection'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Read Events Api V1 Audit Logs Events Page Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/audit-logs/events/count:
+    post:
+      summary: Count Events
+      description: Count groups in the requested interval, before and after filters.
+      operationId: count_events_api_v1_audit_logs_events_count_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventSelection'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  type: integer
+                type: object
+                title: Response Count Events Api V1 Audit Logs Events Count Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/audit-logs/events/group:
+    get:
+      summary: Resolve Event
+      description: Resolve an event, decision or correlation id across calendar boundaries.
+      operationId: resolve_event_api_v1_audit_logs_events_group_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: reference
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 255
+          title: Reference
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Cursor
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Resolve Event Api V1 Audit Logs Events Group Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/audit/chain/status:
     get:
       tags:
@@ -17875,6 +18235,37 @@ paths:
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/audit/chain/last-verification:
+    get:
+      tags:
+      - Audit chain
+      summary: Last Verification
+      description: Return the last checked interval without implying later rows were
+        checked.
+      operationId: last_verification_api_v1_audit_chain_last_verification_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  anyOf:
+                  - type: string
+                  - type: integer
+                  - type: 'null'
+                type: object
+                title: Response Last Verification Api V1 Audit Chain Last Verification
+                  Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/signing/keys:
     get:
@@ -18257,29 +18648,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ConsoleNavigation'
-        '401':
-          description: Invalid or expired credential
-        '403':
-          description: Operation or resource denied for restricted CI credentials
-        '503':
-          description: Credential verification unavailable
-      security:
-      - bearerAuth: []
-      x-restricted-ci: deny
-  /api/v1/console/inbox/count:
-    get:
-      tags:
-      - Console
-      summary: Read Waiting Count
-      description: Count the pending Inbox preview independently of its first page.
-      operationId: read_waiting_count_api_v1_console_inbox_count_get
-      responses:
-        '200':
-          description: Successful Response
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WaitingCount'
         '401':
           description: Invalid or expired credential
         '403':
@@ -36052,6 +36420,47 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/runtime-sessions/{runtime_session_id}/artifacts/{artifact_id}/download:
+    post:
+      tags:
+      - Runtime Sessions
+      summary: Download Record File
+      description: Check the parent, access, availability and digest at the time of
+        download.
+      operationId: download_record_file_api_v1_runtime_sessions__runtime_session_id__artifacts__artifact_id__download_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: runtime_session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Runtime Session Id
+      - name: artifact_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Artifact Id
+      responses:
+        '200':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/artifacts:
     get:
       tags:
@@ -36205,6 +36614,71 @@ paths:
           description: User lacks view_runtime_sessions
         '422':
           description: Bad kind, label, id, date, limit or cursor
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/artifacts/records/{mode}:
+    post:
+      tags:
+      - Artifacts
+      summary: File Records
+      description: Project actual availability and count only readable session files.
+      operationId: file_records_api_v1_artifacts_records__mode__post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: mode
+        in: path
+        required: true
+        schema:
+          enum:
+          - page
+          - count
+          type: string
+          title: Mode
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FileSelection'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response File Records Api V1 Artifacts Records  Mode  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
@@ -46902,6 +47376,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -46937,6 +47412,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -46948,6 +47424,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -47030,6 +47507,7 @@ components:
       properties:
         audio:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -47046,6 +47524,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -47056,6 +47535,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -47066,6 +47546,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -47100,6 +47581,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -56049,6 +56531,175 @@ components:
       - last_at
       title: ErrorResponseGroup
       description: Individually recorded error responses with the same shape.
+    EventSelection:
+      properties:
+        start:
+          type: string
+          format: date-time
+          title: Start
+        end:
+          type: string
+          format: date-time
+          title: End
+        q:
+          type: string
+          maxLength: 500
+          title: Q
+          default: ''
+        group_id:
+          anyOf:
+          - type: string
+            maxLength: 500
+            minLength: 1
+          - type: 'null'
+          title: Group Id
+        actor:
+          type: string
+          maxLength: 500
+          title: Actor
+          default: ''
+        agent:
+          type: string
+          maxLength: 500
+          title: Agent
+          default: ''
+        user_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: User Id
+        conversation_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Conversation Id
+        session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Session Id
+        approval_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Approval Id
+        flow_execution_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Flow Execution Id
+        via_agent:
+          type: boolean
+          title: Via Agent
+          default: false
+        decision:
+          type: string
+          maxLength: 500
+          title: Decision
+          default: ''
+        decider:
+          type: string
+          maxLength: 500
+          title: Decider
+          default: ''
+        tool_name:
+          type: string
+          maxLength: 500
+          title: Tool Name
+          default: ''
+        tool:
+          items:
+            type: string
+            maxLength: 500
+          type: array
+          maxItems: 100
+          title: Tool
+        outcome:
+          items:
+            type: string
+            maxLength: 500
+          type: array
+          maxItems: 20
+          title: Outcome
+        outcome_match:
+          type: string
+          enum:
+          - all
+          - any
+          title: Outcome Match
+          default: all
+        event_type:
+          items:
+            type: string
+            maxLength: 500
+          type: array
+          maxItems: 50
+          title: Event Type
+        min_cost:
+          anyOf:
+          - type: number
+            minimum: 0.0
+          - type: 'null'
+          title: Min Cost
+        max_cost:
+          anyOf:
+          - type: number
+            minimum: 0.0
+          - type: 'null'
+          title: Max Cost
+        order:
+          type: string
+          enum:
+          - newest
+          - oldest
+          title: Order
+          default: newest
+      additionalProperties: false
+      type: object
+      required:
+      - start
+      - end
+      title: EventSelection
+      description: No unrecognized filter may accidentally produce a broader export.
+    EvidenceSelection:
+      properties:
+        scope:
+          type: string
+          enum:
+          - matching
+          - period
+          title: Scope
+          default: matching
+        events:
+          $ref: '#/components/schemas/EventSelection'
+        include_files:
+          type: boolean
+          title: Include Files
+          default: false
+        runtime_session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Runtime Session Id
+        file_ids:
+          items:
+            type: string
+            format: uuid
+          type: array
+          maxItems: 100
+          title: File Ids
+      additionalProperties: false
+      type: object
+      required:
+      - events
+      title: EvidenceSelection
+      description: Period scope must be chosen explicitly and cannot carry event filters.
     ExecutionCleanupRequest:
       properties:
         confirmation:
@@ -58457,6 +59108,80 @@ components:
       - after
       title: FieldChange
       description: A redacted, canonical change to one explicitly supported field.
+    FileSelection:
+      properties:
+        q:
+          type: string
+          maxLength: 500
+          title: Q
+          default: ''
+        kind:
+          items:
+            type: string
+          type: array
+          maxItems: 32
+          title: Kind
+        label:
+          items:
+            type: string
+          type: array
+          maxItems: 32
+          title: Label
+        agent_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Agent Id
+        tool_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Name
+        runtime_session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Runtime Session Id
+        start:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Start
+        end:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: End
+        held:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Held
+        availability:
+          anyOf:
+          - type: string
+            enum:
+            - available
+            - expired
+            - evicted
+            - unavailable
+          - type: 'null'
+          title: Availability
+        order:
+          type: string
+          enum:
+          - newest
+          - oldest
+          title: Order
+          default: newest
+      additionalProperties: false
+      type: object
+      title: FileSelection
+      description: A session restriction is part of the predicate, before pagination.
     FileSource:
       properties:
         source:
@@ -71439,7 +72164,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -71456,7 +72180,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -76531,218 +77254,20 @@ components:
       - effective_requests
       title: ReviewTimings
       description: Recorded durations in seconds; absent observations remain null.
-    ReviewedAssignmentInput:
+    ReviewedSelection:
       properties:
-        mode:
+        selection:
+          $ref: '#/components/schemas/EvidenceSelection'
+        digest:
           type: string
-          enum:
-          - unassigned
-          - owner
-          - member
-          - service
-          title: Mode
-        expected_assignment_id:
-          anyOf:
-          - type: string
-            format: uuid
-          - type: 'null'
-          title: Expected Assignment Id
-          description: Send null only for a caller with no assignment.
-        expected_grant_revision:
-          type: string
-          format: uuid
-          title: Expected Grant Revision
-        user_id:
-          anyOf:
-          - type: string
-            format: uuid
-          - type: 'null'
-          title: User Id
-        token:
-          anyOf:
-          - type: string
-            format: password
-            writeOnly: true
-          - type: 'null'
-          title: Token
-      additionalProperties: false
+          pattern: ^[a-f0-9]{64}$
+          title: Digest
       type: object
       required:
-      - mode
-      - expected_assignment_id
-      - expected_grant_revision
-      title: ReviewedAssignmentInput
-      description: Match both the server revision and the caller's previous assignment.
-    ReviewedMCPServerUpdate:
-      properties:
-        agent_key_header:
-          type: string
-          maxLength: 128
-          pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]*$
-          title: Agent Key Header
-          description: Dedicated keys on OAuth servers use Bearer for Authorization
-            or the raw key for a custom header.
-          default: Authorization
-        connection_mode:
-          type: string
-          enum:
-          - shared
-          - per_member
-          title: Connection Mode
-          default: shared
-        name:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Name
-          description: User-defined name for this MCP server
-        url:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Url
-          description: URL of the external MCP server
-        transport:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Transport
-          description: 'Transport protocol (default: http-streaming)'
-          default: http-streaming
-        auth_type:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Auth Type
-          description: 'Authentication type: ''none'', ''bearer'', ''api_key'', ''oauth'''
-          default: none
-        auth_config:
-          anyOf:
-          - additionalProperties: true
-            type: object
-          - type: 'null'
-          title: Auth Config
-          description: 'JSON configuration for authentication. Secret values are write-only:
-            responses return them as ''***REDACTED***''. Sending that marker (or {"redacted":
-            true}) keeps the stored value.'
-        status:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Status
-          description: 'Server status: ''active'', ''error'', ''disabled'''
-          default: active
-        tool_prefix:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Tool Prefix
-          description: Optional explicit prefix. When set, this server's tools are
-            exposed as '<prefix>_<tool>' for listing, routing, policy and configuration.
-            Lowercase [a-z0-9_], at most 32 characters. Never set automatically. Send
-            null or an empty string to clear.
-        expected_grant_revision:
-          type: string
-          format: uuid
-          title: Expected Grant Revision
-        expected_connection_review:
-          anyOf:
-          - type: string
-            pattern: ^[0-9a-f]{64}$
-          - type: 'null'
-          title: Expected Connection Review
-          description: Digest from mode-change, required to switch modes or reset
-            individual grants.
-      additionalProperties: false
-      type: object
-      required:
-      - expected_grant_revision
-      title: ReviewedMCPServerUpdate
-      description: Match the server revision and review any reset of individual access.
-    ReviewedRule:
-      properties:
-        id:
-          type: string
-          format: uuid
-          title: Id
-        priority:
-          type: integer
-          title: Priority
-        action:
-          type: string
-          title: Action
-        condition_expression:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Condition Expression
-        condition_type:
-          type: string
-          title: Condition Type
-        is_enabled:
-          type: boolean
-          title: Is Enabled
-        approval_workflow_id:
-          anyOf:
-          - type: string
-            format: uuid
-          - type: 'null'
-          title: Approval Workflow Id
-        description:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Description
-      additionalProperties: false
-      type: object
-      required:
-      - id
-      - priority
-      - action
-      - condition_expression
-      - condition_type
-      - is_enabled
-      title: ReviewedRule
-      description: The rule or insertion anchor seen in the editor's tool inventory.
-    ReviewedServiceStart:
-      properties:
-        expected_assignment_id:
-          type: string
-          format: uuid
-          title: Expected Assignment Id
-        expected_grant_revision:
-          type: string
-          format: uuid
-          title: Expected Grant Revision
-      additionalProperties: false
-      type: object
-      required:
-      - expected_assignment_id
-      - expected_grant_revision
-      title: ReviewedServiceStart
-      description: Start sign-in for the specific OAuth assignment just reviewed.
-    ReviewedTarget:
-      properties:
-        server_id:
-          anyOf:
-          - type: string
-            format: uuid
-          - type: 'null'
-          title: Server Id
-        config_id:
-          anyOf:
-          - type: string
-            format: uuid
-          - type: 'null'
-          title: Config Id
-        rule:
-          anyOf:
-          - $ref: '#/components/schemas/ReviewedRule'
-          - type: 'null'
-      additionalProperties: false
-      type: object
-      title: ReviewedTarget
-      description: Identity behind one name-based policy operation.
+      - selection
+      - digest
+      title: ReviewedSelection
+      description: The selector and the digest displayed at review.
     ReviewerAttempt:
       properties:
         id:
@@ -87943,7 +88468,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

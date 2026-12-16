@@ -1,6 +1,5 @@
 import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
-import { resetInputModalityForTests } from './utils/input-modality';
 import {
   enterConsolePage,
   consolePanelMotion,
@@ -91,18 +90,6 @@ describe('Console navigation motion', () => {
     expect(outlet.getAnimations()).to.be.empty;
     enterConsolePage(outlet);
     expect(outlet.getAnimations()).to.be.empty;
-  });
-
-  it('keeps focus on a cold title without suppressing subsequent keyboard focus', async () => {
-    resetInputModalityForTests();
-    const next = page('Sessions');
-    outlet.replaceChildren();
-    stop = navigateConsoleOutlet(outlet, next);
-    await nextFrame();
-    expect(document.activeElement).to.equal(next);
-    expect(getComputedStyle(next).outlineStyle).to.equal('none');
-    next.blur();
-    expect(next.style.outline).to.equal('');
   });
 
   it('is instant on the first frame with reduced motion', () => {

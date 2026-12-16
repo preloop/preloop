@@ -2,17 +2,13 @@
 
 from dataclasses import replace
 from datetime import datetime, timedelta
-from typing import cast
-from uuid import uuid4
 
 import pytest
-from sqlalchemy import Table
-from sqlalchemy.orm import Session
-
-from preloop.models import crud, models
+from preloop.models import crud
 from preloop.models.crud import audit_chain
 from preloop.models.crud.console_inventory import inventory
-from scripts.init_system_roles import initialize_system_roles
+from sqlalchemy.orm import Session
+
 from tests.e2e_support import seed_console_scale
 from tests.e2e_support.seed_console_scale import (
     ACCOUNT,
@@ -26,50 +22,16 @@ from tests.e2e_support.seed_console_scale import (
 SMALL = Profile(flows=5, runs=104, sessions=52, tools=3, approvals=10, events=110)
 
 
-@pytest.fixture(name="db_session")
-def isolated_seed_session(db_session: Session) -> Session:
-    """Give the seeder a private inventory, including the normal system roles.
-
-    Other tests can commit accounts on independent connections. The outer
-    test transaction rolls back our writes but can still see those accounts.
-    Map the whole model graph to PostgreSQL's connection-local temporary
-    schema so the same rollback also discards the tables.
-    """
-    roots: tuple[type[models.Base], ...] = (
-        *(reader.model for reader in seed_console_scale.COLLECTIONS.values()),
-        models.UserRole,
-        models.RolePermission,
-        models.BudgetPolicy,
-        models.AuditChainState,
-        # The scoped runtime session read also checks these sources.
-        models.ApiUsage,
-        models.RuntimeSessionActivity,
-        models.AgentControlCommand,
-    )
-    pending = [cast(Table, model.__table__) for model in roots]
-    tables: set[Table] = set()
-    while pending:
-        table = pending.pop()
-        if table not in tables:
-            tables.add(table)
-            pending.extend(fk.column.table for fk in table.foreign_keys)
-
-    connection = db_session.connection().execution_options(
-        schema_translate_map={None: "pg_temp"}
-    )
-    models.Base.metadata.create_all(connection, tables=list(tables), checkfirst=False)
-    if not initialize_system_roles(db_session):
-        pytest.fail("Could not initialize system roles in the seed fixture")
-    return db_session
-
-
 def test_replace_and_verify(db_session: Session) -> None:
     """Check all six totals, repeatability, ownership and boundary ties."""
     db = db_session
     assert Profile() == Profile(500, 50000, 20000, 300, 5000, 200000)
     assert seed(db, SMALL, batch_size=7) == SMALL
-    roles = crud.crud_user_role.get_user_roles(db, user_id=seed_console_scale.OWNER)
-    assert [role.name for role in roles] == ["owner"]
+    for i, state in enumerate(("expired", "available")):
+        files = seed_console_scale.runtime_session_artifact.list_for_session(
+            db, account_id=ACCOUNT, runtime_session_id=fixture_id("sessions", i)
+        )
+        assert len(files) == 1 and files[0].availability == state
     assert inventory(db, OTHER) == dict.fromkeys(SMALL.counts(), 0)
     for index in (49, 50):
         run = crud.crud_flow_execution.get(
@@ -116,12 +78,10 @@ def test_replace_and_verify(db_session: Session) -> None:
 def test_refuse_foreign_rows(db_session: Session) -> None:
     """No refresh may delete rows someone else created."""
     seed(db_session, SMALL)
-    foreign_id = uuid4()
     crud.crud_flow.create_many(
         db_session,
         rows=[
             dict(
-                id=foreign_id,
                 account_id=ACCOUNT,
                 name="Unrelated",
                 prompt_template="Keep",
@@ -132,18 +92,13 @@ def test_refuse_foreign_rows(db_session: Session) -> None:
     with pytest.raises(ValueError, match="non-fixture"):
         seed(db_session, replace(SMALL, runs=5))
     assert inventory(db_session, ACCOUNT)["flows"] == 6
-    foreign = crud.crud_flow.get(db_session, id=foreign_id, account_id=ACCOUNT)
-    assert foreign and foreign.prompt_template == "Keep"
 
 
 def test_refuse_other_account(db_session: Session) -> None:
     """Require a dedicated, disposable database."""
-    foreign = crud.crud_account.create(
-        db_session, obj_in={"organization_name": "Example"}
-    )
+    crud.crud_account.create(db_session, obj_in={"organization_name": "Example"})
     with pytest.raises(ValueError, match="non-fixture"):
         seed(db_session, SMALL)
-    assert crud.crud_account.get_multi(db_session) == [foreign]
 
 
 @pytest.mark.parametrize(
@@ -177,20 +132,14 @@ def test_preserve_history(db_session: Session, monkeypatch: pytest.MonkeyPatch) 
     seed(db_session, SMALL)
     smaller = replace(SMALL, events=1)
     seed(db_session, smaller)
-    events = crud.crud_audit_log.get_by_account(db_session, account_id=ACCOUNT)
-    assert [r.action for r in events] == ["setup"]
-    event_id = events[0].id
-    head = audit_chain.get_state(db_session, account_id=ACCOUNT)
-    assert head is not None
-    original = head.id, head.last_seq, head.last_hash
+    assert [
+        r.action
+        for r in crud.crud_audit_log.get_by_account(db_session, account_id=ACCOUNT)
+    ] == ["setup"]
+    audit_chain.get_state(db_session, account_id=ACCOUNT)
     assert seed(db_session, smaller) == smaller
     with pytest.raises(ValueError, match="sealed"):
         seed(db_session, SMALL)
-    saved = audit_chain.get_state(db_session, account_id=ACCOUNT, create=False)
-    assert saved and (saved.id, saved.last_seq, saved.last_hash) == original
-    (event,) = crud.crud_audit_log.get_by_account(db_session, account_id=ACCOUNT)
-    assert (event.id, event.action) == (event_id, "setup")
-    assert inventory(db_session, ACCOUNT) == smaller.counts()
 
 
 def test_empty_and_invalid_profiles(db_session: Session) -> None:

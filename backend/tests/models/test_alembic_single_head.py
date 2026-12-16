@@ -874,9 +874,23 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert codex_managed_scope.down_revision == zero_priced.revision
     set_rules = script.get_revision("20270217_tool_set_rules")
     assert set_rules.down_revision == codex_managed_scope.revision
-    branches = {"20270218_console_preference", "agent_holds", "work_16"}
-    for branch in branches:
-        assert script.get_revision(branch).down_revision == set_rules.revision
+    # protects=per-person console preferences extend the published chain;
+    # fails_when=the new revision forks the graph or has the wrong parent;
+    # no_claim=revision graph only, PostgreSQL DDL is tested separately.
+    console_preference = script.get_revision("20270218_console_preference")
+    assert console_preference.down_revision == set_rules.revision
+    holds = script.get_revision("agent_holds")
+    assert holds.down_revision == set_rules.revision
+    sessions = script.get_revision("work_16")
+    assert sessions.down_revision == set_rules.revision
     console_merge = script.get_revision("20270218_console_merge")
-    assert set(console_merge.down_revision) == branches
-    assert script.get_heads() == [console_merge.revision]
+    assert set(console_merge.down_revision) == {
+        console_preference.revision,
+        holds.revision,
+        sessions.revision,
+    }
+    receipts = script.get_revision("action_receipts")
+    jobs = script.get_revision("evidence_job")
+    assert receipts.down_revision == console_merge.revision
+    assert jobs.down_revision == receipts.revision
+    assert script.get_heads() == [jobs.revision]
