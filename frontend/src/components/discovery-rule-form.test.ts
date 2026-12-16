@@ -2,6 +2,7 @@ import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import { setViewport, sendKeys, emulateMedia } from '@web/test-runner-commands';
 import { ConsoleReadCache } from '../console-read-cache';
 import { setConsoleSession, type ConsoleSession } from '../console-session';
+import { pageTitle } from '../utils/page-title';
 import {
   mockApi,
   signInForTest,
@@ -56,6 +57,7 @@ async function click(root: ShadowRoot, text: string): Promise<void> {
 
 describe('Discovery rules and follow-up', () => {
   let session: ConsoleSession, api: MockApi;
+  const originalTitle = document.title;
   beforeEach(() => {
     signInForTest();
     session = {
@@ -72,6 +74,7 @@ describe('Discovery rules and follow-up', () => {
     setConsoleSession(session);
   });
   afterEach(() => {
+    document.title = originalTitle;
     session.cache.dispose();
     setConsoleSession(null);
     api?.restore();
@@ -83,6 +86,32 @@ describe('Discovery rules and follow-up', () => {
     );
     return el.shadowRoot!;
   }
+  for (const moveFocus of [false, true])
+    it(`keeps ${moveFocus ? 'link' : 'heading'} focus as the discovery rule loads`, async () => {
+      api = mockApi({
+        routes: [
+          { path, body: initial },
+          { path: path + '/preview', method: 'POST', body: impact },
+        ],
+      });
+      let resume!: () => void;
+      const paused = new Promise<void>((resolve) => (resume = resolve));
+      api.stub.onFirstCall().callsFake(async () => {
+        await paused;
+        return Response.json(initial);
+      });
+      const root = await form();
+      const heading = root.querySelector('h1')!;
+      expect(document.title).to.equal(
+        pageTitle('New extensions need approval')
+      );
+      expect(root.activeElement).to.equal(heading);
+      const target = moveFocus ? root.querySelector('a')! : heading;
+      target.focus();
+      resume();
+      await waitUntil(() => !!root.querySelector('input'));
+      expect(root.activeElement).to.equal(target);
+    });
   for (const refused of [false, true])
     it(
       refused

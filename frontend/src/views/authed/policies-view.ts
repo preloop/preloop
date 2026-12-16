@@ -298,6 +298,20 @@ export class PoliciesView extends LitElement {
         }
         ${toolsLayout}
       }
+      @media (max-width: 767px), (pointer: coarse) {
+        .coverage-header ~ .column-layout {
+          --sl-input-height-small: 44px;
+          --sl-input-font-size-small: var(--console-text-body);
+        }
+        .coverage-header ~ .column-layout :is(.server-row, summary),
+        .coverage-header ~ .column-layout sl-menu-item::part(base) {
+          min-height: 44px;
+        }
+        .coverage-header ~ .column-layout .rule-filters sl-button {
+          flex: auto;
+          min-width: 44px;
+        }
+      }
       sl-tab-group[page-tabs]::part(nav) {
         display: none;
       }
@@ -918,6 +932,9 @@ export class PoliciesView extends LitElement {
     if (panel === 'rules') {
       if (params.get('editor') === 'advanced') {
         document.title = pageTitle('Model rules and server coverage');
+        // On a reused host, onAfterEnter switches out the panel below.
+        // Wait for that render instead of the previous panel's update.
+        this.requestUpdate();
         void this.updateComplete.then(() => {
           if (!this.rulesSession) focusRulesPage(this);
         });

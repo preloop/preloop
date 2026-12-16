@@ -1,7 +1,7 @@
 import { html, nothing, type LitElement } from 'lit';
 import '@shoelace-style/shoelace/dist/components/divider/divider.js';
 import type { CapabilitySet } from '../capabilities';
-import { consoleHref } from '../console-route-aliases';
+import { CONSOLE_ROUTE_ALIASES, consoleHref } from '../console-route-aliases';
 import { focusConsoleHeading } from '../console-transition';
 import { hasPermission, type UserPermissions } from '../permissions';
 import { Router } from '../router';
@@ -9,7 +9,23 @@ import { Router } from '../router';
 /** Resolve bookmarks in place, keeping the query, fragment and Back entry. */
 export function canonicalRulesAddress(): string {
   const path = location.pathname + location.search + location.hash;
-  const href = consoleHref(path);
+  // Older pins store the Rules panel in the query, even on the new root.
+  const target = new URL(consoleHref(path), location.origin);
+  const tab = target.searchParams.get('tab');
+  if (tab && target.pathname.startsWith('/console/rules')) {
+    const panel = CONSOLE_ROUTE_ALIASES.find(
+      (alias) => alias.legacy === 'policies' && alias.panel === tab
+    );
+    if (
+      panel &&
+      (target.pathname === '/console/rules' ||
+        target.pathname === '/console/' + panel.path)
+    ) {
+      target.pathname = '/console/' + panel.path;
+      target.searchParams.delete('tab');
+    }
+  }
+  const href = target.pathname + target.search + target.hash;
   if (href !== path && href.startsWith('/console/rules'))
     history.replaceState(history.state, '', href);
   return location.href;
@@ -49,11 +65,9 @@ export function rulesMore(
     >
       ${actions}
       ${actions !== nothing ? html`<sl-divider></sl-divider>` : nothing}
-      ${capabilities?.has('abac_rules') ? html`<sl-menu-item value="/console/rules?tab=access-rules">Access rules</sl-menu-item>` : nothing}
-      ${capabilities?.has('governance_review') ? html`<sl-menu-item value="/console/rules?tab=governance">AI usage policy</sl-menu-item>` : nothing}
-      <sl-menu-item value="/console/rules?tab=tools-seen"
-        >Tools seen</sl-menu-item
-      >
+      ${capabilities?.has('abac_rules') ? html`<sl-menu-item value="/console/rules/access-rules">Access rules</sl-menu-item>` : nothing}
+      ${capabilities?.has('governance_review') ? html`<sl-menu-item value="/console/rules/governance">AI usage policy</sl-menu-item>` : nothing}
+      <sl-menu-item value="/console/rules/tools-seen">Tools seen</sl-menu-item>
       <sl-menu-item value="/console/rules?defaults=1"
         >Policy defaults</sl-menu-item
       >

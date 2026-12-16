@@ -143,15 +143,13 @@ export function consolePage(
       if (allowed('rules')) {
         const more: NavLink[] = [];
         if (access.capability('abac_rules'))
-          more.push(link('Access rules', 'rules?tab=access-rules'));
+          more.push(link('Access rules', 'rules/access-rules'));
         if (access.capability('governance_review'))
-          more.push(link('AI usage policy', 'rules?tab=governance'));
-        more.push(link('Tools seen', 'rules?tab=tools-seen'));
+          more.push(link('AI usage policy', 'rules/governance'));
+        more.push(link('Tools seen', 'rules/tools-seen'));
         page.more = more;
         if (page.current === 'Rules') {
-          const selected = more.find((item) =>
-            item.href.endsWith('?tab=' + panel)
-          );
+          const selected = more.find((item) => item.href.endsWith('/' + panel));
           page.section = selected?.label ?? 'All rules';
           if (selected) page.sections = [link('All rules', 'rules'), selected];
         }

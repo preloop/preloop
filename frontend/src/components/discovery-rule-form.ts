@@ -1,5 +1,6 @@
 import { Router } from '../router';
-import { pressConsoleLink } from '../console-transition';
+import { focusConsoleHeading, pressConsoleLink } from '../console-transition';
+import { pageTitle } from '../utils/page-title';
 import { html, nothing } from 'lit';
 import { customElement, state, property } from 'lit/decorators.js';
 import { agentKindLabel } from '../utils/agent-kinds';
@@ -232,6 +233,32 @@ export class DiscoveryRuleForm extends DiscoveryRead<Rule> {
       ${deviceGaps(rule)}
     </div>`;
   }
+  protected firstUpdated(): void {
+    if (this.summary || !this.live) return;
+    document.title = pageTitle(ruleName);
+    const heading = this.renderRoot.querySelector('h1');
+    if (heading && document.activeElement === document.body)
+      focusConsoleHeading(heading);
+  }
+
+  /** Keep the heading and return link mounted while the rule loads. */
+  private page(content: unknown, action: unknown = nothing): unknown {
+    return html`<main class="page">
+      <header>
+        <div>
+          <a @pointerdown=${pressConsoleLink} href="/console/rules">Rules</a>
+          <h1 tabindex="-1">${ruleName}</h1>
+          <small ?data-skeleton-facts=${!this.data?.draft}
+            >Review each new or changed definition once across this
+            account.</small
+          >
+        </div>
+        ${action}
+      </header>
+      ${content}
+    </main>`;
+  }
+
   render(): unknown {
     const r = this.data,
       d = this.draft,
@@ -239,21 +266,7 @@ export class DiscoveryRuleForm extends DiscoveryRead<Rule> {
     if (!r?.draft)
       return this.summary || this.denied
         ? this.feedback()
-        : html`<main class="page">
-            <header>
-              <div>
-                <a @pointerdown=${pressConsoleLink} href="/console/rules"
-                  >Rules</a
-                >
-                <h1 tabindex="-1">${ruleName}</h1>
-                <small data-skeleton-facts
-                  >Review each new or changed definition once across this
-                  account.</small
-                >
-              </div>
-            </header>
-            ${this.feedback(6)}
-          </main>`;
+        : this.page(this.feedback(6));
     const saved = r.draft;
     const state = saved.enabled
       ? html`<sl-badge variant="success" pill>On</sl-badge>`
@@ -294,18 +307,16 @@ export class DiscoveryRuleForm extends DiscoveryRead<Rule> {
       : 'Disable rule';
     const toggle = (e: Event) =>
       this.change({ enabled: (e.target as HTMLInputElement).checked });
-    return html`<main class="page">
-      <header>
-        <div>
-          <a @pointerdown=${pressConsoleLink} href="/console/rules">Rules</a>
-          <h1 tabindex="-1">${ruleName}</h1>
-          <small
-            >Review each new or changed definition once across this
-            account.</small
-          >
-        </div>
-        ${!this.confirming ? html`<sl-button size="small" variant="primary" ?disabled=${!p || this.failed || !!this.error || !this.dirty} @click=${this.save}>Review changes</sl-button>` : nothing}
-      </header>
+    const action = this.confirming
+      ? nothing
+      : html`<sl-button
+          size="small"
+          variant="primary"
+          ?disabled=${!p || this.failed || !!this.error || !this.dirty}
+          @click=${this.save}
+          >Review changes</sl-button
+        >`;
+    const content = html`
       ${this.feedback()}
       ${
         this.error
@@ -507,6 +518,7 @@ export class DiscoveryRuleForm extends DiscoveryRead<Rule> {
         >
         ${r.started_at ? html`<small>Started ${when(r.started_at)}</small>` : nothing}
       </div>
-    </main>`;
+    `;
+    return this.page(content, action);
   }
 }
