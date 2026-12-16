@@ -557,7 +557,8 @@ describe('Flows shared list behind the personal switch', () => {
       (bar as HTMLElement & { actions: Array<{ id: string }> }).actions.map(
         (a) => a.id
       );
-    expect(actions()).to.deep.equal(['pause']);
+    // Retire goes through the selection review; Delete needs delete_flows.
+    expect(actions()).to.deep.equal(['pause', 'retire']);
     page = async () =>
       response(Array.from({ length: 50 }, (_, i) => flow(250 + i)));
     root.querySelector<HTMLButtonElement>('[data-sort-key=flow]')!.click();

@@ -137,6 +137,11 @@ export class ConsoleRouteSkeleton extends LitElement {
         font-size: var(--console-text-h1);
         line-height: 1.25;
       }
+      /* Focus lands here only on navigation (never a tab stop), so screen
+         readers start at the title without a ring drawn over it. */
+      h1[tabindex='-1']:focus {
+        outline: none;
+      }
       .state,
       .count {
         font-size: var(--console-text-meta);

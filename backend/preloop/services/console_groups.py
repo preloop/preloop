@@ -90,7 +90,9 @@ def build_run_filter(
         flows = crud_flow.get_multi(
             db, account_id=user.account_id, limit=None, lightweight=True
         )
-        visible = tuple(row.id for row in filter_viewable(db, user, VISIBLE_FLOW, flows))
+        visible = tuple(
+            row.id for row in filter_viewable(db, user, VISIBLE_FLOW, flows)
+        )
     snapshot = naive_utc(as_of) or naive_utc(datetime.now(timezone.utc))
     assert snapshot is not None
     return RunGroupFilter(
@@ -146,9 +148,7 @@ def flow_state(flow: Any) -> str:
     return "enabled" if flow.is_enabled else "paused"
 
 
-def _tracker_key(
-    flow: Any, trackers: Dict[str, str]
-) -> Tuple[str, str, Optional[str]]:
+def _tracker_key(flow: Any, trackers: Dict[str, str]) -> Tuple[str, str, Optional[str]]:
     """Tracker group of a flow: one repository, ``multiple`` or ``unassigned``."""
     config = flow.git_clone_config if isinstance(flow.git_clone_config, dict) else {}
     pairs = []
@@ -267,7 +267,11 @@ def flow_entries(
 
 
 def flow_groups(entries: List[FlowEntry], by: str) -> List[Dict[str, Any]]:
-    """Fold entries into one group per key, ordered by label then key."""
+    """Fold entries into one group per key, largest first, then label and key.
+
+    The order is stable for the same data, so a cursor over groups never
+    repeats or skips one.
+    """
     groups: Dict[str, Dict[str, Any]] = {}
     for entry in entries:
         key, label, detail = entry.keys[by]
@@ -294,7 +298,10 @@ def flow_groups(entries: List[FlowEntry], by: str) -> List[Dict[str, Any]]:
         ):
             group["latest_run_at"] = entry.run["start_time"]
             group["latest_status"] = entry.run["status"]
-    return sorted(groups.values(), key=lambda g: (str(g["label"]).lower(), g["key"]))
+    return sorted(
+        groups.values(),
+        key=lambda g: (-int(g["flows"]), str(g["label"]).lower(), g["key"]),
+    )
 
 
 def flow_member(entry: FlowEntry) -> Dict[str, Any]:

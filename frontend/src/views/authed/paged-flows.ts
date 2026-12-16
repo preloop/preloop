@@ -63,6 +63,7 @@ function project(summary: FlowSummary): FlowListItem {
     id: summary.id,
     name: summary.name,
     is_enabled: summary.is_enabled,
+    retired_at: summary.retired_at ?? null,
     description: summary.description ?? undefined,
     icon: summary.icon ?? undefined,
     model_health: summary.model_health,
