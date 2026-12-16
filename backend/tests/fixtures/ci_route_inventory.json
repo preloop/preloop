@@ -259,6 +259,7 @@
   "GET /api/v1/desktop/endpoints": "deny",
   "GET /api/v1/desktop/views/{view_id}": "deny",
   "GET /api/v1/effective-access/choices": "deny",
+  "GET /api/v1/effective-access/schema": "deny",
   "GET /api/v1/embeddings": "deny",
   "GET /api/v1/event-webhooks/catalogue": "deny",
   "GET /api/v1/event-webhooks/deliveries": "deny",

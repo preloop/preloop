@@ -11423,6 +11423,44 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/effective-access/schema:
+    get:
+      tags:
+      - Tool sets
+      summary: Sample Schema
+      description: Get safe input fields for a single tool visible to this previewer.
+      operationId: sample_schema_api_v1_effective_access_schema_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: tool_id
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 600
+          title: Tool Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SampleSchema'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/effective-access/preview:
     post:
       tags:
@@ -77861,6 +77899,12 @@ components:
           additionalProperties: true
           type: object
           title: Arguments
+        schema_revision:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Schema Revision
         tool_set_id:
           anyOf:
           - type: string
@@ -77892,6 +77936,32 @@ components:
         preview only. ``assign`` previews the subject directly assigned to
 
         ``tool_set_id`` (saved or proposed) in place of its current direct set.'
+    PreviewRule:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        action:
+          type: string
+          title: Action
+        priority:
+          type: integer
+          title: Priority
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
+      type: object
+      required:
+      - id
+      - action
+      - priority
+      - description
+      title: PreviewRule
+      description: Visible rule information only, without expressions or argument
+        values.
     PreviewView:
       properties:
         outcome:
@@ -77938,6 +78008,10 @@ components:
             type: string
           type: array
           title: Unknowns
+        rule:
+          anyOf:
+          - $ref: '#/components/schemas/PreviewRule'
+          - type: 'null'
         signin:
           items:
             additionalProperties: true
@@ -85379,6 +85453,57 @@ components:
       - turn
       title: RuntimeTurnUpdate
       description: Execution-bound snapshot, safe to retry without duplicating text.
+    SampleField:
+      properties:
+        name:
+          type: string
+          title: Name
+        types:
+          items:
+            type: string
+          type: array
+          title: Types
+        required:
+          type: boolean
+          title: Required
+        minor_units:
+          type: boolean
+          title: Minor Units
+      type: object
+      required:
+      - name
+      - types
+      - required
+      - minor_units
+      title: SampleField
+      description: Safe input metadata. Example values and defaults never leave the
+        server.
+    SampleSchema:
+      properties:
+        fields:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/SampleField'
+            type: array
+          - type: 'null'
+          title: Fields
+        additional:
+          type: boolean
+          title: Additional
+        requires_secret:
+          type: boolean
+          title: Requires Secret
+        revision:
+          type: string
+          title: Revision
+      type: object
+      required:
+      - fields
+      - additional
+      - requires_secret
+      - revision
+      title: SampleSchema
+      description: A missing field list means the tool needs the typed fallback editor.
     SampleView:
       properties:
         tool_id:

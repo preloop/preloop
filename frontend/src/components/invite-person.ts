@@ -16,8 +16,12 @@ import { toolSetRequest, type ToolSet } from '../services/tool-sets';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import consoleStyles from '../styles/console-styles.css?inline';
 import type { Role, Team } from '../types';
-import './what-this-allows';
-import type { AllowsState, PlannedAccess } from './what-this-allows';
+import { readPreviewChoices } from './effective-access-preview';
+import {
+  dependsOnSignIn,
+  type AllowsState,
+  type PlannedAccess,
+} from './what-this-allows';
 
 export type RoleChoice = 'admin' | 'member' | 'approver';
 
@@ -254,9 +258,7 @@ export class InvitePerson extends LitElement {
         getTeams(0, 100).catch(() => ({ teams: [] })),
         toolSetRequest<ToolSet[]>(),
         getApprovalWorkflows().catch(() => []),
-        fetchWithAuth(REST_API_PREFIX + '/effective-access/choices')
-          .then((r) => (r.ok ? r.json() : { tools: [] }))
-          .catch(() => ({ tools: [] })),
+        readPreviewChoices().refresh.catch(() => ({ tools: [] })),
       ]);
       this.roles = roles.roles ?? [];
       this.teams = teams.teams ?? [];
@@ -266,12 +268,10 @@ export class InvitePerson extends LitElement {
         name: w.name,
       }));
       this.toolNames = new Map(
-        (choices.tools ?? []).map(
-          (t: { id: string; name: string; detail: string }) => [
-            t.id,
-            { name: t.name, server: t.detail },
-          ]
-        )
+        (choices.tools ?? []).map((t) => [
+          t.id,
+          { name: t.name, server: t.detail },
+        ])
       );
     } catch (error) {
       this.loaded = false;
@@ -358,6 +358,7 @@ export class InvitePerson extends LitElement {
       return;
     }
     this.fieldError = '';
+    this.preview = null;
     this.step += 1;
   }
 
@@ -379,7 +380,7 @@ export class InvitePerson extends LitElement {
   }
 
   async send(): Promise<void> {
-    if (this.sending || !this.preview?.fresh) return;
+    if (this.step !== 2 || this.sending || !this.preview?.fresh) return;
     this.sending = true;
     this.sendError = '';
     try {
@@ -620,9 +621,9 @@ export class InvitePerson extends LitElement {
   private renderReview() {
     const name = this.firstName;
     const servers = new Set(
-      (this.preview?.samples ?? []).flatMap((s) =>
-        (s.preview.signin ?? []).map((x) => x.server_name)
-      )
+      (this.preview?.samples ?? [])
+        .filter(dependsOnSignIn)
+        .flatMap((s) => (s.preview.signin ?? []).map((x) => x.server_name))
     );
     const signin = [...servers];
     return html`<div class="stack">
