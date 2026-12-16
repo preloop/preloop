@@ -158,6 +158,12 @@ export class BriefingView extends LitElement {
         gap: var(--sl-spacing-x-small);
         min-width: 0;
       }
+      /* The controls fill the row after the title, flush right. A link or
+         the map launcher that arrives late then takes space this block
+         already has, so the range and the block itself never move. */
+      .head-actions {
+        flex: 1 1 0;
+      }
       .head-actions .start,
       select.range {
         display: inline-flex;
@@ -687,17 +693,17 @@ export class BriefingView extends LitElement {
     return html`<div class="page">
       <div class="head">
         <h1 tabindex="-1">Home</h1>
-        ${
-          fleetMap
-            ? html`<fleet-map-launcher
-                activity
-                time-range=${{ '24h': 'last-24h', '7d': 'last-7', '30d': 'last-30', '1y': 'last-365' }[this.range]}
-                user-id=${fleetMap.userId}
-                ?instance-admin=${fleetMap.instanceAdmin}
-              ></fleet-map-launcher>`
-            : nothing
-        }
         <div class="head-actions">
+          ${
+            fleetMap
+              ? html`<fleet-map-launcher
+                  activity
+                  time-range=${{ '24h': 'last-24h', '7d': 'last-7', '30d': 'last-30', '1y': 'last-365' }[this.range]}
+                  user-id=${fleetMap.userId}
+                  ?instance-admin=${fleetMap.instanceAdmin}
+                ></fleet-map-launcher>`
+              : nothing
+          }
           ${
             this.member && session?.enabled && !setupStep
               ? html`<button
