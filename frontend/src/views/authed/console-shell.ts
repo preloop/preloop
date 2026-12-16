@@ -60,14 +60,18 @@ import { consoleDialogStyles } from '../../styles/console-dialog';
 import { LOCATION_CHANGED, Router } from '../../router';
 import { planPageUrl, premiumFeatureLabel } from '../../utils/premium-features';
 import {
-  addActions,
-  findPages,
   navOwner,
   navigationFoot,
   navigationTree,
   type NavAccess,
 } from '../../components/console-navigation';
 import '../../components/console-navigation';
+import {
+  actionResults,
+  addActionsFor,
+  pageResults,
+  searchAgents,
+} from '../../components/console-launchers';
 import {
   getConsolePreferences,
   isNewConsole,
@@ -208,6 +212,8 @@ export class ConsoleShell extends LitElement {
 
   @state()
   private _isSuperuser = false;
+  /** Person and account of the profile; Find drops matches when it moves. */
+  @state() private _scope = '';
 
   /**
    * The first-login plan choice, as a small state machine.
@@ -786,6 +792,7 @@ export class ConsoleShell extends LitElement {
         !!profile && hasFleetPermission(profile, 'view_device_fleet');
       this._permissions = profile?.permissions ?? null;
       this._isSuperuser = profile?.is_superuser === true;
+      this._scope = profile ? `${profile.id}:${profile.account_id}` : '';
       this._startPlanChoiceCheck(profile);
     } catch (error) {
       console.error('Failed to fetch features:', error);
@@ -1026,11 +1033,13 @@ export class ConsoleShell extends LitElement {
     this._drawerTrigger = null;
   };
 
-  private _openFind = async () => {
+  private _openFind = async (event?: Event) => {
+    const trigger = (event as CustomEvent<{ trigger?: HTMLElement }>)?.detail
+      ?.trigger;
     await this.updateComplete;
-    this.renderRoot
-      .querySelector<HTMLElement & { focus(): void }>('console-find')
-      ?.focus();
+    await this.renderRoot
+      .querySelector('console-find-dialog')
+      ?.open(trigger ?? null);
   };
 
   /**
@@ -1968,6 +1977,7 @@ export class ConsoleShell extends LitElement {
                         ? html`<capability-extension
                             slot="account-switcher"
                             name="account-switcher"
+                            .context=${this._accountContext()}
                           ></capability-extension>`
                         : nothing
                     }
@@ -2049,14 +2059,28 @@ export class ConsoleShell extends LitElement {
   }
 
   /**
+   * What the account switcher needs in the new frame: its menu style and
+   * the collection pages a switch may keep. Empty in today's frame.
+   */
+  private _accountContext(): Record<string, unknown> {
+    if (!this._newFrame) return {};
+    const access = this._navAccess();
+    const pages = pageResults(navigationTree(access), navigationFoot(access));
+    return {
+      frame: 'new',
+      collections: pages.map((page) => page.href).join('\n'),
+    };
+  }
+
+  /**
    * The new top bar's own pieces, slotted into today's header: the phone
-   * Menu, Find (page lookup) and Add (existing forms). Account, Find and
-   * Add get their full versions in a later change.
+   * Menu, Find (plain results) and Add (existing forms).
    */
   private _renderNewTopBarSlots(): TemplateResult {
     const access = this._navAccess();
     const tree = navigationTree(access);
     const foot = navigationFoot(access);
+    const actions = addActionsFor(access, tree, foot);
     return html`<button
         class="frame-menu"
         slot="nav-toggle"
@@ -2067,7 +2091,13 @@ export class ConsoleShell extends LitElement {
       >
         <sl-icon name="list" aria-hidden="true"></sl-icon>
       </button>
-      <console-find slot="find" .pages=${findPages(tree, foot)}></console-find>
-      <console-add slot="add" .actions=${addActions(tree)}></console-add>`;
+      <console-find-dialog
+        slot="find"
+        .pages=${pageResults(tree, foot)}
+        .actions=${actionResults(actions)}
+        .search=${access.can(['view_agents']) ? searchAgents : null}
+        scope=${this._scope}
+      ></console-find-dialog>
+      <console-add-menu slot="add" .actions=${actions}></console-add-menu>`;
   }
 }
