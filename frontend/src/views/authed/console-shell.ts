@@ -1933,10 +1933,13 @@ export class ConsoleShell extends LitElement {
       // leaf has already focused, including a restored history anchor.
       if (
         this._newFrame &&
-        view?.matches('tools-view, flow-view') &&
+        view?.matches('tools-view, flow-view, tracker-detail-view') &&
         !view.shadowRoot?.activeElement &&
         root instanceof HTMLElement &&
-        root.matches('.flow-page[aria-busy] .flow-head h1, .page > header h1')
+        (root.matches('.flow-page .flow-head h1, .page > header h1') ||
+          ((root.getRootNode() as ShadowRoot).host?.localName ===
+            'tracker-work' &&
+            root.matches('header > .grow > h1')))
       )
         return root;
       for (const child of root.children) {

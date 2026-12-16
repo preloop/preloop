@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import String, cast, func, or_
+from sqlalchemy import Date, String, cast, func, or_
 from sqlalchemy.orm import Query, Session, load_only
 
 from preloop.models import models
@@ -207,10 +207,10 @@ def published_candidates(
     return query.order_by(receipt.created_at, receipt.id).yield_per(50)
 
 
-def attempt_cost(
+def _case_costs(
     db: Session, *, account_id: UUID, flow_id: UUID, since: datetime, until: datetime
-) -> dict[str, Any]:
-    """Aggregate metered amounts and coverage once per non-skipped execution.
+) -> Any:
+    """One row per non-skipped execution in range with its metered amounts.
 
     Args:
         db: Request session.
@@ -220,8 +220,7 @@ def attempt_cost(
         until: Latest case start in the range.
 
     Returns:
-        USD subtotal or None, request counts and mutually exclusive counts of
-        fully priced cases, cases missing prices and cases without metering.
+        Subquery with ``start_time``, ``cost``, ``requests`` and ``unpriced``.
     """
     from sqlalchemy import and_
 
@@ -233,9 +232,10 @@ def attempt_cost(
         & usage.estimated_cost.isnot(None)
         & (usage.cost_source.is_(None) | (usage.cost_source != "unpriced"))
     )
-    cases = (
+    return (
         db.query(
             execution.id,
+            execution.start_time,
             func.sum(usage.estimated_cost).filter(priced).label("cost"),
             func.count(usage.id).label("requests"),
             func.count(usage.id).filter(~priced).label("unpriced"),
@@ -260,6 +260,27 @@ def attempt_cost(
         .group_by(execution.id)
         .subquery()
     )
+
+
+def attempt_cost(
+    db: Session, *, account_id: UUID, flow_id: UUID, since: datetime, until: datetime
+) -> dict[str, Any]:
+    """Aggregate metered amounts and coverage once per non-skipped execution.
+
+    Args:
+        db: Request session.
+        account_id: Authorized account.
+        flow_id: Visible flow.
+        since: Earliest case start in the range.
+        until: Latest case start in the range.
+
+    Returns:
+        USD subtotal or None, request counts and mutually exclusive counts of
+        fully priced cases, cases missing prices and cases without metering.
+    """
+    cases = _case_costs(
+        db, account_id=account_id, flow_id=flow_id, since=since, until=until
+    )
     attempts, cost, gaps, unpriced, unmetered, priced_calls = (
         db.query(
             func.count(),
@@ -281,6 +302,63 @@ def attempt_cost(
         "unmetered_cases": unmetered,
         "priced_cases": attempts - unpriced - unmetered,
     }
+
+
+def daily_attempt_cost(
+    db: Session,
+    *,
+    account_id: UUID,
+    flow_id: UUID,
+    since: datetime,
+    until: datetime,
+    timezone: str,
+) -> list[dict[str, Any]]:
+    """The same totals as ``attempt_cost``, one row per local calendar day.
+
+    Case starts are stored as naive UTC and grouped by their date in
+    ``timezone``. Days without a case are absent: the caller says so rather
+    than reading them as zero cost.
+
+    Args:
+        db: Request session.
+        account_id: Authorized account.
+        flow_id: Visible flow.
+        since: Earliest case start in the range.
+        until: Latest case start in the range.
+        timezone: A validated IANA zone name.
+
+    Returns:
+        Rows of ``day`` (ISO date), ``attempts``, ``cost`` (priced USD subtotal
+        or None), ``unpriced_cases`` and ``unmetered_cases``, oldest first.
+    """
+    cases = _case_costs(
+        db, account_id=account_id, flow_id=flow_id, since=since, until=until
+    )
+    local = func.timezone(timezone, func.timezone("UTC", cases.c.start_time))
+    day = cast(local, Date).label("day")
+    rows = (
+        db.query(
+            day,
+            func.count(),
+            func.sum(cases.c.cost),
+            func.count().filter(cases.c.unpriced > 0),
+            func.count().filter(cases.c.requests == 0),
+        )
+        .select_from(cases)
+        .group_by(day)
+        .order_by(day)
+        .all()
+    )
+    return [
+        {
+            "day": when.isoformat(),
+            "attempts": attempts,
+            "cost": float(cost) if cost is not None else None,
+            "unpriced_cases": unpriced,
+            "unmetered_cases": unmetered,
+        }
+        for when, attempts, cost, unpriced, unmetered in rows
+    ]
 
 
 def cost_publications(

@@ -292,6 +292,34 @@ describe('Grouped Flows and retirement on the new console', () => {
     expect(location.hash).to.equal('#flow-list');
   });
 
+  it('restores the filters belonging to each grouping history entry', async () => {
+    history.replaceState(
+      null,
+      '',
+      '/console/flows?range=7d&status=paused#saved'
+    );
+    const view = await mount();
+    await waitUntil(() => view.shadowRoot!.querySelector('flow-windowed-list'));
+    await chooseGrouping(view, 'preset');
+    await waitUntil(() => groups(view));
+    const state = view as unknown as {
+      filters: { statuses: string[] };
+      range: string;
+    };
+    state.filters = { ...state.filters, statuses: ['enabled'] };
+    state.range = 'month';
+    await view.updateComplete;
+    history.back();
+    await waitUntil(() => !groups(view));
+    expect(state.filters.statuses).to.eql(['paused']);
+    expect(state.range).to.equal('week');
+    history.forward();
+    await waitUntil(() => groups(view));
+    expect(state.filters.statuses).to.eql(['enabled']);
+    expect(state.range).to.equal('month');
+    expect(location.hash).to.equal('#saved');
+  });
+
   it('opens a shared grouped link over the saved choice', async () => {
     history.replaceState(null, '', location.pathname + '?group=tracker');
     const view = await mount();

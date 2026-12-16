@@ -397,6 +397,20 @@ export type ReviewCost = {
   per_review: number | null;
   first_posted: PostedRef | null;
   latest_posted: PostedRef | null;
+  /** Present when the read named a time zone. */
+  timezone?: string;
+  since?: string;
+  until?: string;
+  daily?: ReviewCostDay[];
+};
+
+/** One local calendar day with at least one attempt. */
+export type ReviewCostDay = {
+  day: string;
+  attempts: number;
+  cost: number | null;
+  unpriced_cases: number;
+  unmetered_cases: number;
 };
 
 type PostedRef = {
@@ -409,10 +423,12 @@ type PostedRef = {
 export function readReviewCost(
   flowId: string,
   days = 30,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  timezone?: string
 ): Promise<ReviewCost> {
+  const zone = timezone ? `&tz=${encodeURIComponent(timezone)}` : '';
   return send(
-    `/flows/${encodeURIComponent(flowId)}/review-cost?days=${days}`,
+    `/flows/${encodeURIComponent(flowId)}/review-cost?days=${days}${zone}`,
     {},
     signal
   );

@@ -1,3 +1,7 @@
+import {
+  setNewConsoleForTest,
+  resetConsolePreferencesForTest,
+} from '../../utils/console-preferences';
 import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
@@ -90,6 +94,7 @@ describe('Flows shared list behind the personal switch', () => {
     });
   });
   afterEach(() => {
+    resetConsolePreferencesForTest();
     history.replaceState(null, '', originalUrl);
     setConsoleSession(null);
     sinon.restore();
@@ -141,6 +146,86 @@ describe('Flows shared list behind the personal switch', () => {
       );
     expect(sorts).to.include('-runs');
     expect(sorts.join(',')).not.to.match(/cost|tokens/);
+  });
+
+  it('reads status, type and range from the address and writes them back', async () => {
+    history.replaceState(
+      null,
+      '',
+      '/console/flows?status=paused,bogus&range=7d&keep=1#row-3'
+    );
+    const view = await mount(cache);
+    const state = view as unknown as {
+      filters: { statuses: string[]; presets: string[] };
+      range: string;
+    };
+    await waitUntil(() =>
+      fetchStub
+        .getCalls()
+        .some((call) => String(call.args[0]).includes('/flows/summary'))
+    );
+    expect(state.filters.statuses).to.deep.equal(['paused']);
+    expect(state.range).to.equal('week');
+    const summary = fetchStub
+      .getCalls()
+      .map((call) => new URL(String(call.args[0]), location.origin))
+      .find((url) => url.pathname.endsWith('/flows/summary'))!;
+    expect(summary.searchParams.getAll('status').join(',')).to.contain(
+      'paused'
+    );
+    // The unknown value leaves the address; others and the anchor stay.
+    await view.updateComplete;
+    const first = new URLSearchParams(location.search);
+    expect(first.get('status')).to.equal('paused');
+    expect(first.get('range')).to.equal('7d');
+    expect(first.get('keep')).to.equal('1');
+    expect(location.hash).to.equal('#row-3');
+
+    state.filters = { ...state.filters, statuses: ['failing', 'draft'] };
+    state.range = 'month';
+    await view.updateComplete;
+    const params = new URLSearchParams(location.search);
+    expect(params.get('status')).to.equal('failing,draft');
+    expect(params.has('range')).to.equal(false);
+    expect(params.get('keep')).to.equal('1');
+    expect(location.hash).to.equal('#row-3');
+
+    state.filters = { ...state.filters, statuses: [], presets: ['custom'] };
+    await view.updateComplete;
+    const last = new URLSearchParams(location.search);
+    expect([...last.keys()].sort()).to.deep.equal(['keep', 'type']);
+    expect(last.get('type')).to.equal('custom');
+  });
+
+  it('keeps a pinned sort and view when reloading the canonical filter address', async () => {
+    setNewConsoleForTest(true);
+    history.replaceState(
+      null,
+      '',
+      '/console/flows?group=none&view=cards&sort=-runs,flow&range=week&preset=custom#saved'
+    );
+    const first = await mount(cache);
+    await first.updateComplete;
+    const canonical = new URL(location.href);
+    expect(canonical.searchParams.get('range')).to.equal('7d');
+    expect(canonical.searchParams.get('type')).to.equal('custom');
+    expect(canonical.searchParams.has('preset')).to.be.false;
+    expect(canonical.hash).to.equal('#saved');
+    first.remove();
+    const view = await mount(cache);
+    const state = view as unknown as {
+      currentView: string;
+      query: { sort: string[] };
+      filters: { presets: string[] };
+      groupBy: string;
+    };
+    expect(state.currentView).to.equal('cards');
+    expect(state.query.sort).to.deep.equal(['-runs', 'flow']);
+    expect(state.groupBy).to.equal('');
+    expect(state.filters.presets).to.deep.equal(['custom']);
+    state.filters = { ...state.filters, presets: [] };
+    await view.updateComplete;
+    expect(new URL(location.href).searchParams.has('type')).to.be.false;
   });
 
   it('distinguishes an empty account from a list still loading', async () => {

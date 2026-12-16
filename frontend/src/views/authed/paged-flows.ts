@@ -160,6 +160,84 @@ export function readGrouping(
   return chosen && chosen !== 'none' ? chosen : '';
 }
 
+const ADDRESS_STATUSES = new Set([
+  'enabled',
+  'paused',
+  'draft',
+  'scheduled',
+  'retired',
+  'failing',
+]);
+const ADDRESS_RANGES: Record<string, FlowRange> = {
+  '24h': 'day',
+  '7d': 'week',
+  '30d': 'month',
+  '1y': 'year',
+};
+
+/** What a Flows address names besides the grouping; absent keys name nothing. */
+export interface FlowAddressFilters {
+  statuses?: FlowFilterState['statuses'];
+  presets?: string[];
+  range?: FlowRange;
+}
+
+function listParam(params: URLSearchParams, key: string): string[] {
+  return params
+    .getAll(key)
+    .flatMap((value) => value.split(','))
+    .map((value) => value.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Status, flow type and range named by `?status=paused,failing&type=custom
+ * &range=7d`. Unknown values are dropped, so a stale link opens what it can.
+ */
+export function addressFilters(
+  search: string = location.search
+): FlowAddressFilters {
+  const params = new URLSearchParams(search);
+  const named: FlowAddressFilters = {};
+  if (params.has('status'))
+    named.statuses = [
+      ...new Set(
+        listParam(params, 'status').filter((s) => ADDRESS_STATUSES.has(s))
+      ),
+    ] as FlowFilterState['statuses'];
+  if (params.has('type'))
+    named.presets = [...new Set(listParam(params, 'type'))].slice(0, 50);
+  const range = params.get('range') ?? '';
+  if (Object.hasOwn(ADDRESS_RANGES, range)) named.range = ADDRESS_RANGES[range];
+  else if (
+    range === 'day' ||
+    range === 'week' ||
+    range === 'month' ||
+    range === 'year'
+  )
+    named.range = range;
+  return named;
+}
+
+/**
+ * The address parameters for a Flows view. The 30 day default and empty
+ * filters leave the address, so a plain list keeps a plain address.
+ */
+export function filterAddress(
+  filters: FlowFilterState,
+  range: FlowRange
+): Record<string, string | null> {
+  const label = Object.entries(ADDRESS_RANGES).find(([, r]) => r === range);
+  return {
+    status: filters.statuses.join(',') || null,
+    // Older pinned links use preset. Remove it when writing the current
+    // selection so clearing a type also clears it on reload.
+    preset: null,
+    type: filters.presets.join(',') || null,
+    range: range === 'month' ? null : (label?.[0] ?? null),
+  };
+}
+
 export function rangeStartDate(range: FlowRange): string {
   const date = new Date();
   if (range === 'year') date.setFullYear(date.getFullYear() - 1);
