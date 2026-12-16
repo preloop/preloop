@@ -236,6 +236,75 @@ describe('members-view', () => {
     localStorage.removeItem('accessToken');
   });
 
+  it('keeps member account and role work on the new page', async () => {
+    localStorage.setItem('accessToken', 't');
+    session(['view_users', 'invite_users', 'assign_roles', 'manage_users']);
+    sinon
+      .stub(window, 'fetch')
+      .callsFake(async () => new Response(JSON.stringify(page())));
+    const el = await mount();
+    await waitUntil(() => listText(el).includes('Jane Doe'));
+    const skeleton = el.shadowRoot!.querySelector('console-route-skeleton')!;
+    const more = [
+      ...skeleton.shadowRoot!.querySelectorAll<HTMLAnchorElement>('.more a'),
+    ];
+    expect(more.map((a) => a.textContent)).to.deep.equal([
+      'Create a member account',
+      'Pending invitations',
+      'Invitation history',
+      'Single sign-on',
+    ]);
+    // No way into the old members page from here.
+    for (const a of more) expect(a.href).to.not.contain('classic');
+    const list = el.shadowRoot!.querySelector(
+      'console-windowed-list'
+    )!.shadowRoot!;
+    list.querySelector<HTMLButtonElement>('tr.data td.action button')!.click();
+    await (el.shadowRoot!.querySelector('console-windowed-list') as LitElement)
+      .updateComplete;
+    const details = list.querySelector('td.details')!;
+    expect(
+      [...details.querySelectorAll('a, button')].map((i) =>
+        i.textContent!.trim()
+      )
+    ).to.deep.equal([
+      'Open person',
+      'Change access',
+      'Assign role',
+      'Sign out everywhere',
+      'Deactivate membership',
+    ]);
+    for (const a of details.querySelectorAll('a'))
+      expect(a.getAttribute('href')).to.not.contain('classic');
+    [...details.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent!.trim() === 'Assign role')!
+      .click();
+    await el.updateComplete;
+    const dialog = el.shadowRoot!.querySelector('role-assign-dialog')!;
+    expect(dialog.subject).to.deep.equal({
+      kind: 'user',
+      id: '1',
+      name: 'Jane Doe',
+    });
+    expect(location.search).to.not.contain('classic');
+    localStorage.removeItem('accessToken');
+  });
+
+  it('opens Create a member account in place from More', async () => {
+    localStorage.setItem('accessToken', 't');
+    session(['view_users', 'manage_users']);
+    sinon
+      .stub(window, 'fetch')
+      .callsFake(async () => new Response(JSON.stringify(page())));
+    const el = await mount();
+    const skeleton = el.shadowRoot!.querySelector('console-route-skeleton')!;
+    skeleton.shadowRoot!.querySelector<HTMLAnchorElement>('.more a')!.click();
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('member-create-dialog')).to.exist;
+    expect(location.search).to.contain('dialog=create');
+    localStorage.removeItem('accessToken');
+  });
+
   it('opens the accepted person when a cancel races acceptance', async () => {
     localStorage.setItem('accessToken', 't');
     session();
@@ -267,6 +336,16 @@ describe('members-view', () => {
         .querySelector('sl-alert')
         ?.textContent?.includes('has already joined')
     );
+    // The new console asks for the structured conflict; old callers do not.
+    expect(
+      fetch
+        .getCalls()
+        .some(
+          (c) =>
+            c.args[1]?.method === 'POST' &&
+            String(c.args[0]).endsWith('/resend?conflict_detail=true')
+        )
+    ).to.equal(true);
     document.querySelectorAll('sl-alert').forEach((a) => a.remove());
     localStorage.removeItem('accessToken');
   });

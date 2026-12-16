@@ -16,6 +16,7 @@ import {
 import { accessStyles, type AccessLaunch } from './access-request-dialog';
 import './access-request-dialog';
 import './what-this-allows';
+import './role-assign-dialog';
 import { confirmDialog } from './confirm-dialog';
 import { type ConsoleRow } from './console-windowed-list';
 import {
@@ -94,6 +95,7 @@ export class PersonAccess extends LitElement {
   @state() private launch: AccessLaunch | null = null;
   @state() private tab = 'Access';
   @state() private notice = '';
+  @state() private roleOpen = false;
   private session = currentConsoleSession();
   private pager?: ConsolePager<Call>;
   private controller = new AbortController();
@@ -152,6 +154,32 @@ export class PersonAccess extends LitElement {
       this.tab !== 'Access'
     )
       this.requestRelated();
+    // Links from the People list land here with the action to run.
+    const action = params.get('action') || '';
+    if (!this.person || !action) return;
+    if (action === 'role') {
+      this.roleOpen = this.canAssign;
+    } else if (['signout', 'deactivate', 'reactivate'].includes(action)) {
+      const url = new URL(location.href);
+      url.searchParams.delete('action');
+      history.replaceState(history.state, '', url);
+      void this.manage(action);
+    }
+  }
+  private get canAssign(): boolean {
+    return Boolean(
+      this.person && hasPermission(this.session?.permissions, 'assign_roles')
+    );
+  }
+  private closeRole(): void {
+    this.roleOpen = false;
+    const url = new URL(location.href);
+    url.searchParams.delete('action');
+    history.replaceState(history.state, '', url);
+    this.renderRoot
+      .querySelector('console-route-skeleton')
+      ?.shadowRoot?.querySelector<HTMLElement>('.more summary')
+      ?.focus();
   }
   private requestRelated(): void {
     this.dispatchEvent(
@@ -181,6 +209,7 @@ export class PersonAccess extends LitElement {
       .then((person) => {
         if (!signal.aborted) {
           this.person = person;
+          document.title = `${person.name} · Preloop`;
           this.route();
         }
       })
@@ -236,7 +265,14 @@ export class PersonAccess extends LitElement {
     };
   }
   private async manage(action: string): Promise<void> {
-    if (!this.person || this.person.self) return;
+    if (
+      !this.person ||
+      this.person.self ||
+      !hasPermission(this.session?.permissions, 'manage_users')
+    )
+      return;
+    if (action === 'reactivate') return this.reactivate();
+    if (!this.person.active) return;
     const remove = action === 'deactivate';
     const label = remove ? 'Deactivate' : 'Revoke sessions';
     const name = this.person.name;
@@ -275,6 +311,36 @@ export class PersonAccess extends LitElement {
           'Could not confirm the change. Check the current access again.';
     }
   }
+  private async reactivate(): Promise<void> {
+    const person = this.person;
+    if (!person || person.active) return;
+    const signal = this.controller.signal;
+    if (
+      !(await confirmDialog({
+        title: 'Reactivate membership?',
+        message: person.name + ' will be able to use this account again.',
+        detail:
+          'Their roles, teams and tool limits are the ones they had before.',
+        confirmLabel: 'Reactivate',
+      })) ||
+      signal.aborted
+    )
+      return;
+    this.notice = 'Reactivating…';
+    try {
+      await accessRead('/users/' + this.memberId, signal, 'PATCH', {
+        is_active: true,
+      });
+      if (signal.aborted) return;
+      this.notice = 'Membership reactivated.';
+      accessChanged();
+      this.load();
+    } catch {
+      if (!signal.aborted)
+        this.notice =
+          'Could not confirm the change. Check the current access again.';
+    }
+  }
   private handle(event: MouseEvent): void {
     if (event.ctrlKey || event.metaKey || event.shiftKey) return;
     const a = event.composedPath()[0];
@@ -287,8 +353,17 @@ export class PersonAccess extends LitElement {
       return;
     const action = url.searchParams.get('action');
     event.preventDefault();
-    if (action === 'signout' || action === 'deactivate') {
+    if (
+      action === 'signout' ||
+      action === 'deactivate' ||
+      action === 'reactivate'
+    ) {
       void this.manage(action);
+      return;
+    }
+    if (action === 'role') {
+      a.closest('details')?.removeAttribute('open');
+      this.roleOpen = this.canAssign;
       return;
     }
     if (action === 'give' || action === 'revoke') {
@@ -370,14 +445,8 @@ export class PersonAccess extends LitElement {
       more: p
         ? [
             ...(hasPermission(this.session?.permissions, 'assign_roles')
-              ? [
-                  {
-                    label: 'Change role',
-                    href: '/console/people?classic=1&roleFor=' + p.id,
-                  },
-                ]
+              ? [{ label: 'Change role', href: href + '?action=role' }]
               : []),
-            { label: 'Member details', href: href + '?classic=1' },
             ...(modify
               ? [{ label: 'Revoke tool access', href: href + '?action=revoke' }]
               : []),
@@ -385,6 +454,17 @@ export class PersonAccess extends LitElement {
               ? [
                   { label: 'Revoke sessions', href: href + '?action=signout' },
                   { label: 'Deactivate', href: href + '?action=deactivate' },
+                ]
+              : []),
+            ...(p &&
+            !p.self &&
+            !p.active &&
+            hasPermission(this.session?.permissions, 'manage_users')
+              ? [
+                  {
+                    label: 'Reactivate membership',
+                    href: href + '?action=reactivate',
+                  },
                 ]
               : []),
           ]
@@ -440,6 +520,15 @@ export class PersonAccess extends LitElement {
             : nothing
         }
       </console-route-skeleton>
-      ${this.launch ? html`<access-request-dialog .launch=${this.launch} @access-close=${this.close}></access-request-dialog>` : nothing}`;
+      ${this.launch ? html`<access-request-dialog .launch=${this.launch} @access-close=${this.close}></access-request-dialog>` : nothing}
+      ${
+        this.roleOpen && p
+          ? html`<role-assign-dialog
+              .subject=${{ kind: 'user', id: p.id, name: p.name }}
+              @role-assign-saved=${() => this.load()}
+              @role-assign-close=${this.closeRole}
+            ></role-assign-dialog>`
+          : nothing
+      }`;
   }
 }
