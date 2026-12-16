@@ -868,6 +868,12 @@ describe('LitApp routing', () => {
     it(
       'does not open a remembered ' + tab + ' tab on a cold Tools link',
       async () => {
+        // Register the real chunks first. Otherwise the gate check below can
+        // pass only because the import is still in flight, and the later
+        // wait measures a cold module fetch instead of the frame decision.
+        await consoleRouteLoaders['console-shell']();
+        await consoleRouteLoaders['tools-view']();
+        expect(customElements.get('tools-view')).to.exist;
         const { calls, release } = holdChoice();
         localStorage.setItem('preloop.tools.tab', tab);
         window.history.replaceState({}, '', '/console/tools');
@@ -875,7 +881,7 @@ describe('LitApp routing', () => {
         const main = el.shadowRoot!.querySelector('main')!;
         await waitUntil(() => calls.some((url) => url.endsWith('/console/me')));
         try {
-          expect(main.querySelector('tools-view')).to.be.null;
+          expect(main.querySelector('tools-view') !== null).to.be.false;
           expect(calls.some((url) => url.endsWith('/console/navigation'))).to.be
             .true;
         } finally {
