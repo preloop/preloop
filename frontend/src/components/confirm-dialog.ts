@@ -16,6 +16,8 @@ export interface ConfirmDialogOptions {
   /** Extra muted line under the message, for consequences worth spelling out. */
   detail?: string;
   content?: HTMLElement;
+  /** Use the console form layout and touch targets for impact reviews. */
+  consoleForm?: boolean;
   /** Nested shadow DOM hides the actual trigger from document.activeElement. */
   returnFocusOnCancel?: HTMLElement;
   /** Drop a scoped question when its page or signed-in identity goes away. */
@@ -84,21 +86,12 @@ export class ConfirmDialog extends LitElement {
       :host {
         display: block;
       }
-      sl-dialog[data-console-form] {
-        --sl-input-height-medium: 32px;
-        overflow-wrap: anywhere;
-      }
-      sl-dialog[data-console-form] .message,
-      sl-dialog[data-console-form] .detail {
-        line-height: 1.5;
-      }
       @media (max-width: 767px), (pointer: coarse) {
-        sl-dialog[data-console-form] {
-          --sl-input-height-medium: 44px;
-        }
+        sl-dialog[data-console-form] sl-button::part(base),
         sl-dialog[data-console-form]::part(close-button__base) {
           min-height: 44px;
           min-width: 44px;
+          align-items: center;
         }
       }
       .message {
@@ -248,6 +241,8 @@ export class ConfirmDialog extends LitElement {
           const trigger = this.returnFocusOnCancel;
           this.returnFocusOnCancel = undefined;
           if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+          if (options.consoleForm && this.options === options)
+            this.options = null;
         }}
       >
         <span slot="label" id="confirm-dialog-title">${options.title}</span>
