@@ -378,6 +378,33 @@ export class GovernancePolicyPanel extends LitElement {
   @state() private historyLoading = false;
   private historyGeneration = 0;
   private generation = 0;
+  @state() private policyVerified = false;
+  @state() private settingsVerified = false;
+  private reportedReady = false;
+
+  private get canSaveGuidance(): boolean {
+    return (
+      this.live &&
+      this.canManage &&
+      this.policyVerified &&
+      !this._loading &&
+      !this._saving &&
+      !this._converting &&
+      this._restoring === null &&
+      !this.newer &&
+      this._dirty &&
+      !!this._draft.trim()
+    );
+  }
+
+  protected updated(): void {
+    if (!this.session || this.reportedReady === this.canSaveGuidance) return;
+    this.reportedReady = this.canSaveGuidance;
+    this.dispatchEvent(
+      new CustomEvent('guidance-ready', { detail: this.reportedReady })
+    );
+  }
+
   private get live(): boolean {
     return this.isConnected && !!this.session && !this.session.cache.disposed;
   }
@@ -391,16 +418,17 @@ export class GovernancePolicyPanel extends LitElement {
     const generation = ++this.generation;
     const cache = this.session.cache;
     this.warning = this._error = '';
+    this.policyVerified = this.settingsVerified = false;
     const read = async <T>(
       resource: string,
       fetch: () => Promise<T>,
-      fill: (value: T) => void
+      fill: (value: T, verified: boolean) => void
     ): Promise<void> => {
       const result = cache.read({ resource }, fetch);
-      if (result.hit) fill(result.hit.value);
+      if (result.hit) fill(result.hit.value, false);
       try {
         const data = await result.refresh;
-        if (this.live && generation === this.generation) fill(data);
+        if (this.live && generation === this.generation) fill(data, true);
       } catch {
         if (!this.live || generation !== this.generation) return;
         this.warning =
@@ -440,7 +468,8 @@ export class GovernancePolicyPanel extends LitElement {
         })
         .catch(() => {});
     await Promise.all([
-      read('guidance', getGovernancePolicy, (p) => {
+      read('guidance', getGovernancePolicy, (p, verified) => {
+        this.policyVerified = verified;
         if (!this._dirty) this._applyPolicy(p);
         else if (this._policy?.version !== p.version) {
           this.newer = p;
@@ -449,7 +478,8 @@ export class GovernancePolicyPanel extends LitElement {
         }
         this._loading = false;
       }),
-      read('guidance.settings', getGovernanceReviewSettings, (s) => {
+      read('guidance.settings', getGovernanceReviewSettings, (s, verified) => {
+        this.settingsVerified = verified;
         if (
           !this._settings ||
           (this._modeDraft ===
@@ -518,7 +548,12 @@ export class GovernancePolicyPanel extends LitElement {
       return false;
     }
     const current =
-      section === 'policy' ? await getGovernancePolicy() : undefined;
+      section === 'policy'
+        ? await this.session.cache.read(
+            { resource: 'guidance' },
+            getGovernancePolicy
+          ).refresh
+        : undefined;
     if (!this.live) return false;
     if (current && current.version !== this._policy?.version)
       this.newer = current;
@@ -539,38 +574,39 @@ export class GovernancePolicyPanel extends LitElement {
     return matches && this.live;
   }
   async saveGuidance(): Promise<void> {
-    if (!this.live || !this.canManage || this._saving || !this._policy) return;
-    if (!this._dirty) {
-      this.saved = 'There are no guidance changes to save.';
-      this.shadowRoot?.querySelector('textarea')?.focus();
-      return;
-    }
-    if (!this._draft.trim()) {
-      this.warning = 'Add guidance for the first usage review.';
-      return;
-    }
-    if (
-      !(await this.confirm({
-        title: 'Save guidance?',
-        message:
-          'The next weekly review will use this text with the saved thresholds. It cannot refuse a call.',
-        detail:
-          'This replaces version ' +
-          this._policy.version +
-          '. You can restore it from history.',
-        confirmLabel: 'Save guidance',
-        variant: 'primary',
-      }))
-    )
-      return;
-    if (!this.live) return;
+    if (!this.canSaveGuidance || !this._policy || !this.session) return;
+    const draft = this._draft;
     this._saving = true;
-    this.warning = this.saved = '';
     try {
-      if (!(await this.current('policy'))) return;
-      const result = await saveGovernancePolicy(this._draft);
+      if (
+        !(await this.confirm({
+          title: 'Save guidance?',
+          message:
+            'The next weekly review will use this text with the saved thresholds. It cannot refuse a call.',
+          detail:
+            'This replaces version ' +
+            this._policy.version +
+            '. You can restore it from history.',
+          confirmLabel: 'Save guidance',
+          variant: 'primary',
+        })) ||
+        !this.live ||
+        !this.canManage
+      )
+        return;
+      this.warning = this.saved = '';
+      if (
+        !(await this.current('policy')) ||
+        !this.canManage ||
+        draft !== this._draft
+      )
+        return;
+      const result = await saveGovernancePolicy(draft);
       if (!this.live) return;
-      const verified = await getGovernancePolicy();
+      const verified = await this.session.cache.read(
+        { resource: 'guidance' },
+        getGovernancePolicy
+      ).refresh;
       if (!this.live) return;
       if (
         verified.version !== result.version ||
@@ -584,7 +620,9 @@ export class GovernancePolicyPanel extends LitElement {
         ' is active. Check the next Weekly review for findings.';
       if (this._versions.length) void this.history();
     } catch {
-      this.warning = 'Could not verify the saved version. Your draft is kept.';
+      this.policyVerified = false;
+      this.warning =
+        'Could not verify the current version. Your draft is kept.';
     } finally {
       this._saving = false;
     }
@@ -642,7 +680,7 @@ export class GovernancePolicyPanel extends LitElement {
         <div class="fact">
           <strong>Model analysis</strong
           ><span
-            >${!settings ? 'Cannot tell yet' : settings.model_analysis_enabled === false || settings.mode.startsWith('off') ? 'Off' : settings.analysis_model_alias || settings.platform_analysis_model || 'Platform model'}</span
+            >${!this.policyVerified || !this.settingsVerified || !settings ? 'Cannot tell yet' : settings.model_analysis_enabled === false || settings.mode.startsWith('off') ? 'Off' : settings.analysis_model_alias || settings.platform_analysis_model || 'Platform model'}</span
           >
         </div>
       </div>
@@ -1379,7 +1417,7 @@ export class GovernancePolicyPanel extends LitElement {
               ? html`
                   <sl-button
                     size="small"
-                    ?disabled=${!this._dirty}
+                    ?disabled=${!this._dirty || (!!this.session && this._saving)}
                     @click=${() => (this._draft = policy.body_markdown)}
                     >Discard</sl-button
                   >
@@ -1535,7 +1573,7 @@ export class GovernancePolicyPanel extends LitElement {
   private historyRow = (version: GovernancePolicyVersion): ConsoleRow => ({
     id: version.id,
     name: 'Version ' + version.version,
-    href: '/console/rules?tab=governance#version-' + version.version,
+    href: '/console/rules/governance#version-' + version.version,
     activate: () =>
       this.shadowRoot
         ?.querySelector('console-windowed-list')

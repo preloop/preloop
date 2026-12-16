@@ -301,6 +301,12 @@ describe('Reviewed console rules', () => {
       release();
       await waitUntil(() => list()?.rows.length === 50 && !!list()?.count);
       expect(list().count?.matched).to.equal(96);
+      const table = list().shadowRoot!;
+      expect(table.textContent).to.contain('Order per tool');
+      expect(table.querySelector('.compact-summary')?.textContent).to.contain(
+        'Refused · Order 1 for this tool'
+      );
+      expect(table.querySelector('.rule-tool')?.textContent).to.equal('lookup');
       expect(
         requests.some((r) => r.searchParams.get('limit') === '50')
       ).to.equal(true);
@@ -326,6 +332,7 @@ describe('Reviewed console rules', () => {
       { ...held, id: 'name', workflow_id: undefined },
       { ...held, id: 'gone', workflow: null, workflow_source: 'missing' },
       { ...held, id: 'refuse', action: 'deny' },
+      { ...held, id: 'hidden', workflow_source: 'unavailable' },
     ];
     const root = await mount();
     const list = root.querySelector<ToolDirectoryList>('tool-directory-list')!;
@@ -344,6 +351,7 @@ describe('Reviewed console rules', () => {
       undefined,
       undefined,
       undefined,
+      undefined,
     ]);
     expect(values[0].querySelector('a')?.getAttribute('href')).to.equal(
       '/console/rules/approval-workflows?edit_workflow=chosen'
@@ -351,6 +359,8 @@ describe('Reviewed console rules', () => {
     expect(values[4].textContent).to.contain('Review');
     expect(values[5].textContent).to.contain('No workflow');
     expect(values[6].textContent).not.to.contain('Review');
+    expect(values[7].textContent).to.contain('Unavailable');
+    expect(values[7].textContent).not.to.contain('Review');
   });
 
   it('targets a single workflow for readers and removes routing on revocation', async () => {

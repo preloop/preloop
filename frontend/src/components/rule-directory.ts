@@ -815,7 +815,7 @@ export class RuleDirectory extends LitElement {
           row.is_enabled ? 'On' : 'Off',
           row.is_enabled ? 'success' : 'neutral'
         ),
-        source + ' · ' + row.tool_name,
+        html`<span class="rule-tool">${row.tool_name}</span> (${source})`,
         result(row.action),
         this.workflowFact(row),
         row.priority + 1,
@@ -827,6 +827,7 @@ export class RuleDirectory extends LitElement {
             >`
           : '—',
       ],
+      compactSummary: ` · ${result(row.action)} · Order ${row.priority + 1} for this tool`,
       actions: html`<section>
         ${this.manage ? html`<a href=${href}>Compare and edit</a><a href=${href + '&operation=toggle'}>${row.is_enabled ? 'Disable' : 'Enable'}</a>` : nothing}
         ${this.manage ? html`<sl-button variant="danger" outline class="danger" size="small" href=${href + '&operation=delete'}>Delete</sl-button>` : nothing}

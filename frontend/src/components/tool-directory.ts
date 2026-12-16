@@ -52,6 +52,7 @@ export interface ServerSummary {
   last_scan_at: string | null;
 }
 export interface Totals extends ConsoleCount {
+  pending?: number;
   no_rule?: number;
   unknown?: number;
   tools?: number;
@@ -311,6 +312,22 @@ export class ToolDirectoryList extends ConsoleWindowedList {
         line-height: 1.4;
         overflow: hidden;
       }
+      :host([label='Rules']) .fact.wrap {
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+      }
+      @media (min-width: 1200px) {
+        :host([label='Rules']) .name {
+          padding-block: var(--sl-spacing-x-small);
+        }
+        :host([label='Rules']) .name a {
+          -webkit-line-clamp: 3;
+        }
+        :host([label='Rules']) .fact .rule-tool {
+          display: block;
+          color: var(--sl-color-neutral-900);
+        }
+      }
       :host([label='Rules']) .details > div:nth-of-type(4),
       :host([label='Rules']) .details > strong,
       :host([label='Approval workflows']) .details > strong {
@@ -344,10 +361,9 @@ export class ToolDirectoryList extends ConsoleWindowedList {
           -webkit-line-clamp: 2;
           overflow-wrap: anywhere;
           white-space: normal;
-          line-height: 1.4;
+          line-height: calc(var(--hit) / 2);
           min-height: var(--hit);
           align-content: center;
-          padding-block: var(--sl-spacing-2x-small);
         }
       }
       .coverage {

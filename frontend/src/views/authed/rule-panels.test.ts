@@ -79,6 +79,10 @@ describe('Rules panels in the personal console', () => {
   let revision: string;
   let empty: boolean;
   let readError: boolean;
+  let missingGrant: boolean;
+  let denied: boolean;
+  let pendingCount: number | undefined;
+  const failures = new Set<string>();
   beforeEach(() => {
     session = {
       enabled: true,
@@ -94,6 +98,7 @@ describe('Rules panels in the personal console', () => {
     setConsoleSession(session);
     setNewConsoleForTest(true);
     invalidateApiCaches();
+    failures.clear();
     calls = [];
     writes = [];
     features = {};
@@ -101,7 +106,8 @@ describe('Rules panels in the personal console', () => {
     version = 1;
     stale = false;
     revision = 'first';
-    hold = empty = readError = false;
+    hold = empty = readError = missingGrant = denied = false;
+    pendingCount = 3;
     localStorage.setItem('accessToken', 'test');
     gate = new Promise((resolve) => (release = resolve));
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
@@ -122,6 +128,8 @@ describe('Rules panels in the personal console', () => {
                 ? JSON.parse(String(init.body))
                 : null,
         });
+      if (failures.has(key))
+        return Response.json({ detail: 'private-example' }, { status: 503 });
       const ok = (value: unknown) => Response.json(value);
       if (key === '/features') return ok({ features });
       if (key === '/auth/users/me')
@@ -152,23 +160,27 @@ describe('Rules panels in the personal console', () => {
         });
       if (key === '/policies/review')
         return ok({
-          changes: [
-            {
-              name: 'Refunds',
-              operation: 'modify',
-              section: 'tools',
-              routes: {
-                matched: 2,
-                excluded: 1,
-                examples: ['Billing / lookup'],
-                exceptions: ['Archive / lookup'],
-              },
-            },
-          ],
-          revision: 'review',
+          changes: empty
+            ? []
+            : [
+                {
+                  name: 'Refunds',
+                  operation: 'modify',
+                  section: 'tools',
+                  routes: {
+                    matched: 2,
+                    excluded: 1,
+                    examples: ['Billing / lookup'],
+                    exceptions: ['Archive / lookup'],
+                  },
+                },
+              ],
+          revision: revision ? 'review' : '',
           principals: { users: 2 },
           bindings: {},
-          requires: ['manage_policies'],
+          requires: missingGrant
+            ? ['manage_approval_workflows']
+            : ['manage_policies'],
         });
       if (key === '/policies/apply-reviewed')
         return stale
@@ -199,11 +211,15 @@ describe('Rules panels in the personal console', () => {
       if (key === '/policies/access-preview')
         return ok({ revision, inherited: 1, forbids: ['Restricted projects'] });
       if (key === '/access/modes') return ok({});
+      if (key === '/governance-review/policy' && denied)
+        return Response.json({}, { status: 403 });
+      if (key === '/governance-review/policy' && init?.method === 'PUT')
+        version++;
       if (key === '/governance-review/policy')
         return ok({
           id: 'guide',
           version,
-          body_markdown: 'Guidance',
+          body_markdown: version > 1 ? 'Revised' : 'Guidance',
           watchlist: {},
           created_at: route.first_seen_at,
         });
@@ -224,7 +240,11 @@ describe('Rules panels in the personal console', () => {
         return ok({ account_enabled: false, user_enabled: true });
       if (key.endsWith('directory') || key === '/policies/history') {
         if (p.has('count'))
-          return ok({ matched: empty ? 0 : 100, total: 20000 });
+          return ok({
+            matched: empty ? 0 : 100,
+            total: 20000,
+            pending: empty ? 0 : pendingCount,
+          });
         if (hold) await gate;
         if (readError) return Response.json({}, { status: 500 });
         const items = key.includes('sensitive')
@@ -233,6 +253,7 @@ describe('Rules panels in the personal console', () => {
             ? [access]
             : Array.from({ length: 50 }, (_, i) => ({
                 ...route,
+                state: p.get('state') || 'pending',
                 id: 'route-' + i,
                 tool_name: i ? 'lookup ' + i : 'lookup',
               }));
@@ -259,6 +280,291 @@ describe('Rules panels in the personal console', () => {
     await panel.updateComplete;
     return panel;
   }
+  for (const tab of ['tools-seen', 'access-rules', 'governance']) {
+    it(
+      'opens the canonical ' + tab + ' panel and preserves old filters',
+      async () => {
+        features = { abac_rules: true, governance_review: true };
+        const host = await mount(
+          '/console/policies?tab=' + tab + '&state=pending#here'
+        );
+        expect(location.pathname + location.search + location.hash).to.equal(
+          path + '/' + tab + '?state=pending#here'
+        );
+        expect(host.panel).to.equal(tab);
+        expect(host.shadowRoot!.activeElement?.localName).to.equal('h1');
+        expect((await mount(path + '/' + tab)).panel).to.equal(tab);
+      }
+    );
+  }
+
+  it('moves focus among permitted links without changing pages until Enter', async () => {
+    session.permissions = ['view_policies'];
+    const root = (await mount(path + '/sensitive-data')).shadowRoot!;
+    const links = Array.from(
+      root.querySelectorAll('nav a')
+    ) as HTMLAnchorElement[];
+    expect(links).to.have.length(3);
+    links[1].focus();
+    for (const [press, index] of [
+      ['ArrowRight', 2],
+      ['ArrowRight', 0],
+      ['ArrowLeft', 2],
+      ['Home', 0],
+      ['End', 2],
+    ] as const) {
+      await sendKeys({ press });
+      expect(root.activeElement).to.equal(links[index]);
+      expect(links[1].getAttribute('aria-current')).to.equal('page');
+      expect(location.pathname).to.equal(path + '/sensitive-data');
+    }
+    await sendKeys({ press: 'Tab' });
+    expect(links.includes(root.activeElement as HTMLAnchorElement)).to.equal(
+      false
+    );
+  });
+
+  it('uses the whole pending queue for Review next and rechecks an empty race', async () => {
+    hold = true;
+    const host = await mount(path + '?tab=tools-seen&state=denied');
+    const root = host.shadowRoot!;
+    const review = button(root, 'Review next');
+    expect(review.hasAttribute('disabled')).to.equal(true);
+    release();
+    await waitUntil(() => !review.hasAttribute('disabled'));
+    empty = true;
+    review.click();
+    await waitUntil(() => !!root.textContent?.includes('No pending routes'));
+    expect(review.hasAttribute('disabled')).to.equal(true);
+    expect(writes).to.be.empty;
+  });
+
+  it('does not open a file without a baseline and keeps static help during retry', async () => {
+    failures.add('/policies/current');
+    const panel = await mount(path + '/policy-file');
+    const root = panel.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('[role=alert]'));
+    const primary = button(root, 'Apply file');
+    expect(primary.hasAttribute('disabled')).to.equal(true);
+    panel.files.primary();
+    await panel.updateComplete;
+    expect(root.querySelector('textarea,sl-dialog')).to.equal(null);
+    const help = root.querySelector('.file-format')!;
+    expect(help.querySelector('summary')?.textContent?.trim()).to.equal(
+      'Policy file format and example'
+    );
+    expect(help.querySelector('code')?.textContent).to.contain(
+      'action: redact'
+    );
+    expect(help.textContent).not.to.contain('private-example');
+    failures.clear();
+    button(root, 'Retry').click();
+    await waitUntil(
+      () => !!root.querySelector('pre[aria-label="Current policy file"]')
+    );
+    expect(button(root, 'Apply file').hasAttribute('disabled')).to.equal(true);
+    button(root, 'Edit draft').click();
+    await panel.updateComplete;
+    const input = root.querySelector('textarea')!;
+    const initialText = input.value;
+    for (const value of ['   ', initialText, initialText + '# change']) {
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+      await panel.updateComplete;
+      expect(button(root, 'Apply file').hasAttribute('disabled')).to.equal(
+        !value.includes('# change')
+      );
+    }
+    expect(writes).to.be.empty;
+  });
+
+  it('waits for verified, changed guidance and keeps settings failures separate', async () => {
+    features.governance_review = true;
+    failures.add('/governance-review/policy');
+    const host = await mount(path + '?tab=governance');
+    const root = host.shadowRoot!;
+    const save = button(root, 'Save guidance');
+    await waitUntil(
+      () =>
+        !!root
+          .querySelector('governance-policy-panel')
+          ?.shadowRoot?.querySelector('[role=alert]')
+    );
+    const editor = root.querySelector<GovernancePolicyPanel>(
+      'governance-policy-panel'
+    )!;
+    const body = editor.shadowRoot!;
+    expect(save.hasAttribute('disabled')).to.equal(true);
+    expect(
+      body.querySelectorAll('.fact span')[1]?.textContent?.trim()
+    ).to.equal('Cannot tell yet');
+    failures.clear();
+    failures.add('/governance-review/settings');
+    button(body, 'Retry').click();
+    await waitUntil(() => !!body.querySelector('textarea'));
+    expect(
+      body.querySelectorAll('.fact span')[1]?.textContent?.trim()
+    ).to.equal('Cannot tell yet');
+    const input = body.querySelector('textarea')!;
+    for (const value of ['', '  ', 'Guidance', 'Revised']) {
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+      await editor.updateComplete;
+      await host.updateComplete;
+      expect(save.hasAttribute('disabled')).to.equal(value !== 'Revised');
+    }
+    let confirmations = 0;
+    editor.confirm = async () => {
+      confirmations++;
+      await gate;
+      return false;
+    };
+    save.click();
+    await waitUntil(() => save.hasAttribute('disabled'));
+    await editor.saveGuidance();
+    expect(confirmations).to.equal(1);
+    release();
+    await waitUntil(() => !save.hasAttribute('disabled'));
+    editor.confirm = async () => true;
+    failures.clear();
+    failures.add('/governance-review/policy');
+    await editor.saveGuidance();
+    await editor.updateComplete;
+    await host.updateComplete;
+    expect(save.hasAttribute('disabled')).to.equal(true);
+    expect(input.value).to.equal('Revised');
+    failures.clear();
+    button(body, 'Retry').click();
+    await waitUntil(() => !save.hasAttribute('disabled'));
+    expect(input.value).to.equal('Revised');
+    expect(writes).to.be.empty;
+  });
+
+  it('disables review for decided rows when the pending count is zero or missing', async () => {
+    session.permissions = ['view_policies'];
+    for (const n of [0, undefined]) {
+      pendingCount = n;
+      const panel = await mount(path + '/tools-seen?state=approved');
+      const root = panel.shadowRoot!;
+      await waitUntil(
+        () =>
+          !!root.querySelector<ToolDirectoryList>('tool-directory-list')?.rows
+            .length
+      );
+      expect(button(root, 'Review next').hasAttribute('disabled')).to.equal(
+        true
+      );
+      expect(root.textContent).not.to.contain('Approve this route');
+    }
+    expect(writes).to.be.empty;
+  });
+
+  it('retains the file draft but requires a fresh read before review', async () => {
+    const file = path + '/policy-file';
+    const panel = await mount(file);
+    const root = panel.shadowRoot!;
+    await waitUntil(
+      () => !!root.querySelector('pre[aria-label="Current policy file"]')
+    );
+    button(root, 'Edit draft').click();
+    await panel.updateComplete;
+    const input = root.querySelector('textarea')!;
+    input.value = 'local draft';
+    input.dispatchEvent(new Event('input'));
+    failures.add('/policies/current');
+    const again = (await mount(file)).shadowRoot!;
+    await waitUntil(() => !!again.querySelector('[role=alert]'));
+    expect(again.querySelector('textarea')!.value).to.equal('local draft');
+    expect(button(again, 'Apply file').hasAttribute('disabled')).to.equal(true);
+    failures.clear();
+    button(again, 'Retry').click();
+    await waitUntil(
+      () => !button(again, 'Apply file').hasAttribute('disabled')
+    );
+    expect(again.querySelector('textarea')!.value).to.equal('local draft');
+    expect(writes).to.be.empty;
+  });
+
+  for (const reason of ['a missing grant', 'an empty review', 'no revision']) {
+    it('blocks file confirmation with ' + reason, async () => {
+      missingGrant = reason === 'a missing grant';
+      empty = reason === 'an empty review';
+      if (reason === 'no revision') revision = '';
+      const panel = await mount(path + '/policy-file');
+      const root = panel.shadowRoot!;
+      await waitUntil(
+        () => !!root.querySelector('pre[aria-label="Current policy file"]')
+      );
+      button(root, 'Edit draft').click();
+      await panel.updateComplete;
+      const field = root.querySelector('textarea')!;
+      field.value += '# review';
+      field.dispatchEvent(new Event('input'));
+      await panel.updateComplete;
+      button(root, 'Apply file').click();
+      if (reason === 'no revision') {
+        await waitUntil(() => !!root.querySelector('[role=alert]'));
+        expect(root.textContent).to.contain('Could not verify the review');
+        expect(root.querySelector('sl-dialog')).to.equal(null);
+        expect(writes.map((r) => r.path)).to.eql(['/policies/review']);
+        return;
+      }
+      await waitUntil(
+        () => !!root.querySelector('sl-dialog[open] [variant=primary]')
+      );
+      expect(
+        root
+          .querySelector('sl-dialog [variant=primary]')!
+          .hasAttribute('disabled')
+      ).to.equal(true);
+      expect(root.textContent).to.contain(
+        missingGrant ? 'Additional rights required' : 'No rule changes found'
+      );
+      expect(writes.map((r) => r.path)).to.eql(['/policies/review']);
+    });
+  }
+
+  it('drops cached guidance when permission is revoked', async () => {
+    features.governance_review = true;
+    const address = path + '/governance';
+    const host = await mount(address);
+    const body = () =>
+      host.shadowRoot!.querySelector('governance-policy-panel')?.shadowRoot;
+    await waitUntil(() => !!body()?.querySelector('textarea'));
+    denied = true;
+    await mount(address);
+    await waitUntil(() => session.cache.disposed);
+    expect(body()).to.equal(undefined);
+    expect(writes).to.be.empty;
+  });
+
+  it('disables Save guidance again after the new version is read back', async () => {
+    features.governance_review = true;
+    const host = await mount(path + '/governance');
+    const root = host.shadowRoot!;
+    await waitUntil(
+      () =>
+        !!root
+          .querySelector('governance-policy-panel')
+          ?.shadowRoot?.querySelector('textarea')
+    );
+    const editor = root.querySelector<GovernancePolicyPanel>(
+      'governance-policy-panel'
+    )!;
+    editor.confirm = async () => true;
+    const field = editor.shadowRoot!.querySelector('textarea')!;
+    field.value = 'Revised';
+    field.dispatchEvent(new Event('input'));
+    const submit = button(root, 'Save guidance');
+    await waitUntil(() => !submit.hasAttribute('disabled'));
+    submit.click();
+    await waitUntil(
+      () => !!editor.shadowRoot!.textContent?.includes('Version 2 is active')
+    );
+    expect(submit.hasAttribute('disabled')).to.equal(true);
+    expect(writes.map((r) => r.body)).to.eql([{ body_markdown: 'Revised' }]);
+  });
+
   for (const width of [360, 390, 767, 768, 820, 1199, 1200, 1280, 1440])
     it(
       'hydrates a bounded directory with independent totals at ' + width,
@@ -383,6 +689,7 @@ describe('Rules panels in the personal console', () => {
     const input = root.querySelector('textarea')!;
     input.value = 'edited draft';
     input.dispatchEvent(new Event('input'));
+    await waitUntil(() => !button(root, 'Apply file').hasAttribute('disabled'));
     button(root, 'Apply file').click();
     await waitUntil(() => !!root.querySelector('sl-dialog'));
     expect(root.textContent).to.contain('Refunds');
@@ -453,6 +760,10 @@ describe('Rules panels in the personal console', () => {
         'a[href="/console/reports/weekly-review"]'
       )
     ).to.exist;
+    expect(button(root, 'Save guidance').hasAttribute('disabled')).to.equal(
+      true
+    );
+    button(panel.shadowRoot!, 'Keep draft against this version').click();
     features.governance_review = false;
     await panel.saveGuidance();
     await waitUntil(() => !!root.querySelector('rule-directory'));
@@ -553,14 +864,14 @@ describe('Rules panels in the personal console', () => {
         );
         const expected = links(panel.shadowRoot!);
         for (const suffix of [
-          '?tab=access-rules',
-          '?tab=governance',
+          '/access-rules',
+          '/governance',
           '/edit?builtin=preloop_agent',
         ])
           expect(expected.includes(path + suffix)).to.equal(plugins);
         expect(expected).to.include.members([
           path + '?defaults=1',
-          path + '?tab=tools-seen',
+          path + '/tools-seen',
           path + '?editor=advanced',
         ]);
         for (const kind of ['rules', 'workflows']) {
@@ -603,6 +914,27 @@ describe('Rules panels in the personal console', () => {
         );
       }
     );
+
+  it('focuses the coverage heading when More reuses the panel host', async () => {
+    const outlet = await fixture<HTMLElement>(html`<div></div>`);
+    const router = new Router(outlet);
+    try {
+      await router.setRoutes(
+        [{ path, component: 'policies-view', reuseAcrossAliases: true }],
+        true
+      );
+      await router.render(path + '?defaults=1', { history: 'push' });
+      const host = outlet.querySelector('policies-view')!;
+      await waitUntil(() => !!host.shadowRoot!.querySelector('rule-panels'));
+      await router.render(path + '?editor=advanced', { history: 'push' });
+      await waitUntil(
+        () => !!host.shadowRoot!.querySelector('[data-testid=rule-search]')
+      );
+      expect(host.shadowRoot!.activeElement?.localName).to.equal('h1');
+    } finally {
+      router.unsubscribe();
+    }
+  });
 
   it('keeps the coverage editor and generator under the same navigation', async () => {
     session.permissions!.push('view_tools', 'manage_tools');
@@ -837,6 +1169,9 @@ describe('Rules panels in the personal console', () => {
     await waitUntil(
       () => !!panel.shadowRoot!.textContent?.includes('No matching rows')
     );
+    expect(
+      button(panel.shadowRoot!, 'Review next').hasAttribute('disabled')
+    ).to.equal(true);
     const pin =
       panel.shadowRoot!.querySelector<
         import('../../components/pin-view').PinView

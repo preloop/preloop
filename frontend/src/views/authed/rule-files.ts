@@ -169,6 +169,7 @@ export class PolicyFiles {
   private data?: Directory<DataRow>;
   private historyOpen = false;
   private failed = false;
+  private reading = false;
   private received?: number;
   private read = 0;
   private dialog = '';
@@ -288,6 +289,7 @@ export class PolicyFiles {
       this.export = saved.hit.value;
       this.received = saved.hit.savedAt;
     }
+    this.reading = true;
     this.failed = false;
     this.host.requestUpdate();
     try {
@@ -300,6 +302,7 @@ export class PolicyFiles {
       if (generation === this.read && !this.signal.aborted) this.failed = true;
       return false;
     } finally {
+      if (generation === this.read) this.reading = false;
       this.host.requestUpdate();
     }
   }
@@ -352,11 +355,29 @@ export class PolicyFiles {
       this.origin?.focus({ preventScroll: true })
     );
   }
+  private get canCheckFile(): boolean {
+    return (
+      !this.signal.aborted &&
+      !this.busy &&
+      !this.reading &&
+      !this.failed &&
+      !!this.export?.baseline &&
+      !!this.draft.trim()
+    );
+  }
+  get canReviewFile(): boolean {
+    return (
+      this.host.manage &&
+      this.canCheckFile &&
+      this.dirty &&
+      this.draft !== this.export?.text
+    );
+  }
   primary(): void {
-    if (this.defaults && !this.canReviewDefaults) return;
+    if (!this.host.manage || this.signal.aborted || this.busy) return;
     if (this.sensitive) void this.dataEditor('Add data rule');
-    else if (!this.dirty) this.edit();
-    else void this.compare();
+    else if (this.defaults ? this.canReviewDefaults : this.canReviewFile)
+      void this.compare();
   }
   private edit(): void {
     this.openDraft = true;
@@ -435,6 +456,8 @@ export class PolicyFiles {
     source?: string,
     validate = false
   ): Promise<void> {
+    if (!version && !this.sensitive && !this.defaults && !this.canCheckFile)
+      return;
     await this.run(async () => {
       this.version = version;
       this.source = source ?? this.draft;
@@ -447,6 +470,10 @@ export class PolicyFiles {
           : saved?.baseline || this.export?.baseline;
       const preview = await this.post<Review>(false, baseline);
       if (!preview || this.signal.aborted) return;
+      if (!preview.revision) {
+        this.error = 'Could not verify the review. Retry and compare again.';
+        return;
+      }
       if (validate) {
         this.host.message = 'The file is valid. No changes were made.';
         return;
@@ -461,8 +488,16 @@ export class PolicyFiles {
   private get missing(): string[] {
     return this.review?.requires.filter((key) => !this.host.can(key)) || [];
   }
+  private get canApply(): boolean {
+    return (
+      !!this.review &&
+      this.host.manage &&
+      !this.missing.length &&
+      (!!this.version || this.review.changes.length > 0)
+    );
+  }
   private async apply(): Promise<void> {
-    if (!this.review || this.missing.length || !this.host.manage) return;
+    if (!this.canApply) return;
     await this.run(async () => {
       try {
         const result = await this.post<{
@@ -517,7 +552,7 @@ export class PolicyFiles {
       return html`<section class="surface">
         <h2>What this allows</h2>
         Check the changes before saving.<small>
-          ${this.dirty ? 'Compare your draft with the active rules.' : 'No draft changes yet.'}</small
+          ${this.dirty ? 'Compare your draft with the active rules.' : 'Choose a file or edit a draft to review changes.'}</small
         >
       </section>`;
     return html`<h2>What this allows</h2>
@@ -737,7 +772,13 @@ export class PolicyFiles {
   }
 
   get canReviewDefaults(): boolean {
-    if (!this.dirty || !this.host.manage || this.failed || !this.workflowAccess)
+    if (
+      !this.dirty ||
+      !this.host.manage ||
+      this.failed ||
+      this.reading ||
+      !this.workflowAccess
+    )
       return false;
     const values = this.defaultValues;
     return !!values && (!values.needsWorkflow || !!values.name);
@@ -853,7 +894,7 @@ export class PolicyFiles {
         <a href="/console/rules/policy-file"
           >${this.dirty ? 'Open draft in Policy file' : 'Policy file'}</a
         >
-        <a href="/console/rules?tab=tools-seen">Tools seen</a>
+        <a href="/console/rules/tools-seen">Tools seen</a>
       </div>
       ${this.dirty ? html`<p role="status">Unsaved policy changes. Review includes all changes in the file draft.</p>` : nothing}
     `;
@@ -885,8 +926,8 @@ export class PolicyFiles {
                     >
                   </div>
                   ${actions('Download', () => download(this.export!.text, 'policy.yaml'))}
-                  ${actions('Choose file', () => this.host.shadowRoot?.querySelector<HTMLInputElement>('input[type=file]')?.click())}
-                  ${actions(this.openDraft ? 'Compare' : 'Edit draft', () => (this.openDraft ? this.compare() : this.edit()), this.busy)}
+                  ${actions('Choose file', () => this.host.shadowRoot?.querySelector<HTMLInputElement>('input[type=file]')?.click(), this.busy)}
+                  ${actions(this.openDraft ? 'Compare' : 'Edit draft', () => (this.openDraft ? this.compare() : this.edit()), this.openDraft ? !this.canCheckFile : this.busy)}
                 </div>
                 <pre tabindex="0" aria-label="Current policy file">
 ${this.export.text}</pre>
@@ -911,14 +952,18 @@ ${this.export.text}</pre>
                 ></textarea>
               </label>
               <div class="actions">
-                ${actions('Revert', () => {
-                  drafts.delete(this.host.session.cache);
-                  this.openDraft = false;
-                  this.error = '';
-                  this.host.requestUpdate();
-                })}
-                ${actions('Validate', () => this.compare(undefined, undefined, true), this.busy)}
-                ${actions('Compare', () => this.compare(), this.busy)}
+                ${actions(
+                  'Revert',
+                  () => {
+                    drafts.delete(this.host.session.cache);
+                    this.openDraft = false;
+                    this.error = '';
+                    this.host.requestUpdate();
+                  },
+                  this.busy
+                )}
+                ${actions('Validate', () => this.compare(undefined, undefined, true), !this.canCheckFile)}
+                ${actions('Compare', () => this.compare(), !this.canCheckFile)}
                 ${actions('Test a call', () => {
                   this.showSimulator = !this.showSimulator;
                   this.host.requestUpdate();
@@ -928,6 +973,32 @@ ${this.export.text}</pre>
             </section>`
           : nothing
       }
+      <details class="file-format surface">
+        <summary>Policy file format and example</summary>
+        <p>
+          Use YAML or JSON with version 1.0 and a name under metadata. A file
+          can include MCP servers, approval workflows, tool rules, model input
+          and output rules, defaults and sensitive data controls.
+        </p>
+        <p>
+          This example redacts email addresses in tool arguments. Use synthetic
+          values and leave credentials out of the file.
+        </p>
+        <pre tabindex="0" aria-label="Example policy file"><code>version: '1.0'
+metadata:
+  name: Example
+sensitive_data:
+  rules:
+    - id: redact-email
+      'on': [tool.args]
+      types: [email]
+      action: redact</code></pre>
+        <p>
+          Choose a file or edit a draft, then validate it. Compare the changes
+          with the active rules before confirming. This example does not change
+          stored records.
+        </p>
+      </details>
       ${this.review ? nothing : this.impact()}
       <details
         class="file-history"
@@ -1482,7 +1553,7 @@ ${this.export.text}</pre>
                   ? 'Apply changes'
                   : 'Apply file',
             () => this.apply(),
-            !!this.missing.length
+            !this.canApply
           )
         : nothing;
     switch (this.dialog) {
@@ -1532,7 +1603,7 @@ ${this.export.text}</pre>
       ? html`<div role="alert">
           ${this.error || 'Could not load the current policy file.'}
           ${this.failed && this.received ? html`Last read ${time(new Date(this.received).toISOString())}.` : nothing}
-          ${actions('Refresh', () => this.reload(), this.busy)}
+          ${actions('Retry', () => this.reload(), this.busy || this.reading)}
         </div>`
       : nothing;
     return html`${!this.dialog ? warning : nothing}
