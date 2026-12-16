@@ -298,7 +298,6 @@ def _parse_iso(value: Any) -> Optional[datetime]:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
-
 #: Raw statuses per outcome bucket of the grouped runs view. Anything not
 #: listed (PENDING, QUEUED, INITIALIZING, the parked states...) is waiting.
 RUN_OUTCOME_STATUSES: Dict[str, Tuple[str, ...]] = {
@@ -309,7 +308,14 @@ RUN_OUTCOME_STATUSES: Dict[str, Tuple[str, ...]] = {
     "skipped": ("SKIPPED",),
 }
 #: Fixed display order of outcome groups.
-RUN_OUTCOME_ORDER = ("waiting", "running", "failed", "cancelled", "succeeded", "skipped")
+RUN_OUTCOME_ORDER = (
+    "waiting",
+    "running",
+    "failed",
+    "cancelled",
+    "succeeded",
+    "skipped",
+)
 RUN_GROUP_DIMENSIONS = ("flow", "outcome", "cause")
 
 
@@ -317,7 +323,10 @@ def run_outcome_expression() -> ColumnElement[str]:
     """SQL outcome bucket of an execution's raw status."""
     status = FlowExecution.status
     return case(
-        *[(status.in_(values), literal(key)) for key, values in RUN_OUTCOME_STATUSES.items()],
+        *[
+            (status.in_(values), literal(key))
+            for key, values in RUN_OUTCOME_STATUSES.items()
+        ],
         else_=literal("waiting"),
     )
 
@@ -6333,6 +6342,34 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             )
         return query.order_by(FlowExecution.start_time.asc()).all()
 
+    #: Statuses of runs that wait for a runner and have not started yet.
+    WAITING_FOR_RUNNER_STATUSES = ("PENDING", "QUEUED", "INITIALIZING")
+
+    def count_waiting_by_flow(
+        self, db: Session, *, flow_ids: List[Any]
+    ) -> Dict[str, int]:
+        """Runs of these flows that have not started on a runner yet.
+
+        Args:
+            db: Database session.
+            flow_ids: Flows to count; an empty list reads nothing.
+
+        Returns:
+            Waiting run count by flow id (string), only for flows with some.
+        """
+        if not flow_ids:
+            return {}
+        rows = (
+            db.query(FlowExecution.flow_id, func.count(FlowExecution.id))
+            .filter(
+                FlowExecution.flow_id.in_(flow_ids),
+                FlowExecution.status.in_(self.WAITING_FOR_RUNNER_STATUSES),
+            )
+            .group_by(FlowExecution.flow_id)
+            .all()
+        )
+        return {str(flow_id): int(count) for flow_id, count in rows}
+
     def run_groups(
         self,
         db: Session,
@@ -6548,9 +6585,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
     ) -> int:
         """How many runs one group holds under the shared filter."""
         return int(
-            self._group_member_query(
-                db, run_filter=run_filter, by=by, key=key
-            )
+            self._group_member_query(db, run_filter=run_filter, by=by, key=key)
             .with_entities(func.count(FlowExecution.id))
             .scalar()
             or 0

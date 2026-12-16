@@ -29,7 +29,8 @@ from preloop.models.models.user import User
 from preloop.plugins.account_hooks import VISIBLE_FLOW, VISIBLE_RUNNER, filter_viewable
 from preloop.schemas import run_groups as rg
 from preloop.schemas import work_selection as ws
-from preloop.services import console_groups, work_selection
+from preloop.models.models.flow_runner import MAX_RUNNER_CONCURRENCY
+from preloop.services import console_groups, runner_impact, work_selection
 from preloop.services.flow_failure_category import failure_category_label
 from preloop.utils.audit import log_config_change
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
@@ -226,9 +227,7 @@ def _outcome_of(status: str) -> str:
     return "waiting"
 
 
-@flow_router.get(
-    "/runs/groups/{by}/{key}/runs", response_model=rg.RunGroupMemberPage
-)
+@flow_router.get("/runs/groups/{by}/{key}/runs", response_model=rg.RunGroupMemberPage)
 @require_permission("view_flows")
 def read_run_group_members(
     by: str,
@@ -266,9 +265,7 @@ def read_run_group_members(
     for row in page:
         outcome = _outcome_of(row.status)
         terminal = str(row.status).upper() in TERMINAL
-        cause = (
-            (row.failure_category or "unknown") if outcome == "failed" else "none"
-        )
+        cause = (row.failure_category or "unknown") if outcome == "failed" else "none"
         items.append(
             rg.RunGroupMember(
                 id=row.id,
@@ -421,7 +418,10 @@ def _lifecycle(
     flow = crud_flow.get(db, id=flow_id, account_id=user.account_id, for_update=True)
     if flow is None or not filter_viewable(db, user, VISIBLE_FLOW, [flow]):
         raise HTTPException(404, "Flow not found")
-    if body.config_revision is not None and body.config_revision != flow.config_revision:
+    if (
+        body.config_revision is not None
+        and body.config_revision != flow.config_revision
+    ):
         db.rollback()
         raise HTTPException(412, {"current_revision": flow.config_revision})
     if retire and flow.retired_at is None:
@@ -438,9 +438,7 @@ def _lifecycle(
             )
     changed = (flow.retired_at is None) == retire
     if changed:
-        flow = crud_flow.set_lifecycle(
-            db, flow=flow, retired=retire, user_id=user.id
-        )
+        flow = crud_flow.set_lifecycle(db, flow=flow, retired=retire, user_id=user.id)
         log_config_change(
             db,
             user=user,
@@ -511,7 +509,11 @@ def _item_page(
     except (ValueError, TypeError) as exc:
         raise HTTPException(422, "Invalid cursor") from exc
     rows = crud_work_selection.list_items(
-        db, selection_id=selection_id, after_position=after, limit=limit + 1, outcome=outcome
+        db,
+        selection_id=selection_id,
+        after_position=after,
+        limit=limit + 1,
+        outcome=outcome,
     )
     page = rows[:limit]
     next_cursor = (
@@ -613,12 +615,11 @@ class _RunnerQuery:
     def __init__(
         self,
         search: Optional[str] = None,
-        state: Optional[str] = Query(
-            None, pattern="^(online|offline|paused|retired)$"
-        ),
+        state: Optional[str] = Query(None, pattern="^(online|offline|paused|retired)$"),
         pool: Optional[str] = None,
         owner_id: Optional[UUID] = None,
         include_retired: bool = False,
+        availability: Optional[str] = Query(None, pattern="^(available|busy|unknown)$"),
     ) -> None:
         self.filter = console_groups.RunnerFilter(
             search=search,
@@ -626,6 +627,7 @@ class _RunnerQuery:
             pool=pool,
             owner_id=str(owner_id) if owner_id else None,
             include_retired=include_retired,
+            availability=availability,
         )
 
 
@@ -647,8 +649,15 @@ def read_runner_groups(
     """Group runners by pool (first label) or owner; one group per runner."""
     _check_runner_by(by)
     runners, _, owners = console_groups.runner_entries(db, current_user, query.filter)
+    flow_pools = (
+        console_groups.flows_by_pool(db, current_user.account_id)
+        if by == "pool"
+        else None
+    )
     page, next_cursor = _page(
-        console_groups.runner_groups(runners, by, owners), _offset(cursor), limit
+        console_groups.runner_groups(runners, by, owners, flow_pools),
+        _offset(cursor),
+        limit,
     )
     return rg.RunnerGroupPage(
         items=[rg.RunnerGroup(**group) for group in page], next_cursor=next_cursor
@@ -677,6 +686,7 @@ def read_runner_group_members(
     key: str,
     cursor: Optional[str] = None,
     limit: int = LIMIT,
+    detail: bool = False,
     query: _RunnerQuery = Depends(),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
@@ -690,15 +700,47 @@ def read_runner_group_members(
         if console_groups.runner_group_key(row, by, owners)[0] == key
     ]
     page, next_cursor = _page(members, _offset(cursor), limit)
+    records = _runner_records(db, current_user, page) if detail else {}
     return rg.RunnerGroupMemberPage(
         items=[
             rg.RunnerGroupMember(
-                **console_groups.runner_member(row, current_user, owners)
+                **console_groups.runner_member(row, current_user, owners),
+                record=records.get(str(row.id)),
             )
             for row in page
         ],
         next_cursor=next_cursor,
     )
+
+
+def _runner_records(db: Session, user: User, rows: List[Any]) -> Dict[str, Any]:
+    """Full runner responses for one page, as ``GET /runners`` builds them."""
+    from preloop.api.endpoints.runners import (
+        _can_manage_runner_fingerprints,
+        _to_response,
+    )
+    from preloop.services.harness_inventory import viewer_is_account_admin
+
+    is_admin = (
+        viewer_is_account_admin(db, user)
+        if any(row.harness_inventory is not None for row in rows)
+        else False
+    )
+    can_manage = (
+        _can_manage_runner_fingerprints(db, user)
+        if any(row.workstation_fingerprint for row in rows)
+        else False
+    )
+    return {
+        str(row.id): _to_response(
+            row,
+            db,
+            user,
+            viewer_is_admin=is_admin,
+            viewer_can_manage_agents=can_manage,
+        )
+        for row in rows
+    }
 
 
 def _owned_runner(db: Session, user: User, runner_id: UUID) -> Any:
@@ -745,35 +787,60 @@ def retire_runner(
             resource_type="flow_runner",
             resource_id=str(row.id),
             status="success",
-            details={"running_execution_ids": [str(v) for v in row.running_execution_ids]},
+            details={
+                "running_execution_ids": [str(v) for v in row.running_execution_ids]
+            },
         )
     return _to_response(row, db, current_user)
+
+
+@runner_router.get("/runners/default-pool/impact", response_model=rg.DefaultPoolImpact)
+@require_permission("view_flows")
+def read_default_pool_impact(
+    pool: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> rg.DefaultPoolImpact:
+    """Flows that follow the account default and the runners of ``pool``.
+
+    Read before changing the default runner pool; changing it still needs
+    ``manage_account`` on the account settings write.
+    """
+    return rg.DefaultPoolImpact(
+        **runner_impact.default_pool_impact(db, current_user, pool)
+    )
 
 
 @runner_router.get("/runners/{runner_id}/impact", response_model=rg.RunnerImpact)
 @require_permission("view_flows")
 def read_runner_impact(
     runner_id: UUID,
+    change: str = Query("retire", pattern="^(retire|pause|consent|concurrency)$"),
+    consent: Optional[str] = Query(None, pattern="^(always|ask_me|never)$"),
+    concurrency: Optional[int] = Query(None, ge=1, le=MAX_RUNNER_CONCURRENCY),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ) -> rg.RunnerImpact:
-    """Enabled flows routed to this runner's pools, before a consent, capacity
-    or pool change; ``other_eligible_runners`` 0 means this runner is the only
-    one."""
+    """What a retire, pause, consent or concurrency change would touch.
+
+    Names the enabled visible flows routed to this runner's pools and what
+    the change does to each, counts flows the viewer cannot see, and reports
+    held and waiting work, live sessions, the heartbeat and capacity. The
+    returned ``revision`` is what the change endpoints accept as
+    ``expected_revision``.
+    """
+    if change == "consent" and consent is None:
+        raise HTTPException(422, "Choose the consent to preview")
+    if change == "concurrency" and concurrency is None:
+        raise HTTPException(422, "Choose the slot limit to preview")
     row = _owned_runner(db, current_user, runner_id)
-    routed = console_groups.flows_routed_to(
-        db, row, excluded_runner_ids={str(row.id)}
-    )
     return rg.RunnerImpact(
-        runner_id=row.id,
-        flows=[
-            rg.RunnerImpactFlow(
-                id=entry["flow"].id,
-                name=entry["flow"].name,
-                pool=entry["pool"],
-                other_eligible_runners=entry["other_eligible_runners"],
-            )
-            for entry in routed
-        ],
-        only_runner_for=sum(1 for e in routed if e["other_eligible_runners"] == 0),
+        **runner_impact.runner_change_impact(
+            db,
+            current_user,
+            row,
+            runner_impact.RunnerChange(
+                kind=change, consent=consent, concurrency=concurrency
+            ),
+        )
     )

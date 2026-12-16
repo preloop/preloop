@@ -7,7 +7,7 @@
  * groups read returns `as_of` and every later read of the same view echoes it,
  * so counts and pages agree while new runs arrive.
  */
-import { ApiError, fetchWithAuth } from './api';
+import { ApiError, fetchWithAuth, type RunnerRecord } from './api';
 import { REST_API_PREFIX } from './api-path';
 
 export interface CursorList<T> {
@@ -32,7 +32,9 @@ export function queryString(params: Readonly<Record<string, Param>>): string {
 
 function detailOf(body: unknown, fallback: string): string {
   const detail = (body as { detail?: unknown } | null)?.detail;
-  return typeof detail === 'string' && detail ? detail : fallback;
+  if (typeof detail === 'string' && detail) return detail;
+  const message = (detail as { message?: unknown } | null)?.message;
+  return typeof message === 'string' && message ? message : fallback;
 }
 
 async function call<T>(
@@ -68,12 +70,7 @@ const seg = encodeURIComponent;
 
 export type RunGroupBy = 'flow' | 'outcome' | 'cause';
 export type RunOutcome =
-  | 'waiting'
-  | 'running'
-  | 'succeeded'
-  | 'failed'
-  | 'cancelled'
-  | 'skipped';
+  'waiting' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'skipped';
 export const RUN_OUTCOMES: readonly RunOutcome[] = [
   'waiting',
   'running',
@@ -258,9 +255,13 @@ export function flowCount(
   filters: FlowFilters,
   signal?: AbortSignal
 ): Promise<{ matched: number; total: number }> {
-  return call('/flows/count' + queryString({ ...filters }), 'Could not count flows.', {
-    signal,
-  });
+  return call(
+    '/flows/count' + queryString({ ...filters }),
+    'Could not count flows.',
+    {
+      signal,
+    }
+  );
 }
 
 export function groupFlows(
@@ -315,6 +316,7 @@ export interface RunnerFilters {
   pool?: string;
   owner_id?: string;
   include_retired?: boolean;
+  availability?: 'available' | 'busy' | 'unknown';
 }
 
 export interface RunnerGroup {
@@ -327,6 +329,10 @@ export interface RunnerGroup {
   paused: number;
   available: number;
   retired: number;
+  /** Enabled flows routed to this pool (pool grouping only). */
+  flows?: number;
+  /** Distinct owners of the group's runners. */
+  owners?: number;
 }
 
 export interface RunnerItem {
@@ -345,6 +351,9 @@ export interface RunnerItem {
   flow_execution_consent: string | null;
   labels: string[];
   is_owner: boolean;
+  revision?: number;
+  /** The full runner record, when the read asked for `detail`. */
+  record?: RunnerRecord | null;
 }
 
 export function runnerGroups(
@@ -378,11 +387,12 @@ export function groupRunners(
   filters: RunnerFilters,
   cursor: string | null,
   limit: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  detail = false
 ): Promise<CursorList<RunnerItem>> {
   return call(
     `/runners/groups/${seg(by)}/${seg(key)}/runners` +
-      queryString({ ...filters, cursor, limit }),
+      queryString({ ...filters, cursor, limit, detail: detail || undefined }),
     'Could not load the runners of this group.',
     { signal }
   );
@@ -392,6 +402,169 @@ export function retireRunner(id: string): Promise<unknown> {
   return call(`/runners/${seg(id)}/retire`, 'Could not retire this runner.', {
     method: 'POST',
   });
+}
+
+// ---------------------------------------------------------- Runner impact
+
+export type RunnerChangeKind = 'retire' | 'pause' | 'consent' | 'concurrency';
+export type RunnerConsent = 'always' | 'ask_me' | 'never';
+export type RunnerFlowEffect =
+  'moves' | 'waits' | 'stranded' | 'allowed' | 'asks' | 'refused' | 'unchanged';
+
+export interface RunnerImpactFlow {
+  id: string;
+  name: string;
+  pool: string;
+  other_eligible_runners: number;
+  other_accepting_runners: number;
+  queued: number;
+  always_allowed: boolean;
+  effect: RunnerFlowEffect;
+}
+
+export interface RunnerImpact {
+  runner_id: string;
+  revision: number;
+  change: RunnerChangeKind;
+  flows: RunnerImpactFlow[];
+  hidden_flows: number;
+  only_runner_for: number;
+  running: number;
+  queued: number;
+  active_sessions: number;
+  heartbeat: 'recent' | 'lost' | 'never';
+  last_heartbeat: string | null;
+  capacity: {
+    configured: number;
+    reported: number | null;
+    effective: number;
+    proposed: number | null;
+    proposed_effective: number | null;
+  } | null;
+  consent: {
+    current: RunnerConsent;
+    proposed: RunnerConsent | null;
+    always_allowed: number;
+  } | null;
+  blockers: string[];
+  warnings: string[];
+}
+
+export interface DefaultPoolImpact {
+  current: string;
+  current_label: string;
+  proposed: string;
+  proposed_label: string;
+  flows: Array<{ id: string; name: string; queued: number }>;
+  hidden_flows: number;
+  runners: number;
+  accepting_runners: number;
+  queued: number;
+  warnings: string[];
+  unchanged: boolean;
+}
+
+/** What one runner change would touch, read before it is applied. */
+export function runnerImpact(
+  id: string,
+  change: RunnerChangeKind,
+  options: { consent?: RunnerConsent; concurrency?: number } = {},
+  signal?: AbortSignal
+): Promise<RunnerImpact> {
+  return call(
+    `/runners/${seg(id)}/impact` + queryString({ change, ...options }),
+    'Impact could not be read.',
+    { signal }
+  );
+}
+
+/** Flows that follow the account default and the runners of `pool`. */
+export function defaultPoolImpact(
+  pool: string | null,
+  signal?: AbortSignal
+): Promise<DefaultPoolImpact> {
+  return call(
+    '/runners/default-pool/impact' + queryString({ pool }),
+    'Impact could not be read.',
+    { signal }
+  );
+}
+
+/** The runner changed after its impact was read: read it again. */
+export class RunnerChangedError extends Error {
+  constructor() {
+    super('This runner changed. Review the impact again.');
+  }
+}
+
+async function runnerWrite(
+  id: string,
+  path: 'consent' | 'concurrency' | 'scheduling',
+  body: Record<string, unknown>,
+  expectedRevision: number | undefined,
+  fallback: string
+): Promise<RunnerRecord> {
+  try {
+    return await call<RunnerRecord>(`/runners/${seg(id)}/${path}`, fallback, {
+      method: 'PATCH',
+      body:
+        expectedRevision === undefined
+          ? body
+          : { ...body, expected_revision: expectedRevision },
+    });
+  } catch (error) {
+    const body = error instanceof ApiError ? error.detail : undefined;
+    const code = (body?.detail as { code?: unknown } | undefined)?.code;
+    if (
+      error instanceof ApiError &&
+      error.status === 409 &&
+      code === 'runner_changed'
+    )
+      throw new RunnerChangedError();
+    throw error;
+  }
+}
+
+export function changeRunnerConsent(
+  id: string,
+  consent: RunnerConsent,
+  expectedRevision?: number
+): Promise<RunnerRecord> {
+  return runnerWrite(
+    id,
+    'consent',
+    { flow_execution_consent: consent },
+    expectedRevision,
+    'Could not change consent.'
+  );
+}
+
+export function changeRunnerConcurrency(
+  id: string,
+  concurrency: number,
+  expectedRevision?: number
+): Promise<RunnerRecord> {
+  return runnerWrite(
+    id,
+    'concurrency',
+    { concurrency },
+    expectedRevision,
+    'Use a valid pool and supported limit.'
+  );
+}
+
+export function changeRunnerScheduling(
+  id: string,
+  settings: { paused?: boolean; accept_untagged?: boolean },
+  expectedRevision?: number
+): Promise<RunnerRecord> {
+  return runnerWrite(
+    id,
+    'scheduling',
+    settings,
+    expectedRevision,
+    'Could not change scheduling.'
+  );
 }
 
 // ---------------------------------------------------------------- Selections
