@@ -243,3 +243,36 @@ def test_own_work_member_sees_cases_only_for_own_agent(
 
     assert client.get(URL.format(agent_id=mine.id)).json()["cases_visible"] is True
     assert client.get(URL.format(agent_id=theirs.id)).json()["cases_visible"] is False
+
+
+def test_tool_calls_follow_every_session_the_agent_owns(client, db_session, test_user):
+    """Calls in a session run as ("managed_agent", id) count like the aggregate."""
+    agent, _ = _agent(db_session, test_user)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    run = models.RuntimeSession(
+        account_id=test_user.account_id,
+        session_source_type="flow_run",
+        session_source_id=f"run-{uuid4().hex[:8]}",
+        runtime_principal_type="managed_agent",
+        runtime_principal_id=str(agent.id),
+        started_at=now,
+        last_activity_at=now,
+    )
+    other = models.RuntimeSession(
+        account_id=test_user.account_id,
+        session_source_type="claude_code",
+        session_source_id=f"other-{uuid4().hex[:8]}",
+        runtime_principal_type="claude_code",
+        runtime_principal_id="someone-else",
+        started_at=now,
+        last_activity_at=now,
+    )
+    db_session.add_all([run, other])
+    db_session.flush()
+    _call(db_session, test_user, run, "succeeded")
+    _call(db_session, test_user, other, "succeeded")
+    db_session.commit()
+
+    body = client.get(URL.format(agent_id=agent.id)).json()
+
+    assert body["totals"]["tool_calls"] == 1

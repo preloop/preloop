@@ -933,6 +933,10 @@ export class AgentDetailView extends LitElement {
       .ap-head h1:focus {
         outline: none;
       }
+      .ap-head-facts a,
+      .ap-head-facts span {
+        white-space: nowrap;
+      }
       .ap-head-facts {
         margin: 0;
         font-size: var(--console-text-body);
@@ -1206,6 +1210,12 @@ export class AgentDetailView extends LitElement {
           display: grid;
           grid-template-columns: 1fr 1fr;
           width: 100%;
+        }
+        .ap-head-actions .ap-primary {
+          order: 1;
+        }
+        .ap-head-actions [data-testid='agent-talk-window'] {
+          order: 2;
         }
         .ap-range,
         .ap-range .ap-select,
@@ -4856,8 +4866,13 @@ export class AgentDetailView extends LitElement {
     const agent = this.agent;
     if (!agent || agent.is_shared || agent.read_only) return false;
     if (!getAgentControlState(agent).enabled) return false;
+    // An offline or not yet installed agent is still the viewer's to talk
+    // to: Live explains the state. Only a block with no offline reason (the
+    // viewer may not control this session) removes Talk.
     const control = this.newestSession?.control;
-    return !control || control.delivery !== 'blocked';
+    return (
+      !control || control.delivery !== 'blocked' || !!control.offline_reason
+    );
   }
 
   private talkHref(): string {
@@ -5877,21 +5892,6 @@ export class AgentDetailView extends LitElement {
       ${
         this.activeTab === 'tools' && this.editorContextReady
           ? html`
-              ${
-                isNewConsole() &&
-                !this.agent.is_shared &&
-                currentConsoleSession()?.enabled &&
-                (this.primaryAdmin ||
-                  currentConsoleSession()?.permissions?.includes(
-                    'manage_account'
-                  ))
-                  ? html`<effective-access-preview
-                      collapsed
-                      .subject=${{ kind: 'agent', id: this.agent.id }}
-                      .subjectName=${this.agent.display_name}
-                    ></effective-access-preview>`
-                  : nothing
-              }
               <sl-card
                 class="tools-card"
                 style="width: 100%; overflow: auto; max-height: 800px; display: flex; flex-direction: column; border: none; box-shadow: 0 10px 32px rgba(19,27,46,0.03); border-radius: var(--sl-border-radius-large);"
