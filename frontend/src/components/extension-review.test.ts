@@ -315,6 +315,23 @@ describe('Grouped extension decisions', () => {
     expect(root.querySelector('extension-files')).to.equal(null);
     expect(root.textContent).to.contain('cannot save');
   });
+  it('keeps the active Agents header for the pressed frame before swapping the list', async () => {
+    history.replaceState(history.state, '', '/console/agents');
+    setNewConsoleForTest(true);
+    setConsoleSession(session);
+    api = mockApi({ routes: [page()] });
+    const el = await fixture<import('../views/authed/agents-view').AgentsView>(
+      html`<agents-view></agents-view>`
+    );
+    let painted = false;
+    const leaving = el.onBeforeLeave({ pathname: inventory });
+    requestAnimationFrame(() => {
+      painted = true;
+    });
+    await leaving;
+    expect(painted).to.equal(true);
+  });
+
   it('replaces the host skeleton with an explanation on a revoked directory read', async () => {
     history.replaceState(history.state, '', inventory);
     setNewConsoleForTest(true);

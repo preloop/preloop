@@ -1724,7 +1724,7 @@ export class AgentsView extends LitElement {
     window.history.replaceState(window.history.state, '', url);
   }
 
-  onBeforeLeave() {
+  async onBeforeLeave(target?: { pathname: string }): Promise<void> {
     if (
       window.location.pathname === '/console/agents' ||
       !window.location.pathname.startsWith('/console/')
@@ -1747,6 +1747,18 @@ export class AgentsView extends LitElement {
         composed: true,
       })
     );
+    // Both routes use this host. Let the pressed tab paint before swapping
+    // out its header and constructing the inventory window.
+    if (
+      target?.pathname === '/console/agents/extensions' &&
+      this.inventorySession?.enabled &&
+      !this.inlineExtensions &&
+      !document.hidden
+    ) {
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => window.setTimeout(resolve, 0))
+      );
+    }
   }
 
   private connectRealtime(): void {
