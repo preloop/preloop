@@ -31984,6 +31984,7 @@ paths:
           - enum:
             - enabled
             - paused
+            - draft
             - retired
             type: string
           - type: 'null'
@@ -32114,6 +32115,7 @@ paths:
           - enum:
             - enabled
             - paused
+            - draft
             - retired
             type: string
           - type: 'null'
@@ -32273,6 +32275,7 @@ paths:
           - enum:
             - enabled
             - paused
+            - draft
             - retired
             type: string
           - type: 'null'
@@ -70760,6 +70763,9 @@ components:
         retired:
           type: integer
           title: Retired
+        has_shared:
+          type: boolean
+          title: Has Shared
         latest_status:
           anyOf:
           - type: string
@@ -70778,6 +70784,7 @@ components:
       - flows
       - paused
       - retired
+      - has_shared
       title: FlowGroup
       description: One group of flows; every flow is in exactly one group.
     FlowGroupMember:
@@ -70792,6 +70799,12 @@ components:
         is_enabled:
           type: boolean
           title: Is Enabled
+        is_preset:
+          type: boolean
+          title: Is Preset
+        is_shared:
+          type: boolean
+          title: Is Shared
         retired_at:
           anyOf:
           - type: string
@@ -70832,6 +70845,8 @@ components:
       - id
       - name
       - is_enabled
+      - is_preset
+      - is_shared
       - config_revision
       title: FlowGroupMember
       description: One flow row inside a group.

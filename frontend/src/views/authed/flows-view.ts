@@ -3,7 +3,11 @@ import { PagedFlows, rangeStartDate, type FlowQuery } from './paged-flows';
 import '../../components/console-route-skeleton';
 import './flow-windowed-list';
 import '../../components/console-route-skeleton';
-import { FLOW_GROUP_RESOURCES, FLOW_GROUPINGS } from './grouped-flows';
+import {
+  FLOW_GROUP_RESOURCES,
+  FLOW_GROUPINGS,
+  selectedFlowReview,
+} from './grouped-flows';
 import './grouped-flows';
 import type {
   FlowFilters as GroupedFlowFilters,
@@ -606,11 +610,18 @@ export class FlowsView extends LitElement {
           .paged::part(toolbar) {
             position: relative;
           }
-          .paged::part(count) {
+          .paged:not([grouped])::part(count) {
             position: absolute;
             bottom: var(--sl-spacing-small);
             right: 0;
             min-width: 0;
+          }
+          /* Only the table has a sort row beside which to put the count. */
+          .paged[grouped] .flow-tools {
+            flex: 1 1 0;
+          }
+          .paged[grouped]::part(count) {
+            min-width: 10ch;
           }
           .page-actions {
             gap: var(--sl-spacing-x-small);
@@ -1284,6 +1295,7 @@ export class FlowsView extends LitElement {
     this.flows = [];
     this.pageRows = [];
     this.selectionQuery = undefined;
+    this.groupCount = undefined;
     this.sortedOffPage.clear();
     this.triggeringFlowId = null;
     this.table.data = [];
@@ -1883,9 +1895,13 @@ export class FlowsView extends LitElement {
         id: flow.id,
         name: flow.name || 'Untitled flow',
         presetValue: presetId || 'custom',
-        presetLabel: presetId
-          ? presetNames[presetId] || 'From a preset'
-          : 'Custom flow',
+        presetLabel: this.paged?.shared(flow)
+          ? 'Shared'
+          : this.paged && flow.is_preset
+            ? 'Saved preset'
+            : presetId
+              ? presetNames[presetId] || 'From a preset'
+              : 'Custom flow',
         icon: flow.icon || 'diagram-3',
         description: flow.description?.trim() || '',
         detailUrl: `/console/flows/${encodeURIComponent(flow.id)}`,
@@ -2027,7 +2043,7 @@ export class FlowsView extends LitElement {
    */
   private getRowActions(row: FlowListRow): ResourceAction[] {
     if (this.showingFlowSnapshot) return [];
-    return actionsFor('flow', flowActionResource(row), {
+    const actions = actionsFor('flow', flowActionResource(row), {
       includeOpen: true,
       busy: this.triggeringFlowId === row.id,
       onRun: () => void this.triggerRun(row),
@@ -2040,6 +2056,21 @@ export class FlowsView extends LitElement {
         ? () => this.openLifecycle('restore', [row])
         : undefined,
     }).filter((action) => this.permitted(action.id));
+    if (!this.paged) return actions;
+    if (this.paged.shared(row.source))
+      return actions.filter(({ id }) => id === 'open');
+    if (!row.source.is_preset) return actions;
+    const preset = actions.filter(({ id }) =>
+      ['open', 'edit', 'delete', 'restore'].includes(id)
+    );
+    if (row.status !== 'retired' && this.paged.can('create_flows'))
+      preset.splice(1, 0, {
+        id: 'use-preset',
+        label: 'Use preset',
+        icon: 'plus',
+        href: '/console/flows/new?preset_id=' + encodeURIComponent(row.id),
+      });
+    return preset;
   }
 
   private permitted(id: string): boolean {
@@ -2109,107 +2140,78 @@ export class FlowsView extends LitElement {
   }
 
   /**
-   * What the whole selection can be asked to do.
-   *
-   * The bar used to offer Pause, Resume and Delete whatever was selected, so
-   * a selection of paused flows was still offered Pause. It now keeps only
-   * what every selected flow offers, which for a mixed selection is Delete:
-   * "resume all" over a mix has to be a selection of the paused ones, and the
-   * filter bar is one click away. The bar carries pause, resume and delete
-   * only: Edit is a per-row link with an href fallback, so it would otherwise
-   * survive the intersection and fall through to pause.
+   * The server reviews every selected ID and lists ineligible rows separately.
+   * Delete and the classic bar still require every row to offer the action.
    */
   private get bulkActions(): BulkAction[] {
+    const picked = this.selection.selectedItems;
+    if (!picked.length) return [];
+    let actions: ResourceAction[];
     if (this.paged) {
       const { pager } = this.paged;
       if (
         !pager.ready ||
         pager.pageFailed ||
-        this.selection.selectedItems.some((row) => this.paged!.busy(row.id))
+        picked.some((row) => this.paged!.busy(row.id))
       )
         return [];
+      const sets = picked.map((row) => this.getRowActions(row));
+      const available = new Map<string, ResourceAction>();
+      for (const set of sets) {
+        for (const action of set)
+          if (!action.disabled) available.set(action.id, action);
+      }
+      actions = ['pause', 'resume', 'retire', 'restore']
+        .map((id) => available.get(id))
+        .filter((action): action is ResourceAction => !!action);
+      const remove = intersectActions(sets).find(({ id }) => id === 'delete');
+      if (remove) actions.push(remove);
+    } else {
+      const sets = picked.map((row) =>
+        actionsFor('flow', flowActionResource(row), {
+          onToggleEnabled: () => {},
+          onDelete: () => {},
+        })
+      );
+      actions = intersectActions(sets).filter(
+        ({ id }) => id in FLOW_BULK_ACTION_IDS
+      );
     }
-    const sets = this.selection.selectedItems.map((row) =>
-      actionsFor('flow', flowActionResource(row), {
-        onToggleEnabled: () => {},
-        onDelete: () => {},
-      })
-    );
-    const lifecycle: BulkAction[] = [];
-    const picked = this.selection.selectedItems;
-    if (this.paged && picked.length && this.permitted('retire')) {
-      // Both go through the selection review, which freezes the list.
-      if (picked.every((row) => row.status === 'retired'))
-        lifecycle.push({
-          id: 'restore',
-          label: 'Restore',
-          icon: 'arrow-counterclockwise',
-        });
-      else if (picked.every((row) => row.status !== 'retired'))
-        lifecycle.push({ id: 'retire', label: 'Retire', icon: 'archive' });
-    }
-    const shared: BulkAction[] = intersectActions(sets)
-      .filter(
-        (action) =>
-          action.id in FLOW_BULK_ACTION_IDS && this.permitted(action.id)
-      )
-      .map((action) => ({
-        id: action.id,
-        label: action.label,
-        icon: action.icon,
-        // Pause is neutral on a row, amber in a bar of two over a selection.
-        variant: (action.id === 'pause'
-          ? 'warning'
-          : action.variant) as BulkAction['variant'],
-      }));
-    return [...shared, ...lifecycle];
+    return actions.map(({ id, label, icon, variant }) => ({
+      id,
+      label,
+      icon,
+      variant: (id === 'pause' ? 'warning' : variant) as BulkAction['variant'],
+    }));
   }
 
   /**
-   * Retire or restore through the selection review: the server freezes the
-   * exact flows and revisions, then reports a receipt for each.
+   * Freeze the selected flows and revisions before any lifecycle change.
    */
   private openLifecycle(
-    action: Extract<WorkAction, 'retire' | 'restore'>,
-    rows: FlowListRow[]
+    action: Exclude<WorkAction, 'stop'>,
+    rows: FlowListRow[],
+    bulk = false
   ): void {
     const dialog = this.renderRoot.querySelector<WorkSelectionDialog>(
       'work-selection-dialog.flat'
     );
-    if (!dialog || !rows.length) return;
+    const paged = this.paged;
+    if (!dialog || !rows.length || !paged) return;
+    const { filters, range } = this.query;
     const ids = rows.map((row) => row.id);
-    const request = (target = ids) => ({
-      kind: 'flow' as const,
-      action,
-      scope: { type: 'ids' as const, ids: target },
-      exclude_ids: [],
-    });
-    const many = rows.length !== 1;
     dialog.open({
-      kind: 'flow',
-      action,
-      title: `${action === 'retire' ? 'Retire' : 'Restore'} ${many ? 'flows' : 'flow'}`,
-      verb: action === 'retire' ? 'Retire' : 'Restore',
-      noun: { one: 'flow', many: 'flows' },
-      sentence:
-        action === 'retire'
-          ? 'Nothing starts them any more, manual runs and retries included. Runs in progress finish, their history stays, and Restore returns them paused.'
-          : 'They return paused and start again only after Resume.',
-      scopes: [
-        {
-          id: 'ids',
-          label: many ? `${rows.length} selected flows` : rows[0].name,
-          count: rows.length,
-          names: rows.map((row) => row.name),
-          request: () => request(),
-        },
-      ],
-      receipts: {
-        applied: action === 'retire' ? 'Retired' : 'Restored, paused',
-        already: 'Already in this state',
-        blocked: 'Blocked',
-      },
-      retry: (target) => request(target),
+      ...selectedFlowReview(action, rows),
+      isCurrent: () =>
+        this.isConnected &&
+        this.paged === paged &&
+        !this.groupBy &&
+        paged.can('edit_flows') &&
+        filters === this.filters &&
+        range === this.range &&
+        (!bulk ||
+          (ids.length === this.selection.count &&
+            ids.every((id) => this.selection.isSelected(id)))),
       done: (progress) => {
         if (!progress.counts.applied) return;
         this.selection.clear();
@@ -2237,8 +2239,10 @@ export class FlowsView extends LitElement {
   }
 
   private setGrouping(value: FlowGroupBy | ''): void {
+    // A different grouping partitions the same count. A cache hit can leave
+    // both numbers unchanged, so there may be no new count event.
     this.groupBy = value;
-    this.groupCount = undefined;
+    if (!value) this.groupCount = undefined;
     this.selection.clear();
     try {
       if (value) localStorage.setItem(GROUPING_KEY, value);
@@ -2303,8 +2307,14 @@ export class FlowsView extends LitElement {
 
   private async handleBulkAction(actionId: string): Promise<void> {
     if (!this.bulkActions.some((action) => action.id === actionId)) return;
-    if (actionId === 'retire' || actionId === 'restore') {
-      this.openLifecycle(actionId, this.selection.selectedItems);
+    if (
+      this.paged &&
+      (actionId === 'retire' ||
+        actionId === 'restore' ||
+        actionId === 'pause' ||
+        actionId === 'resume')
+    ) {
+      this.openLifecycle(actionId, this.selection.selectedItems, true);
       return;
     }
     const connection = this.connection;
@@ -2505,6 +2515,7 @@ export class FlowsView extends LitElement {
     const grouped = this.groupBy !== '';
     return html`<console-route-skeleton
         class="paged"
+        ?grouped=${grouped}
         .shape=${{ ...shape, columns: undefined, tools: undefined, filters: [] }}
         .busy=${grouped ? !this.groupCount : !pager.ready && !pager.pageFailed}
         .empty=${grouped ? false : empty && !this.hasActiveFilters}
@@ -2740,6 +2751,10 @@ export class FlowsView extends LitElement {
   }
 
   private statCell(row: FlowListRow, column: ListColumn<FlowListRow>): unknown {
+    if (this.paged?.shared(row.source)) {
+      if (column.id === 'last_run') return 'Last run unavailable';
+      if (column.numeric) return '—';
+    }
     if (!row.countsFromServer && column.numeric) return '—';
     if (column.id === 'last_run' && !row.lastRun && !row.lastRunAt)
       return row.source.execution_stats?.total_execs === 0
@@ -2784,10 +2799,15 @@ export class FlowsView extends LitElement {
               return html`<td class="state">
                 ${pending === undefined ? column.cell(row) : html`<sl-badge class="status-chip" pill variant="neutral">${pending ? 'Resuming…' : 'Pausing…'}</sl-badge>`}
               </td>`;
-            case 'trigger':
+            case 'trigger': {
+              const label =
+                row.source.is_preset || paged.shared(row.source)
+                  ? row.presetLabel
+                  : 'Trigger';
               return html`<td class="trigger" title=${row.triggerTitle}>
-                ${this.phone ? 'Trigger · ' : ''}${row.triggerLabel}
+                ${this.phone ? label + ' · ' : ''}${row.triggerLabel}
               </td>`;
+            }
             default:
               return html`<td
                 class=${column.numeric ? 'numeric' : 'last'}
@@ -3892,7 +3912,12 @@ export class FlowsView extends LitElement {
     try {
       await deleteFlow(presetId);
       if (connection !== this.connection) return;
-      this.paged?.invalidate();
+      const groups = this.renderRoot.querySelector('console-flow-groups');
+      if (groups) groups.presetRemoved();
+      else {
+        this.invalidateGrouped();
+        this.paged?.invalidate();
+      }
     } catch (error) {
       showToast(
         error instanceof Error && error.message

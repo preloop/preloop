@@ -696,17 +696,33 @@ class CRUDFlow(CRUDBase[models.Flow]):
 
     # -- Grouping, retirement and dependencies (console work-02) ------------
 
-    def grouping_rows(self, db: Session, *, account_id: Any) -> List[models.Flow]:
-        """The account's own flows with only the columns grouping reads.
+    def grouping_rows(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        include_shared: bool = False,
+        ids: list[Any] | None = None,
+    ) -> List[models.Flow]:
+        """Project just the columns used by grouping and selection.
 
         Args:
             db: Database session.
             account_id: Account whose flows and saved presets are listed.
+            include_shared: Include visible shares for the catalogue only.
+            ids: Restrict the projection to a selection or receipt page.
 
         Returns:
             Flows ordered by name then id.
         """
-        return (
+        owned = self.model.account_id == account_id
+        if include_shared:
+            from preloop.plugins.account_hooks import VISIBLE_FLOW, extra_visible_ids
+
+            shared = extra_visible_ids(db, account_id, VISIBLE_FLOW)
+            if shared:
+                owned = or_(owned, self.model.id.in_(shared))
+        query = (
             db.query(self.model)
             .options(
                 load_only(
@@ -727,25 +743,26 @@ class CRUDFlow(CRUDBase[models.Flow]):
                     raiseload=True,
                 )
             )
-            .filter(
-                self.model.account_id == account_id,
-                self.model.builtin_agent.is_(False),
-            )
-            .order_by(func.lower(self.model.name), self.model.id)
-            .all()
+            .filter(owned, self.model.builtin_agent.is_(False))
         )
+        if ids is not None:
+            query = query.filter(self.model.id.in_(ids))
+        return query.order_by(func.lower(self.model.name), self.model.id).all()
 
-    def names_by_id(self, db: Session, *, ids: List[Any]) -> dict[str, str]:
-        """Flow (or preset) names for a set of ids, in one query."""
-        unique = [value for value in dict.fromkeys(ids) if value]
-        if not unique:
-            return {}
-        rows = (
-            db.query(self.model.id, self.model.name)
-            .filter(self.model.id.in_(unique))
+    def catalogue_presets(self, db: Session, *, account_id: UUID) -> list[models.Flow]:
+        """Load global and account preset labels for authorization and search."""
+        return (
+            db.query(self.model)
+            .options(load_only(self.model.id, self.model.account_id, self.model.name))
+            .filter(
+                self.model.is_preset.is_(True),
+                self.model.builtin_agent.is_(False),
+                or_(
+                    self.model.account_id.is_(None), self.model.account_id == account_id
+                ),
+            )
             .all()
         )
-        return {str(row.id): row.name for row in rows}
 
     def dependents(self, db: Session, *, flow: models.Flow) -> List[models.Flow]:
         """Unretired flows of the same account that depend on ``flow``.

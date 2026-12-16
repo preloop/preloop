@@ -212,6 +212,8 @@ export interface WorkDialogOptions {
   stale?: boolean;
   /** Recheck a mounted page's scope before a review or a write. */
   isCurrent?: () => boolean;
+  /** Refresh a changed group from the list before choosing a new scope. */
+  reselect?: () => void;
   excluded?: readonly string[];
   /** Words for the receipts, by outcome. */
   receipts?: Partial<Record<WorkItemOutcome, string>>;
@@ -238,6 +240,9 @@ const FAILURES: ReadonlySet<WorkItemOutcome> = new Set([
 
 const REASONS: Record<string, string> = {
   no_permission: 'You do not have permission.',
+  preset: 'Saved preset. Use it to create a flow.',
+  shared_flow: 'Shared with this account. Only the owner can change it.',
+  scope_changed: 'No longer matches the selection.',
   not_owner: 'Only its owner can change it.',
   has_dependents: 'Move or pause affected flows first.',
   last_eligible_runner: 'The last runner some flows can use.',
@@ -452,8 +457,32 @@ export class WorkSelectionDialog extends LitElement {
     }
   }
 
+  private get flowCounts(): { selected: number; matched: number } | undefined {
+    const preview = this.preview;
+    if (
+      !preview ||
+      this.options?.kind !== 'flow' ||
+      this.request?.scope.type !== 'query'
+    )
+      return undefined;
+    const matched =
+      preview.eligible_count +
+      preview.blocked_count +
+      preview.already_count +
+      preview.changed_count;
+    return { selected: this.chosen()?.count ?? 0, matched };
+  }
+
   private async apply(): Promise<void> {
-    if (!this.preview || this.busy || this.expired || !this.current()) return;
+    const counts = this.flowCounts;
+    if (
+      !this.preview ||
+      this.busy ||
+      this.expired ||
+      (counts && counts.matched > counts.selected) ||
+      !this.current()
+    )
+      return;
     const generation = this.generation;
     const id = this.preview.id;
     this.busy = this.applying = true;
@@ -729,6 +758,11 @@ export class WorkSelectionDialog extends LitElement {
     const preview = this.preview!;
     const eligible = preview.eligible_count;
     const changed = preview.changed_count > 0;
+    const query = this.request?.scope.type === 'query';
+    const excluded = this.request?.exclude_ids.length ?? 0;
+    const counts = this.flowCounts;
+    const expanded = counts && counts.matched > counts.selected;
+    const reselect = expanded || (this.expired && query && !!options.reselect);
     const facts = [
       `${eligible.toLocaleString()} eligible`,
       `${preview.already_count.toLocaleString()} ${this.outcomeWord('already').toLowerCase()}`,
@@ -738,6 +772,9 @@ export class WorkSelectionDialog extends LitElement {
     return html`<h2 class="step-title" tabindex="-1">Review the exact list</h2>
       <p class="meta">Step 2 of 3 · ${facts.join(' · ')}</p>
       <p>${options.sentence}</p>
+      ${counts ? html`<p class="meta">${this.chosen()?.label}${excluded ? ' · ' + excluded.toLocaleString() + ' excluded' : ''}</p>` : nothing}
+      ${counts && counts.matched < counts.selected ? html`<p role="status">${counts.matched.toLocaleString()} of ${counts.selected.toLocaleString()} selected flows still match.</p>` : nothing}
+      ${expanded ? html`<p class="error" role="alert">More flows match than you selected. Select again.</p>` : nothing}
       ${options.kind === 'run' ? html`<p class="meta">${this.request?.scope.type === 'ids' ? 'Only the selected attempts' : this.chosen()?.label + ' · All matching pages'}${!eligible ? ' · No eligible attempts to stop' : ''}</p>` : nothing}
       ${
         changed
@@ -779,34 +816,46 @@ export class WorkSelectionDialog extends LitElement {
           ${this.uncertain ? 'Close' : 'Cancel'}
         </button>
         ${
-          !eligible && !changed && !this.expired && options.kind === 'run'
+          reselect
             ? html`<button
                 type="button"
-                class="btn primary confirm"
-                @click=${() => this.close()}
+                class="btn primary"
+                ?disabled=${this.busy}
+                @click=${() => {
+                  this.close();
+                  options.reselect?.();
+                }}
               >
-                Done
+                Select again
               </button>`
-            : changed || this.expired
+            : !eligible && !changed && !this.expired && options.kind === 'run'
               ? html`<button
                   type="button"
-                  class="btn primary"
-                  ?disabled=${this.busy}
-                  @click=${() => {
-                    void this.review(this.request);
-                  }}
-                >
-                  Review again
-                </button>`
-              : html`<button
-                  type="button"
                   class="btn primary confirm"
-                  ?disabled=${this.busy || !eligible}
-                  @click=${() => void this.apply()}
+                  @click=${() => this.close()}
                 >
-                  ${this.uncertain ? 'Resume' : options.verb}
-                  ${eligible.toLocaleString()} ${this.word(eligible)}
+                  Done
                 </button>`
+              : changed || this.expired
+                ? html`<button
+                    type="button"
+                    class="btn primary"
+                    ?disabled=${this.busy}
+                    @click=${() => {
+                      void this.review(this.request);
+                    }}
+                  >
+                    Review again
+                  </button>`
+                : html`<button
+                    type="button"
+                    class="btn primary confirm"
+                    ?disabled=${this.busy || !eligible}
+                    @click=${() => void this.apply()}
+                  >
+                    ${this.uncertain ? 'Resume' : options.verb}
+                    ${eligible.toLocaleString()} ${this.word(eligible)}
+                  </button>`
         }
       </div>`;
   }
