@@ -1,0 +1,118 @@
+"""Management-tool proposal lifecycle. No machine decision entry point."""
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy.orm import Session
+
+from preloop.config import settings
+from preloop.models import models
+from preloop.models.crud import policy_proposal as queue
+from preloop.schemas.management_tools import Change
+from preloop.services.dynamic_mcp_server import UserContext
+from preloop.services.policy import export_current_policy
+from preloop.services.policy_changes import (
+    RANK,
+    base_digest,
+    canonical,
+    digest,
+    prepare,
+)
+from preloop.services.policy_replay import replay
+
+
+def display(row: models.PolicyProposal) -> dict[str, Any]:
+    """Project only the review, never the stored import or session identifier."""
+    return dict(
+        id=str(row.id),
+        kind="policy_change",
+        status=row.status,
+        proposer=row.proposer,
+        decided_by=str(row.decided_by) if row.decided_by else None,
+        expires_at=row.expires_at.isoformat(),
+        console_url=f"{(settings.preloop_url or '').rstrip('/')}/console/policies?proposal={row.id}",
+        **row.review,
+    )
+
+
+def manage(db: Session, caller: UserContext, name: str, args: dict[str, Any]) -> Any:
+    """Bind history to the user and authenticated machine, never caller input."""
+    account = UUID(caller.account_id)
+    actor = UUID(str(caller.user_id))
+    proposer = {
+        key: str(value)
+        for key in (
+            "user_id",
+            "api_key_id",
+            "managed_agent_id",
+            "oauth_client_id",
+            "runtime_principal_id",
+            "flow_id",
+        )
+        if (value := getattr(caller, key, None))
+    }
+    author = digest(proposer)
+    if name == "list_policy_proposals":
+        return [
+            display(row)
+            for row in queue.page(
+                db,
+                account,
+                author=author,
+                offset=args.get("offset", 0),
+                limit=args.get("limit", 50),
+            )
+        ]
+    expected_base = None
+    if args.get("proposal_id"):
+        if (
+            name not in ("simulate_policy", "get_policy_proposal")
+            or args.get("yaml")
+            or args.get("operations")
+        ):
+            raise ValueError("Choose only one policy source")
+        queue.expire(db, account)
+        row = queue.fetch(db, account, UUID(str(args["proposal_id"])), author=author)
+        if not row:
+            raise ValueError("Proposal unavailable")
+        if name == "get_policy_proposal":
+            return display(row)
+        expected_base = row.base_digest
+        args = {**args, "yaml": canonical(row.patch)}
+    if name not in ("propose_policy_change", "simulate_policy"):
+        raise ValueError("Proposal unavailable")
+    current = export_current_policy(db, account_id=account, include_credentials=False)
+    if expected_base and expected_base != base_digest(current):
+        raise ValueError("Policy changed since this proposal. Request a fresh diff.")
+    if (
+        name == "simulate_policy"
+        and args.get("yaml") is None
+        and args.get("operations") is None
+    ):
+        return replay(db, account, actor, current, None, args.get("limit", 50))
+    change = Change.model_validate(
+        {k: v for k, v in args.items() if k in ("yaml", "operations")}
+    )
+    effective, patch, review = prepare(db, account, actor, current, change)
+    simulation = replay(db, account, actor, current, effective, args.get("limit", 50))
+    if name == "simulate_policy":
+        return simulation
+    review["simulation"] = simulation
+    if any(RANK[c["before"]] > RANK.get(c["after"], 0) for c in simulation["changes"]):
+        review["summary"]["loosens"] = True
+    row = queue.create(
+        db,
+        account_id=account,
+        proposer=proposer,
+        author=author,
+        base_digest=base_digest(current),
+        patch=patch.model_dump(mode="json", exclude_none=True),
+        review=review,
+        expires_at=datetime.now(UTC) + timedelta(hours=24),
+    )
+    result = display(row)
+    from preloop.services.policy_proposal_delivery import notify
+
+    notify(db, row, result["console_url"])
+    return result

@@ -9,6 +9,8 @@ This module provides API endpoints for declarative policy-as-code management:
 """
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Annotated, Any, Callable, Dict, List, Literal, Optional
 from uuid import UUID
@@ -25,6 +27,7 @@ from fastapi import (
 )
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import get_current_active_user
@@ -55,6 +58,7 @@ from preloop.services.model_content_policy import (
     serialize_model_io_rules,
     upsert_model_io_rule,
 )
+from preloop.services.policy.loader import policy_write_conflict
 from preloop.services.policy.schema import (
     PIIDetectorConfig,
     SensitiveDataDetectorsConfig,
@@ -659,6 +663,21 @@ def _record_applied_version(
         return None
 
 
+@contextmanager
+def handle_policy_contention() -> Iterator[None]:
+    """Let request teardown roll back contention without consuming a proposal."""
+    try:
+        yield
+    except DBAPIError as exc:
+        if not policy_write_conflict(exc):
+            raise
+        raise HTTPException(
+            409,
+            "Another policy update is in progress. Try again.",
+            headers={"Retry-After": "1"},
+        ) from exc
+
+
 @router.post(
     "/policies/upload",
     response_model=PolicyImportResult,
@@ -800,14 +819,15 @@ async def upload_policy(
 
     # Apply the policy
     applier = PolicyApplier(db, account_id=account.id, actor_id=current_user.id)
-    result = await run_in_threadpool(
-        applier.apply,
-        policy,
-        **({"prune": True} if prune else {}),
-        dry_run=dry_run,
-        resolve_env=False,
-        skip_missing_servers=skip_missing_servers,
-    )
+    with handle_policy_contention():
+        result = await run_in_threadpool(
+            applier.apply,
+            policy,
+            **({"prune": True} if prune else {}),
+            dry_run=dry_run,
+            resolve_env=False,
+            skip_missing_servers=skip_missing_servers,
+        )
     result.warnings = validation_result.warnings + result.warnings
 
     if not result.success:
