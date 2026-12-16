@@ -378,7 +378,9 @@ export class SecurityView extends LitElement {
               required
               password-toggle
             ></sl-input>
-            <sl-button variant="primary" type="submit"
+            <sl-button
+              variant=${isNewConsole() ? 'default' : 'primary'}
+              type="submit"
               >Change password</sl-button
             >
             ${
@@ -415,10 +417,11 @@ export class SecurityView extends LitElement {
         <div class="main-column">
           ${!isNewConsole() ? this.passwordForm() : ''}
           <mfa-card
+            ?quiet=${isNewConsole()}
             id="second-factor"
             @factor-changed=${() => this.sections.refreshSecurity()}
           ></mfa-card>
-          <sign-in-policy-card></sign-in-policy-card>
+          <sign-in-policy-card ?quiet=${isNewConsole()}></sign-in-policy-card>
           ${
             this.passkeysEnabled
               ? html`
@@ -461,7 +464,7 @@ export class SecurityView extends LitElement {
                           : html`<p><em>No passkeys registered yet.</em></p>`
                       }
                       <sl-button
-                        variant="primary"
+                        variant=${isNewConsole() ? 'default' : 'primary'}
                         ?loading="${this.passkeyBusy}"
                         @click="${this.handleAddPasskey}"
                         >Add passkey</sl-button

@@ -1,5 +1,5 @@
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
-import { customElement, state } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 import {
   fetchWithAuth,
   getFeatures,
@@ -44,6 +44,8 @@ interface Policy {
 
 @customElement('sign-in-policy-card')
 export class SignInPolicyCard extends LitElement {
+  /** On a page with its own primary, Save is a plain button. */
+  @property({ type: Boolean }) quiet = false;
   @state() private available = false;
   @state() private data: Policy | null = null;
   @state() private policy: Policy['policy'] = 'off';
@@ -249,7 +251,10 @@ export class SignInPolicyCard extends LitElement {
                   device pairing and channel identity. They do not require
                   console step-up.
                 </p>
-                <sl-button type="submit" variant="primary" ?loading=${this.busy}
+                <sl-button
+                  type="submit"
+                  variant=${this.quiet ? 'default' : 'primary'}
+                  ?loading=${this.busy}
                   >Save policy</sl-button
                 >
               </form>

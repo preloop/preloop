@@ -1,5 +1,5 @@
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
-import { customElement, state } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 import qrcode from 'qrcode-generator';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/input/input.js';
@@ -14,6 +14,11 @@ export class MfaCard extends LitElement {
   @state() private enabled = false;
   @state() private needsSetup = false;
   @state() private removalBlocked = false;
+  /**
+   * On a settings page with its own primary, the resting action is a plain
+   * button. In-progress steps (confirm, done) stay primary.
+   */
+  @property({ type: Boolean }) quiet = false;
   @state() private enrollmentAvailable = true;
   @state() private remaining = 0;
   @state() private loaded = false;
@@ -379,7 +384,7 @@ export class MfaCard extends LitElement {
                             continue to work.
                           </p>
                           <sl-button
-                            variant="primary"
+                            variant=${this.quiet ? 'default' : 'primary'}
                             ?loading=${this.busy}
                             @click=${this.start}
                             >Set up authenticator app</sl-button
