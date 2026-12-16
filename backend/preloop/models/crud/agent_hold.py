@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -76,3 +77,24 @@ def stage_receipts(db: Session, row: models.AgentHold) -> None:
     row.receipts = receipts
     row.status = "committed"
     db.flush()
+
+
+def conversation_decisions(
+    db: Session, thread: models.FlowConversation, *, offset: int, limit: int
+) -> list[models.AgentHold]:
+    """Return only the owner's journal for this account and hosted conversation."""
+    hold = models.AgentHold
+    return list(
+        db.scalars(
+            select(hold)
+            .where(
+                hold.account_id == thread.account_id,
+                hold.user_id == thread.owner_user_id,
+                hold.payload["agent_id"].astext == "preloop_agent",
+                hold.payload["conversation_id"].astext == str(thread.id),
+            )
+            .order_by(hold.created_at.desc(), hold.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+    )

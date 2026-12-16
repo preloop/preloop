@@ -79,6 +79,17 @@ function opted(slot: LoadingSlot): LoadingRenderer | null {
       () => Router.go(path)
     );
   }
+  if (path === '/console/audit') {
+    return consoleLoadingRenderer(
+      () => ({
+        heading: 'Audit log',
+        state: 'Trace calls, decisions and changes in this account.',
+        filters: ['Search audit log', 'Time range'],
+        columns: [{ label: 'Event' }, { label: 'Actor' }, { label: 'Time' }],
+      }),
+      () => Router.go(path)
+    );
+  }
   if (path === '/console/audit/records') {
     return consoleLoadingRenderer(
       () => ({
@@ -102,6 +113,22 @@ function opted(slot: LoadingSlot): LoadingRenderer | null {
           { label: 'Decided', href: '/console/inbox?state=decided' },
         ],
         columns: [{ label: 'Request' }, { label: 'State' }],
+      }),
+      () => Router.go(path)
+    );
+  }
+  if (legacy === '/console/flows/executions') {
+    return consoleLoadingRenderer(
+      () => ({
+        heading: 'Runs',
+        tabs: ['Flow', 'Outcome', 'Cause'].map((label) => ({
+          label,
+          href: '/console/runs?group=' + label.toLowerCase(),
+        })),
+        filters: ['Search subject or flow', 'Filters'],
+        columns: ['Group', 'Runs', 'Latest subject', 'Estimated spend'].map(
+          (label) => ({ label })
+        ),
       }),
       () => Router.go(path)
     );

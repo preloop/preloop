@@ -11,7 +11,7 @@
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
-import '@shoelace-style/shoelace/dist/components/badge/badge.js';
+import { statusBadge, type StatusTone } from '../utils/status-badge';
 import type SlDialog from '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import {
   applySelection,
@@ -260,7 +260,7 @@ const OUTCOME_WORDS: Record<WorkItemOutcome, string> = {
   rejected: 'Rejected',
 };
 
-function variantOf(outcome: WorkItemOutcome): string {
+function variantOf(outcome: WorkItemOutcome): StatusTone {
   if (outcome === 'failed' || outcome === 'rejected') return 'danger';
   if (outcome === 'changed' || outcome === 'blocked') return 'warning';
   if (outcome === 'applied' || outcome === 'eligible') return 'success';
@@ -617,9 +617,7 @@ export class WorkSelectionDialog extends LitElement {
             : nothing
         }</span
       >
-      <sl-badge class="chip" pill variant=${variantOf(outcome)}
-        >${this.outcomeWord(outcome)}</sl-badge
-      >
+      ${statusBadge(this.outcomeWord(outcome), variantOf(outcome))}
     </li>`;
   }
 
@@ -815,7 +813,7 @@ export class WorkSelectionDialog extends LitElement {
         font-size: var(--console-text-card-title);
         font-weight: 600;
       }
-      h2:focus {
+      h2[tabindex='-1']:focus {
         outline: none;
       }
       h3 {

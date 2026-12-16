@@ -107,6 +107,7 @@ def _query_ids(db: Session, user: Any, kind: str, scope: Any) -> List[Any]:
             user,
             as_of=scope.as_of,
             search=filters.get("search"),
+            flow_id=filters.get("flow_id"),
             runner_id=filters.get("runner_id"),
             tracker_id=filters.get("tracker_id"),
             status=_as_list(filters.get("status")),
@@ -200,6 +201,15 @@ def _run_items(
         ids=ids,
         owner_user_id=own_work_user_id(db, user),
     )
+    if console_groups.get_authorizer() is not None:
+        viewable = console_groups.filter_viewable(
+            db,
+            user,
+            console_groups.VISIBLE_FLOW,
+            crud_flow.grouping_rows(db, account_id=user.account_id),
+        )
+        visible_ids = {flow.id for flow in viewable}
+        rows = [row for row in rows if row[2] in visible_ids]
     by_id = {row[0]: row for row in rows}
     items = []
     for target in ids:
@@ -207,6 +217,7 @@ def _run_items(
         if row is None:
             continue
         run_id, status, _flow_id, flow_name, subject = row
+        reason: str | None
         if not permitted:
             outcome, reason = "blocked", "no_permission"
         elif str(status).upper() in TERMINAL:
@@ -263,6 +274,7 @@ def _flow_items(
         flow = rows.get(target)
         if flow is None or target not in visible:
             continue
+        reason: str | None
         if not permitted:
             outcome, reason = "blocked", "no_permission"
         else:
@@ -339,6 +351,7 @@ def _runner_items(
         runner = rows.get(target)
         if runner is None:
             continue
+        reason: str | None
         if not permitted:
             outcome, reason = "blocked", "no_permission"
         else:
@@ -452,6 +465,10 @@ def _apply_flow(
     )
     if flow is None:
         return "failed", "not_found"
+    if not console_groups.filter_viewable(
+        db, user, console_groups.VISIBLE_FLOW, [flow]
+    ):
+        return "rejected", "no_permission"
     if str(flow.config_revision) != str(item.revision):
         return "changed", "revision_changed"
     outcome, reason = _flow_outcome(db, flow, selection.action)
@@ -491,6 +508,10 @@ def _apply_runner(
     )
     if runner is None:
         return "failed", "not_found"
+    if not console_groups.filter_viewable(
+        db, user, console_groups.VISIBLE_RUNNER, [runner]
+    ):
+        return "rejected", "no_permission"
     if str(runner.registered_by_user_id) != str(user.id):
         return "rejected", "not_owner"
     if str(runner.revision) != str(item.revision):
@@ -527,6 +548,17 @@ async def _stop_runs(
         )
         if execution is None:
             results[item.id] = ("failed", "not_found")
+            continue
+        flow = crud_flow.get(db, id=str(execution.flow_id), account_id=user.account_id)
+        owner = own_work_user_id(db, user)
+        if (
+            flow is None
+            or (owner is not None and flow.created_by_user_id != owner)
+            or not console_groups.filter_viewable(
+                db, user, console_groups.VISIBLE_FLOW, [flow]
+            )
+        ):
+            results[item.id] = ("rejected", "no_permission")
             continue
         if str(execution.status).upper() in TERMINAL:
             results[item.id] = ("already", "already_finished")
@@ -577,6 +609,8 @@ def apply(
     if selection is None:
         raise SelectionError(404, "Selection not found")
     selection = crud_work_selection.lock(db, selection_id=selection.id)
+    if selection is None:
+        raise SelectionError(404, "Selection not found")
     if selection.idempotency_key is not None:
         if selection.idempotency_key != idempotency_key:
             db.rollback()
@@ -605,6 +639,7 @@ def apply(
         )
         if not batch:
             break
+        decisions: dict[Any, tuple[str, str | None]]
         if not holds_permission(db, user, permission):
             decisions = {item.id: ("rejected", "no_permission") for item in batch}
         elif selection.kind == "run":
@@ -627,6 +662,8 @@ def apply(
             _audit(db, user, selection, item, outcome, reason)
         db.commit()
     selection = crud_work_selection.lock(db, selection_id=selection.id)
+    if selection is None:
+        raise SelectionError(404, "Selection not found")
     return crud_work_selection.set_state(
         db, selection=selection, state="applied", applied_at=_now()
     )

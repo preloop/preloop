@@ -120,14 +120,18 @@ const journeys = (frame: Frame): Journey[] => {
       source: modern ? undefined : '/flows',
       link: 'a[href="/console' + runs + '"]',
       leaf: 'flow-executions-view',
-      useful: '.row-link',
-      list: '.execution-row,.execution-summary',
-      api: /^(flows\/executions|runs)$/,
+      useful: modern ? '.group .name' : '.row-link',
+      list: modern
+        ? '.group[data-anchor]'
+        : '.execution-row,.execution-summary',
+      api: modern ? /^runs(?:\/groups)?$/ : /^flows\/executions$/,
     },
     {
       name: 'Run detail',
       source: runs,
-      link: 'flow-executions-view .row-link',
+      link: modern
+        ? 'console-runs-page .member a.case'
+        : 'flow-executions-view .row-link',
       leaf: 'flow-execution-view',
       useful: modern
         ? '[data-testid=case-facts] span'
@@ -304,6 +308,17 @@ async function localOnly(context: Awaited<ReturnType<Browser['newContext']>>) {
 
 async function control(page: Page, journey: Journey): Promise<Locator> {
   let links = page.locator(journey.link);
+  if (
+    journey.link.startsWith('console-runs-page ') &&
+    !(await links.filter({ visible: true }).count())
+  ) {
+    const group = page
+      .locator('console-runs-page .group button.toggle')
+      .first();
+    await group.waitFor();
+    if ((await group.getAttribute('aria-expanded')) === 'false')
+      await group.click();
+  }
   if (!journey.source) {
     // The phone has a bottom bar and a separate drawer. On larger screens
     // wait for the real sidebar before deciding whether a group needs opening.
@@ -366,7 +381,7 @@ async function exercise(page: Page, journey: Journey) {
   await rows.last().scrollIntoViewIfNeeded();
   const next = leaf
     .locator('table-pagination .next,button,sl-button')
-    .filter({ hasText: /^(Next|Load more|Show 50 more)/i })
+    .filter({ hasText: /^(Next|Load more|Show 50 more|Show more groups)/i })
     .or(leaf.locator('table-pagination .next'))
     .filter({ visible: true })
     .first();

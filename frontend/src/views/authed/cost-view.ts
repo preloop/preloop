@@ -1,3 +1,4 @@
+import '../../components/conversation-activity';
 import { keyed } from 'lit/directives/keyed.js';
 import {
   consoleHref,
@@ -1013,6 +1014,11 @@ export class CostView extends AuthedElement {
   }
 
   private openSpend(): void {
+    if (
+      isNewConsole() &&
+      new URLSearchParams(location.search).has('conversation_id')
+    )
+      return;
     if (location.pathname === '/console/spend/budgets') {
       // The editor fetches its own scoped policies. Do not fetch the
       // account-wide dashboard, unscoped policies or pricing context.
@@ -5063,6 +5069,11 @@ export class CostView extends AuthedElement {
     if (consoleSessionResolving() && !this.breakdownsStarted)
       return html`<view-header headerText="Spend"></view-header>`;
     const params = new URLSearchParams(location.search);
+    if (isNewConsole() && params.has('conversation_id'))
+      return html`<conversation-activity
+        section="spend"
+        .conversation=${params.get('conversation_id')}
+      ></conversation-activity>`;
     if (
       location.pathname === '/console/spend/budgets' ||
       (isNewConsole() && consolePanel(location.pathname, params) === 'budgets')

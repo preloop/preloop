@@ -127,6 +127,47 @@ describe('Runs grouped behind the personal switch', () => {
     );
   });
 
+  for (const key of ['flow', 'flow_id']) {
+    it(`keeps ${key} links scoped through failure counts and clearing`, async () => {
+      history.replaceState(
+        history.state,
+        '',
+        '?' + key + '=flow-a&status=FAILED'
+      );
+      const view = await mount(true);
+      await waitUntil(() =>
+        calls.some((url) => url.pathname.endsWith('/runs/count'))
+      );
+      for (const url of calls.filter((url) =>
+        url.pathname.includes('/runs/')
+      )) {
+        expect(url.searchParams.get('flow_id')).to.equal('flow-a');
+        expect(url.searchParams.has('started_after')).to.equal(false);
+        expect(url.searchParams.get('status')).to.equal('failed');
+      }
+      const root = page(view)!.shadowRoot!;
+      root
+        .querySelector<HTMLButtonElement>(
+          '[aria-label="Remove filter One flow"]'
+        )!
+        .click();
+      expect(new URLSearchParams(location.search).has(key)).to.equal(false);
+    });
+  }
+
+  it('shows the run skeleton before rows and totals arrive', async () => {
+    sinon.restore();
+    sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {});
+    sinon.stub(window, 'fetch').returns(new Promise<Response>(() => {}));
+    const view = await mount(true);
+    await waitUntil(() =>
+      page(view)?.shadowRoot?.querySelector('[data-skeleton-row]')
+    );
+    const root = page(view)!.shadowRoot!;
+    expect(root.querySelector('[data-skeleton-count]')).to.exist;
+    expect(root.querySelector('button.toggle')).to.equal(null);
+  });
+
   it('shows closed groups by flow with counts from the count call', async () => {
     const view = await mount(true);
     await waitUntil(
@@ -141,7 +182,13 @@ describe('Runs grouped behind the personal switch', () => {
     expect(names).to.deep.equal(['Review every pull request', 'CI triage']);
     for (const toggle of root.querySelectorAll('.toggle'))
       expect(toggle.getAttribute('aria-expanded')).to.equal('false');
-    expect(root.querySelector('h1')!.textContent).to.equal('Runs');
+    const heading = root.querySelector('h1')!;
+    expect(heading.textContent).to.equal('Runs');
+    heading.focus();
+    expect(getComputedStyle(heading).outlineStyle).to.equal('none');
+    view.style.setProperty('--console-hairline', 'currentColor');
+    const groupsList = root.querySelectorAll('.card > [role=listitem]');
+    expect(getComputedStyle(groupsList[1]).borderTopStyle).to.equal('solid');
     const groups = calls.find((url) => url.pathname.endsWith('/runs/groups'))!;
     expect(groups.searchParams.get('by')).to.equal('flow');
     expect(calls.some((url) => url.pathname.endsWith('/runs/count'))).to.equal(
@@ -192,6 +239,11 @@ describe('Runs grouped behind the personal switch', () => {
       'members render',
       { timeout: 4000 }
     );
+    const link = root.querySelector<HTMLAnchorElement>('.member a.case')!;
+    link.dispatchEvent(new PointerEvent('pointerdown'));
+    expect(link.classList.contains('pending')).to.equal(true);
+    link.dispatchEvent(new PointerEvent('pointercancel'));
+    expect(link.classList.contains('pending')).to.equal(false);
     const member = calls.find((url) => url.pathname.endsWith('/runs'))!;
     expect(member.pathname).to.contain('/runs/groups/flow/flow-a/runs');
     expect(member.searchParams.get('limit')).to.equal('50');

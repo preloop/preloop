@@ -98,3 +98,23 @@ def settle(db: Session, key: UUID, measured: Decimal | None) -> None:
     if entry and entry.measured is None:
         entry.measured = measured
     db.commit()
+
+
+def conversation_totals(
+    db: Session, thread: models.FlowConversation
+) -> tuple[Decimal, Decimal, int]:
+    """Separate confirmed spend from unsettled upper bounds across all attempts."""
+    ledger = models.AgentReservation
+    measured, reserved, count = db.execute(
+        select(
+            func.sum(ledger.measured),
+            func.sum(ledger.maximum).filter(ledger.measured.is_(None)),
+            func.count(ledger.id),
+        ).filter_by(
+            account_id=thread.account_id,
+            owner_user_id=thread.owner_user_id,
+            conversation_id=thread.id,
+            flow_id=thread.flow_id,
+        )
+    ).one()
+    return measured or Decimal(0), reserved or Decimal(0), count

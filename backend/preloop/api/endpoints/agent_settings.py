@@ -1,18 +1,19 @@
 """Authenticated eligibility and human-only management of the Preloop agent."""
 
 import hmac
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastmcp.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
 from preloop.models import models
-from preloop.models.crud import agent_hold
+from preloop.models.crud import agent_hold, agent_reservation, flow_conversation
 from preloop.models.crud import agent_settings as crud
 from preloop.models.db.session import get_db_session
 from preloop.services import agent_holds
@@ -220,3 +221,77 @@ def decide_agent_hold(
         raise HTTPException(
             409, "Access or the request changed. Review it again."
         ) from exc
+
+
+class ConversationSpend(BaseModel):
+    """Confirmed cost and the remaining reservations are distinct amounts."""
+
+    measured: Decimal
+    reserved: Decimal
+    requests: int
+
+
+class ConversationDecision(BaseModel):
+    """Only server-owned status and receipt identifiers leave the journal."""
+
+    action: str
+    status: str
+    requested_at: datetime
+    audit_ids: list[UUID]
+
+
+class ConversationDecisions(BaseModel):
+    """A bounded page of the signed-in owner's changes and holds."""
+
+    items: list[ConversationDecision]
+    next_offset: int | None
+
+
+@router.get("/conversations/{conversation_id}/{section}")
+def conversation_activity(
+    conversation_id: UUID,
+    section: Literal["spend", "decisions"],
+    response: Response,
+    offset: int = Query(0, ge=0),
+    authorization: str = Header(default=""),
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> ConversationSpend | ConversationDecisions:
+    """Follow a conversation link without broadening it to the whole account."""
+    agent.human(current_user, authorization)
+    response.headers["Cache-Control"] = "private, no-store"
+    state = agent.eligibility(db, current_user)
+    thread = flow_conversation.get(db, conversation_id, current_user.account_id)
+    if (
+        not thread
+        or thread.owner_user_id != current_user.id
+        or thread.flow_id != state["history_flow_id"]
+        or not state["can_cost" if section == "spend" else "can_decisions"]
+    ):
+        raise HTTPException(404, "Conversation unavailable.")
+    if section == "spend":
+        measured, reserved, count = agent_reservation.conversation_totals(db, thread)
+        return ConversationSpend(measured=measured, reserved=reserved, requests=count)
+
+    rows = agent_hold.conversation_decisions(db, thread, offset=offset, limit=51)
+    labels = {
+        "/api/v1/flows/{flow_id}": "Pause a flow",
+        "/api/v1/invitations": "Invite a person",
+    }
+    now = datetime.now(UTC)
+    return ConversationDecisions(
+        items=[
+            ConversationDecision(
+                action=labels.get(row.payload.get("template", ""), "Agent change"),
+                status="expired"
+                if row.status in {"held", "ready"} and row.expires_at <= now
+                else row.status,
+                requested_at=row.created_at.replace(tzinfo=UTC),
+                audit_ids=[UUID(entry["audit_id"]) for entry in row.receipts]
+                if state["can_audit"]
+                else [],
+            )
+            for row in rows[:50]
+        ],
+        next_offset=offset + 50 if len(rows) > 50 else None,
+    )

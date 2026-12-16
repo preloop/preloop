@@ -96,13 +96,19 @@ describe('console route loading renderer', () => {
     parent.remove();
   });
 
-  it('reserves the file rows and count on both Artifacts routes', async () => {
-    for (const path of ['/console/artifacts', '/console/audit/artifacts']) {
+  it('reserves rows and counts on the canonical and legacy lists', async () => {
+    for (const [path, title] of [
+      ['/console/artifacts', 'Artifacts'],
+      ['/console/audit/artifacts', 'Artifacts'],
+      ['/console/audit', 'Audit log'],
+      ['/console/runs', 'Runs'],
+      ['/console/flows/executions', 'Runs'],
+    ]) {
       const parent = pending(path, true);
       const view = parent.querySelector('console-route-skeleton')!;
       await view.updateComplete;
       expect(view.shadowRoot!.querySelector('h1')!.textContent).to.contain(
-        'Artifacts'
+        title
       );
       const table = view.shadowRoot!.querySelector('console-windowed-list')!;
       await table.updateComplete;
@@ -115,6 +121,9 @@ describe('console route loading renderer', () => {
   it('keeps route-loading for the old frame and other routes', () => {
     for (const [path, enabled] of [
       ['/console/flows', false],
+      ['/console/runs', false],
+      ['/console/flows/executions', false],
+      ['/console/audit', false],
       ['/console/agents', true],
     ] as const) {
       const parent = pending(path, enabled);

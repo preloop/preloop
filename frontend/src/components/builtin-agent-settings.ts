@@ -1,7 +1,7 @@
 /** The reserved agent and its human-only policy editors share one scoped read. */
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
-import '@shoelace-style/shoelace/dist/components/badge/badge.js';
+import { statusBadge } from '../utils/status-badge';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
 import { ApiError, fetchWithAuth } from '../api';
@@ -790,11 +790,6 @@ export class BuiltinAgentSettings extends LitElement {
     }
   }
 
-  private chip(text: string, variant = 'neutral'): unknown {
-    return html`<sl-badge class="chip" pill variant=${variant}
-      >${text}</sl-badge
-    >`;
-  }
   private item(title: string, detail: unknown, state?: unknown): unknown {
     return html`<div class="item row">
       <div>
@@ -813,7 +808,7 @@ export class BuiltinAgentSettings extends LitElement {
       name: row.display_title,
       href,
       facts: [
-        this.chip(
+        statusBadge(
           row.control?.turn_state === 'stopped'
             ? 'Stopped'
             : row.control?.turn_state === 'failed'
@@ -941,7 +936,7 @@ export class BuiltinAgentSettings extends LitElement {
         return this.item(
           title,
           'Emergency stop is active.',
-          this.chip('Refused')
+          statusBadge('Refused')
         );
       const allowed =
         this.management && (invite ? data.can_invite : data.can_pause);
@@ -949,21 +944,25 @@ export class BuiltinAgentSettings extends LitElement {
         return this.item(
           title,
           'Your access or tool set does not allow this.',
-          this.chip('Refused')
+          statusBadge('Refused')
         );
       if (!this.enabled)
-        return this.item(title, 'The Preloop agent is off.', this.chip('Off'));
+        return this.item(
+          title,
+          'The Preloop agent is off.',
+          statusBadge('Off')
+        );
       if (!data.hosted || !data.model)
         return this.item(
           title,
           'Check the default model.',
-          this.chip('Cannot tell yet')
+          statusBadge('Cannot tell yet')
         );
       if (!invite && id !== 'flow.pause')
         return this.item(
           title,
           'Open the page to check this action.',
-          this.chip('Cannot tell yet')
+          statusBadge('Cannot tell yet')
         );
       const held = invite || this.held.has(id);
       return this.item(
@@ -971,14 +970,14 @@ export class BuiltinAgentSettings extends LitElement {
         held
           ? 'Acts as you. Your OK is required.'
           : 'Uses your flow access. Other rules still apply.',
-        this.chip(held ? 'Held' : 'Allowed', held ? 'warning' : 'success')
+        statusBadge(held ? 'Held' : 'Allowed', held ? 'warning' : 'success')
       );
     };
     return html`<div>
       <h2>What this allows</h2>
       ${preview('person.invite', 'Invite a person')}
       ${preview('flow.pause', 'Pause a flow')}
-      ${this.item('Approve a request', 'Only a person can decide.', this.chip('Refused'))}
+      ${this.item('Approve a request', 'Only a person can decide.', statusBadge('Refused'))}
       <details>
         <summary>Try another call</summary>
         <select
@@ -1060,7 +1059,7 @@ export class BuiltinAgentSettings extends LitElement {
             <h2>Connections</h2>
             ${this.settingsButton(data)}
           </div>
-          ${this.item('Hosted runtime', 'OpenCode · Private conversations', this.chip(data.hosted ? 'Available' : 'Unavailable'))}
+          ${this.item('Hosted runtime', 'OpenCode · Private conversations', statusBadge(data.hosted ? 'Available' : 'Unavailable'))}
           ${this.item('Acts as you', 'Your permissions are checked again on every call.')}
           ${this.item('Tool set', (data.effective_tools ?? data.tools).length ? 'Management tools within your access' : 'No management tools')}
           ${this.item('Rollout', 'Eligible administrators in this account.')}
@@ -1314,7 +1313,7 @@ export class BuiltinAgentSettings extends LitElement {
                   <div><small>Identity</small><strong>Built in</strong></div>
                   <div>
                     <small>Account</small
-                    >${this.chip(data.enabled ? 'On' : 'Off', data.enabled ? 'success' : 'neutral')}
+                    >${statusBadge(data.enabled ? 'On' : 'Off', data.enabled ? 'success' : 'neutral')}
                   </div>
                   <div>
                     <small>Connection</small

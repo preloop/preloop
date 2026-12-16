@@ -288,6 +288,13 @@ def test_private_owner_and_fallback(
         changes={"new_console": True},
     )
     assert not agent.rollout(rig.db, other)
+    other_token = create_access_token({"sub": str(other.id)})
+    for section in ("spend", "decisions"):
+        result = rig.client.get(
+            f"/api/v1/agent/conversations/{row.id}/{section}",
+            headers={"Authorization": "Bearer " + other_token},
+        )
+        assert result.status_code == 404
     bind_user(rig.db, other)
     assert not crud_flow_execution.get(
         rig.db, id=row.execution_id, account_id=str(row.account_id)
@@ -465,6 +472,21 @@ async def test_release_injection_and_pause(
     assert audit.user_id == row.owner_user_id and CANARY not in str(audit.payload)
     replay = await bridge.invoke(caller, "preloop_call", change)
     assert replay["receipts"] == result["receipts"]
+    decisions = f"/api/v1/agent/conversations/{row.id}/decisions"
+    page = rig.client.get(decisions)
+    assert (
+        page.status_code == 200 and page.headers["cache-control"] == "private, no-store"
+    )
+    (decision,) = page.json()["items"]
+    assert decision["action"] == "Pause a flow"
+    assert decision["status"] == "committed"
+    assert decision["audit_ids"] == [audit.receipts[0]["audit_id"]]
+    assert CANARY not in page.text
+    assert rig.client.get(decisions, params={"offset": 1}).json()["items"] == []
+    assert (
+        rig.client.get(f"/api/v1/agent/conversations/{uuid4()}/decisions").status_code
+        == 404
+    )
 
 
 @pytest.mark.asyncio
@@ -597,6 +619,13 @@ async def test_separate_interactive_consent(rig: Fixture, approve: bool) -> None
     assert decision.status_code == 200, decision.text
     assert decision.json()["status"] == ("committed" if approve else "cancelled")
     assert rig.client.post(path, json=data).status_code == 404
+    history = rig.client.get(f"/api/v1/agent/conversations/{row.id}/decisions")
+    assert history.status_code == 200
+    assert "runtime_key_id" not in history.text and "digest" not in history.text
+    (item,) = history.json()["items"]
+    assert item["status"] == decision.json()["status"]
+    assert item["action"] == "Pause a flow"
+    assert len(item["audit_ids"]) == int(approve)
     assert rig.enabled(flow) is not approve
     assert row.turns == 1
 
@@ -961,3 +990,24 @@ def test_partial_recovery_keeps_hosted_stop_receipt(rig: Fixture) -> None:
     assert row.end_requested and not row.broker_session
     key = crud_api_key.get(rig.db, id=caller.api_key_id, account_id=str(row.account_id))
     assert key and not key.is_active
+
+
+def test_conversation_spend_excludes_other_attempts_and_unknown_usage(
+    rig: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner sees only this thread and never a guessed actual charge."""
+    row = rig.start()
+    first = ledger.reserve(rig.db, row, Decimal("0.12"))
+    ledger.settle(rig.db, first, Decimal("0.025"))
+    ledger.reserve(rig.db, row, Decimal("0.10"))
+    other = rig.start()
+    ledger.reserve(rig.db, other, Decimal("0.20"))
+    path = f"/api/v1/agent/conversations/{row.id}/spend"
+    response = rig.client.get(path)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "private, no-store"
+    assert response.json()["requests"] == 2
+    assert Decimal(response.json()["measured"]) == Decimal("0.025")
+    assert Decimal(response.json()["reserved"]) == Decimal("0.10")
+    monkeypatch.delenv("PRELOOP_AGENT")
+    assert rig.client.get(path).status_code == 404

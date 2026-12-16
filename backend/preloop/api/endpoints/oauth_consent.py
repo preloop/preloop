@@ -13,6 +13,7 @@ Routes:
 import html
 import logging
 import os
+import re
 from pathlib import Path
 from urllib.parse import urlencode, urlparse
 
@@ -180,6 +181,26 @@ class OAuthConsentRequest(BaseModel):
     resource: str = ""
 
 
+def _reviewed_destination(payload: OAuthConsentRequest) -> bool:
+    """Limit native returns to registered RFC 8252 private-use paths with PKCE."""
+    uri = payload.redirect_uri
+    if uri == _CLI_MANUAL_REDIRECT_URI:
+        return payload.client_id == _CLI_CLIENT_ID
+    parsed = urlparse(uri)
+    if parsed.scheme in {"http", "https"}:
+        return bool(parsed.hostname)
+    return bool(
+        payload.client_id != _CLI_CLIENT_ID
+        and re.fullmatch(
+            r"[a-z][a-z0-9-]*(?:[.][a-z][a-z0-9-]*)+:/[A-Za-z0-9_/-]+", uri
+        )
+        and not parsed.netloc
+        and not uri.startswith(parsed.scheme + "://")
+        and re.fullmatch(r"[A-Za-z0-9_-]{43}", payload.code_challenge)
+        and payload.state
+    )
+
+
 @router.post("/api/v1/auth/oauth-consent/review")
 def review_consent(
     payload: OAuthConsentRequest,
@@ -190,10 +211,7 @@ def review_consent(
     """Resolve the registered client without minting an authorization code."""
     session = key_reveal.require_person(request, current_user)
     client = _validate_client_and_redirect(payload.client_id, payload.redirect_uri)
-    if client["error"] or (
-        payload.redirect_uri != _CLI_MANUAL_REDIRECT_URI
-        and urlparse(payload.redirect_uri).scheme not in {"http", "https"}
-    ):
+    if client["error"] or not _reviewed_destination(payload):
         raise HTTPException(400, "Invalid sign-in request")
     response.headers["Cache-Control"] = "no-store"
     return {
@@ -222,7 +240,7 @@ async def allow_consent(
         request.headers.get("X-Console-Review", ""),
     )
     client = _validate_client_and_redirect(payload.client_id, payload.redirect_uri)
-    if client["error"]:
+    if client["error"] or not _reviewed_destination(payload):
         raise HTTPException(400, "Invalid sign-in request")
     if not key_governance.claim_consent(db, user=current_user, nonce=nonce):
         raise HTTPException(409, "Review the change again.")

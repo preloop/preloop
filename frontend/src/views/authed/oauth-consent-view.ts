@@ -18,6 +18,38 @@ import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/divider/divider.js';
 import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
 
+/** Native URLs have a null origin. Match the exact reviewed scheme and path. */
+export function matchesConsentReturn(
+  uri: string,
+  redirect: string,
+  state: string
+): boolean {
+  const target = new URL(uri);
+  const callback = new URL(redirect);
+  const web = ['http:', 'https:'].includes(target.protocol);
+  if (
+    !web &&
+    (!/^[a-z][a-z0-9-]*(?:[.][a-z][a-z0-9-]*)+:\/(?!\/)[A-Za-z0-9_/-]+$/.test(
+      uri
+    ) ||
+      redirect.split('?')[0] !== uri ||
+      !state)
+  )
+    return false;
+  return (
+    callback.protocol === target.protocol &&
+    callback.origin === target.origin &&
+    callback.host === target.host &&
+    callback.pathname === target.pathname &&
+    !callback.username &&
+    !callback.password &&
+    !callback.hash &&
+    (!state ||
+      (callback.searchParams.getAll('state').length === 1 &&
+        callback.searchParams.get('state') === state))
+  );
+}
+
 @customElement('oauth-consent-view')
 export class OAuthConsentView extends LitElement {
   private readonly accessibilityStatus = new ConsoleStatus(this);
@@ -296,18 +328,15 @@ export class OAuthConsentView extends LitElement {
             this.redirectUri !== 'urn:ietf:wg:oauth:2.0:oob')
         )
           throw Error('Invalid callback.');
-        if (resp.action === 'redirect') {
-          const callback = new URL(resp.redirect_url);
-          const target = new URL(this.redirectUri);
-          if (
-            !['http:', 'https:'].includes(callback.protocol) ||
-            callback.origin !== target.origin ||
-            callback.pathname !== target.pathname ||
-            callback.username ||
-            callback.password
+        if (
+          resp.action === 'redirect' &&
+          !matchesConsentReturn(
+            this.redirectUri,
+            resp.redirect_url,
+            this.stateParam
           )
-            throw Error('Invalid callback.');
-        }
+        )
+          throw Error('Invalid callback.');
       }
       if (resp.action === 'manual') {
         this.manualCode = resp.code;
@@ -409,7 +438,7 @@ export class OAuthConsentView extends LitElement {
                 <div class="review">
                   <strong>Verified callback</strong>
                   <p>
-                    ${this.redirectUri === 'urn:ietf:wg:oauth:2.0:oob' ? 'Manual return to the CLI' : new URL(this.redirectUri).origin}
+                    ${this.redirectUri === 'urn:ietf:wg:oauth:2.0:oob' ? 'Manual return to the CLI' : new URL(this.redirectUri).origin === 'null' ? this.redirectUri : new URL(this.redirectUri).origin}
                   </p>
                   <strong>What this allows</strong>
                   <p>

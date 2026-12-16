@@ -385,7 +385,9 @@ export class AuditView extends AuthedElement {
       params.get('range') ||
       (this._startDate || this._throughDate
         ? 'custom'
-        : this.extra.approval_id || this.extra.flow_execution_id
+        : this.extra.approval_id ||
+            this.extra.flow_execution_id ||
+            this.extra.conversation_id
           ? 'all'
           : '24h');
     this.focusRequest?.abort();
@@ -644,7 +646,7 @@ export class AuditView extends AuthedElement {
   }
   private agentActions(row: AuditEvent): unknown {
     if (!row.via_agent) return nothing;
-    return html`${row.conversation_id && hasPermission(this.timeline!.session.permissions, 'view_runtime_sessions') ? html`<a href=${'/console/sessions/' + encodeURIComponent(row.conversation_id)}>Conversation</a>` : nothing}
+    return html`${row.conversation_id && hasPermission(this.timeline!.session.permissions, 'view_runtime_sessions') ? html`<a href=${'/console/flow-conversations/' + encodeURIComponent(row.conversation_id) + '/talk'}>Conversation</a>` : nothing}
       <button
         ?disabled=${!!row.undo_reason || !!this.undoPending}
         @click=${() => this.undo(row)}
@@ -813,9 +815,12 @@ export class AuditView extends AuthedElement {
           <div>
             ${this.renderSelected()}
             ${
-              this.extra.approval_id || this.extra.flow_execution_id
+              this.extra.approval_id ||
+              this.extra.flow_execution_id ||
+              this.extra.conversation_id
                 ? html`<div class="record-tools">
                     ${this.extra.approval_id ? html`<span>Approval · ${this.extra.approval_id}</span>` : nothing}
+                    ${this.extra.conversation_id ? html`<span>Conversation · ${this.extra.conversation_id}</span>` : nothing}
                     ${this.extra.flow_execution_id ? html`<span>Run · ${this.extra.flow_execution_id}</span>` : nothing}
                     <button @click=${this._clearFilters}>Clear filters</button>
                   </div>`

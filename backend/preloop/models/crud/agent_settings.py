@@ -157,6 +157,8 @@ def deny(db: Session, hold: models.AgentHold) -> None:
         account_id=hold.account_id,
         user_id=hold.user_id,
         action="agent.deny",
+        conversation_id=UUID(hold.payload["conversation_id"]),
+        acting_agent_id=hold.payload["agent_id"],
         resource_type="management",
         resource_id=str(hold.request_id),
         status="success",

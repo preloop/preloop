@@ -79,6 +79,7 @@ export const RUN_OUTCOMES: readonly RunOutcome[] = [
 ];
 
 export interface RunFilters {
+  flow_id?: string;
   search?: string;
   runner_id?: string;
   tracker_id?: string;

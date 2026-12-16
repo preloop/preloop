@@ -93,6 +93,7 @@
   "GET /api/v1/actions": "deny",
   "GET /api/v1/agent-deployments/capabilities": "deny",
   "GET /api/v1/agent-sessions": "deny",
+  "GET /api/v1/agent/conversations/{conversation_id}/{section}": "deny",
   "GET /api/v1/agent/eligibility": "deny",
   "GET /api/v1/agent/holds/{request_id}": "deny",
   "GET /api/v1/agents": "deny",

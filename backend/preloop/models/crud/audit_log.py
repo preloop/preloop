@@ -301,6 +301,8 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
         ip_address: Optional[str] = None,
         user_agent: Optional[str] = None,
         details: Optional[Dict[str, Any]] = None,
+        conversation_id: UUID | None = None,
+        acting_agent_id: str | None = None,
         commit: bool = True,
     ) -> AuditLog:
         """Log a security-sensitive action.
@@ -316,6 +318,8 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
             ip_address: The IP address of the request
             user_agent: The user agent string
             details: Additional context as JSON
+            conversation_id: Verified originating conversation.
+            acting_agent_id: Server-bound agent identifier.
 
         Returns:
             Created audit log record
@@ -334,6 +338,8 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
             ip_address=_audit_ip_address(ip_address),
             user_agent=user_agent,
             details=details,
+            conversation_id=conversation_id,
+            acting_agent_id=acting_agent_id,
             timestamp=datetime.now(timezone.utc).replace(tzinfo=None),
         )
 

@@ -28,6 +28,8 @@ import '../../../components/issue-key';
 import type { IssueKey } from '../../../components/issue-key';
 import './emergency-view';
 import './security-view';
+import './api-keys-view';
+import type { ApiKeysView } from './api-keys-view';
 import { keyFacts } from './key-facts';
 import type { ApiKey } from '../../../types';
 
@@ -156,6 +158,53 @@ describe('Settings in the new console', () => {
     expect(summary()?.textContent).to.contain('Single sign-on');
     expect(summary()?.querySelector('a[href*="api-keys"]')).to.exist;
     expect(summary()?.querySelector('a[href*="second-factor"]')).to.exist;
+  });
+
+  it('keeps column and density preferences on the windowed inventory', async () => {
+    sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const url = String(input);
+      if (url.includes('/inventory/count'))
+        return response({ matched: 1, total: 1 });
+      if (url.includes('/inventory?'))
+        return response([
+          {
+            id: 'key',
+            name: 'Example key',
+            created_at: '2026-01-01T00:00:00Z',
+          },
+        ]);
+      return response([]);
+    });
+    const view = await fixture<ApiKeysView>(
+      html`<api-keys-view></api-keys-view>`
+    );
+    const root = view.shadowRoot!;
+    await waitUntil(
+      () =>
+        !!root
+          .querySelector('console-windowed-list')
+          ?.shadowRoot?.textContent?.includes('Example key')
+    );
+    const picker = root.querySelector('column-picker')!;
+    const list = root.querySelector('console-windowed-list')!;
+    const rowHeight = () =>
+      list.shadowRoot!.querySelector('tr.data')!.getBoundingClientRect().height;
+    const comfortable = rowHeight();
+    picker.dispatchEvent(
+      new CustomEvent('column-toggle', {
+        detail: { id: 'expires', visible: false },
+      })
+    );
+    picker.dispatchEvent(
+      new CustomEvent('density-change', { detail: { density: 'compact' } })
+    );
+    await waitUntil(() => list.hasAttribute('compact'));
+    expect(rowHeight()).to.be.lessThan(comfortable);
+    expect(list.shadowRoot!.textContent).not.to.contain('Expires');
+    expect(list.shadowRoot!.textContent).to.contain('Recent usage');
+    picker.dispatchEvent(new CustomEvent('columns-reset'));
+    await waitUntil(() => !!list.shadowRoot!.textContent?.includes('Expires'));
+    view.table.setDensity('comfortable');
   });
 
   it('drops key material and historical device credentials before caching', () => {

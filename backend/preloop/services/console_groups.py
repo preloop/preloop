@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
+from uuid import UUID
+
 from sqlalchemy.orm import Session
 
 from preloop.models.crud import crud_account, crud_flow_execution, crud_flow_runner
@@ -52,6 +54,7 @@ def build_run_filter(
     *,
     as_of: Optional[datetime],
     search: Optional[str] = None,
+    flow_id: UUID | str | None = None,
     runner_id: Any = None,
     tracker_id: Optional[str] = None,
     status: Optional[List[str]] = None,
@@ -66,6 +69,7 @@ def build_run_filter(
         user: The caller.
         as_of: Snapshot bound; now when None.
         search: Flow name or subject text.
+        flow_id: Flow filter from a case or catalogue link.
         runner_id: Runner filter.
         tracker_id: Tracker filter.
         status: Outcome buckets (repeatable or comma separated).
@@ -101,6 +105,7 @@ def build_run_filter(
         owner_user_id=own_work_user_id(db, user),
         visible_flow_ids=visible,
         search=(search or "").strip() or None,
+        flow_id=UUID(str(flow_id)) if flow_id is not None else None,
         runner_id=runner_id,
         tracker_id=tracker_id or None,
         outcomes=tuple(dict.fromkeys(outcomes)),

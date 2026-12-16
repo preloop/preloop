@@ -1678,3 +1678,5 @@
   count_seats_api_v1_account_subscriptions_seats_count_get
 - R GET /api/v1/account/subscriptions/seats
   page_seats_api_v1_account_subscriptions_seats_get
+- H GET /api/v1/agent/conversations/{conversation_id}/{section}
+  conversation_activity_api_v1_agent_conversations__conversation_id___section__get
