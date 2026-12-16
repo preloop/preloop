@@ -1109,7 +1109,7 @@ def _unmatched_policy_decision(
 
 
 def _defaults_workflow(
-    db: Session, account_id: Any, account_meta: dict[str, Any]
+    db: Session, account_id: Any, account_meta: dict[str, Any], *, record: bool = True
 ) -> Any:
     """Resolve the configured workflow by name in this account only."""
     from preloop.services.policy.defaults import (
@@ -1120,10 +1120,13 @@ def _defaults_workflow(
     defaults = parse_defaults(account_meta.get(POLICY_DEFAULTS_META_KEY))
     if not defaults.default_approval_workflow:
         return None
-    return crud_approval_workflow.get_by_name(
-        db,
-        account_id=str(account_id),
-        name=defaults.default_approval_workflow,
+    lookup = (
+        crud_approval_workflow.get_by_name
+        if record
+        else crud_approval_workflow.preview_reference
+    )
+    return lookup(
+        db, account_id=str(account_id), name=defaults.default_approval_workflow
     )
 
 
@@ -1343,7 +1346,11 @@ def evaluate_policy(
         # Resolve the account's default approval workflow (if any) up front so it
         # can serve as the implicit fallback for ``require_approval`` rules that
         # don't pin a specific workflow.
-        default_workflow = crud_approval_workflow.get_default(db, account_id=account_id)
+        default_workflow = (
+            crud_approval_workflow.get_default(db, account_id=account_id)
+            if record
+            else crud_approval_workflow.preview_reference(db, account_id=account_id)
+        )
         default_workflow_id_for_account = (
             default_workflow.id if default_workflow else None
         )
@@ -1439,7 +1446,7 @@ def evaluate_policy(
         if effective_source is None and tool_config is not None:
             effective_source = getattr(tool_config, "tool_source", None)
         workflow = (
-            _defaults_workflow(db, account_id, account_meta)
+            _defaults_workflow(db, account_id, account_meta, record=record)
             if effective_source in UNKNOWN_TOOLS_DEFAULT_SOURCES
             else None
         )

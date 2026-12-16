@@ -2753,6 +2753,7 @@ class TestHelperFunctions:
         mock_user.access_token = MagicMock()
         mock_user.access_token.user = mock_db_user
 
+        mock_user.access_token.api_key = None
         scope = {"user": mock_user}
 
         with patch("preloop.services.dynamic_fastmcp.get_db") as mock_get_db:

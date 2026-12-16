@@ -3767,7 +3767,17 @@ async def proxied_tool_wrapper({params_str}):
                 args_outcome and args_outcome.action == "require_approval"
             ):
                 action = "require_approval"
-                approval_workflow_id = await run_db_off_loop(
+                pinned = (
+                    user_context.tool_surface.write_workflows.get(
+                        (
+                            uuid.UUID(snapshot.client_config["server_id"]),
+                            snapshot.upstream_name,
+                        )
+                    )
+                    if snapshot and user_context.tool_surface
+                    else None
+                )
+                approval_workflow_id = pinned or await run_db_off_loop(
                     lambda: _resolve_approval_workflow_id(user_context.account_id, None)
                 )
                 reason = f"{set_name} requires approval for {set_rule}"

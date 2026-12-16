@@ -194,6 +194,22 @@
   get_account_managed_agent_api_v1_agents__agent_id__get
 - W PATCH /api/v1/agents/{agent_id}
   update_account_managed_agent_api_v1_agents__agent_id__patch
+- H POST /api/v1/account/agents/with-access/preview
+  preview_agent_access_api_v1_account_agents_with_access_preview_post
+- H POST /api/v1/account/agents/with-access
+  create_agent_with_access_api_v1_account_agents_with_access_post
+- H GET /api/v1/account/agents/with-access/{operation_id}
+  agent_access_receipt_api_v1_account_agents_with_access__operation_id__get
+- H DELETE /api/v1/account/agents/with-access/{operation_id}
+  cancel_agent_access_api_v1_account_agents_with_access__operation_id__delete
+- H POST /api/v1/account/agents/with-access/{operation_id}/replace
+  replace_pending_key_api_v1_account_agents_with_access__operation_id__replace_post
+- H GET /api/v1/agents/{agent_id}/access
+  read_agent_access_api_v1_agents__agent_id__access_get
+- H POST /api/v1/agents/{agent_id}/access/preview
+  preview_saved_agent_api_v1_agents__agent_id__access_preview_post
+- H GET /api/v1/agents/{agent_id}/activity/sessions
+  agent_sessions_api_v1_agents__agent_id__activity_sessions_get
 - R GET /api/v1/agents/{agent_id}/activity
   read_agent_activity_api_v1_agents__agent_id__activity_get
 - R GET /api/v1/agents/{agent_id}/approval-grants

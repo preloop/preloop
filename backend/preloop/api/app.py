@@ -1916,8 +1916,12 @@ def create_app() -> FastAPI:
     ) -> JSONResponse:
         """Return validation diagnostics without serializing or logging inputs."""
         path = getattr(request.scope.get("route"), "path", request.url.path)
-        section = path.removeprefix("/api/v1/").lstrip("/").partition("/")[0]
-        carries_credentials = section in {
+        # A lazily included router exposes its template without the API prefix.
+        resource = path.removeprefix("/api/v1/").lstrip("/")
+        section = resource.partition("/")[0]
+        carries_credentials = resource.startswith(
+            "account/agents/with-access"
+        ) or section in {
             "ai-models",
             "auth",
             "mcp-servers",
