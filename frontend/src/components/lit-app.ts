@@ -25,6 +25,7 @@ import { getFeatures } from '../api';
 import { enrollmentOnly } from '../services/mfa';
 import '../views/public/landing-view';
 import './static-view-wrapper';
+import './article-install';
 import '../views/public/login-view';
 import '../views/public/static-view';
 import './app-header';
