@@ -185,14 +185,21 @@ export class ViewHeader extends LitElement {
       nav.sections {
         border-bottom: none;
       }
+      /* Section links carry no underline, so a minimum width only left an
+         empty gap after short words ("Plan"). Touch keeps the target size. */
       nav.sections a {
         font-size: var(--console-text-meta);
         border: none;
+        min-width: 0;
       }
       @media (max-width: 767px), (pointer: coarse) {
         nav a,
         nav summary {
           min-height: 44px;
+        }
+        nav.sections a {
+          min-width: 44px;
+          justify-content: center;
         }
       }
       .description,

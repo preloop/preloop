@@ -327,6 +327,43 @@ describe('ViewHeader', () => {
     expect(tabs[1]!.querySelector('.tab-count')).to.equal(null);
   });
 
+  it('spaces short section links like long ones on a desktop', async () => {
+    const shell = (await fixture(
+      html`<console-shell
+        ><light-routed-view
+          ><view-header headerText="Plan"></view-header></light-routed-view
+      ></console-shell>`
+    )) as HTMLElement & { pageNavigation?: unknown };
+    shell.pageNavigation = {
+      tabs: [{ label: 'Account', href: '/console/settings/account' }],
+      current: 'Account',
+      sections: [
+        { label: 'Account', href: '/console/settings/account' },
+        { label: 'Plan', href: '/console/settings/account/plan' },
+        {
+          label: 'Subscriptions',
+          href: '/console/settings/account/subscriptions',
+        },
+      ],
+      section: 'Plan',
+    };
+    const header = shell.querySelector('view-header') as ViewHeader;
+    shell.dispatchEvent(new Event('console-page-changed'));
+    await header.updateComplete;
+    const links = [...header.shadowRoot!.querySelectorAll('nav.sections a')];
+    const box = links.map((a) => a.getBoundingClientRect());
+    const text = links.map((a) => {
+      const range = document.createRange();
+      range.selectNodeContents(a);
+      return range.getBoundingClientRect();
+    });
+    // The visible gap between words is the same after "Plan" as after
+    // "Account": no empty target width trails a short label.
+    const after = (i: number) => text[i + 1].left - text[i].right;
+    expect(after(1)).to.be.closeTo(after(0), 1);
+    expect(box.length).to.equal(3);
+  });
+
   describe('document title', () => {
     let originalTitle: string;
 
