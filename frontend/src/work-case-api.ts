@@ -207,8 +207,16 @@ export function invalidateCase(kind: 'approval' | 'run'): void {
   currentConsoleSession()?.cache.invalidate(kind + '-case');
 }
 
-/** The record line: "Kept 365 days", or a plain gap. */
-export function retentionText(record: CaseRecord | undefined): string {
-  if (!record) return 'Retention unavailable';
-  return `Kept ${record.retention_days} days`;
+/**
+ * The record line: "Kept 365 days". Without a record it says why: the read
+ * failed, or it has not answered yet.
+ */
+export function retentionText(
+  record: CaseRecord | undefined,
+  failed = false
+): string {
+  if (record) return `Kept ${record.retention_days} days`;
+  return failed
+    ? 'Retention not shown: the case record did not load'
+    : 'Checking how long this record is kept…';
 }

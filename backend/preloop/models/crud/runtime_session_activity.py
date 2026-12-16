@@ -1527,8 +1527,14 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         ).one()
         total = prompts or calls
         last = total if through is None else through
-        if last > total or (total and first > last):
-            raise ValueError("Choose at least one recorded turn.")
+        if last > total:
+            raise ValueError(
+                "This session has no recorded turns yet."
+                if not total
+                else f"This session has {total} turn{'' if total == 1 else 's'}."
+            )
+        if total and first > last:
+            raise ValueError("From must not be after Through.")
         boundary = prompt_boundary() if prompts else gateway
         order = self._timeline_order()
         numbered = (
@@ -1621,6 +1627,33 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             .where(*conditions)
         )
         count, turns, size, digest = db.execute(aggregate).one()
+        too_large = size > MAX_ANALYSIS_BYTES
+        fits_through = None
+        if too_large and not payloads:
+            # The furthest Through that keeps the selected content under the
+            # limit: one turn before the first whose running total passes it.
+            per_turn = (
+                select(
+                    intervals.c.turn.label("turn"),
+                    func.sum(self.metadata_size_expression()).label("size"),
+                )
+                .join_from(event, intervals, join)
+                .where(*conditions)
+                .group_by(intervals.c.turn)
+                .subquery()
+            )
+            running = select(
+                per_turn.c.turn,
+                func.sum(per_turn.c.size)
+                .over(order_by=per_turn.c.turn)
+                .label("running"),
+            ).subquery()
+            over = db.execute(
+                select(func.min(running.c.turn)).where(
+                    running.c.running > MAX_ANALYSIS_BYTES
+                )
+            ).scalar()
+            fits_through = (over if over is not None else last + 1) - 1
         result = dict(
             total=total,
             watermark=end,
@@ -1628,7 +1661,8 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             requests=count,
             turns=turns,
             digest=digest,
-            too_large=size > MAX_ANALYSIS_BYTES,
+            too_large=too_large,
+            fits_through=fits_through,
         )
         if payloads:
             if result["too_large"]:

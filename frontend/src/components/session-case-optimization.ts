@@ -41,8 +41,56 @@ const strings = (value: unknown): string[] =>
   Array.isArray(value)
     ? value.filter((v) => typeof v === 'string' && v.trim())
     : [];
-const errorText = (error: unknown): string =>
-  error instanceof Error ? error.message : 'Analysis unavailable. Try again.';
+/** A server's own reason when it gave one; never a browser's fetch text. */
+const errorText = (error: unknown): string => {
+  const status = readStatus(error);
+  if (!status)
+    return 'Couldn’t reach Preloop. Check your connection, then retry.';
+  if (status >= 500)
+    return 'Analysis is unavailable right now. Nothing was sent to a model.';
+  return error instanceof Error && error.message
+    ? error.message
+    : 'Analysis unavailable. Try again.';
+};
+
+/** Which part of the scope keeps Generate off, and the words for it. */
+interface Problem {
+  field: 'sources' | 'first' | 'through' | 'range' | 'model';
+  text: string;
+  /** The furthest Through that fits the size limit, when one does. */
+  fit?: number;
+}
+
+/** Checks a selection can fail before the server is asked. */
+function rangeProblem(
+  selection: AnalysisSelection,
+  total: number
+): Problem | null {
+  const turns = total === 1 ? '1 turn' : number(total) + ' turns';
+  if (!total)
+    return { field: 'range', text: 'This session has no recorded turns yet.' };
+  if (!selection.sources.length)
+    return { field: 'sources', text: 'Tick at least one source.' };
+  const { first, through } = selection;
+  if (!Number.isInteger(first) || first < 1 || first > total)
+    return {
+      field: 'first',
+      text: `From must be a turn from 1 to ${total}. This session has ${turns}.`,
+    };
+  if (through != null && (!Number.isInteger(through) || through < 1))
+    return {
+      field: 'through',
+      text: `Through must be a turn from 1 to ${total}.`,
+    };
+  if ((through ?? total) > total)
+    return {
+      field: 'through',
+      text: `This session has ${turns}; try ${first} to ${total}.`,
+    };
+  if (first > (through ?? total))
+    return { field: 'first', text: 'From must not be after Through.' };
+  return null;
+}
 const allowed = (permission: string): boolean =>
   hasPermission(currentConsoleSession()?.permissions, permission);
 const reasons: Record<string, string> = {
@@ -304,23 +352,43 @@ export class CaseOptimization {
     }, 1800);
   }
 
-  private get validation(): string {
+  /**
+   * Why Generate is off, named at the field at fault. Local checks come
+   * first; the scope's counts are read only once they answer this selection.
+   */
+  private get problem(): Problem | null {
     const selection = this.selection;
-    if (!selection || !this.scope) return '';
-    if (
-      !selection.sources.length ||
-      !Number.isInteger(selection.first) ||
-      selection.first < 1 ||
-      !Number.isInteger(selection.through) ||
-      (selection.through ?? 0) < selection.first ||
-      (selection.through ?? 0) > this.scope.total ||
-      !this.scope.requests
-    )
-      return 'Choose at least one recorded turn.';
-    if (this.scope.too_large)
-      return 'Choose a smaller range of recorded turns.';
-    if (!selection.model_id) return 'Choose a model that supports analysis.';
-    return '';
+    if (!selection || !this.scope) return null;
+    const local = rangeProblem(selection, this.scope.total);
+    if (local) return local;
+    if (this.pending) return null;
+    const { first } = selection;
+    const through = selection.through ?? this.scope.total;
+    if (!this.scope.requests)
+      return {
+        field: 'range',
+        text: `No captured requests in turns ${first} to ${through} for these sources. Tick more sources or widen the range.`,
+      };
+    if (this.scope.too_large) {
+      const fits = this.scope.fits_through;
+      if (fits != null && fits >= first)
+        return {
+          field: 'range',
+          text: `Too much recorded content for one analysis. Up to about ${number(fits - first + 1)} turns from turn ${first}; try ${first} to ${fits}.`,
+          fit: fits,
+        };
+      return {
+        field: 'range',
+        text:
+          `Turn ${first} alone holds too much recorded content to analyze.` +
+          (first < this.scope.total
+            ? ` Start from turn ${first + 1}, or untick sources.`
+            : ' Untick sources to make it smaller.'),
+      };
+    }
+    if (!selection.model_id)
+      return { field: 'model', text: 'Choose a model that supports analysis.' };
+    return null;
   }
 
   private change(next?: AnalysisSelection): void {
@@ -342,15 +410,7 @@ export class CaseOptimization {
     }
     this.pending = false;
     this.paint();
-    if (
-      !next.sources.length ||
-      !Number.isInteger(next.first) ||
-      next.first < 1 ||
-      !Number.isInteger(next.through) ||
-      (next.through ?? 0) < next.first ||
-      (next.through ?? 0) > (this.scope?.total ?? 0)
-    )
-      return;
+    if (rangeProblem(next, this.scope?.total ?? 0)) return;
     this.pending = true;
     this.timer = window.setTimeout(() => void this.load(), 180);
   }
@@ -360,7 +420,7 @@ export class CaseOptimization {
       this.blocked ||
       (this.error && !this.failed) ||
       !this.scope?.can_generate ||
-      this.validation ||
+      this.problem ||
       this.pending ||
       this.busy ||
       this.saving
@@ -829,6 +889,31 @@ export class CaseOptimization {
     const model = data.models.find((m) => m.id === selection.model_id);
     const sources = selection.sources;
     const all = sources.length === 5;
+    const problem = this.problem;
+    const at = (field: Problem['field']) => problem?.field === field;
+    const said = (fields: Problem['field'][]) =>
+      problem && fields.includes(problem.field)
+        ? html`<p
+            id="analysis-problem"
+            class="problem"
+            role="status"
+            data-problem=${problem.field}
+          >
+            ${problem.text}
+            ${
+              problem.fit
+                ? html`<button
+                    class="link"
+                    data-fit
+                    @click=${() =>
+                      this.change({ ...selection, through: problem.fit! })}
+                  >
+                    Use turns ${selection.first} to ${problem.fit}
+                  </button>`
+                : nothing
+            }
+          </p>`
+        : nothing;
     const field = (key: 'first' | 'through', label: string) =>
       html`<label class="field"
         >${label}
@@ -836,11 +921,16 @@ export class CaseOptimization {
           type="number"
           min="1"
           max=${data.total}
+          aria-invalid=${at(key) ? 'true' : 'false'}
+          aria-describedby=${at(key) ? 'analysis-problem' : nothing}
           .value=${live(String(selection[key] || ''))}
           @input=${(e: Event) => this.change({ ...selection, [key]: (e.target as HTMLInputElement).valueAsNumber })}
         />
       </label>`;
-    return html`<details class="scope" ?open=${!data.result}>
+    const fieldFault = ['first', 'through', 'model', 'sources'].includes(
+      problem?.field ?? ''
+    );
+    return html`<details class="scope" ?open=${!data.result || fieldFault}>
         <summary>Analysis scope</summary>
         <fieldset ?disabled=${this.busy}>
           <div class="fields">
@@ -848,6 +938,8 @@ export class CaseOptimization {
             <label class="field"
               >Model
               <select
+                aria-invalid=${at('model') ? 'true' : 'false'}
+                aria-describedby=${at('model') ? 'analysis-problem' : nothing}
                 @change=${(e: Event) => this.change({ ...selection, model_id: (e.target as HTMLSelectElement).value })}
               >
                 ${!data.models.length ? html`<option selected disabled>No eligible models</option>` : nothing}
@@ -855,7 +947,13 @@ export class CaseOptimization {
               </select>
             </label>
           </div>
-          <div class="line" role="group" aria-label="Sources">
+          ${said(['first', 'through', 'model'])}
+          <div
+            class="line"
+            role="group"
+            aria-label="Sources"
+            aria-describedby=${at('sources') ? 'analysis-problem' : nothing}
+          >
             ${Object.entries(SOURCES).map(
               ([key, name]) =>
                 html`<label>
@@ -875,6 +973,7 @@ export class CaseOptimization {
                 >`
             )}
           </div>
+          ${said(['sources'])}
           <p class="meta">
             ${
               model
@@ -899,8 +998,8 @@ export class CaseOptimization {
           >Turns ${selection.first || '–'} to ${selection.through || '–'} of
           ${number(data.total)} ·
           ${all ? 'All sources' : sources.map((k) => SOURCES[k as keyof typeof SOURCES]).join(', ') || 'No sources'}
-          · ${model?.name ?? 'No eligible model'} ·
-          ${this.pending ? 'Checking…' : number(data.requests) + ' captured requests'}</span
+          · ${model?.name ?? 'No eligible model'}
+          ${this.pending ? '· Checking…' : rangeProblem(selection, data.total) ? '' : '· ' + number(data.requests) + ' captured requests'}</span
         >
         ${
           data.previous && !this.busy
@@ -920,11 +1019,13 @@ export class CaseOptimization {
               You can read results. Generating requires permission to run
               session optimizations.
             </p>`
-          : this.validation
-            ? html`<p role="status">${this.validation}</p>`
-            : html`<p class="meta">
-                The selected turns go to this model and may cost money.
-              </p>`
+          : problem?.field === 'range'
+            ? said(['range'])
+            : problem
+              ? nothing
+              : html`<p class="meta">
+                  The selected turns go to this model and may cost money.
+                </p>`
       } `;
   }
 
@@ -1100,6 +1201,9 @@ export class CaseOptimization {
 }
 
 export const caseOptimizationStyles = css`
+  .analysis .problem {
+    margin: 4px 0 0;
+  }
   .analysis {
     font-size: var(--console-text-body);
     font-variant-numeric: tabular-nums;
