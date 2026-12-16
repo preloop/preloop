@@ -1115,6 +1115,7 @@ def _register_control_plane_routes(
     from preloop.api.endpoints import delivery_report_subscription
     from preloop.api.endpoints import (
         console_inbox,
+        console_map,
         console_navigation,
         console_outcomes,
         console_plan,
@@ -1428,6 +1429,7 @@ def _register_control_plane_routes(
     for console_router in (
         console_preferences.router,
         console_navigation.router,
+        console_map.router,
         console_inbox.router,
         console_outcomes.router,
         console_plan.router,
