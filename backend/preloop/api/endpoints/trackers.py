@@ -38,6 +38,7 @@ from preloop.models.crud.tracker import (
     scope_summary,
     tracker_context,
     tracker_work,
+    missing_hook_projects,
     visible_project,
 )
 from preloop.models.crud.tracker_hook_receipt import record_subscription
@@ -2058,22 +2059,25 @@ def tracker_inventory(
     return result
 
 
-@router.post("/work/trackers/{tracker_id}/hooks/{project_id}")
-@require_permission("edit_trackers")
-def check_project_hook(
+def _check_hook(
+    db: Session,
+    current_user: AuthUserResponse,
     tracker_id: UUID,
-    project_id: UUID,
-    db: Session = Depends(get_db_session),
-    current_user: AuthUserResponse = Depends(get_current_active_user),
-) -> dict[str, str]:
-    """Reconcile a single visible target. Registration never proves delivery."""
+    project: models.Project,
+) -> str:
+    """Reconcile one visible repository and record only its subscription.
 
+    Args:
+        db: Database session.
+        current_user: Caller, already checked for ``edit_trackers``.
+        tracker_id: Tracker that owns the repository.
+        project: Visible repository of that tracker.
+
+    Returns:
+        The recorded subscription state. Registration never proves delivery.
+    """
     from preloop.tools.utils import run_async
 
-    ensure_permission_in_oss(db, current_user, "edit_trackers")
-    project = visible_project(db, current_user.account_id, tracker_id, project_id)
-    if not project:
-        raise HTTPException(404, "Project unavailable.")
     provider = project.organization.tracker.tracker_type
     if provider in {"bitbucket_dc", "azure_devops"}:
         from .azure_devops_webhooks import (
@@ -2085,35 +2089,115 @@ def check_project_hook(
             register_bitbucket_dc_webhook,
         )
 
-        def register() -> str:
-            try:
-                if provider == "azure_devops":
-                    register_azure_devops_webhook(
-                        tracker_id=tracker_id,
-                        body=AzureDevOpsWebhookRegisterRequest(repository=project.slug),
-                        db=db,
-                        current_user=current_user,
-                    )
-                else:
-                    register_bitbucket_dc_webhook(
-                        tracker_id=tracker_id,
-                        body=BitbucketDCWebhookRegisterRequest(repository=project.slug),
-                        db=db,
-                        current_user=current_user,
-                    )
-                status = "registered"
-            except HTTPException as exc:
-                if exc.status_code not in (403, 409):
-                    raise
-                status = "manual"
-            record_subscription(db, tracker_id, project_id, status)
-            return status
-
-        return {"subscription": register()}
+        try:
+            if provider == "azure_devops":
+                register_azure_devops_webhook(
+                    tracker_id=tracker_id,
+                    body=AzureDevOpsWebhookRegisterRequest(repository=project.slug),
+                    db=db,
+                    current_user=current_user,
+                )
+            else:
+                register_bitbucket_dc_webhook(
+                    tracker_id=tracker_id,
+                    body=BitbucketDCWebhookRegisterRequest(repository=project.slug),
+                    db=db,
+                    current_user=current_user,
+                )
+            status = "registered"
+        except HTTPException as exc:
+            if exc.status_code not in (403, 409):
+                raise
+            status = "manual"
+        record_subscription(db, tracker_id, project.id, status)
+        return status
     client = run_async(
         get_tracker_client(project.organization_id, project.id, db, current_user)
     )
-    return {"subscription": run_async(reconcile_project(db, client, project))}
+    state: str = run_async(reconcile_project(db, client, project))
+    return state
+
+
+@router.post("/work/trackers/{tracker_id}/hooks/{project_id}")
+@require_permission("edit_trackers")
+def check_project_hook(
+    tracker_id: UUID,
+    project_id: UUID,
+    db: Session = Depends(get_db_session),
+    current_user: AuthUserResponse = Depends(get_current_active_user),
+) -> dict[str, str]:
+    """Reconcile a single visible target. Registration never proves delivery."""
+    ensure_permission_in_oss(db, current_user, "edit_trackers")
+    project = visible_project(db, current_user.account_id, tracker_id, project_id)
+    if not project:
+        raise HTTPException(404, "Project unavailable.")
+    return {"subscription": _check_hook(db, current_user, tracker_id, project)}
+
+
+MISSING_HOOK_BATCH = 10
+
+
+class MissingHookCheck(BaseModel):
+    """Continue a check of missing hooks after the last handled repository."""
+
+    after: UUID | None = None
+
+
+@router.post("/work/trackers/{tracker_id}/hooks")
+@require_permission("edit_trackers")
+def check_missing_hooks(
+    tracker_id: UUID,
+    body: MissingHookCheck,
+    db: Session = Depends(get_db_session),
+    current_user: AuthUserResponse = Depends(get_current_active_user),
+) -> dict[str, Any]:
+    """Check up to ten visible repositories that have no registration on record.
+
+    Verified, registered, provider-managed, manual and refused hooks are left
+    alone. The caller pages with ``after`` so each repository is checked at
+    most once per pass. A provider failure stops the batch and reports what
+    was checked; nothing claims delivery.
+    """
+    ensure_permission_in_oss(db, current_user, "edit_trackers")
+    tracker = crud_tracker.get_by_id_and_account(
+        db,
+        id=str(tracker_id),
+        account_id=str(current_user.account_id),
+        include_deleted=False,
+    )
+    if not tracker:
+        raise HTTPException(404, "Tracker unavailable.")
+    projects, missing = missing_hook_projects(
+        db,
+        current_user.account_id,
+        tracker_id,
+        after=body.after,
+        limit=MISSING_HOOK_BATCH,
+    )
+    outcomes: dict[str, int] = {}
+    after = body.after
+    failed = False
+    for project in projects:
+        try:
+            state = _check_hook(db, current_user, tracker_id, project)
+        except Exception as exc:  # A provider outage ends the pass, not the page.
+            logger.warning(
+                "Missing hook check stopped for tracker %s: %s",
+                tracker_id,
+                type(exc).__name__,
+            )
+            failed = True
+            break
+        outcomes[state] = outcomes.get(state, 0) + 1
+        after = project.id
+    checked = sum(outcomes.values())
+    return {
+        "checked": checked,
+        "outcomes": outcomes,
+        "after": str(after) if after else None,
+        "remaining": max(missing - checked, 0),
+        "failed": failed,
+    }
 
 
 @router.get(

@@ -1015,3 +1015,122 @@ async def test_disconnect_soft_deletes_only_this_tracker(
     assert not inventory(scope, projects=False, count=True)["matched"]
     assert scope.tracker.is_deleted and not scope.tracker.is_active
     assert crud.crud_project.get(scope.db, id=scope.project.id)
+
+
+def test_check_missing_hooks_leaves_other_hooks_alone(
+    scope: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One pass checks only unconfirmed repositories, once each, in batches."""
+    from preloop.api.endpoints import trackers
+
+    receipts = {
+        "verified": ("registered", True),
+        "registered": ("registered", False),
+        "provider": ("provider", False),
+        "manual": ("manual", False),
+        "denied": ("denied", False),
+        "pending": ("pending", False),
+    }
+    projects = {"api": scope.project}
+    for number, name in enumerate([*receipts, *[f"new{i}" for i in range(12)]], 50):
+        projects[name] = scope.create(
+            models.Project,
+            name=name,
+            slug="example/" + name,
+            identifier=str(number),
+            organization_id=scope.org.id,
+        )
+    for name, (subscription, delivered) in receipts.items():
+        record_subscription(scope.db, scope.tracker.id, projects[name].id, subscription)
+        if delivered:
+            receipt = (
+                scope.db.query(models.TrackerHookReceipt)
+                .filter_by(project_id=projects[name].id)
+                .one()
+            )
+            receipt.delivered_at = receipt.checked_at
+            scope.db.commit()
+    missing = {projects[n].id for n in projects if n == "api" or n.startswith("new")}
+    missing.add(projects["pending"].id)
+    assert len(missing) == 14
+    assert {
+        row.id for row in inventory(scope, state="pending", limit=50)["items"]
+    } == missing
+    # Unconfirmed first for the "Open projects" link, verified last.
+    order = [row.state for row in inventory(scope, sort="attention")["items"]]
+    assert order[:14] == ["pending"] * 14 and order[-1] == "verified"
+    assert order[14:16] == ["denied", "manual"]
+
+    calls: list[Any] = []
+
+    def check(db: Session, user: Any, tracker_id: Any, project: Any) -> str:
+        calls.append(project.id)
+        state = "denied" if project.name == "new3" else "registered"
+        if project.name == "new5":
+            state = "pending"  # The provider answered, but nothing was confirmed.
+        record_subscription(db, tracker_id, project.id, state)
+        return state
+
+    monkeypatch.setattr(trackers, "_check_hook", check)
+    body = trackers.MissingHookCheck()
+    first = trackers.check_missing_hooks(
+        scope.tracker.id, body, db=scope.db, current_user=scope.user
+    )
+    assert first["checked"] == 10 and first["remaining"] == 4
+    assert not first["failed"] and first["after"]
+    second = trackers.check_missing_hooks(
+        scope.tracker.id,
+        trackers.MissingHookCheck(after=first["after"]),
+        db=scope.db,
+        current_user=scope.user,
+    )
+    assert second["checked"] == 4 and second["remaining"] == 0
+    assert len(calls) == len(set(calls)) == 14 and set(calls) == missing
+    outcomes = {**first["outcomes"]}
+    for key, value in second["outcomes"].items():
+        outcomes[key] = outcomes.get(key, 0) + value
+    assert outcomes == {"registered": 12, "denied": 1, "pending": 1}
+    states = {
+        row.name.removeprefix("example/"): row.state
+        for row in inventory(scope, limit=50)["items"]
+    }
+    assert {name: states[name] for name in receipts} == {
+        "verified": "verified",
+        "registered": "registered",
+        "provider": "provider",
+        "manual": "manual",
+        "denied": "denied",
+        "pending": "registered",
+    }
+    assert "hidden" not in states
+
+
+def test_check_missing_hooks_stops_on_provider_failure(
+    scope: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An outage reports what was checked and keeps the failed one for later."""
+    from preloop.api.endpoints import trackers
+
+    def fail(*_: Any) -> str:
+        raise RuntimeError("provider unavailable")
+
+    monkeypatch.setattr(trackers, "_check_hook", fail)
+    result = trackers.check_missing_hooks(
+        scope.tracker.id,
+        trackers.MissingHookCheck(),
+        db=scope.db,
+        current_user=scope.user,
+    )
+    assert result == {
+        "checked": 0,
+        "outcomes": {},
+        "after": None,
+        "remaining": 1,
+        "failed": True,
+    }
+    assert inventory(scope)["items"][0].state == "pending"
+    with pytest.raises(HTTPException) as exc:
+        trackers.check_missing_hooks(
+            uuid4(), trackers.MissingHookCheck(), db=scope.db, current_user=scope.user
+        )
+    assert exc.value.status_code == 404

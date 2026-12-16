@@ -534,6 +534,13 @@ export class ReviewSetup extends LitElement {
   protected firstUpdated(): void {
     const body = this.shadowRoot?.querySelector<HTMLElement>('.inside');
     if (body) this.stopEntry = enterConsolePage(body);
+    // The frame focuses this title on a full load or a page change.
+    this.dispatchEvent(
+      new CustomEvent('console-view-heading-ready', {
+        bubbles: true,
+        composed: true,
+      })
+    );
     void this.load();
   }
 
