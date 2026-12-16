@@ -184,7 +184,15 @@ class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
             SessionSavedSearch.account_id == account_id,
             SessionSavedSearch.owner_user_id == user_id,
         )
-        return db.execute(statement).scalars().one_or_none()
+        # Serialize partial edits so two changes cannot jointly remove both
+        # the query and the last meaningful filter.
+        return (
+            db.execute(
+                statement.with_for_update().execution_options(populate_existing=True)
+            )
+            .scalars()
+            .one_or_none()
+        )
 
     def list_visible(
         self,

@@ -51,6 +51,8 @@ from preloop.models.crud.session_search_document import (
 from preloop.models.db.session import get_db_session
 from preloop.models.models.account import Account
 from preloop.models.models.user import User
+from preloop.schemas.session_reader import SessionQuery, SessionPage, SessionRow
+from preloop.services import session_reader
 from preloop.schemas.session_search import (
     SessionSearchRequest,
     SessionSearchResponse,
@@ -239,3 +241,25 @@ def find_runtime_sessions(
     )
     found = find_sessions(db, account=account, payload=payload, actor=actor)
     return restrict_session_list(db, current_user, found)
+
+
+@router.post("/sessions/query")
+@require_permission("view_runtime_sessions")
+def query_sessions(
+    payload: SessionQuery,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> SessionPage:
+    """Page or count the current reader's sessions, keeping words out of URLs."""
+    return session_reader.read_page(db, current_user, payload)
+
+
+@router.get("/sessions/resolve")
+@require_permission("view_runtime_sessions")
+def resolve_session(
+    session_id: str = Query(..., max_length=64),
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> SessionRow:
+    """Resolve an exact session or its permanent thread alias in viewer scope."""
+    return session_reader.resolve(db, current_user, session_id)
