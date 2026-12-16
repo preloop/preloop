@@ -10,6 +10,10 @@ import {
   unifiedWebSocketManager,
 } from '../../services/unified-websocket-manager';
 import { runtimeSessionPathRedirect } from '../../utils/runtime-session-route';
+import {
+  setNewConsoleForTest,
+  resetConsolePreferencesForTest,
+} from '../../utils/console-preferences';
 import './runtime-sessions-view';
 import type { RuntimeSessionsView } from './runtime-sessions-view';
 
@@ -105,6 +109,55 @@ describe('Session route navigation', () => {
       );
     }, `Session heading did not change to ${title}`);
   }
+
+  it('uses the Find address for a row from the older list and drops private search words', async () => {
+    setNewConsoleForTest(true);
+    try {
+      await router.render('/console/runtime-sessions?q=sample&range=last-7', {
+        history: 'push',
+      });
+      const view = outlet.firstElementChild as RuntimeSessionsView;
+      const link = new URL(
+        view['searchSessionHref']('child-session'),
+        location.origin
+      );
+      expect(link.pathname).to.equal('/console/sessions');
+      expect(link.searchParams.get('sessionId')).to.equal('child-session');
+      expect(link.searchParams.get('range')).to.equal('last-7');
+      expect(link.searchParams.has('q')).to.be.false;
+      view['selectSession']('child-session');
+      expect(location.pathname).to.equal('/console/sessions');
+      expect(location.search).not.to.contain('sample');
+    } finally {
+      resetConsolePreferencesForTest();
+    }
+  });
+
+  it('focuses the selected title when Find reuses a list or opens a linked reader', async () => {
+    for (const fromList of [false, true]) {
+      if (fromList) {
+        await router.render('/console/runtime-sessions', { history: 'push' });
+        await waitUntil(() =>
+          outlet.firstElementChild?.shadowRoot?.querySelector(
+            'preloop-session-observer'
+          )
+        );
+      }
+      const row = sessions[fromList ? 1 : 0];
+      await router.render('/console/runtime-sessions?sessionId=' + row.id, {
+        history: 'push',
+      });
+      const view = outlet.firstElementChild as RuntimeSessionsView;
+      await view.focusSelectedDetail();
+      await expectSession(row.title);
+      const observer = view.shadowRoot!.querySelector(
+        'preloop-session-observer'
+      )!;
+      await waitUntil(
+        () => observer.shadowRoot!.activeElement?.id === 'session-title'
+      );
+    }
+  });
 
   it('follows the Parent link on the reused view and restores Back and Forward', async () => {
     await router.render('/console/runtime-sessions?sessionId=child-session', {

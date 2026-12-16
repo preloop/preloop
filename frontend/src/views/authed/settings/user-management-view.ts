@@ -1,3 +1,8 @@
+import { isNewConsole } from '../../../utils/console-preferences';
+import {
+  focusFormTitle,
+  type FormRequest,
+} from '../../../services/console-form';
 import { consoleHref } from '../../../console-route-aliases';
 import '../../../components/preloop-invite-dialog';
 import { renderRoles, roleStyles } from '../../../components/role-picker';
@@ -256,6 +261,26 @@ export class UserManagementView extends LitElement {
    */
   @state()
   private subaccounts: Subaccount[] = [];
+
+  private initialEmail = '';
+
+  async openConsoleForm({ id, email, signal }: FormRequest): Promise<void> {
+    if (
+      id !== 'person.invite' ||
+      signal.aborted ||
+      !this.editPermissions.allows('invite_users')
+    )
+      return;
+    this.initialEmail = email ?? '';
+    this.inviting = true;
+    signal.addEventListener('abort', this.closeInvitation, { once: true });
+    await focusFormTitle(this, signal, 'preloop-invite-dialog');
+  }
+
+  private closeInvitation = (): void => {
+    this.initialEmail = '';
+    this.inviting = false;
+  };
 
   async connectedCallback() {
     super.connectedCallback();
@@ -701,7 +726,7 @@ export class UserManagementView extends LitElement {
   }
 
   render() {
-    if (this.isLoading) {
+    if (this.isLoading && !(isNewConsole() && this.inviting)) {
       return html`
         <div class="loading">
           <sl-spinner style="font-size: 3rem;"></sl-spinner>
@@ -819,8 +844,9 @@ export class UserManagementView extends LitElement {
       }
 
       <preloop-invite-dialog
+        .initialEmail=${this.initialEmail}
         ?open=${this.inviting}
-        @close=${() => (this.inviting = false)}
+        @close=${this.closeInvitation}
       ></preloop-invite-dialog>
 
       ${

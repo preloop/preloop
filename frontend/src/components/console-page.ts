@@ -4,6 +4,7 @@ import {
   navigationTree,
   navOwner,
   type NavAccess,
+  type NavEntry,
   type NavLink,
 } from './console-navigation';
 
@@ -25,13 +26,14 @@ function link(label: string, path: string): NavLink {
 export function consolePage(
   pathname: string,
   search: string,
-  access: NavAccess
+  access: NavAccess,
+  tree: readonly NavEntry[] = navigationTree(access),
+  foot?: readonly NavEntry[]
 ): ConsolePage {
   const owner = navOwner(pathname, search);
   const legacy = legacyConsolePath(pathname).slice('/console/'.length);
   const params = new URLSearchParams(search);
   const panel = consolePanel(pathname, params);
-  const tree = navigationTree(access);
   const links = tree.find((entry) => entry.id === owner)?.links ?? [];
   const page: ConsolePage = { tabs: [] };
   const allowed = (id: string): boolean =>
@@ -223,9 +225,10 @@ export function consolePage(
       if (legacy === 'delivery-reports') page.title = 'Delivery';
       break;
     case 'settings': {
-      const settings = navigationFoot(access).find(
+      const settings = (foot ?? navigationFoot(access)).find(
         (entry) => entry.id === 'settings'
-      )!;
+      );
+      if (!settings) break;
       for (const name of ['Account', 'Integrations', 'Personal']) {
         const prefix = '/console/settings/' + name.toLowerCase();
         const sections = settings.links.filter(

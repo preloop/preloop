@@ -1,3 +1,4 @@
+import type { FormHost } from '../../services/console-form';
 import {
   beginOverviewShell,
   closeOverviewShell,
@@ -70,6 +71,7 @@ import {
   navigationFoot,
   navigationTree,
   type NavAccess,
+  type NavEntry,
 } from '../../components/console-navigation';
 import '../../components/console-navigation';
 import { permittedEntries } from '../../components/navigation-growth';
@@ -79,7 +81,13 @@ import {
   catalogueActions,
   clearFindCache,
   pageResults,
-  searchAgents,
+  findOnlyActions,
+  searchNames,
+  PartialSearchError,
+  type SearchKind,
+  type AddAction,
+  type FindResult,
+  roleActions,
   searchSessions,
   type ObjectSearch,
 } from '../../components/console-launchers';
@@ -229,6 +237,7 @@ export class ConsoleShell extends LitElement {
   @state() private _catalogue?: ActionCatalogue;
   private readonly _actions = new ActionCatalogueStore();
   private _findSessions?: SessionReads;
+  private _form?: AbortController;
   private _unsubscribeLaunchers?: () => void;
 
   /**
@@ -892,6 +901,9 @@ export class ConsoleShell extends LitElement {
   private _clearLaunchers = (): void => {
     this._unsubscribeLaunchers?.();
     this._unsubscribeLaunchers = undefined;
+    this._form?.abort();
+    this._form = undefined;
+    this._findTarget = undefined;
     this._actions.clear();
     this._catalogue = undefined;
     this._findSessions?.clear();
@@ -915,7 +927,7 @@ export class ConsoleShell extends LitElement {
       this._clearLaunchers();
       return;
     }
-    const key = JSON.stringify([scope.scope, nav.permission_revision]);
+    const key = JSON.stringify([scope, nav.permission_revision]);
     if (key === this._scope) return;
     this._clearLaunchers();
     this._scope = key;
@@ -935,7 +947,7 @@ export class ConsoleShell extends LitElement {
     void this._refreshActions();
   }
 
-  private async _refreshActions(): Promise<void> {
+  private async _refreshActions(): Promise<ActionCatalogue | undefined> {
     const session = currentConsoleSession();
     const nav = getNavigation();
     if (!session?.enabled || !nav || !this._scope) return;
@@ -949,24 +961,134 @@ export class ConsoleShell extends LitElement {
       accessRevision: nav.permission_revision,
     });
     this._catalogue = read.cached?.catalogue;
-    // The store keeps the scoped hit on transient errors and drops it on denial.
-    await read.refreshed.catch(() => undefined);
+    // A cached descriptor can be shown offline. Launch requires a fresh read.
+    const snapshot = await read.refreshed.catch(() => undefined);
     this._catalogue = this._actions.current;
+    return snapshot?.catalogue;
   }
 
+  private _forms(catalogue?: ActionCatalogue): {
+    tree: NavEntry[];
+    foot: NavEntry[];
+    actions: AddAction[];
+    findActions: FindResult[];
+  } {
+    const access = this._navAccess();
+    const mask = this._scope ? getNavigation() : null;
+    const tree = permittedEntries(navigationTree(access), mask);
+    const foot = permittedEntries(navigationFoot(access), mask);
+    const members = tree.some((entry) =>
+      entry.links.some((link) => link.href === '/console/people')
+    );
+    const actions = catalogueActions(
+      addActionsFor(access, tree, foot),
+      catalogue,
+      members
+    );
+    const findActions = [
+      ...actionResults([
+        ...actions,
+        ...findOnlyActions(access, tree, catalogue),
+      ]),
+      ...roleActions(access, members, catalogue),
+    ];
+    return { tree, foot, actions, findActions };
+  }
+
+  /** Reauthorize first, then hand the draft to the mounted host exactly once. */
+  private _launch = async (id: string, email?: string): Promise<void> => {
+    const scope = this._scope;
+    if (
+      !scope ||
+      !this._newFrame ||
+      !this._forms(this._catalogue).findActions.some((form) => form.id === id)
+    )
+      return;
+    this._form?.abort();
+    this._form = new AbortController();
+    const { signal } = this._form;
+    const origin = location.href;
+    try {
+      const [nav, catalogue] = await Promise.all([
+        loadNavigation(),
+        this._refreshActions(),
+      ]);
+      if (signal.aborted || scope !== this._scope || origin !== location.href)
+        return;
+      if (!nav || !catalogue) throw new Error('Unavailable');
+      const action = this._forms(catalogue).findActions.find(
+        (form) => form.id === id
+      );
+      if (!action) {
+        showToast(
+          'This action is no longer available. Ask an admin about access.',
+          'warning'
+        );
+        return;
+      }
+      const target = new URL(action.href, location.origin);
+      const previous = router.location;
+      await router.render(action.href, { history: 'push' });
+      if (
+        signal.aborted ||
+        previous === router.location ||
+        target.pathname !== location.pathname ||
+        this._deniedPermissionForPath(target.pathname)
+      )
+        return;
+      if (id === 'flow.create' || id === 'rule.create' || id === 'role.assign')
+        return;
+      // Controllers on freshly connected views share the profile read.
+      const host = this.firstElementChild as FormHost | null;
+      await getUserProfile();
+      if (
+        signal.aborted ||
+        !host?.isConnected ||
+        host !== this.firstElementChild ||
+        target.pathname !== location.pathname ||
+        scope !== this._scope
+      )
+        return;
+      this._pendingFocusPath = null;
+      await host.openConsoleForm({
+        id,
+        email: id === 'person.invite' ? email : undefined,
+        signal,
+      });
+    } catch {
+      if (!signal.aborted)
+        showToast('Could not open this form. Try again.', 'warning');
+    }
+  };
+
   private _findObjects(access: NavAccess): ObjectSearch | null {
-    const agents =
-      this._scope &&
-      getNavigation()?.children.agents?.includes('agents') &&
-      access.can(['view_agents']);
+    const nav = getNavigation();
+    if (!this._scope || !nav) return null;
+    const { children, scope } = nav;
+    const kinds: SearchKind[] = [];
+    if (children.agents?.includes('agents') && access.can(['view_agents']))
+      kinds.push('agent');
+    if (children.flows?.includes('flows') && access.can(['view_flows']))
+      kinds.push('flow');
+    if (children.people?.includes('members') && access.can(['view_users']))
+      kinds.push('person');
+    if (children.models?.includes('models') && access.can(['view_ai_models']))
+      kinds.push('model');
+    if (children.tools?.includes('tools') && access.can(['view_mcp_servers']))
+      kinds.push('server');
     const sessions = this._findSessions;
-    if (!agents && !sessions) return null;
+    if (!kinds.length && !sessions) return null;
     return async (query, signal) => {
-      const results = await Promise.all([
-        agents ? searchAgents(query, signal) : [],
+      const sources = await Promise.allSettled([
+        kinds.length ? searchNames(scope, kinds, query, signal) : [],
         sessions ? searchSessions(sessions, query, signal) : [],
       ]);
-      return results.flat();
+      const matches = sources.flatMap((source) =>
+        source.status === 'fulfilled' ? source.value : []
+      );
+      if (sources.some((source) => source.status === 'rejected'))
+        throw new PartialSearchError(matches);
+      return matches;
     };
   }
 
@@ -1305,6 +1427,7 @@ export class ConsoleShell extends LitElement {
 
   @state() private _navigationAnnouncement = '';
   private _lastNavigationPath = window.location.pathname;
+  private _findTarget?: string;
   private _pendingFocusPath: string | null = null;
 
   private _focusedHeading: HTMLElement | null = null;
@@ -1398,6 +1521,24 @@ export class ConsoleShell extends LitElement {
       this._scrolledPath = path;
     }
     this._historyTraversal = false;
+    // On phones the Find trigger is in the bottom bar. Match the committed
+    // target even if the same reader was reused and only sessionId changed.
+    const fromFind =
+      this._findTarget === path + location.search + location.hash;
+    this._findTarget = undefined;
+    if (
+      fromFind &&
+      this._newFrame &&
+      this.firstElementChild?.localName === 'runtime-sessions-view' &&
+      new URLSearchParams(location.search).has('sessionId')
+    ) {
+      this._lastNavigationPath = path;
+      this._pendingFocusPath = null;
+      const reader = this
+        .firstElementChild as import('./runtime-sessions-view').RuntimeSessionsView;
+      void reader.focusSelectedDetail();
+      return;
+    }
     if (path !== this._lastNavigationPath) {
       this._lastNavigationPath = path;
       this._pendingFocusPath = path;
@@ -2282,7 +2423,11 @@ export class ConsoleShell extends LitElement {
   private _accountContext(): Record<string, unknown> {
     if (!this._newFrame) return {};
     const access = this._navAccess();
-    const pages = pageResults(navigationTree(access), navigationFoot(access));
+    const pages = pageResults(
+      navigationTree(access),
+      navigationFoot(access),
+      access
+    );
     return {
       frame: 'new',
       collections: pages.map((page) => page.href).join('\n'),
@@ -2295,13 +2440,7 @@ export class ConsoleShell extends LitElement {
    */
   private _renderNewTopBarSlots(): TemplateResult {
     const access = this._navAccess();
-    const mask = this._scope ? getNavigation() : null;
-    const tree = permittedEntries(navigationTree(access), mask);
-    const foot = permittedEntries(navigationFoot(access), mask);
-    const actions = catalogueActions(
-      addActionsFor(access, tree, foot),
-      this._catalogue
-    );
+    const { tree, foot, actions, findActions } = this._forms(this._catalogue);
     return html`<button
         class="frame-menu"
         slot="nav-toggle"
@@ -2314,15 +2453,20 @@ export class ConsoleShell extends LitElement {
       </button>
       <console-find-dialog
         slot="find"
-        .pages=${pageResults(tree, foot)}
-        .actions=${actionResults(actions)}
+        @find-open=${(event: CustomEvent<string>) => {
+          this._findTarget = event.detail;
+        }}
+        .pages=${pageResults(tree, foot, access, getNavigation()?.preview_access)}
+        .actions=${findActions}
         .search=${this._findObjects(access)}
+        .launch=${this._launch}
         @refresh-actions=${this._refreshActions}
         scope=${this._scope}
       ></console-find-dialog>
       <console-add-menu
         slot="add"
         .actions=${actions}
+        .launch=${this._launch}
         @refresh-actions=${this._refreshActions}
       ></console-add-menu>`;
   }
