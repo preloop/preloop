@@ -9807,6 +9807,68 @@ paths:
         \    current_user: The current authenticated user.\n\nReturns:\n    The registered\
         \ tracker ID.\n\nRaises:\n    HTTPException: If registration fails."
       operationId: register_tracker_api_v1_trackers_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              properties:
+                name:
+                  type: string
+                  title: Name
+                type:
+                  type: string
+                  title: Type
+                url:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  title: Url
+                auth_type:
+                  type: string
+                  title: Auth Type
+                  default: api_token
+                api_key:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  title: Api Key
+                  description: Required for API tokens
+                  writeOnly: true
+                github_installation_id:
+                  anyOf:
+                  - type: integer
+                  - type: string
+                  - type: 'null'
+                  title: Github Installation Id
+                  description: Required for GitHub App and OAuth App connections
+                connection_details:
+                  anyOf:
+                  - additionalProperties: true
+                    type: object
+                  - type: 'null'
+                  title: Connection Details
+                config:
+                  anyOf:
+                  - additionalProperties: true
+                    type: object
+                  - type: 'null'
+                  title: Config
+                scope_rules:
+                  anyOf:
+                  - items:
+                      additionalProperties: true
+                      type: object
+                    type: array
+                  - type: 'null'
+                  title: Scope Rules
+              type: object
+              required:
+              - name
+              - type
+              title: TrackerRegistrationBody
+              description: Document the JSON parsed by register_tracker, including
+                legacy config.
+        required: true
       responses:
         '201':
           description: Successful Response
@@ -17665,6 +17727,29 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/actions:
+    get:
+      tags:
+      - Actions
+      summary: Get Actions
+      description: List permitted actions. Each operation still enforces its own checks.
+      operationId: get_actions_api_v1_actions_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActionCatalogue'
         '401':
           description: Invalid or expired credential
         '403':
@@ -39110,6 +39195,191 @@ components:
       - period_end
       title: AccountRuntimeSessionListResponse
       description: Account-scoped runtime session explorer list response.
+    Action:
+      properties:
+        apply:
+          type: string
+          title: Apply
+        status:
+          type: string
+          enum:
+          - existing
+          - plugin-client
+          - new
+          title: Status
+        operation_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Operation Id
+        requires:
+          items:
+            type: string
+          type: array
+          title: Requires
+        body_fields:
+          items:
+            type: string
+          type: array
+          title: Body Fields
+          default: []
+        query_fields:
+          items:
+            type: string
+          type: array
+          title: Query Fields
+          default: []
+        id:
+          type: string
+          title: Id
+        title:
+          type: string
+          title: Title
+        phrases:
+          items:
+            type: string
+          type: array
+          minItems: 1
+          title: Phrases
+        permission:
+          type: string
+          title: Permission
+        aliases:
+          items:
+            type: string
+          type: array
+          title: Aliases
+          default: []
+        sources:
+          items:
+            type: string
+          type: array
+          title: Sources
+        inputs:
+          additionalProperties: true
+          type: object
+          title: Inputs
+        preview:
+          $ref: '#/components/schemas/ActionPreview'
+        held_for_agent:
+          type: boolean
+          title: Held For Agent
+        addable:
+          type: boolean
+          title: Addable
+        related:
+          items:
+            $ref: '#/components/schemas/ActionBinding'
+          type: array
+          title: Related
+          default: []
+        undo:
+          items:
+            $ref: '#/components/schemas/Inverse'
+          type: array
+          title: Undo
+          default: []
+      additionalProperties: false
+      type: object
+      required:
+      - apply
+      - status
+      - requires
+      - id
+      - title
+      - phrases
+      - permission
+      - sources
+      - inputs
+      - preview
+      - held_for_agent
+      - addable
+      title: Action
+      description: One shared definition for discovery, forms and previews.
+    ActionBinding:
+      properties:
+        apply:
+          type: string
+          title: Apply
+        status:
+          type: string
+          enum:
+          - existing
+          - plugin-client
+          - new
+          title: Status
+        operation_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Operation Id
+        requires:
+          items:
+            type: string
+          type: array
+          title: Requires
+        body_fields:
+          items:
+            type: string
+          type: array
+          title: Body Fields
+          default: []
+        query_fields:
+          items:
+            type: string
+          type: array
+          title: Query Fields
+          default: []
+      additionalProperties: false
+      type: object
+      required:
+      - apply
+      - status
+      - requires
+      title: ActionBinding
+      description: A domain operation and the wire fields required by this dialog.
+    ActionCatalogue:
+      properties:
+        version:
+          type: integer
+          title: Version
+        $defs:
+          additionalProperties:
+            additionalProperties: true
+            type: object
+          type: object
+          title: $Defs
+        actions:
+          items:
+            $ref: '#/components/schemas/Action'
+          type: array
+          title: Actions
+        visibility_revision:
+          type: string
+          title: Visibility Revision
+      type: object
+      required:
+      - version
+      - $defs
+      - actions
+      - visibility_revision
+      title: ActionCatalogue
+      description: Only the currently permitted, schema-backed actions.
+    ActionPreview:
+      properties:
+        sentence:
+          type: string
+          minLength: 1
+          title: Sentence
+        what_this_allows:
+          type: boolean
+          title: What This Allows
+      type: object
+      required:
+      - sentence
+      - what_this_allows
+      title: ActionPreview
+      description: A consequence template for authorized values and policy samples.
     ActiveHold:
       properties:
         flow_id:
@@ -63248,6 +63518,31 @@ components:
       - unit
       title: IntervalSchedule
       description: 'Friendly schedule form: run every N minutes/hours/days.'
+    Inverse:
+      properties:
+        target:
+          type: string
+          title: Target
+        seconds:
+          anyOf:
+          - type: integer
+            exclusiveMinimum: 0.0
+          - type: 'null'
+          title: Seconds
+        until_accepted:
+          type: boolean
+          title: Until Accepted
+          default: false
+        condition:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Condition
+      type: object
+      required:
+      - target
+      title: Inverse
+      description: An inverse action or related operation that a receipt can offer.
     InvitationAccept:
       properties:
         token:

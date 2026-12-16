@@ -1035,6 +1035,7 @@ def _register_control_plane_routes(
     app.include_router(outcomes_router, prefix="/api/v1", tags=["outcomes"])
     from preloop.api.endpoints import (
         account,
+        actions,
         agent_control,
         agent_control_attachments,
         agent_control_queue,
@@ -1401,6 +1402,7 @@ def _register_control_plane_routes(
         tags=["Guide"],
         dependencies=[Depends(get_current_active_user)],
     )
+    app.include_router(actions.router, prefix="/api/v1", tags=["Actions"])
     # Note: Issue dependencies endpoint is now loaded via plugins/analytics
     app.include_router(
         organizations.router,
