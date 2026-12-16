@@ -6,6 +6,7 @@ import { pendingDecision, type InboxRow } from '../console-inbox-item';
 import { decideExtension } from '../extension-decide-api';
 import type { ExtensionKey } from '../extension-inventory-api';
 import consoleStyles from '../styles/console-styles.css?inline';
+import { agentKindLabel } from '../utils/agent-kinds';
 import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
 
 /** A discovery grouped by decision identity, as the routed read projects it. */
@@ -69,6 +70,8 @@ export function discoveryConsequence(
 @customElement('inbox-discovery')
 export class InboxDiscovery extends LitElement {
   @property({ attribute: false }) row?: InboxRow;
+  /** Home: the same facts as one meta line, actions at the right. */
+  @property({ type: Boolean, reflect: true }) compact = false;
   @state() private choice: Choice | null = null;
   @state() private busy = false;
   @state() private message = '';
@@ -131,6 +134,61 @@ export class InboxDiscovery extends LitElement {
       @media (max-width: 767px) {
         sl-button {
           --sl-input-height-small: 44px;
+        }
+      }
+      /* Home (compact): who and where on one meta line, the state or the
+         chosen consequence under it, the actions at the right on wide and
+         under the text on narrow. Inbox never sets compact. */
+      :host([compact]) {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        column-gap: var(--sl-spacing-large);
+        container-type: inline-size;
+      }
+      :host([compact]) > * {
+        grid-column: 1;
+      }
+      :host([compact]) .meta,
+      :host([compact]) .what {
+        margin: 0;
+        font-size: var(--console-text-meta);
+        line-height: 1.45;
+        color: var(--console-meta-color);
+      }
+      :host([compact]) .what {
+        margin-top: 2px;
+        color: var(--sl-color-neutral-800);
+      }
+      :host([compact]) .what b {
+        font-weight: 600;
+      }
+      :host([compact]) .actions {
+        margin-top: var(--sl-spacing-x-small);
+      }
+      :host([compact]) .links,
+      :host([compact]) .decide {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--sl-spacing-x-small) var(--sl-spacing-medium);
+      }
+      :host([compact]) .actions {
+        justify-content: space-between;
+        column-gap: var(--sl-spacing-medium);
+      }
+      :host([compact]) .decide {
+        gap: var(--sl-spacing-small);
+        margin-inline-start: auto;
+      }
+
+      @container (min-width: 52rem) {
+        :host([compact]) .actions {
+          grid-column: 2;
+          grid-row: 1 / span 2;
+          align-self: center;
+          justify-content: flex-end;
+          margin-top: 0;
+          max-width: 24rem;
         }
       }
     `,
@@ -206,9 +264,127 @@ export class InboxDiscovery extends LitElement {
     return `/console/agents/extensions?${params}`;
   }
 
+  /** Who reported it, from where, in which version and source. */
+  private metaLine(evidence: DiscoveryEvidence): unknown {
+    const kind = KIND_WORDS[evidence.extension_kind] ?? evidence.extension_kind;
+    const agentWords = agentKindLabel(evidence.agent_kind);
+    const parts: unknown[] = [
+      evidence.extension_kind === 'agent'
+        ? `${kind} · ${evidence.name && evidence.name !== evidence.agent_kind ? evidence.name : agentWords}`
+        : `${kind} for ${agentWords}`,
+      `Reported by ${plural(evidence.devices, 'device')}${
+        evidence.people
+          ? ` and ${evidence.people} ${evidence.people === 1 ? 'person' : 'people'}`
+          : ''
+      }`,
+    ];
+    if (evidence.device_refs?.length)
+      parts.push(evidence.device_refs.join(', '));
+    if (evidence.extension_kind !== 'agent') {
+      parts.push(
+        evidence.versions?.length
+          ? `Version ${evidence.versions.join(', ')}`
+          : 'Version not reported'
+      );
+      if (evidence.sources?.length) parts.push(evidence.sources.join(', '));
+      if (evidence.pin_count)
+        parts.push(plural(evidence.pin_count, 'pinned version'));
+    }
+    parts.push(this.stateWords(evidence));
+    const seen = evidence.last_seen_at;
+    if (seen)
+      parts.push(
+        html`last seen
+          <time datetime=${seen} title=${formatLocalDateTime(seen)}
+            >${formatRelativeTime(seen)}</time
+          >`
+      );
+    return html`<p class="meta">
+      ${parts.map((part, i) => html`${i ? ' · ' : ''}${part}`)}
+    </p>`;
+  }
+
+  /** The state, said once in people's words, on the meta line. */
+  private stateWords(evidence: DiscoveryEvidence): string {
+    if (evidence.extension_kind === 'agent') return 'Not yet approved';
+    if (evidence.effective_state === 'content_changed')
+      return 'Content changed outside its pin';
+    return evidence.approval_state === 'unknown'
+      ? 'Not yet decided'
+      : 'Content not verified';
+  }
+
+  private renderCompact(evidence: DiscoveryEvidence): unknown {
+    const agent = evidence.extension_kind !== 'agent';
+    const link = html`<a href=${this.target(evidence)}>Open in Agents</a>`;
+    return html`${this.metaLine(evidence)}
+    ${
+      this.saved
+        ? html`<p class="what" role="status">Saved. Waiting for the device.</p>
+            <div class="actions"><span class="links">${link}</span></div>`
+        : this.choice
+          ? html`<p class="what">
+                <b>If you save</b> ·
+                ${discoveryConsequence(evidence, this.choice)}
+              </p>
+              <div class="actions">
+                <span class="decide">
+                  <sl-button
+                    size="small"
+                    ?disabled=${this.busy}
+                    @click=${() => {
+                      this.choice = null;
+                    }}
+                    >Cancel</sl-button
+                  >
+                  <sl-button
+                    size="small"
+                    variant=${this.choice === 'deny' ? 'default' : 'success'}
+                    ?loading=${this.busy}
+                    ?disabled=${this.busy}
+                    @click=${() => this.save()}
+                    >Save</sl-button
+                  >
+                </span>
+              </div>`
+          : html`${
+                evidence.effective_state === 'content_changed'
+                  ? html`<p class="what">
+                      Decide on the reported content, not its name.
+                    </p>`
+                  : nothing
+              }
+              <div class="actions">
+                <span class="links">${link}</span>
+                <span class="decide">
+                  ${
+                    agent && evidence.content_hashes?.length
+                      ? html`<sl-button
+                          size="small"
+                          @click=${() => (this.choice = 'pin')}
+                          >Pin this version</sl-button
+                        >`
+                      : nothing
+                  }
+                  <sl-button size="small" @click=${() => (this.choice = 'deny')}
+                    >Deny</sl-button
+                  >
+                  <sl-button
+                    size="small"
+                    variant="success"
+                    @click=${() => (this.choice = 'approve')}
+                    >Approve</sl-button
+                  >
+                </span>
+              </div>`
+    }
+    ${this.message ? html`<div role="alert">${this.message}</div>` : nothing}`;
+  }
+
   render(): unknown {
     const evidence = this.evidence;
     if (!evidence) return nothing;
+    if (this.compact) return this.renderCompact(evidence);
     const kind = KIND_WORDS[evidence.extension_kind] ?? evidence.extension_kind;
     const versions = evidence.versions?.length
       ? evidence.versions.join(', ')

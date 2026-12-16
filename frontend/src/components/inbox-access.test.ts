@@ -1,5 +1,6 @@
 import { expect, fixture, html } from '@open-wc/testing';
 import sinon from 'sinon';
+import type { LitElement } from 'lit';
 import { setViewport } from '@web/test-runner-commands';
 import { loadShoelaceTokens } from '../utils/test-shoelace-theme';
 import { invalidateApiCaches } from '../api';
@@ -121,31 +122,81 @@ describe('inbox-needs-you on Home', () => {
     return el;
   };
 
-  it('keeps the height of three compact decisions as they replace loading rows', async () => {
-    await setViewport({ width: 1440, height: 900 });
-    await loadShoelaceTokens();
-    waiting = 3;
-    items = [approval(1), approval(2), approval(3)];
-    let finish!: () => void;
-    delay = new Promise<void>((resolve) => {
-      finish = resolve;
+  for (const [viewport, width, tallest] of [
+    [1440, 1080, 100],
+    [820, 760, 130],
+  ] as const)
+    it(`keeps the height of three compact decisions as they replace loading rows at ${viewport}`, async () => {
+      await setViewport({ width: viewport, height: 900 });
+      await loadShoelaceTokens();
+      waiting = 3;
+      items = [approval(1), approval(2), approval(3)];
+      let finish!: () => void;
+      delay = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const el = await fixture<InboxNeedsYou>(
+        html`<inbox-needs-you style=${`width: ${width}px`}></inbox-needs-you>`
+      );
+      const before = el.offsetHeight;
+      finish();
+      await el.load();
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelectorAll('inbox-decision')).to.have.length(
+        3
+      );
+      for (const decision of el.shadowRoot!.querySelectorAll(
+        'inbox-decision'
+      )) {
+        await decision.updateComplete;
+        for (const button of decision.shadowRoot!.querySelectorAll('sl-button'))
+          await (button as LitElement).updateComplete;
+      }
+      expect(el.offsetHeight).to.equal(before);
+      // Compact rows: no reserved 10rem block per decision.
+      for (const article of el.shadowRoot!.querySelectorAll('article'))
+        expect((article as HTMLElement).offsetHeight).to.be.below(tallest);
     });
-    const el = await fixture<InboxNeedsYou>(
-      html`<inbox-needs-you style="width: 1080px"></inbox-needs-you>`
-    );
-    const before = el.offsetHeight;
-    finish();
-    await el.load();
-    await el.updateComplete;
-    expect(el.shadowRoot!.querySelectorAll('inbox-decision')).to.have.length(3);
-    expect(el.offsetHeight).to.equal(before);
-  });
 
   it('renders nothing at zero', async () => {
     waiting = 0;
     items = [];
     const el = await mount();
     expect(el.shadowRoot!.querySelector('section')).to.equal(null);
+    expect(el.hidden).to.equal(true);
+    expect(el.offsetHeight).to.equal(0);
+  });
+
+  it('keeps amber to the slim header and the rows neutral', async () => {
+    await loadShoelaceTokens();
+    waiting = 3;
+    items = [approval(1), approval(2), approval(3)];
+    const el = await mount();
+    const root = el.shadowRoot!;
+    const header = root.querySelector<HTMLElement>('header')!;
+    expect(header.offsetHeight).to.be.at.most(40);
+    expect(header.querySelector('.dot')).to.exist;
+    expect(
+      getComputedStyle(root.querySelector('section')!).backgroundColor
+    ).to.equal('rgba(0, 0, 0, 0)');
+    // The rows carry no amber edge of their own: only the header does.
+    expect(getComputedStyle(header).borderTopWidth).to.equal('1px');
+    expect(
+      getComputedStyle(root.querySelector('.rows')!).borderTopWidth
+    ).to.equal('0px');
+    expect(
+      getComputedStyle(root.querySelector('.title strong')!).fontSize
+    ).to.equal('14px');
+  });
+
+  it('shows the first three of many and says how many wait', async () => {
+    waiting = 41;
+    items = Array.from({ length: 10 }, (_, i) => approval(i));
+    const el = await mount();
+    expect(el.shadowRoot!.querySelectorAll('article')).to.have.length(3);
+    expect(el.shadowRoot!.querySelector('.count')!.textContent).to.equal(
+      '3 of 41 waiting'
+    );
   });
 
   for (const count of [1, 3]) {
@@ -160,7 +211,17 @@ describe('inbox-needs-you on Home', () => {
         Array.from(decisions[0].shadowRoot!.querySelectorAll('sl-button')).map(
           (b) => b.textContent!.trim()
         )
-      ).to.deep.equal(['Approve', 'Deny']);
+      ).to.deep.equal(['Deny', 'Approve']);
+      // The decision reads after its facts and the case link, as on the mock.
+      expect(
+        Array.from(
+          decisions[0].shadowRoot!.querySelectorAll(
+            '.actions a, .actions sl-button'
+          )
+        )
+          .map((c) => c.textContent!.trim())
+          .slice(0, 1)
+      ).to.deep.equal(['Open case']);
       expect(el.shadowRoot!.querySelector('.count')!.textContent).to.equal(
         `${count} waiting`
       );

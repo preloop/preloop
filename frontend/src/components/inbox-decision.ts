@@ -230,23 +230,6 @@ export class InboxDecision extends LitElement {
         .fact.wide {
           grid-column: 1 / -1;
         }
-        :host([compact]) .fact {
-          display: flex;
-          align-items: baseline;
-          gap: var(--sl-spacing-small);
-          border: 0;
-          padding: 0;
-        }
-        :host([compact]) dt {
-          flex: none;
-          font-size: var(--console-text-meta);
-        }
-        :host([compact]) dd {
-          min-width: 0;
-        }
-        :host([compact]) .consequence {
-          margin-top: var(--sl-spacing-x-small);
-        }
       }
       .consequence {
         margin: var(--sl-spacing-medium) 0 var(--sl-spacing-small);
@@ -310,6 +293,82 @@ export class InboxDecision extends LitElement {
         }
         .actions {
           gap: var(--sl-spacing-small);
+        }
+      }
+      /* Home (compact): every fact stays, as one flowing line of labelled
+         facts and the consequence under it; the actions line up on the
+         right when there is room and drop below the facts when not. Inbox
+         itself never sets compact. */
+      :host([compact]) {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        column-gap: var(--sl-spacing-large);
+        container-type: inline-size;
+      }
+      :host([compact]) > * {
+        grid-column: 1;
+      }
+      :host([compact]) dl {
+        display: block;
+        font-size: var(--console-text-meta);
+        line-height: 1.45;
+        color: var(--console-meta-color);
+      }
+      :host([compact]) .fact {
+        display: inline;
+        border: 0;
+        padding: 0;
+      }
+      :host([compact]) .fact + .fact::before {
+        content: '·';
+        margin: 0 0.4em;
+      }
+      :host([compact]) dt {
+        display: inline;
+        font-size: inherit;
+        font-weight: 600;
+        color: var(--sl-color-neutral-800);
+      }
+      :host([compact]) dd {
+        display: inline;
+        margin: 0;
+      }
+      :host([compact]) .consequence {
+        margin: 2px 0 0;
+        font-size: var(--console-text-meta);
+        line-height: 1.45;
+        color: var(--sl-color-neutral-800);
+      }
+      :host([compact]) .actions {
+        margin-top: var(--sl-spacing-x-small);
+      }
+      :host([compact]) .links,
+      :host([compact]) .decide {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--sl-spacing-x-small) var(--sl-spacing-medium);
+      }
+      :host([compact]) .actions {
+        justify-content: space-between;
+        column-gap: var(--sl-spacing-medium);
+      }
+      :host([compact]) .decide {
+        gap: var(--sl-spacing-small);
+        margin-inline-start: auto;
+      }
+
+      :host([compact]) label {
+        margin-top: var(--sl-spacing-x-small);
+      }
+      @container (min-width: 52rem) {
+        :host([compact]) .actions {
+          grid-column: 2;
+          grid-row: 1 / span 2;
+          align-self: center;
+          justify-content: flex-end;
+          margin-top: 0;
+          max-width: 22rem;
         }
       }
     `,
@@ -584,6 +643,41 @@ export class InboxDecision extends LitElement {
     ></question-answer-panel>`;
   }
 
+  /**
+   * Approve, Deny, Open case and Add a reason. Home (compact) reads them as
+   * the mock does, link first and the decision last at the right edge; the
+   * DOM follows, so focus order matches what is on screen.
+   */
+  private renderActions(evidence: ApprovalEvidence): unknown {
+    const approve = html`<sl-button
+      data-decide
+      size="small"
+      variant="success"
+      ?loading=${this.busy === 'approve'}
+      ?disabled=${this.busy !== null || evidence.can_approve === false}
+      @click=${() => this.decide(true)}
+      >Approve</sl-button
+    >`;
+    const deny = html`<sl-button
+      ?data-decide=${this.compact}
+      size="small"
+      ?loading=${this.busy === 'deny'}
+      ?disabled=${this.busy !== null}
+      @click=${() => this.decide(false)}
+      >Deny</sl-button
+    >`;
+    const open = html`<a
+      data-case
+      @pointerdown=${pressConsoleLink}
+      href=${`/console/approvals/${encodeURIComponent(evidence.request_id)}`}
+      >Open case</a
+    >`;
+    return this.compact
+      ? html`<span class="links">${open}${this.renderReasonLink(evidence)}</span
+          ><span class="decide">${deny}${approve}</span>`
+      : html`${approve}${deny}${open}${this.renderReasonLink(evidence)}`;
+  }
+
   render(): unknown {
     const row = this.row;
     const evidence = this.evidence;
@@ -617,31 +711,7 @@ export class InboxDecision extends LitElement {
                     </div>`
                 : html`<p class="consequence">${this.consequence(evidence)}</p>
                     ${this.renderReason(evidence)}
-                    <div class="actions">
-                      <sl-button
-                        data-decide
-                        size="small"
-                        variant="success"
-                        ?loading=${this.busy === 'approve'}
-                        ?disabled=${this.busy !== null || evidence.can_approve === false}
-                        @click=${() => this.decide(true)}
-                        >Approve</sl-button
-                      >
-                      <sl-button
-                        size="small"
-                        ?loading=${this.busy === 'deny'}
-                        ?disabled=${this.busy !== null}
-                        @click=${() => this.decide(false)}
-                        >Deny</sl-button
-                      >
-                      <a
-                        data-case
-                        @pointerdown=${pressConsoleLink}
-                        href=${`/console/approvals/${encodeURIComponent(evidence.request_id)}`}
-                        >Open case</a
-                      >
-                      ${this.renderReasonLink(evidence)}
-                    </div>`
+                    <div class="actions">${this.renderActions(evidence)}</div>`
       }
       ${this.message ? html`<div role="alert">${this.message}</div>` : nothing}
     `;

@@ -14,8 +14,9 @@ import consoleStyles from '../styles/console-styles.css?inline';
 import type { ConsoleReadCache } from '../console-read-cache';
 import { currentConsoleSession } from '../console-session';
 import { Router } from '../router';
+import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
 import './inbox-access';
-import './inbox-decision';
+import { timeLeft } from './inbox-decision';
 import './inbox-discovery';
 import './inbox-notice';
 
@@ -70,86 +71,132 @@ export class InboxNeedsYou extends LitElement {
         display: block;
         container-type: inline-size;
       }
-      section {
+      :host([hidden]) {
+        display: none;
+      }
+      /* The slim header is the only amber on Home: a small dot, the name,
+         the routed count inline and View all. The rows below are neutral. */
+      header {
+        display: flex;
+        align-items: center;
+        gap: var(--sl-spacing-small);
+        min-height: 2.125rem;
+        box-sizing: border-box;
+        padding: 0 var(--sl-spacing-medium);
         background: color-mix(
           in srgb,
-          var(--sl-color-warning-500) 10%,
+          var(--sl-color-warning-500) 8%,
           var(--console-surface)
         );
         border: 1px solid
           color-mix(in srgb, var(--sl-color-warning-500) 35%, transparent);
         border-radius: var(--sl-border-radius-large);
-        padding: var(--sl-spacing-small) var(--sl-spacing-large);
+        font-size: var(--console-text-meta);
       }
-      header {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        gap: var(--sl-spacing-small);
+      .dot {
+        flex: none;
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--sl-color-warning-500);
       }
       h2 {
         margin: 0;
-        font-size: var(--console-text-card-title);
+        font-size: var(--console-text-meta);
         font-weight: 600;
       }
       .count {
-        font-size: var(--console-text-meta);
-        color: var(--sl-color-warning-800);
+        color: var(--console-meta-color);
+        font-variant-numeric: tabular-nums;
+      }
+      header a {
+        margin-inline-start: auto;
       }
       a {
         color: var(--console-link-color);
       }
+      .rows {
+        margin-top: 6px;
+        background: var(--console-surface);
+        border-radius: var(--sl-border-radius-large);
+      }
       article {
-        padding: var(--sl-spacing-small) 0;
+        padding: var(--sl-spacing-small) var(--sl-spacing-large);
       }
       article + article {
         border-top: 1px solid var(--console-hairline);
       }
       .title {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        column-gap: var(--sl-spacing-small);
+        margin: 0 0 2px;
         overflow-wrap: anywhere;
-        font-weight: 600;
         font-size: var(--console-text-body);
-        margin: 0 0 var(--sl-spacing-x-small);
+        line-height: 1.4;
       }
+      .title strong {
+        font-weight: 600;
+        min-width: 0;
+      }
+      .title time {
+        font-size: var(--console-text-meta);
+        line-height: 1;
+        color: var(--console-meta-color);
+        white-space: nowrap;
+      }
+      /* Loading rows take the shape of a decision: a title, two lines of
+         facts and, on wide, the actions on the right. */
       .reserved article {
         display: grid;
-        gap: var(--sl-spacing-small);
-        align-items: center;
+        grid-template-columns: minmax(0, 1fr);
       }
-      /* Reserve the same space for the title, facts and controls on both
-         sides of the read. Longer evidence can still expand the row. */
-      @media (min-width: 768px) {
-        .reserved article,
-        article:has(inbox-decision) {
-          box-sizing: border-box;
-          min-height: 10rem;
-        }
-        @container (max-width:60rem) {
-          .reserved article,
-          article:has(inbox-decision) {
-            min-height: 11rem;
-          }
-        }
-        .reserved article span {
-          height: var(--sl-spacing-small);
-        }
-      }
-      @media (max-width: 767px) {
-        .reserved article {
-          gap: var(--sl-spacing-medium);
-        }
-      }
+      /* Each bar fills the line box of the text it stands for, so a row
+         keeps its height when the facts arrive. */
       .reserved span {
-        background: var(--sl-color-neutral-100);
+        display: block;
+        box-sizing: border-box;
+        border-block: 0.3em solid transparent;
+        background: var(--sl-color-neutral-100) padding-box;
         border-radius: var(--sl-border-radius-medium);
-        height: 1em;
       }
-      .reserved span:nth-child(even) {
-        width: 75%;
+      .reserved span.short {
+        width: 55%;
+        height: calc(var(--console-text-body) * 1.4);
+        margin-bottom: 2px;
+      }
+      .reserved span.line {
+        width: 85%;
+        height: calc(var(--console-text-meta) * 1.45);
+      }
+      .reserved span.line + span.line {
+        margin-top: 2px;
+      }
+      .reserved span.act {
+        border: 0;
+        height: var(--sl-input-height-small);
+        width: 9rem;
+        margin-top: var(--sl-spacing-x-small);
+      }
+      @container (min-width: 52rem) {
+        .reserved article {
+          grid-template-columns: minmax(0, 1fr) auto;
+          column-gap: var(--sl-spacing-large);
+        }
+        .reserved span.act {
+          grid-column: 2;
+          grid-row: 1 / span 3;
+          align-self: center;
+          margin-top: 0;
+        }
       }
       @media (max-width: 767px) {
-        section {
+        article {
           padding: var(--sl-spacing-small) var(--sl-spacing-medium);
+        }
+        .reserved span.act {
+          height: 44px;
         }
       }
     `,
@@ -249,7 +296,7 @@ export class InboxNeedsYou extends LitElement {
           }}
         ></inbox-access>`;
       case 'discoveries':
-        return html`<inbox-discovery .row=${row}></inbox-discovery>`;
+        return html`<inbox-discovery compact .row=${row}></inbox-discovery>`;
       default:
         if (row.evidence.source === 'mcp')
           return html`<inbox-notice
@@ -263,6 +310,27 @@ export class InboxNeedsYou extends LitElement {
     }
   }
 
+  /** Time left before a deadline, or how long the item has waited. */
+  private when(row: InboxRow): unknown {
+    const left = timeLeft(row.deadline);
+    if (left) return html`<time datetime=${row.deadline ?? ''}>${left}</time>`;
+    if (!row.requested_at) return nothing;
+    return html`<time
+      datetime=${row.requested_at}
+      title=${formatLocalDateTime(row.requested_at)}
+      >${formatRelativeTime(row.requested_at)}</time
+    >`;
+  }
+
+  protected willUpdate(): void {
+    // Nothing waiting and nothing to say: leave no gap on Home.
+    this.hidden =
+      this.loaded &&
+      !this.failed &&
+      (this.total === 0 || !this.rows.length) &&
+      !this.partial;
+  }
+
   render(): unknown {
     if (this.failed)
       return html`<p role="status">
@@ -271,14 +339,20 @@ export class InboxNeedsYou extends LitElement {
       </p>`;
     if (!this.loaded)
       return html`<section class="reserved" aria-busy="true">
-        <header><h2 data-skeleton-facts>Needs you</h2></header>
-        ${Array.from(
-          { length: NEEDS_YOU_LIMIT },
-          () =>
-            html`<article data-skeleton-row>
-              ${Array.from({ length: 6 }, () => html`<span aria-hidden="true"></span>`)}
-            </article>`
-        )}
+        <header>
+          <span class="dot" aria-hidden="true"></span>
+          <h2 data-skeleton-facts>Needs you</h2>
+        </header>
+        <div class="rows">
+          ${Array.from(
+            { length: NEEDS_YOU_LIMIT },
+            () =>
+              html`<article data-skeleton-row aria-hidden="true">
+                <span class="short"></span><span class="line"></span
+                ><span class="line"></span><span class="act"></span>
+              </article>`
+          )}
+        </div>
       </section>`;
     if (this.total === 0 || !this.rows.length)
       return this.partial
@@ -289,23 +363,26 @@ export class InboxNeedsYou extends LitElement {
         : nothing;
     return html`<section aria-labelledby="needs-you">
       <header>
+        <span class="dot" aria-hidden="true"></span>
         <h2 id="needs-you">Needs you</h2>
-        <span>
-          <span class="count"
-            >${this.partial ? 'At least ' + this.total + ' waiting' : needsYouLabel(this.rows.length, this.total)}</span
-          >
-          · <a href="/console/inbox">View all</a>
-        </span>
+        <span class="count"
+          >${this.partial ? 'At least ' + this.total + ' waiting' : needsYouLabel(this.rows.length, this.total)}</span
+        >
+        <a href="/console/inbox">View all</a>
       </header>
-      ${repeat(
-        this.rows,
-        (row) => row.id,
-        (row) =>
-          html`<article data-id=${row.id}>
-            <p class="title">${row.title}</p>
-            ${this.body(row)}
-          </article>`
-      )}
+      <div class="rows">
+        ${repeat(
+          this.rows,
+          (row) => row.id,
+          (row) =>
+            html`<article data-id=${row.id}>
+              <p class="title">
+                <strong>${row.title}</strong>${this.when(row)}
+              </p>
+              ${this.body(row)}
+            </article>`
+        )}
+      </div>
     </section>`;
   }
 }
