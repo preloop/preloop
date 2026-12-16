@@ -1,3 +1,15 @@
+import {
+  callerPath,
+  can,
+  invalidateWork,
+  workRequest,
+} from './tracker-work-data';
+import './tracker-work';
+import { pageTitle } from '../../utils/page-title';
+import {
+  consoleSessionReady,
+  currentConsoleSession,
+} from '../../console-session';
 import { focusFormTitle, type FormRequest } from '../../services/console-form';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { LitElement, css, html, unsafeCSS } from 'lit';
@@ -488,6 +500,16 @@ export class TrackersView extends LitElement {
     const page = this.shadowRoot?.querySelector('tracker-work');
     page?.dispatchEvent(new Event('connection-closed'));
     page?.shadowRoot?.querySelector<HTMLElement>('#connect')?.focus();
+  }
+  protected updated(): void {
+    if (!this.isConnected || !this.workEnabled) return;
+    document.title = pageTitle(
+      this.shadowRoot?.querySelector('add-tracker-modal')
+        ? this.editingTracker
+          ? 'Reconnect tracker'
+          : 'Connect a tracker'
+        : 'Trackers'
+    );
   }
   private workPage(): unknown {
     const open = this.isAddingTracker || !!this.editingTracker;

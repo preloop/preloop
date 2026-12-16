@@ -1625,6 +1625,7 @@ def read_review_coverage(
     ai_model_id: uuid.UUID | None = None,
     response: Response,
     project_id: List[uuid.UUID] = Query(default_factory=list),
+    candidate_id: List[uuid.UUID] = Query(default_factory=list, max_length=50),
     trigger: Literal["opened", "updates"] = "opened",
     current_user: User = Depends(get_current_active_user),
 ) -> Dict[str, Any]:
@@ -1637,13 +1638,16 @@ def read_review_coverage(
         db: Database session.
         tracker_id: Tracker of the repositories.
         ai_model_id: Selected reviewer model.
+        candidate_id: Up to 50 model choices to check before selecting one.
         response: For private cache controls.
         project_id: Repositories to check, at most 100.
         trigger: ``opened`` or ``updates`` (opened and later changes).
         current_user: Caller.
 
     Returns:
-        ``repositories`` with their coverage and an ``estimate``.
+        ``repositories`` with their coverage and an ``estimate``. A candidate-only
+        request returns ``choices`` keyed by eligible model ID with a current
+        estimate, or null when the caller cannot see costs.
     """
     from preloop.models.crud import review_scope
 
@@ -1660,6 +1664,14 @@ def read_review_coverage(
     kind = str(getattr(tracker.tracker_type, "value", tracker.tracker_type)).lower()
     events = _review_events(kind, trigger)
     preset = _review_preset(db, current_user)
+    if candidate_id:
+        if project_id or ai_model_id:
+            raise HTTPException(422, "Check model choices separately from coverage.")
+        return {
+            "choices": review_checks.reviewer_choices(
+                db, current_user, preset, candidate_id
+            )
+        }
     rows: list[dict[str, Any]] = []
     for pid in project_id[:REVIEW_COVERAGE_LIMIT]:
         project = _review_project(db, current_user, tracker, pid)
