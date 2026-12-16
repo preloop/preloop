@@ -1,3 +1,7 @@
+import '@shoelace-style/shoelace/dist/components/button/button.js';
+import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
+import { consoleSessionReady } from '../../../console-session';
+import { isNewConsole } from '../../../utils/console-preferences';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
@@ -57,6 +61,8 @@ export class SharedResourceView extends LitElement {
       }
       dd {
         margin: 0;
+        overflow-wrap: anywhere;
+        min-width: 0;
       }
     `,
   ];
@@ -73,24 +79,47 @@ export class SharedResourceView extends LitElement {
     void this.load();
   }
 
+  private generation = 0;
+  private release?: () => void;
+  private clear = (): void => {
+    ++this.generation;
+    this.release?.();
+    this.resource = null;
+    this.status = 'not-found';
+  };
+  disconnectedCallback(): void {
+    this.clear();
+    super.disconnectedCallback();
+  }
+
   async load() {
+    const generation = ++this.generation;
+    const kind = this.kind;
+    const id = this.resourceId;
     this.status = 'loading';
     this.resource = null;
     try {
+      const session = await consoleSessionReady();
+      if (generation !== this.generation) return;
+      this.release?.();
+      this.release = session?.cache.onDispose(this.clear);
       const accountId = await currentAccountId();
-      const resource = await getSharedResource(
-        accountId,
-        this.kind,
-        this.resourceId
-      );
+      const resource = await getSharedResource(accountId, kind, id);
       // The server answers for the id it was asked about, or not at all.
-      if (resource?.id !== this.resourceId) {
+      if (generation !== this.generation) return;
+      if (
+        resource?.id !== id ||
+        resource.kind !== kind ||
+        (isNewConsole() && (await currentAccountId()) !== accountId)
+      ) {
         this.status = 'not-found';
         return;
       }
+      if (generation !== this.generation) return;
       this.resource = resource;
       this.status = 'ready';
     } catch (error) {
+      if (generation !== this.generation) return;
       // Any other failure also reads as not found: this view must never
       // guess at a resource it could not load.
       this.status = isCapabilityOff(error) ? 'off' : 'not-found';
@@ -98,6 +127,22 @@ export class SharedResourceView extends LitElement {
   }
 
   render() {
+    if (isNewConsole() && this.status !== 'ready')
+      return html`<view-header headerText="Shared resource"></view-header> ${
+          this.status === 'loading'
+            ? html`<p role="status">Checking shared access…</p>
+                <sl-skeleton></sl-skeleton>`
+            : html`<p data-testid="shared-not-found">
+                  This resource is missing or is no longer shared.
+                </p>
+                <sl-button
+                  size="small"
+                  variant="primary"
+                  @click=${() => history.back()}
+                  >Go back</sl-button
+                >
+                <sl-button size="small" @click=${this.load}>Retry</sl-button>`
+        }`;
     if (this.status === 'off') return nothing;
     if (this.status === 'loading') return html`<sl-spinner></sl-spinner>`;
     if (this.status === 'not-found' || !this.resource) {
@@ -111,7 +156,8 @@ export class SharedResourceView extends LitElement {
       <view-header
         headerText=${resource.name}
         description=${`${KIND_LABELS[resource.kind] ?? resource.kind}, read only`}
-      ></view-header>
+        >${isNewConsole() ? html`<sl-button slot="main-column" size="small" variant="primary" @click=${() => history.back()}>Go back</sl-button>` : nothing}</view-header
+      >
       <sl-card>
         <div slot="header">${sharedFromBadge(resource)}</div>
         <dl data-testid="shared-fields">

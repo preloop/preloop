@@ -14,17 +14,19 @@ import html
 import logging
 import os
 from pathlib import Path
+from urllib.parse import urlencode, urlparse
 
-from fastapi import APIRouter, Form, Depends, Request, HTTPException
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from mcp.server.auth.provider import construct_redirect_uri
 from pydantic import BaseModel
-from urllib.parse import urlencode
+from sqlalchemy.orm import Session
 
-from preloop.models.db.session import get_db_session
 from preloop.api.auth.jwt import get_current_active_user
-from preloop.api.auth.observation import mark_auth_success
+from preloop.models import models
+from preloop.models.db.session import get_db_session
+from preloop.services import key_reveal
 
 logger = logging.getLogger(__name__)
 
@@ -64,15 +66,28 @@ def _validate_client_and_redirect(client_id: str, redirect_uri: str) -> dict:
     """
     from preloop.models.crud.oauth_mcp_client import crud_oauth_mcp_client
 
-    # CLI client gets special treatment — allow localhost redirects
-    if client_id == _CLI_CLIENT_ID:
-        from urllib.parse import urlparse
-
-        if redirect_uri == _CLI_MANUAL_REDIRECT_URI:
-            return {"error": None, "client_name": "Preloop CLI"}
-
+    if client_id == _CLI_CLIENT_ID and redirect_uri == _CLI_MANUAL_REDIRECT_URI:
+        return {"error": None, "client_name": "Preloop CLI"}
+    try:
         parsed = urlparse(redirect_uri)
-        if parsed.hostname not in _CLI_LOOPBACK_HOSTS:
+        _ = parsed.port
+    except ValueError:
+        return {"error": "Invalid redirect_uri", "client_name": ""}
+    if (
+        parsed.scheme in {"javascript", "data", "file", "about", "blob"}
+        or not parsed.scheme
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.fragment
+        or "\\" in redirect_uri
+        or any(c.isspace() for c in redirect_uri)
+    ):
+        return {"error": "Invalid redirect_uri", "client_name": ""}
+    if client_id == _CLI_CLIENT_ID:
+        if parsed.hostname not in _CLI_LOOPBACK_HOSTS or parsed.scheme not in {
+            "http",
+            "https",
+        }:
             return {
                 "error": (
                     "Invalid redirect_uri for CLI client "
@@ -163,6 +178,65 @@ class OAuthConsentRequest(BaseModel):
     scopes: str = ""
     redirect_uri_provided_explicitly: str = "true"
     resource: str = ""
+
+
+@router.post("/api/v1/auth/oauth-consent/review")
+def review_consent(
+    payload: OAuthConsentRequest,
+    request: Request,
+    response: Response,
+    current_user: models.User = Depends(get_current_active_user),
+) -> dict[str, str]:
+    """Resolve the registered client without minting an authorization code."""
+    session = key_reveal.require_person(request, current_user)
+    client = _validate_client_and_redirect(payload.client_id, payload.redirect_uri)
+    if client["error"] or (
+        payload.redirect_uri != _CLI_MANUAL_REDIRECT_URI
+        and urlparse(payload.redirect_uri).scheme not in {"http", "https"}
+    ):
+        raise HTTPException(400, "Invalid sign-in request")
+    response.headers["Cache-Control"] = "no-store"
+    return {
+        "client_name": client["client_name"],
+        "handle": key_reveal.review("consent", current_user, session, payload),
+    }
+
+
+@router.post("/api/v1/auth/oauth-consent/allow")
+async def allow_consent(
+    payload: OAuthConsentRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> dict[str, str]:
+    """Match the displayed request including its PKCE challenge and callback."""
+    session = key_reveal.require_person(request, current_user)
+    from preloop.models.crud import key_governance
+
+    nonce = key_reveal.verify(
+        "consent",
+        current_user,
+        session,
+        payload,
+        request.headers.get("X-Console-Review", ""),
+    )
+    client = _validate_client_and_redirect(payload.client_id, payload.redirect_uri)
+    if client["error"]:
+        raise HTTPException(400, "Invalid sign-in request")
+    if not key_governance.claim_consent(db, user=current_user, nonce=nonce):
+        raise HTTPException(409, "Review the change again.")
+    response.headers["Cache-Control"] = "no-store"
+    if request.headers.get("X-Console-Decision") == "decline":
+        if payload.redirect_uri == _CLI_MANUAL_REDIRECT_URI:
+            return {"action": "cancelled"}
+        return {
+            "action": "redirect",
+            "redirect_url": construct_redirect_uri(
+                payload.redirect_uri, error="access_denied", state=payload.state or None
+            ),
+        }
+    return await api_oauth_authorize(payload, request, current_user)
 
 
 @router.post("/api/v1/auth/oauth-consent")
@@ -309,8 +383,8 @@ async def consent_submit(
                 resource=resource,
             )
 
-        from preloop.api.auth.identity import require_active_identity
         from preloop.api.auth.email_verification import enforce_verified_email
+        from preloop.api.auth.identity import require_active_identity
         from preloop.services.authentication_policy import new_authentication
 
         require_active_identity(db, user)

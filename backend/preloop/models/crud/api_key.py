@@ -10,6 +10,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Query, Session
 
 from preloop.models import models
+
 from .base import CRUDBase
 from .upstream_connections import clear_keys
 
@@ -894,6 +895,47 @@ class CRUDApiKey(CRUDBase[ApiKey]):
     #: Columns ``page_by_user`` may sort by, keyed by their public name.
     PAGE_SORTS = ("name", "created", "expires")
 
+    def _key_filter(
+        self, db: Session, username: str, account_id: str | None, search: str | None
+    ) -> tuple[Query[ApiKey], Any, Any]:
+        """Apply the same ownership, search and retirement predicates to both reads."""
+        now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+        retired = or_(
+            ApiKey.is_active.is_(False),
+            ApiKey.expires_at <= now_naive,
+        )
+        # Spelled out rather than ``~retired``: NOT over a NULL expiry is NULL.
+        usable = and_(
+            ApiKey.is_active.is_(True),
+            or_(ApiKey.expires_at.is_(None), ApiKey.expires_at > now_naive),
+        )
+        base = (
+            db.query(ApiKey)
+            .join(User, ApiKey.user_id == User.id)
+            .filter(User.username == username)
+        )
+        base = self._legacy_only(base)
+        if account_id:
+            base = base.filter(
+                User.account_id == account_id, ApiKey.account_id == account_id
+            )
+        if search:
+            escaped = (
+                search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            )
+            base = base.filter(ApiKey.name.ilike(f"%{escaped}%", escape="\\"))
+        return base, retired, usable
+
+    def inventory_counts(
+        self, db: Session, *, username: str, account_id: str, search: str, state: str
+    ) -> dict[str, int]:
+        """Count filtered and total keys without materializing the inventory."""
+        base, retired, usable = self._key_filter(db, username, account_id, search)
+        all_keys, _, _ = self._key_filter(db, username, account_id, None)
+        if state != "all":
+            base = base.filter(retired if state == "retired" else usable)
+        return {"matched": base.count(), "total": all_keys.count()}
+
     def page_by_user(
         self,
         db: Session,
@@ -904,6 +946,8 @@ class CRUDApiKey(CRUDBase[ApiKey]):
         account_id: Optional[str] = None,
         search: Optional[str] = None,
         include_retired: bool = True,
+        only_retired: bool = False,
+        count: bool = True,
         sort: str = "created",
         descending: bool = True,
     ) -> Tuple[List[ApiKey], int, int]:
@@ -932,34 +976,21 @@ class CRUDApiKey(CRUDBase[ApiKey]):
         """
         if sort not in self.PAGE_SORTS:
             raise ValueError(f"Unsupported sort: {sort}")
-        now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
-        retired = or_(
-            ApiKey.is_active.is_(False),
-            ApiKey.expires_at <= now_naive,
+        base, retired, usable = self._key_filter(db, username, account_id, search)
+        listed = (
+            base.filter(retired)
+            if only_retired
+            else base
+            if include_retired
+            else base.filter(usable)
         )
-        # Spelled out rather than ``~retired``: NOT over a NULL expiry is NULL.
-        usable = and_(
-            ApiKey.is_active.is_(True),
-            or_(ApiKey.expires_at.is_(None), ApiKey.expires_at > now_naive),
-        )
-        base = (
-            db.query(ApiKey)
-            .join(User, ApiKey.user_id == User.id)
-            .filter(User.username == username)
-        )
-        base = self._legacy_only(base)
-        if account_id:
-            base = base.filter(User.account_id == account_id)
-        if search:
-            escaped = (
-                search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        if count:
+            retired_count = int(
+                base.filter(retired).with_entities(func.count(ApiKey.id)).scalar() or 0
             )
-            base = base.filter(ApiKey.name.ilike(f"%{escaped}%", escape="\\"))
-        retired_count = int(
-            base.filter(retired).with_entities(func.count(ApiKey.id)).scalar() or 0
-        )
-        listed = base if include_retired else base.filter(usable)
-        total = int(listed.with_entities(func.count(ApiKey.id)).scalar() or 0)
+            total = int(listed.with_entities(func.count(ApiKey.id)).scalar() or 0)
+        else:
+            retired_count = total = 0
         if sort == "name":
             column: Any = func.lower(ApiKey.name)
         elif sort == "expires":

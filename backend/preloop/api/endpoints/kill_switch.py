@@ -9,10 +9,11 @@ defeat the point of the console banner.
 """
 
 import logging
+from datetime import UTC, datetime
 from typing import List
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
@@ -20,25 +21,26 @@ from preloop.models import models
 from preloop.models.crud import (
     crud_account,
     crud_account_halt,
-    crud_user_role,
     crud_role,
     crud_team,
     crud_team_role,
+    crud_user_role,
 )
 from preloop.models.db.session import get_db_session
+from preloop.models.models.account_halt import HALT_SCOPE_FLOWS, HALT_SCOPE_TOOLS
 from preloop.schemas.kill_switch import (
     KillSwitchActivateRequest,
     KillSwitchDeactivateRequest,
     KillSwitchScopeState,
     KillSwitchStatus,
 )
-from preloop.models.models.account_halt import HALT_SCOPE_FLOWS, HALT_SCOPE_TOOLS
+from preloop.services.key_reveal import require_person
 from preloop.services.kill_switch import invalidate_kill_switch_cache
 from preloop.services.runner_sessions import end_sessions_for_kill_switch
 from preloop.utils.permissions import (
-    require_permission,
-    _rbac_checks_enabled,
     _plugin_require_permission,
+    _rbac_checks_enabled,
+    require_permission,
 )
 
 logger = logging.getLogger(__name__)
@@ -128,7 +130,9 @@ def _status_response(db: Session, account_id: UUID) -> KillSwitchStatus:
     """Build the banner-facing status payload for an account."""
     from preloop.models.crud import crud_user
 
+    checked_at = datetime.now(UTC)
     snapshot = crud_account_halt.snapshot_for_account(db, account_id=account_id)
+    account = crud_account.get(db, id=account_id)
     scopes = []
     for scope, entry in snapshot["scopes"].items():
         username = None
@@ -136,16 +140,33 @@ def _status_response(db: Session, account_id: UUID) -> KillSwitchStatus:
         if user_id is not None:
             user = crud_user.get(db, id=user_id)
             username = getattr(user, "username", None)
+        requested = confirmed = None
+        if scope == HALT_SCOPE_FLOWS and entry.get("activated_at"):
+            requested, confirmed = crud_account_halt.stop_receipts(
+                db,
+                account_id=account_id,
+                activated_at=datetime.fromisoformat(entry["activated_at"]),
+            )
         scopes.append(
             KillSwitchScopeState(
                 scope=scope,
+                operation_id=entry.get("operation_id"),
+                checked_at=checked_at,
+                stop_requested=requested,
+                stop_confirmed=confirmed,
                 activated_by_user_id=user_id,
                 activated_by_username=username,
                 activated_at=entry.get("activated_at"),
                 reason=entry.get("reason"),
             )
         )
-    return KillSwitchStatus(active=bool(scopes), scopes=scopes)
+    return KillSwitchStatus(
+        active=bool(scopes),
+        scopes=scopes,
+        account_id=account_id,
+        account_name=account.organization_name if account else None,
+        checked_at=checked_at,
+    )
 
 
 @router.get("/status", response_model=KillSwitchStatus)
@@ -177,6 +198,11 @@ def activate_kill_switch(
     enforces the halt within seconds (the serving process immediately).
     """
     _ensure_toggle_authorized(db, current_user)
+    if (
+        payload.expected_account_id
+        and payload.expected_account_id != current_user.account_id
+    ):
+        raise HTTPException(409, "The account changed. Review the stop again.")
     scopes: List[str] = list(dict.fromkeys(payload.scopes))
     crud_account_halt.transition_scopes(
         db,
@@ -205,6 +231,7 @@ def activate_kill_switch(
 @require_permission("manage_kill_switch")
 def deactivate_kill_switch(
     payload: KillSwitchDeactivateRequest,
+    request: Request,
     current_user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> KillSwitchStatus:
@@ -215,8 +242,28 @@ def deactivate_kill_switch(
     all-at-once un-halt. Deactivating a scope that is not halted is a
     no-op. Like activation, every transition is audited.
     """
+    require_person(request, current_user)
     _ensure_toggle_authorized(db, current_user)
     scopes: List[str] = list(dict.fromkeys(payload.scopes))
+    if not scopes:
+        raise HTTPException(422, "Choose an area to resume.")
+    if (
+        payload.expected_account_id
+        and payload.expected_account_id != current_user.account_id
+    ):
+        raise HTTPException(409, "The account changed. Review recovery again.")
+    if payload.expected_activation is not None:
+        # Keep the comparison and transition under the same account lock.
+        crud_account_halt.lock_account(db, account_id=current_user.account_id)
+        halted = crud_account_halt.snapshot_for_account(
+            db, account_id=current_user.account_id
+        )["scopes"]
+        for scope in scopes:
+            activated_at = halted.get(scope, {}).get("activated_at")
+            if not activated_at or datetime.fromisoformat(
+                activated_at
+            ) != payload.expected_activation.get(scope):
+                raise HTTPException(409, "The stop changed. Review recovery again.")
     crud_account_halt.transition_scopes(
         db,
         account_id=current_user.account_id,

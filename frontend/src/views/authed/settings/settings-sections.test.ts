@@ -1,0 +1,412 @@
+import '../hierarchy/shared-resource-view';
+import '../notification-preferences-view';
+import '../support-conversation-view';
+import './appearance-view';
+import type { SharedResourceView } from '../hierarchy/shared-resource-view';
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+import { invalidateApiCaches } from '../../../api';
+import { consolePage } from '../../../components/console-page';
+import {
+  navigationFoot,
+  navigationTree,
+  type NavAccess,
+} from '../../../components/console-navigation';
+import { findGroups, pageResults } from '../../../components/console-launchers';
+import { ConsoleReadCache } from '../../../console-read-cache';
+import { setConsoleSession } from '../../../console-session';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../../utils/console-preferences';
+import {
+  resetKillSwitchStore,
+  setKillSwitchStatus,
+} from '../../../services/kill-switch-store';
+import { resetConfirmDialogForTests } from '../../../components/confirm-dialog';
+import '../../../components/issue-key';
+import type { IssueKey } from '../../../components/issue-key';
+import './emergency-view';
+import './security-view';
+import { keyFacts } from './key-facts';
+import type { ApiKey } from '../../../types';
+
+function access(admin: boolean): NavAccess {
+  return {
+    can: () => admin,
+    feature: () => admin,
+    capability: () => admin,
+    superuser: false,
+    ciSetup: false,
+    fleetAllowed: false,
+  };
+}
+
+function response(value: unknown, status = 200): Response {
+  return new Response(JSON.stringify(value), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+describe('Settings in the new console', () => {
+  let cache: ConsoleReadCache;
+  beforeEach(() => {
+    invalidateApiCaches();
+    resetKillSwitchStore();
+    localStorage.setItem('accessToken', 'synthetic');
+    setNewConsoleForTest(true);
+    cache = new ConsoleReadCache({
+      person: 'member',
+      effectivePerson: 'member',
+      account: 'account',
+      scope: 'account',
+      accessRevision: 'one',
+    });
+    setConsoleSession({ enabled: true, permissions: null, cache });
+  });
+  afterEach(() => {
+    setConsoleSession(null);
+    resetConfirmDialogForTests();
+    resetKillSwitchStore();
+    resetConsolePreferencesForTest();
+    localStorage.removeItem('accessToken');
+    sinon.restore();
+    invalidateApiCaches();
+  });
+
+  it('orders all three groups and resolves a member to Personal', () => {
+    const page = (name: string) =>
+      consolePage('/console/settings/' + name, '', access(true));
+    expect(page('personal').tabs.map((tab) => tab.label)).to.eql([
+      'Account',
+      'Integrations',
+      'Personal',
+    ]);
+    expect(page('account').sections?.map((item) => item.label)).to.eql([
+      'Account',
+      'Plan',
+      'Subscriptions',
+      'Claude organization',
+      'Sub-accounts',
+      'Single sign-on',
+    ]);
+    expect(page('integrations').sections?.map((item) => item.label)).to.eql([
+      'API keys',
+      'Webhooks',
+      'Chat',
+      'Inference hooks',
+    ]);
+    expect(page('personal').sections?.map((item) => item.label)).to.eql([
+      'Profile',
+      'Security',
+      'Appearance',
+      'Notifications',
+    ]);
+    expect(page('personal').section).to.equal(undefined);
+    expect(
+      navigationFoot(access(false)).find((item) => item.id === 'settings')?.href
+    ).to.equal('/console/settings/personal');
+    expect(
+      consolePage(
+        '/console/settings/integrations',
+        '',
+        access(false)
+      ).sections?.map((item) => item.label)
+    ).to.eql(['API keys']);
+  });
+
+  it('returns the Security summary first even with a similarly named agent', () => {
+    const member = access(false);
+    const pages = pageResults(navigationTree(member), navigationFoot(member));
+    const groups = findGroups(
+      'security',
+      pages,
+      [],
+      [
+        {
+          kind: 'object',
+          id: 'agent:1',
+          label: 'Security',
+          icon: 'robot',
+          detail: 'Agent',
+          href: '/console/agents/1',
+        },
+      ]
+    );
+    expect(groups[0].results[0].href).to.equal(
+      '/console/settings/personal/security'
+    );
+  });
+
+  it('keeps three independent security facts when devices fail and SSO is restricted', async () => {
+    sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const url = String(input);
+      if (url.includes('api-keys/count')) return response({ active: 4 });
+      if (url.includes('/mfa/status')) return response({ totp_enabled: false });
+      if (url.includes('/users/me') || url.includes('/auth/me'))
+        return response({ permissions: [], account_id: 'account' });
+      return response({}, 503);
+    });
+    const el = await fixture(html`<security-view></security-view>`);
+    const summary = () =>
+      el.shadowRoot?.querySelector('[aria-label="Security summary"]');
+    await waitUntil(() => summary()?.textContent?.includes('4 active'));
+    expect(summary()?.textContent).to.contain('Second factor');
+    expect(summary()?.textContent).to.contain('Single sign-on');
+    expect(summary()?.querySelector('a[href*="api-keys"]')).to.exist;
+    expect(summary()?.querySelector('a[href*="second-factor"]')).to.exist;
+  });
+
+  it('drops key material and historical device credentials before caching', () => {
+    const fact = keyFacts({
+      id: 'id',
+      key: 'sensitive',
+      scopes: [{ device_token: 'private' }, 'mcp:read'],
+      runtime_principal_name: 'restricted',
+    } as unknown as ApiKey);
+    expect(fact.scopes).to.eql(['mcp:read']);
+    expect(JSON.stringify(fact)).not.to.match(/sensitive|private|restricted/);
+  });
+
+  it('separates review and one-time disclosure, then clears the dialog on scope loss', async () => {
+    const requests: string[] = [];
+    sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      if (!String(input).includes('api-keys/')) return response({});
+      requests.push(String(input).split('/').pop()!);
+      expect(init?.cache).to.equal('no-store');
+      const body = JSON.parse(String(init?.body));
+      expect(body.access).to.equal('read');
+      expect(body.days).to.equal(30);
+      if (requests.length === 1) return response({ handle: 'reviewed' });
+      expect(body.handle).to.equal('reviewed');
+      return response({ key: 'synthetic-secret', id: 'id' });
+    });
+    const el = await fixture<IssueKey>(html`<issue-key></issue-key>`);
+    el.show();
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    const name = root.querySelector('sl-input')!;
+    name.value = 'Reader';
+    name.dispatchEvent(new Event('sl-input'));
+    await el.updateComplete;
+    const submit = () =>
+      root
+        .querySelector<HTMLElement>('sl-button[slot=footer][variant=primary]')!
+        .click();
+    submit();
+    await waitUntil(
+      () =>
+        root.textContent?.includes('Review these limits') ||
+        !!root.querySelector('[role=alert]')
+    );
+    expect(root.querySelector('[role=alert]')?.textContent).to.be.undefined;
+    expect(root.textContent).not.to.contain('synthetic-secret');
+    submit();
+    await waitUntil(() => root.textContent?.includes('synthetic-secret'));
+    expect(requests).to.eql(['review', 'reveal']);
+    expect(location.href).not.to.contain('synthetic-secret');
+    cache.dispose();
+    await el.updateComplete;
+    expect(root.textContent).not.to.contain('synthetic-secret');
+    expect(root.querySelector('sl-copy-button')).not.to.exist;
+  });
+
+  it('shows pending stops, starts with no selection and resumes only the reviewed gateway', async () => {
+    const activated_at = '2026-01-02T03:04:05Z';
+    let areas = ['gateway', 'tools', 'flows'];
+    const requests: Record<string, unknown>[] = [];
+    sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      if (String(input).endsWith('/deactivate')) {
+        requests.push(JSON.parse(String(init?.body)));
+        areas = ['tools', 'flows'];
+      }
+      return response({
+        account_name: 'Example account',
+        account_id: 'account',
+        active: true,
+        scopes: areas.map((scope) => ({
+          scope,
+          activated_at,
+          stop_requested: 3,
+          stop_confirmed: 2,
+        })),
+      });
+    });
+    const el = await fixture(html`<emergency-view></emergency-view>`);
+    const root = el.shadowRoot!;
+    await waitUntil(() => root.textContent?.includes('1 pending'));
+    const controls = root.querySelectorAll('sl-checkbox');
+    expect(controls.length).to.equal(3);
+    expect([...controls].every((item) => !item.checked)).to.be.true;
+    controls[0].dispatchEvent(new Event('sl-change'));
+    await waitUntil(
+      () => !!root.querySelector('sl-button[variant=primary]:not([disabled])')
+    );
+    root.querySelector<HTMLElement>('sl-button[variant=primary]')!.click();
+    const confirm = () =>
+      document
+        .querySelector('confirm-dialog')
+        ?.shadowRoot?.querySelector<HTMLElement>(
+          '[data-testid=confirm-dialog-confirm]'
+        );
+    await waitUntil(() => !!confirm());
+    expect(requests).to.have.length(0);
+    confirm()!.click();
+    await waitUntil(() => requests.length === 1);
+    expect(requests[0]).to.deep.include({
+      scopes: ['gateway'],
+      expected_account_id: 'account',
+      expected_activation: { gateway: activated_at },
+    });
+    await waitUntil(() => root.querySelectorAll('sl-checkbox').length === 2);
+  });
+
+  it('returns keyboard focus to Stop everything after cancellation', async () => {
+    setKillSwitchStatus({ active: false, scopes: [] });
+    const el = await fixture(html`<emergency-view></emergency-view>`);
+    const trigger = el.shadowRoot!.querySelector('sl-button')!;
+    trigger.focus();
+    trigger.click();
+    const dialog = () => document.querySelector('confirm-dialog')?.shadowRoot;
+    await waitUntil(() => !!dialog()?.querySelector('sl-dialog[open]'));
+    const cancel = dialog()!.querySelector<HTMLElement>('.cancel')!;
+    await waitUntil(() => dialog()?.activeElement === cancel);
+    cancel.click();
+    await waitUntil(() => el.shadowRoot!.activeElement === trigger);
+  });
+
+  it('clears recovery choices when a different stop replaces the first', async () => {
+    const status = (operation_id: string) => ({
+      account_id: 'account',
+      active: true,
+      scopes: [
+        {
+          scope: 'tools' as const,
+          operation_id,
+          activated_at: '2026-01-02T03:04:05Z',
+          activated_by_username: null,
+          activated_by_user_id: null,
+          reason: null,
+        },
+      ],
+    });
+    setKillSwitchStatus(status('first'));
+    const el = await fixture(html`<emergency-view></emergency-view>`);
+    const checkbox = el.shadowRoot!.querySelector('sl-checkbox')!;
+    checkbox.dispatchEvent(new Event('sl-change'));
+    await waitUntil(() => checkbox.checked);
+    setKillSwitchStatus(status('second'));
+    await waitUntil(() => !checkbox.checked);
+  });
+
+  it('clears an open shared resource when the grant scope is disposed', async () => {
+    sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const url = String(input);
+      if (url.includes('/auth/users/me'))
+        return response({ account_id: 'account' });
+      if (url.includes('/shared-resources/flow/sample'))
+        return response({
+          id: 'sample',
+          kind: 'flow',
+          name: 'Review workflow',
+          shared_from: { account_id: 'parent', account_name: 'Parent' },
+        });
+      return response({}, 404);
+    });
+    const el = await fixture<SharedResourceView>(
+      html`<shared-resource-view></shared-resource-view>`
+    );
+    el.onBeforeEnter({ params: { kind: 'flow', resourceId: 'sample' } });
+    await waitUntil(() =>
+      el.shadowRoot?.textContent?.includes('Review workflow')
+    );
+    cache.dispose();
+    await el.updateComplete;
+    expect(el.shadowRoot?.textContent).not.to.contain('Review workflow');
+    expect(el.shadowRoot?.textContent).to.contain('no longer shared');
+  });
+
+  it('never retries uncertain delivery and hides a transcript after a lost grant', async () => {
+    let allowed = true;
+    sinon.stub(window, 'fetch').callsFake(async () =>
+      allowed
+        ? response({
+            page: 'Workspace',
+            status: 'open',
+            messages: [
+              { role: 'Member', sequence: 1, text: 'Private message' },
+            ],
+            delivery_jobs: [{ id: 'one', status: 'uncertain' }],
+          })
+        : response({}, 403)
+    );
+    const el = await fixture(
+      html`<support-conversation-view></support-conversation-view>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => root.textContent?.includes('Private message'));
+    const click = (label: string) =>
+      [...root.querySelectorAll('sl-button')]
+        .find((button) => button.textContent?.trim() === label)!
+        .click();
+    click('Delivery');
+    await waitUntil(() => root.textContent?.includes('uncertain'));
+    expect(root.textContent).not.to.include('Retry delivery');
+    click('Messages');
+    allowed = false;
+    click('Refresh');
+    await waitUntil(() => !!root.querySelector('[role=alert]'));
+    expect(root.textContent).not.to.include('Private message');
+  });
+
+  it('keeps notification edits pending and saves only the changed channel without a device token', async () => {
+    const writes: unknown[] = [];
+    const data = {
+      id: 'prefs',
+      enable_email: true,
+      enable_mobile_push: false,
+      preferred_channel: 'email',
+      mobile_device_tokens: [
+        {
+          token: 'private-device',
+          platform: 'ios',
+          registered_at: '2026-01-02T03:04:05Z',
+        },
+      ],
+    };
+    sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      if (String(input).endsWith('/features'))
+        return response({ features: {} });
+      if (init?.method === 'PUT') {
+        writes.push(JSON.parse(String(init.body)));
+        return response({ ...data, enable_email: false });
+      }
+      return response(data);
+    });
+    const el = await fixture(
+      html`<notification-preferences-view></notification-preferences-view>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('sl-switch'));
+    const channel = root.querySelector('sl-switch')!;
+    channel.checked = false;
+    channel.dispatchEvent(new Event('sl-change'));
+    await waitUntil(() => root.textContent?.includes('Changes pending'));
+    expect(writes).to.have.length(0);
+    expect(root.textContent).not.to.include('private-device');
+    root.querySelector<HTMLElement>('sl-button[slot=main-column]')!.click();
+    await waitUntil(() => root.textContent?.includes('Notifications saved'));
+    expect(writes).to.eql([{ enable_email: false }]);
+  });
+
+  it('offers no stop controls after permission loss', async () => {
+    setConsoleSession({ enabled: true, permissions: ['view_cost'], cache });
+    sinon
+      .stub(window, 'fetch')
+      .callsFake(async () => response({ active: false, scopes: [] }));
+    const el = await fixture(html`<emergency-view></emergency-view>`);
+    await waitUntil(() => el.shadowRoot?.textContent?.includes('grant access'));
+    expect(el.shadowRoot?.querySelector('sl-button')).not.to.exist;
+  });
+});

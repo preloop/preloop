@@ -3182,6 +3182,10 @@ export type KillSwitchScope = 'gateway' | 'tools' | 'flows';
 
 /** One currently-halted scope with its activation audit data. */
 export interface KillSwitchScopeState {
+  operation_id?: string | null;
+  checked_at?: string | null;
+  stop_requested?: number | null;
+  stop_confirmed?: number | null;
   scope: KillSwitchScope;
   activated_by_user_id: string | null;
   activated_by_username: string | null;
@@ -3196,6 +3200,9 @@ export interface KillSwitchScopeState {
  * activated it, when, and why, so the banner can attribute the halt.
  */
 export interface KillSwitchStatus {
+  account_id?: string;
+  account_name?: string | null;
+  checked_at?: string;
   active: boolean;
   scopes: KillSwitchScopeState[];
 }

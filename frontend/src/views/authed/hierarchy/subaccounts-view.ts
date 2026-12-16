@@ -1,3 +1,5 @@
+import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
+import { isNewConsole } from '../../../utils/console-preferences';
 import { consoleHref } from '../../../console-route-aliases';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { tableScrollStyles } from '../../../styles/table-scroll';
@@ -306,7 +308,12 @@ export class SubaccountsView extends LitElement {
     return html`
       ${
         this.loading
-          ? html`<sl-spinner></sl-spinner>`
+          ? isNewConsole()
+            ? html`<div role="status" aria-label="Loading settings">
+                <sl-skeleton></sl-skeleton><sl-skeleton></sl-skeleton
+                ><sl-skeleton></sl-skeleton>
+              </div>`
+            : html`<sl-spinner></sl-spinner>`
           : html`
               <div class="create">
                 <sl-input id="new-name" size="small" label="Name"></sl-input>
@@ -321,7 +328,7 @@ export class SubaccountsView extends LitElement {
                   variant="primary"
                   ?loading=${this.busy}
                   @click=${this.create}
-                  >Create subaccount</sl-button
+                  >${isNewConsole() ? 'Add sub-account' : 'Create subaccount'}</sl-button
                 >
               </div>
               ${
@@ -393,9 +400,22 @@ export class SubaccountsView extends LitElement {
     }
     return html`
       <view-header
-        headerText="Subaccounts"
+        headerText=${isNewConsole() ? 'Sub-accounts' : 'Subaccounts'}
         description="Accounts below this one. They share your resources only where you share them, and never see each other."
       ></view-header>
+      ${
+        isNewConsole()
+          ? html`<sl-card>
+              <h2>Sharing from this account</h2>
+              <p>
+                Owners can open their own sub-account. Only shared resources are
+                visible there. Detaching removes shared resources and inherited
+                access.
+              </p>
+              <a href="/console/people/access">Review grants in People</a>
+            </sl-card>`
+          : nothing
+      }
       ${this.renderBody()}
     `;
   }

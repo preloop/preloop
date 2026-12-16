@@ -1,9 +1,18 @@
+import { isNewConsole } from '../../utils/console-preferences';
 import { REST_API_PREFIX } from '../../api-path';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { Router } from '../../router';
-import { fetchWithAuth } from '../../api';
+import {
+  consoleSessionReady,
+  currentConsoleSession,
+} from '../../console-session';
+import {
+  fetchWithAuth,
+  getUserProfile,
+  getAccountOrganization,
+} from '../../api';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/divider/divider.js';
@@ -36,6 +45,15 @@ export class OAuthConsentView extends LitElement {
       padding: 1rem;
     }
 
+    .review {
+      text-align: left;
+      overflow-wrap: anywhere;
+      border-block: 1px solid var(--console-hairline);
+      padding-block: var(--sl-spacing-medium);
+    }
+    .review p {
+      margin-block: var(--sl-spacing-small);
+    }
     .container {
       background: var(--console-surface);
       border: var(--console-card-border);
@@ -131,20 +149,104 @@ export class OAuthConsentView extends LitElement {
       }
       const target = this.signupRequested ? '/register' : '/login';
       Router.go(target);
+    } else {
+      void this.preview();
+    }
+  }
+
+  @state() private review = '';
+  @state() private identity = '';
+  @state() private account = '';
+  private release?: () => void;
+  private generation = 0;
+
+  disconnectedCallback(): void {
+    ++this.generation;
+    this.release?.();
+    this.review = this.manualCode = this.identity = this.account = '';
+    super.disconnectedCallback();
+  }
+
+  private payload(): string {
+    return JSON.stringify({
+      client_id: this.clientId,
+      redirect_uri: this.redirectUri,
+      code_challenge: this.codeChallenge,
+      state: this.stateParam,
+      scopes: this.scopes,
+      resource: this.resource,
+      redirect_uri_provided_explicitly: this.redirectUriProvidedExplicitly,
+    });
+  }
+
+  private async preview(): Promise<void> {
+    const generation = ++this.generation;
+    const session = await consoleSessionReady();
+    if (!session?.enabled || generation !== this.generation) return;
+    this.release?.();
+    this.release = session.cache.onDispose(() => {
+      ++this.generation;
+      this.review = this.manualCode = this.identity = this.account = '';
+    });
+    this.loading = true;
+    this.error = '';
+    try {
+      const [response, person, account] = await Promise.all([
+        fetchWithAuth(REST_API_PREFIX + '/auth/oauth-consent/review', {
+          method: 'POST',
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: this.payload(),
+        }),
+        getUserProfile(),
+        getAccountOrganization().catch(() => null),
+      ]);
+      if (!response.ok) throw Error();
+      const data = await response.json();
+      if (generation !== this.generation) return;
+      this.clientName = data.client_name;
+      this.review = data.handle;
+      this.identity = person.full_name || person.username;
+      this.account = account?.organization_name || person.account_id;
+    } catch {
+      if (generation === this.generation)
+        this.error = 'Cannot verify this request. Start again in the app.';
+    } finally {
+      if (generation === this.generation) this.loading = false;
     }
   }
 
   private async handleAuthorize(): Promise<void> {
-    if (this.loading) return;
+    return this.decide(false);
+  }
+
+  private async decide(decline: boolean): Promise<void> {
+    if (
+      this.loading ||
+      (isNewConsole() && (!this.review || !currentConsoleSession()?.enabled))
+    )
+      return;
+    const generation = this.generation;
     this.error = '';
     this.loading = true;
 
     try {
       const response = await fetchWithAuth(
-        REST_API_PREFIX + '/auth/oauth-consent',
+        REST_API_PREFIX +
+          '/auth/oauth-consent' +
+          (isNewConsole() ? '/allow' : ''),
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          cache: 'no-store',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(isNewConsole()
+              ? {
+                  'X-Console-Review': this.review,
+                  'X-Console-Decision': decline ? 'decline' : 'allow',
+                }
+              : {}),
+          },
           body: JSON.stringify({
             client_id: this.clientId,
             redirect_uri: this.redirectUri,
@@ -158,7 +260,12 @@ export class OAuthConsentView extends LitElement {
         }
       );
 
+      if (generation !== this.generation) return;
       if (!response.ok) {
+        if (isNewConsole()) {
+          this.review = '';
+          throw Error('Review the request again.');
+        }
         let errorMessage = 'Failed to authorize client.';
         try {
           const errorData = await response.json();
@@ -174,19 +281,54 @@ export class OAuthConsentView extends LitElement {
 
       const resp = await response.json();
 
+      if (generation !== this.generation) return;
+      if (isNewConsole()) {
+        this.review = '';
+        if (decline && resp.action === 'cancelled') {
+          Router.go('/console');
+          return;
+        }
+        if (decline && resp.action !== 'redirect')
+          throw Error('Invalid callback.');
+        if (
+          resp.action === 'manual' &&
+          (this.clientId !== 'cli' ||
+            this.redirectUri !== 'urn:ietf:wg:oauth:2.0:oob')
+        )
+          throw Error('Invalid callback.');
+        if (resp.action === 'redirect') {
+          const callback = new URL(resp.redirect_url);
+          const target = new URL(this.redirectUri);
+          if (
+            !['http:', 'https:'].includes(callback.protocol) ||
+            callback.origin !== target.origin ||
+            callback.pathname !== target.pathname ||
+            callback.username ||
+            callback.password
+          )
+            throw Error('Invalid callback.');
+        }
+      }
       if (resp.action === 'manual') {
         this.manualCode = resp.code;
       } else if (resp.action === 'redirect' && resp.redirect_url) {
         window.location.href = resp.redirect_url;
       }
     } catch (e: any) {
-      this.error = e.message || 'Failed to authorize client.';
+      if (generation === this.generation)
+        this.error = isNewConsole()
+          ? 'Could not confirm access. Check the request in your app.'
+          : e.message || 'Failed to authorize client.';
     } finally {
       this.loading = false;
     }
   }
 
   private handleCancel(): void {
+    if (isNewConsole() && this.review) {
+      void this.decide(true);
+      return;
+    }
     Router.go('/console');
   }
 
@@ -251,6 +393,56 @@ export class OAuthConsentView extends LitElement {
       `;
     }
 
+    if (isNewConsole())
+      return html` <div
+        class="container"
+        role="region"
+        aria-label="Review access"
+      >
+        <h1>Review access</h1>
+        ${
+          this.review
+            ? html` <p>
+                  <strong>${this.clientName}</strong> wants to act as
+                  ${this.identity} in ${this.account}.
+                </p>
+                <div class="review">
+                  <strong>Verified callback</strong>
+                  <p>
+                    ${this.redirectUri === 'urn:ietf:wg:oauth:2.0:oob' ? 'Manual return to the CLI' : new URL(this.redirectUri).origin}
+                  </p>
+                  <strong>What this allows</strong>
+                  <p>
+                    ${this.scopes || 'Default client permissions'} · Your
+                    existing permissions and rules still apply.
+                  </p>
+                  ${this.scopes.split(/\s+/).includes('mcp:read') ? html`<p>Read available tools · Within your access.</p>` : nothing}
+                  ${this.scopes.trim() ? html`<p>Call tools · ${this.scopes.split(/\s+/).includes('mcp:write') ? 'Subject to current rules.' : 'Outside the requested scope.'}</p>` : nothing}
+                  <p>
+                    Access to connected providers still needs a valid sign-in.
+                  </p>
+                </div>`
+            : nothing
+        }
+        ${
+          this.error
+            ? html`<p role="alert">${this.error}</p>
+                <sl-button @click=${this.preview}>Retry</sl-button>`
+            : nothing
+        }
+        <div class="actions">
+          <sl-button
+            variant="primary"
+            ?loading=${this.loading}
+            ?disabled=${!this.review || this.loading}
+            @click=${this.handleAuthorize}
+            >Allow</sl-button
+          >
+          <sl-button @click=${this.handleCancel} ?disabled=${this.loading}
+            >Cancel</sl-button
+          >
+        </div>
+      </div>`;
     return html`
       <div class="container">
         <sl-icon name="shield-lock" class="header-icon"></sl-icon>
