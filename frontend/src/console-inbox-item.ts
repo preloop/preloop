@@ -94,6 +94,28 @@ export interface InboxRow {
   state: InboxState;
 }
 
+/** A decision must have a caller, a tool and its complete permitted input. */
+export function hasDecisionFacts(row: InboxRow): boolean {
+  const e = row.evidence;
+  return (
+    !!e &&
+    typeof e.request_id === 'string' &&
+    !!e.request_id &&
+    row.id === 'approval:' + e.request_id &&
+    e.my_vote == null &&
+    typeof e.can_approve === 'boolean' &&
+    typeof e.agent === 'string' &&
+    !!e.agent.trim() &&
+    typeof e.tool === 'string' &&
+    !!e.tool.trim() &&
+    e.status === 'pending' &&
+    e.arguments_complete === true &&
+    !!e.arguments &&
+    typeof e.arguments === 'object' &&
+    !Array.isArray(e.arguments)
+  );
+}
+
 export interface InboxCounts {
   scope?: string;
   count?: number;

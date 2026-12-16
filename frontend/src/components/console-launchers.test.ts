@@ -778,6 +778,27 @@ describe('console-find-dialog', () => {
     expect(el.isOpen).to.equal(false);
   });
 
+  it('opens from a nested filter that consumes keys and returns focus to it', async () => {
+    const el = await render();
+    const host = await fixture<HTMLElement>(html`<div></div>`);
+    const field = document.createElement('input');
+    host.attachShadow({ mode: 'open' }).append(field);
+    field.addEventListener('keydown', (event) => event.stopPropagation());
+    field.focus();
+    field.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'k',
+        ctrlKey: true,
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await waitUntil(() => el.isOpen);
+    await el.updateComplete;
+    el.close();
+    expect(host.shadowRoot!.activeElement).to.equal(field);
+  });
+
   it('opens the same dialog from focus() (Cmd/Ctrl+K and the phone bar)', async () => {
     const el = await render();
     el.focus();
@@ -1428,6 +1449,8 @@ describe('launchers in the console shell', () => {
     (window as any).BRAND_CONFIG.docs_url = 'https://example.com/docs';
     const el = await mount(true);
     const find = findIn(el)!;
+    const sessionSearch = sinon.stub().resolves([]);
+    find.sessionSearch = sessionSearch;
     await find.open();
     const input = find.shadowRoot!.querySelector('input')!;
     input.value = 'help';
@@ -1436,6 +1459,10 @@ describe('launchers in the console shell', () => {
     const choices = find.shadowRoot!.querySelectorAll('[role=option]');
     expect(choices).to.have.length(1);
     expect(choices[0].textContent).to.contain('Documentation');
+    expect(
+      find.shadowRoot!.querySelector('footer .primary')?.textContent?.trim()
+    ).to.equal('Open');
+    expect(sessionSearch.called).to.be.false;
     const open = sinon.stub(window, 'open');
     const go = sinon.stub(Router, 'go');
     try {
@@ -1455,6 +1482,24 @@ describe('launchers in the console shell', () => {
     }
   });
 
+  it('does not open a Help destination withdrawn after Find opened', async () => {
+    (window as any).BRAND_CONFIG.docs_url = 'https://example.com/docs';
+    const find = findIn(await mount(true))!;
+    await find.open();
+    const input = find.shadowRoot!.querySelector('input')!;
+    input.value = 'help';
+    input.dispatchEvent(new Event('input'));
+    await find.updateComplete;
+    const open = sinon.stub(window, 'open');
+    try {
+      (window as any).BRAND_CONFIG.docs_url = 'data:text/plain,example';
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      expect(open.called).to.be.false;
+    } finally {
+      open.restore();
+    }
+  });
+
   it('keeps Help out of Find when the person menu has no destinations', async () => {
     const find = findIn(await mount(true))!;
     expect(findGroups('help', find.pages, find.actions)).to.be.empty;
@@ -1468,6 +1513,21 @@ describe('launchers in the console shell', () => {
     );
     await waitUntil(() => findIn(el)!.isOpen, 'Find did not open');
     findIn(el)!.close();
+  });
+
+  it('keeps focus on Inbox when the previous page finishes after the phone bar takes focus', async () => {
+    await setViewport({ width: 390, height: 844 });
+    const el = await mount(true);
+    const bar = el.shadowRoot!.querySelector('console-bottom-bar')!;
+    await bar.updateComplete;
+    const link = bar.shadowRoot!.querySelector<HTMLAnchorElement>(
+      'a[href="/console/inbox"]'
+    )!;
+    const shell = el as HTMLElement & { _pendingFocusPath: string | null };
+    shell._pendingFocusPath = location.pathname;
+    link.focus();
+    expect(bar.shadowRoot!.activeElement === link).to.be.true;
+    expect(shell._pendingFocusPath).to.equal(null);
   });
 
   it('opens the same Find from the phone bar', async () => {

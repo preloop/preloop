@@ -9,6 +9,7 @@ from sqlalchemy import case, func, literal_column, or_, select
 from sqlalchemy.orm import Session, lazyload, load_only
 
 from preloop.models import models
+from preloop.models.crud.flow_list import listing_scope
 from preloop.plugins import account_hooks
 
 Kind = Literal["agent", "flow", "server", "model", "person"]
@@ -77,19 +78,21 @@ def find_names(
             else_=2,
         )
 
-    def resources(
-        kind: Kind, model: Any, name: Any, fact: Any, resource: str, *where: Any
-    ) -> None:
+    def resources(kind: Kind, model: Any, name: Any, fact: Any, resource: str) -> None:
         if kind not in kinds:
             return
+        scope = (
+            listing_scope(db, user.account_id, include_shared=True)
+            if kind == "flow"
+            else model.account_id == user.account_id
+        )
         label = normalized(name)
         statement = (
             select(model)
             .options(lazyload("*"), load_only(model.id, model.account_id, name, fact))
             .where(
-                model.account_id == user.account_id,
+                scope,
                 *(matches_word(label, word) for word in text.split()),
-                *where,
             )
             .order_by(order(label), label, model.id)
         )
@@ -125,9 +128,6 @@ def find_names(
         flow.name,
         flow.is_enabled,
         account_hooks.VISIBLE_FLOW,
-        flow.is_preset.is_(False),
-        flow.builtin_agent.is_(False),
-        flow.retired_at.is_(None),
     )
     server = models.MCPServer
     resources(

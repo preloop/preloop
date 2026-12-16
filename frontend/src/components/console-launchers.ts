@@ -1218,11 +1218,12 @@ export class ConsoleFindDialog extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
-    document.addEventListener('keydown', this._onShortcut);
+    // A focused console select consumes keydown before it bubbles.
+    document.addEventListener('keydown', this._onShortcut, true);
   }
 
   override disconnectedCallback(): void {
-    document.removeEventListener('keydown', this._onShortcut);
+    document.removeEventListener('keydown', this._onShortcut, true);
     this._cancelSearch();
     this._objects = [];
     this._chosen = undefined;
@@ -1238,7 +1239,8 @@ export class ConsoleFindDialog extends LitElement {
       event.key.toLowerCase() === 'k'
     ) {
       event.preventDefault();
-      void this.open();
+      const source = event.composedPath()[0];
+      void this.open(source instanceof HTMLElement ? source : null);
     }
   };
 

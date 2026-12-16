@@ -1695,12 +1695,15 @@ export class ConsoleShell extends LitElement {
       if (match && match.chain[match.chain.length - 1]?.component !== home)
         remountList = true;
     }
-    const leaveSetup =
-      !next && (home === 'start-view' || home === 'rollout-plan');
-    if (leaveSetup) {
-      this._currentPath = '/console';
-      this._currentSearch = '';
-    }
+    // Re-run the parent guard with the live query and fragment.
+    if (
+      !next &&
+      (home === 'roles-view' ||
+        home === 'start-view' ||
+        home === 'rollout-plan' ||
+        home === 'inbox-view')
+    )
+      remountList = true;
     if (this._permissionsLoaded && this._currentPath === '/console/sessions') {
       const url = new URL(window.location.href);
       const conversations =
@@ -1723,8 +1726,7 @@ export class ConsoleShell extends LitElement {
     this._refreshSession();
     if (next) this._loadNavigation();
     // Regenerate frame-dependent links without disconnecting the view.
-    if (leaveSetup) void router.render('/console', { history: 'replace' });
-    else if (remountList)
+    if (remountList)
       void router.render(
         window.location.pathname +
           window.location.search +
@@ -1916,6 +1918,11 @@ export class ConsoleShell extends LitElement {
   private _findTarget?: { href: string; scope: string };
   private _pendingFocusPath: string | null = null;
   private _initialListFocus = false;
+
+  /** A delayed heading must not take Enter away from a newly focused link. */
+  private _onBarFocus = (): void => {
+    this._pendingFocusPath = null;
+  };
 
   private _focusedHeading: HTMLElement | null = null;
   private _focusedPath = '';
@@ -2949,6 +2956,7 @@ export class ConsoleShell extends LitElement {
           ${
             this._newFrame && !this._windowMode
               ? html`<console-bottom-bar
+                  @focusin=${this._onBarFocus}
                   .owner=${navOwner(this._currentPath, this._currentSearch)}
                   .waiting=${this._pendingApprovalsCount}
                   .partial=${this._partialInbox}

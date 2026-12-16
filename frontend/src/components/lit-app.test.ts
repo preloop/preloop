@@ -586,6 +586,7 @@ describe('LitApp routing', () => {
     await waitUntil(() => main.querySelector('agent-sessions-view'));
     const shell = main.querySelector('console-shell')!;
     await waitUntil(() => shell.shadowRoot?.querySelector('#console-nav'));
+    await waitUntil(() => document.title.startsWith('Resume conversations'));
     expect(location.search).to.equal('');
     await router.render('/console/sessions?view=all');
     expect(main.querySelector('runtime-sessions-view')).to.exist;
@@ -593,6 +594,131 @@ describe('LitApp routing', () => {
     expect(main.querySelector('runtime-sessions-view')).to.exist;
     expect(main.querySelector('console-shell')).to.equal(shell);
   });
+
+  it('resolves new-only addresses once to a permitted classic host with the whole suffix', async () => {
+    invalidateApiCaches();
+    window.history.replaceState({}, '', '/console/start?via=setup#step');
+    const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
+    const main = el.shadowRoot!.querySelector('main')!;
+    await waitUntil(() => main.querySelector('dashboard-view'));
+    const shell = main.querySelector('console-shell');
+    expect(location.pathname + location.search + location.hash).to.equal(
+      '/console?via=setup#step'
+    );
+    for (const path of ['plan', 'people/roles', 'settings/roles']) {
+      await router.render('/console/' + path + '?via=review#step', {
+        history: 'push',
+      });
+      expect(main.querySelector('console-shell')).to.equal(shell);
+      expect(location.pathname + location.search + location.hash).to.equal(
+        '/console?via=review#step'
+      );
+      expect(main.querySelector('dashboard-view')).to.exist;
+    }
+  });
+
+  for (const [permissions, target] of [
+    [['view_users'], '/console/people/roles'],
+    [[], '/console'],
+  ] as const) {
+    it(
+      'checks directory access before handing Roles to ' + target,
+      async () => {
+        resetConsolePreferencesForTest();
+        invalidateApiCaches();
+        fetchStub.callsFake(async (url: string) => {
+          if (url.endsWith('/features'))
+            return Response.json({
+              features: { user_management: true, rbac: true },
+            });
+          if (url.includes('/users?')) return Response.json({ users: [] });
+          if (url.endsWith('/roles')) return Response.json({ roles: [] });
+          if (url.endsWith('/auth/users/me'))
+            return Response.json({
+              id: 'member',
+              account_id: 'one',
+              permissions,
+            });
+          return Response.json([]);
+        });
+        window.history.replaceState(
+          {},
+          '',
+          '/console/people/roles?sort=name#group'
+        );
+        const app = await fixture<LitApp>(html`<lit-app></lit-app>`);
+        const host = permissions.length
+          ? 'user-management-view'
+          : 'dashboard-view';
+        await waitUntil(() =>
+          app.shadowRoot!.querySelector('console-shell > ' + host)
+        );
+        expect(location.pathname).to.equal(target);
+        if (permissions.length) {
+          await waitUntil(() =>
+            app
+              .shadowRoot!.querySelector(host)
+              ?.shadowRoot?.querySelector('details.people-options[open]')
+          );
+        } else {
+          expect(
+            fetchStub
+              .getCalls()
+              .some((c) => /\/users\?|\/roles$/.test(String(c.args[0])))
+          ).to.be.false;
+        }
+        expect(location.search + location.hash).to.equal('?sort=name#group');
+        expect(
+          fetchStub
+            .getCalls()
+            .some((c) => String(c.args[0]).endsWith('/users/roles'))
+        ).to.be.false;
+      }
+    );
+  }
+
+  for (const [permissions, leaf] of [
+    [['view_approvals'], 'approvals-view'],
+    [[], 'attention-view'],
+  ] as const) {
+    it(
+      'opens a Decided bookmark on the permitted classic host ' + leaf,
+      async () => {
+        resetConsolePreferencesForTest();
+        invalidateApiCaches();
+        fetchStub.callsFake(async (url: string) => {
+          if (url.endsWith('/features')) return Response.json({ features: {} });
+          if (url.endsWith('/auth/users/me'))
+            return Response.json({
+              id: 'member',
+              account_id: 'one',
+              permissions,
+            });
+          return Response.json([]);
+        });
+        window.history.replaceState(
+          {},
+          '',
+          '/console/inbox?state=decided#history'
+        );
+        const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
+        await waitUntil(() =>
+          el.shadowRoot!.querySelector('console-shell > ' + leaf)
+        );
+        expect(location.search + location.hash).to.equal(
+          '?state=decided#history'
+        );
+        await router.render('/console/inbox/approvals?status=decided#history', {
+          history: 'push',
+        });
+        expect(el.shadowRoot!.querySelector('console-shell > ' + leaf)).to
+          .exist;
+        expect(location.search + location.hash).to.equal(
+          '?status=decided#history'
+        );
+      }
+    );
+  }
 
   function holdChoice() {
     resetConsolePreferencesForTest();
@@ -609,6 +735,10 @@ describe('LitApp routing', () => {
           url.includes('/runtime-sessions')
         )
           return Response.json({ items: [], total: 0 });
+        if (url.includes('/console/inbox/count'))
+          return Response.json({ waiting: 0, decided: 0 });
+        if (url.includes('/console/inbox'))
+          return Response.json({ items: [], next_cursor: null });
         if (url.endsWith('/console/me')) {
           await pending;
           return Response.json({

@@ -17,6 +17,8 @@ import type { Membership } from '../hierarchy-api';
 import { approvalStatusParam } from './list-filter-url';
 import type { PinDescriptor } from '../console-pins';
 import { LOCATION_CHANGED, router } from '../router';
+import { isReportLink } from '../weekly-report-routes';
+import { hasPermission } from '../permissions';
 
 export const revealableEntries = [
   'agents',
@@ -512,6 +514,35 @@ export function setShowEverything(on: boolean): Promise<void> {
   return updateConsolePreferences({ show_everything: on });
 }
 
+/** Pick a readable history host without changing report or classic links. */
+export function classicInboxTarget(
+  search: string,
+  approvalsPath = false
+): string | undefined {
+  const filters = new URLSearchParams(search);
+  if (isReportLink(filters) || filters.get('classic') === '1') return;
+  if (
+    prepared &&
+    (!prepared.profile ||
+      !hasPermission(prepared.profile.permissions, 'view_approvals'))
+  )
+    return approvalsPath ? '/console/inbox' : undefined;
+  if (approvalsPath)
+    return filters.has('kind') ? undefined : '/console/approvals';
+  const kind = filters.get('kind') ?? filters.get('filter');
+  const tab = filters.get('state') ?? filters.get('tab');
+  if (
+    kind !== 'approvals' &&
+    !(tab === 'decided' && (!kind || kind === 'questions'))
+  )
+    return;
+  // A bare kind on the old paths means a weekly report. Keep the alias
+  // whose classic leaf understands the difference.
+  return filters.has('kind')
+    ? '/console/inbox/approvals'
+    : '/console/approvals';
+}
+
 /** Only fixed destinations can become a return pointer. Never retain URL credentials. */
 function legacyTarget(): string | undefined {
   switch (location.pathname) {
@@ -520,43 +551,60 @@ function legacyTarget(): string | undefined {
     case '/console/start': // The dashboard owns setup eligibility.
       return '/console';
     case '/console/inbox/approvals':
-      return '/console/approvals';
     case '/console/inbox': {
       const filters = new URLSearchParams(location.search);
-      return filters.get('filter') === 'approvals' ||
-        filters.get('kind') === 'approvals'
-        ? '/console/approvals'
-        : '/console/attention';
+      if (isReportLink(filters) || filters.get('classic') === '1') return;
+      if (location.pathname === '/console/inbox/approvals')
+        return classicInboxTarget(location.search, true);
+      return (
+        classicInboxTarget(location.search) ??
+        (filters.has('kind') ? undefined : '/console/attention')
+      );
     }
   }
+}
+
+/** Preserve the current filters and anchor without forwarding credentials. */
+export function consoleRouteSuffix(search: string, hash: string): string {
+  for (const suffix of [search, hash.slice(1)]) {
+    for (const key of new URLSearchParams(suffix).keys()) {
+      if (/token|secret|password|credential|api[_-]?key|^code$/i.test(key))
+        return '';
+    }
+  }
+  return search + hash;
 }
 
 /** Replace mode assumes the address already names the requested route. */
 async function replaceRoute(to: string, signal: AbortSignal): Promise<boolean> {
   const current = location.href;
   const previous = router.location;
-  const target = new URL(to, current);
-  // Both approval lists read these filters. Carry them from the live URL
-  // on each switch, never from a saved return pointer.
+  const suffix = consoleRouteSuffix(location.search, location.hash);
+  let href = to + suffix;
   const approvals = ['/console/approvals', '/console/inbox/approvals'];
-  const params = new URLSearchParams(location.search);
-  const fromApprovals =
-    approvals.includes(location.pathname) ||
-    (location.pathname === '/console/inbox' &&
-      (params.get('kind') === 'approvals' ||
-        params.get('filter') === 'approvals'));
-  if (fromApprovals && approvals.includes(to)) {
-    for (const key of ['status', 'tool', 'q']) {
+  if (
+    suffix &&
+    approvals.includes(to) &&
+    approvals.includes(location.pathname)
+  ) {
+    // Translate the live tab on a switch. Never retain search terms in returnTo.
+    const params = new URLSearchParams(location.search);
+    const target = new URL(to, current);
+    const keys = ['status', 'tool', 'q', 'range', 'item'];
+    for (const key of keys) {
       const value =
         key === 'status' ? approvalStatusParam(params) : params.get(key);
       if (value !== null) target.searchParams.set(key, value);
     }
+    if (
+      [...params.keys()].every((key) => [...keys, 'state', 'tab'].includes(key))
+    )
+      target.hash = location.hash;
+    href = target.pathname + target.search + target.hash;
   }
-  history.replaceState(history.state, '', target);
+  history.replaceState(history.state, '', href);
   try {
-    await router.render(target.pathname + target.search, {
-      history: 'replace',
-    });
+    await router.render(href, { history: 'replace' });
   } finally {
     // Restore the original address if a guard cancelled the navigation.
     if (
@@ -582,13 +630,14 @@ export async function setNewConsole(on: boolean): Promise<boolean> {
   pending = true;
   notify();
   try {
-    if (to && !(await replaceRoute(to, signal))) return false;
+    if (!on && to && !(await replaceRoute(to, signal))) return false;
     const target = router.location;
     try {
       await updateConsolePreferences({ new_console: on });
     } catch (error) {
       // Do not move a user who has since left the fallback or changed accounts.
       if (
+        !on &&
         to &&
         !signal.aborted &&
         router.location === target &&
@@ -598,14 +647,13 @@ export async function setNewConsole(on: boolean): Promise<boolean> {
       throw error;
     }
     if (signal.aborted) return false;
+    // A new-only destination would bounce straight back through the
+    // classic route guard before the choice is saved.
+    if (on && to && router.location === target && location.pathname === from)
+      await replaceRoute(to, signal);
+    if (signal.aborted) return false;
     returnTo =
-      !on && to && router.location === target
-        ? {
-            from:
-              to === '/console/approvals' ? '/console/inbox/approvals' : from,
-            to,
-          }
-        : undefined;
+      !on && to && router.location === target ? { from, to } : undefined;
     return true;
   } finally {
     if (!signal.aborted) {
