@@ -14,6 +14,7 @@ import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 import './talking-indicator';
 import './theme-switcher.ts';
+import './console-frame-switch';
 import './user-avatar.ts';
 import * as api from '../api';
 import { Router } from '../router';
@@ -404,6 +405,24 @@ export class ConsoleHeader extends LitElement {
     .user-menu-trigger:focus-visible {
       outline: var(--sl-focus-ring);
       outline-offset: var(--sl-focus-ring-offset);
+    }
+    sl-menu:has(> console-frame-switch:not([hidden])) {
+      max-width: calc(100vw - var(--sl-spacing-medium));
+      overflow-wrap: anywhere;
+    }
+    @media (max-width: 767px) {
+      sl-menu:has(> console-frame-switch:not([hidden])) {
+        width: calc(100vw - var(--sl-spacing-medium));
+      }
+    }
+    @media (max-width: 767px), (pointer: coarse) {
+      sl-dropdown:has(console-frame-switch:not([hidden])) .user-menu-trigger,
+      sl-menu:has(> console-frame-switch:not([hidden]))
+        sl-menu-item::part(base) {
+        min-width: 44px;
+        min-height: 44px;
+        align-items: center;
+      }
     }
     .user-info {
       padding: 0.5rem 1rem;
@@ -1954,6 +1973,9 @@ export class ConsoleHeader extends LitElement {
                 <span class="frame-hint">Only your view changes.</span>
               </sl-menu-item>
               <sl-divider></sl-divider>
+              <console-frame-switch
+                data-testid="console-frame-switch"
+              ></console-frame-switch>
               <sl-menu-item @click=${this.signOut}>
                 <sl-icon name="box-arrow-right" slot="prefix"></sl-icon>
                 Sign out

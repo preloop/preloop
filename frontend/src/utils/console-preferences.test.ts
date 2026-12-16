@@ -1,0 +1,307 @@
+import { expect, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+import { LOCATION_CHANGED, router, type RouterCommands } from '../router';
+import {
+  consoleSwitchState,
+  getConsolePreferences,
+  getNavigation,
+  isNewConsole,
+  loadConsolePreferences,
+  loadNavigation,
+  revealEntry,
+  setConsoleFramesAvailable,
+  setNewConsole,
+  setShowEverything,
+  subscribeConsolePreferences,
+  type ConsolePreferences,
+} from './console-preferences';
+
+function initial(): ConsolePreferences {
+  return {
+    revision: '0',
+    scope: 'one',
+    impersonating: false,
+    new_console: null,
+    revealed: [],
+    show_everything: false,
+    home_tab: null,
+    sections: {},
+  };
+}
+
+function json(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), { status });
+}
+
+describe('console preferences', () => {
+  const start = location.href;
+  let server: ConsolePreferences;
+  let fetch: sinon.SinonStub;
+  let patches: Partial<ConsolePreferences>[];
+  let allowed: Record<string, string[]>;
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'synthetic');
+    server = initial();
+    patches = [];
+    allowed = { flows: ['flows'], models: ['models'] };
+    fetch = sinon.stub(window, 'fetch').callsFake(async (url, options) => {
+      if (String(url).endsWith('/navigation')) {
+        return json({
+          scope: server.scope,
+          permission_revision: 'p1',
+          children: allowed,
+          exists: { flows: true },
+          sections: [],
+        });
+      }
+      if (options?.method === 'PATCH') {
+        const patch = JSON.parse(String(options.body));
+        patches.push(patch);
+        if (patch.revision !== server.revision) return json({}, 409);
+        server = {
+          ...server,
+          ...patch,
+          revision: String(Number(server.revision) + 1),
+          revealed: [
+            ...new Set([...server.revealed, ...(patch.revealed ?? [])]),
+          ],
+        };
+      }
+      return json(server);
+    });
+  });
+  afterEach(async () => {
+    await setConsoleFramesAvailable(false);
+    sinon.restore();
+    history.replaceState(null, '', start);
+    localStorage.removeItem('accessToken');
+    localStorage.removeItem('preloop.console.changed');
+  });
+
+  it('starts old, coalesces startup and restores an explicit choice on reload', async () => {
+    expect(isNewConsole()).to.be.false;
+    expect(consoleSwitchState()).to.equal('hidden');
+    const loading = setConsoleFramesAvailable(true);
+    expect(consoleSwitchState()).to.equal('loading');
+    expect(loadConsolePreferences()).to.equal(loading);
+    await loading;
+    expect(fetch.calledOnce).to.be.true;
+    expect(await loadNavigation()).to.equal(null);
+    const changed = sinon.spy();
+    const unsubscribe = subscribeConsolePreferences(changed);
+    await setNewConsole(true);
+    expect(patches).to.deep.equal([{ new_console: true, revision: '0' }]);
+    expect(changed.called).to.be.true;
+    unsubscribe();
+    await setConsoleFramesAvailable(false);
+    expect(isNewConsole()).to.be.false;
+    await setConsoleFramesAvailable(true);
+    expect(isNewConsole()).to.be.true;
+    await setNewConsole(false);
+    expect(server.new_console).to.equal(false);
+  });
+
+  it('keeps the old console for an older or unavailable server', async () => {
+    for (const status of [404, 405, 503]) {
+      fetch.resolves(json({}, status));
+      await setConsoleFramesAvailable(true);
+      expect(isNewConsole()).to.be.false;
+      expect(consoleSwitchState()).to.equal('hidden');
+      expect(await setNewConsole(true)).to.be.false;
+    }
+  });
+
+  it('replays a stale pin once, keeps both pins and masks lost access', async () => {
+    server.new_console = true;
+    await setConsoleFramesAvailable(true);
+    await Promise.all([loadNavigation(), loadNavigation()]);
+    expect(fetch.callCount).to.equal(2);
+    server = { ...server, revision: '1', revealed: ['models'] };
+    await revealEntry('flows');
+    expect(patches).to.deep.equal([
+      { revealed: ['flows'], revision: '0' },
+      { revealed: ['flows'], revision: '1' },
+    ]);
+    expect(getConsolePreferences().revealed).to.deep.equal(['models', 'flows']);
+    await setShowEverything(true);
+    await setShowEverything(false);
+    delete allowed.models;
+    await loadNavigation();
+    expect(getConsolePreferences().revealed).to.deep.equal(['flows']);
+    expect(server.revealed).to.deep.equal(['models', 'flows']);
+    expect(await revealEntry('models').catch(() => false)).to.equal(false);
+    expect(patches.length).to.equal(4);
+    allowed.models = ['models'];
+    await loadNavigation();
+    expect(getConsolePreferences().revealed).to.deep.equal(['models', 'flows']);
+  });
+
+  it('rolls back just the refused pin without dropping another pending intent', async () => {
+    server.new_console = true;
+    await setConsoleFramesAvailable(true);
+    await loadNavigation();
+    fetch.onCall(2).resolves(json({}, 500));
+    const failed = revealEntry('flows');
+    expect(getConsolePreferences().revealed).to.deep.equal(['flows']);
+    const second = revealEntry('models');
+    expect(getConsolePreferences().revealed).to.deep.equal(['flows', 'models']);
+    expect(await failed).to.be.false;
+    expect(await second).to.be.true;
+    expect(getConsolePreferences().revealed).to.deep.equal(['models']);
+    expect(await revealEntry('audit')).to.be.false;
+  });
+
+  it('does not retry a write across an account boundary or after a second conflict', async () => {
+    await setConsoleFramesAvailable(true);
+    server = { ...server, scope: 'other', revision: '1' };
+    expect(await setNewConsole(true).catch(() => false)).to.be.false;
+    expect(patches.length).to.equal(1);
+    server.scope = 'one';
+    fetch.onCall(5).resolves(json({}, 409));
+    expect(await setNewConsole(true).catch(() => false)).to.be.false;
+    expect(fetch.callCount).to.equal(6);
+    expect(isNewConsole()).to.be.false;
+  });
+
+  it('keeps the previous mask on a transient error and clears on revocation', async () => {
+    server.new_console = true;
+    await setConsoleFramesAvailable(true);
+    const previous = await loadNavigation();
+    fetch.resolves(json({}, 503));
+    expect(await loadNavigation().catch(() => false)).to.equal(false);
+    expect(getNavigation()).to.equal(previous);
+    fetch.resolves(json({}, 403));
+    await loadNavigation().catch(() => undefined);
+    expect(getNavigation()).to.equal(null);
+    expect(isNewConsole()).to.be.false;
+  });
+
+  it('rejects a late response from another account even if abort is ignored', async () => {
+    let finish!: (response: Response) => void;
+    fetch
+      .onFirstCall()
+      .returns(new Promise<Response>((resolve) => (finish = resolve)));
+    const previous = setConsoleFramesAvailable(true);
+    server.scope = 'other';
+    window.dispatchEvent(new Event('auth-change'));
+    await loadConsolePreferences();
+    finish(json({ ...initial(), new_console: true }));
+    await previous;
+    expect(isNewConsole()).to.be.false;
+    expect(getConsolePreferences().scope).to.equal('other');
+    localStorage.removeItem('accessToken');
+    window.dispatchEvent(new Event('auth-change'));
+    expect(getConsolePreferences().scope).to.equal('');
+  });
+
+  it('keeps impersonated changes local and isolated', async () => {
+    server.impersonating = true;
+    await setConsoleFramesAvailable(true);
+    await setNewConsole(true);
+    await loadNavigation();
+    await revealEntry('flows');
+    expect(getConsolePreferences().revealed).to.deep.equal(['flows']);
+    expect(patches).to.have.length(0);
+    expect(localStorage.getItem('preloop.console.changed')).to.be.null;
+    server = { ...initial(), scope: 'other' };
+    window.dispatchEvent(new Event('auth-change'));
+    await loadConsolePreferences();
+    expect(isNewConsole()).to.be.false;
+    expect(getConsolePreferences().revealed).to.deep.equal([]);
+  });
+
+  it('applies another tab’s change only at the next safe navigation', async () => {
+    await setConsoleFramesAvailable(true);
+    server.new_console = true;
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: 'preloop.console.changed' })
+    );
+    expect(isNewConsole()).to.be.false;
+    window.dispatchEvent(new Event(LOCATION_CHANGED));
+    await waitUntil(isNewConsole);
+  });
+
+  it('waits for the draft guard, replaces a new-only URL and keeps only a safe return path', async () => {
+    const outlet = document.createElement('div');
+    let stay = true;
+    customElements.define(
+      'console-draft-test',
+      class extends HTMLElement {
+        onBeforeLeave(_location: unknown, commands: RouterCommands): unknown {
+          return stay ? commands.prevent() : undefined;
+        }
+      }
+    );
+    router.setOutlet(outlet);
+    history.replaceState(null, '', '/console/map?token=private#fragment');
+    try {
+      await router.setRoutes(
+        [
+          { path: '/console/map', component: 'console-draft-test' },
+          { path: '/console', component: 'div' },
+        ],
+        true
+      );
+      await router.render('/console/map?token=private#fragment', {
+        history: 'replace',
+      });
+      server.new_console = true;
+      await setConsoleFramesAvailable(true);
+      const length = history.length;
+      expect(await setNewConsole(false)).to.be.false;
+      expect(patches).to.have.length(0);
+      stay = false;
+      expect(await setNewConsole(false)).to.be.true;
+      expect(location.pathname).to.equal('/console');
+      expect(await setNewConsole(true)).to.be.true;
+      expect(location.pathname).to.equal('/console/map');
+      expect(location.search + location.hash).to.equal('');
+      expect(history.length).to.equal(length);
+    } finally {
+      router.unsubscribe();
+      router.setOutlet(null);
+    }
+  });
+
+  for (const [path, target] of [
+    ['plan', '/console'],
+    ['start', '/console'],
+    ['inbox', '/console/attention'],
+    ['inbox?filter=approvals', '/console/approvals'],
+    ['inbox?kind=approvals', '/console/approvals'],
+    ['inbox/approvals', '/console/approvals'],
+  ]) {
+    it('returns from ' + path + ' to ' + target, async () => {
+      history.replaceState(null, '', '/console/' + path);
+      server.new_console = true;
+      await setConsoleFramesAvailable(true);
+      router.setOutlet(document.createElement('div'));
+      await router.setRoutes([{ path: target, component: 'div' }], true);
+      await setNewConsole(false);
+      expect(location.pathname).to.equal(target);
+      router.unsubscribe();
+      router.setOutlet(null);
+    });
+  }
+
+  it('restores a new-only page if the frame write fails after the guard', async () => {
+    history.replaceState(null, '', '/console/map');
+    server.new_console = true;
+    await setConsoleFramesAvailable(true);
+    router.setOutlet(document.createElement('div'));
+    try {
+      await router.setRoutes([
+        { path: '/console/map', component: 'section' },
+        { path: '/console', component: 'div' },
+      ]);
+      fetch.resolves(json({}, 503));
+      expect(await setNewConsole(false).catch(() => false)).to.equal(false);
+      expect(isNewConsole()).to.be.true;
+      expect(location.pathname).to.equal('/console/map');
+      expect(router.location?.pathname).to.equal('/console/map');
+    } finally {
+      router.unsubscribe();
+      router.setOutlet(null);
+    }
+  });
+});
