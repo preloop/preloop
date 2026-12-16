@@ -68,6 +68,13 @@ export function consoleChildRoutes(): Route[] {
     },
     { path: '', component: 'dashboard-view' },
     {
+      path: 'map',
+      component: 'home-map',
+      matchesSearch: () => isNewConsole(),
+    },
+    // The old frame has no Map page; its launcher lives on the dashboard.
+    { path: 'map', action: consoleRedirect('/console') },
+    {
       path: 'start',
       component: 'start-view',
       matchesSearch: () => isNewConsole(),

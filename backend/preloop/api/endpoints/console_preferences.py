@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
+from preloop.api.endpoints import console_map
 from preloop.api.endpoints.console_inbox import inbox_access
 from preloop.api.endpoints.console_navigation import operator_id, permitted_children
 from preloop.api.endpoints.console_views import PinnedView, canonical, read_pins
@@ -136,8 +137,17 @@ def _response(
         revealed=[entry for entry in row.revealed if entry in allowed] if row else [],
         show_everything=row.show_everything if row else False,
         sections=row.sections if row else {},
-        home_tab=row.home_tab if row else None,
+        home_tab=_home_tab(row.home_tab if row else None, allowed),
     )
+
+
+def _home_tab(saved: str | None, allowed: dict[str, list[str]]) -> HomeTab | None:
+    """Map is honoured only once eligible and while a source stays readable."""
+    if saved == "map" and not (
+        console_map.MAP_HOME_ELIGIBLE and "map" in allowed.get("home", [])
+    ):
+        return None
+    return saved  # type: ignore[return-value]
 
 
 @router.get("/me")
@@ -148,9 +158,10 @@ def read_preferences(
 ) -> ConsolePreferences:
     """Read the operator's frame without creating preference rows."""
     state = preferences.get(db, user, operator)
+    row = state.account
     allowed = (
         permitted_children(db, user)
-        if state.account and (state.account.revealed or state.account.views)
+        if row and (row.revealed or row.views or row.home_tab == "map")
         else {}
     )
     return _response(db, user, state, operator is not None, allowed)
@@ -195,6 +206,10 @@ def update_preferences(
             )
             ordered = hidden + canonical(patch.pins)
             changes["pins"] = [pin.model_dump() for pin in ordered[-20:]]
+    if patch.home_tab == "map" and not (
+        console_map.MAP_HOME_ELIGIBLE and "map" in allowed.get("home", [])
+    ):
+        raise HTTPException(409, "Map cannot be your Home yet.")
     try:
         state = preferences.update(
             db,

@@ -21123,6 +21123,377 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/console/map:
+    get:
+      tags:
+      - Console
+      summary: Read Map
+      description: Read the first page of every permitted kind, lane totals and gaps.
+      operationId: read_map_api_v1_console_map_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: scope
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 64
+          default: ''
+          title: Scope
+      - name: window
+        in: query
+        required: false
+        schema:
+          enum:
+          - 24h
+          - 7d
+          - 30d
+          - 1y
+          type: string
+          default: 30d
+          title: Window
+      - name: evidence
+        in: query
+        required: false
+        schema:
+          type: array
+          items:
+            enum:
+            - configured
+            - effective
+            - observed
+            type: string
+          default:
+          - configured
+          - effective
+          - observed
+          title: Evidence
+      - name: kind
+        in: query
+        required: false
+        schema:
+          type: array
+          items:
+            enum:
+            - person
+            - device
+            - expected
+            - agent
+            - discovered
+            - rule
+            - server
+            - model
+            - flow
+            type: string
+          default: []
+          title: Kind
+      - name: person
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Person
+      - name: include_idle
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: true
+          title: Include Idle
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsoleMapOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/map/kinds/{kind}:
+    get:
+      tags:
+      - Console
+      summary: Read Map Kind
+      description: Next 50 of one kind, for drill-down and the table's scroll.
+      operationId: read_map_kind_api_v1_console_map_kinds__kind__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: kind
+        in: path
+        required: true
+        schema:
+          enum:
+          - person
+          - device
+          - expected
+          - agent
+          - discovered
+          - rule
+          - server
+          - model
+          - flow
+          type: string
+          title: Kind
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 200
+          - type: 'null'
+          title: Cursor
+      - name: scope
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 64
+          default: ''
+          title: Scope
+      - name: window
+        in: query
+        required: false
+        schema:
+          enum:
+          - 24h
+          - 7d
+          - 30d
+          - 1y
+          type: string
+          default: 30d
+          title: Window
+      - name: evidence
+        in: query
+        required: false
+        schema:
+          type: array
+          items:
+            enum:
+            - configured
+            - effective
+            - observed
+            type: string
+          default:
+          - configured
+          - effective
+          - observed
+          title: Evidence
+      - name: person
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Person
+      - name: include_idle
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: true
+          title: Include Idle
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KindPageOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/map/edges:
+    get:
+      tags:
+      - Console
+      summary: Read Map Edges
+      description: Relationships for nodes loaded by a later page.
+      operationId: read_map_edges_api_v1_console_map_edges_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: ids
+        in: query
+        required: false
+        schema:
+          type: array
+          items:
+            type: string
+          maxItems: 200
+          default: []
+          title: Ids
+      - name: scope
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 64
+          default: ''
+          title: Scope
+      - name: window
+        in: query
+        required: false
+        schema:
+          enum:
+          - 24h
+          - 7d
+          - 30d
+          - 1y
+          type: string
+          default: 30d
+          title: Window
+      - name: evidence
+        in: query
+        required: false
+        schema:
+          type: array
+          items:
+            enum:
+            - configured
+            - effective
+            - observed
+            type: string
+          default:
+          - configured
+          - effective
+          - observed
+          title: Evidence
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MapEdgeOut'
+                title: Response Read Map Edges Api V1 Console Map Edges Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/map/nodes/{node}:
+    get:
+      tags:
+      - Console
+      summary: Read Map Node
+      description: Node details at the current revision. 404 when removed or access
+        lost.
+      operationId: read_map_node_api_v1_console_map_nodes__node__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: node
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Node
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100000
+          minimum: 0
+          default: 0
+          title: Cursor
+      - name: neighbour_kind
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - person
+            - device
+            - expected
+            - agent
+            - discovered
+            - rule
+            - server
+            - model
+            - flow
+            type: string
+          - type: 'null'
+          title: Neighbour Kind
+      - name: scope
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 64
+          default: ''
+          title: Scope
+      - name: window
+        in: query
+        required: false
+        schema:
+          enum:
+          - 24h
+          - 7d
+          - 30d
+          - 1y
+          type: string
+          default: 30d
+          title: Window
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NodeOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/console/inbox:
     get:
       tags:
@@ -57293,6 +57664,28 @@ components:
       - href
       title: CaseLink
       description: One object of the case the caller may open.
+    CaseOut:
+      properties:
+        id:
+          type: string
+          title: Id
+        title:
+          type: string
+          title: Title
+        status:
+          type: string
+          title: Status
+        href:
+          type: string
+          title: Href
+      type: object
+      required:
+      - id
+      - title
+      - status
+      - href
+      title: CaseOut
+      description: A safe title and link; no arguments.
     CaseRecord:
       properties:
         retention_days:
@@ -61245,6 +61638,48 @@ components:
           title: Default Flow Id
       type: object
       title: ConnectionUpdate
+    ConsoleMapOut:
+      properties:
+        scope:
+          type: string
+          title: Scope
+        revision:
+          type: string
+          title: Revision
+        window:
+          type: string
+          enum:
+          - 24h
+          - 7d
+          - 30d
+          - 1y
+          title: Window
+        lanes:
+          items:
+            $ref: '#/components/schemas/LaneOut'
+          type: array
+          title: Lanes
+        edges:
+          items:
+            $ref: '#/components/schemas/MapEdgeOut'
+          type: array
+          title: Edges
+        gaps:
+          $ref: '#/components/schemas/GapsOut'
+        home_default_available:
+          type: boolean
+          title: Home Default Available
+      type: object
+      required:
+      - scope
+      - revision
+      - window
+      - lanes
+      - edges
+      - gaps
+      - home_default_available
+      title: ConsoleMapOut
+      description: Both representations of Home > Map at one revision.
     ConsoleNameQuery:
       properties:
         scope:
@@ -72874,6 +73309,37 @@ components:
       - state
       title: ForwardedCIEventReceipt
       description: Delivery or re-admission of a CI event forwarded to this execution.
+    GapsOut:
+      properties:
+        unknown:
+          type: integer
+          title: Unknown
+        discovered:
+          type: integer
+          title: Discovered
+        uncovered:
+          type: integer
+          title: Uncovered
+        expected:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Expected
+        reporting_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Reporting At
+      type: object
+      required:
+      - unknown
+      - discovered
+      - uncovered
+      - expected
+      - reporting_at
+      title: GapsOut
+      description: What the map cannot vouch for.
     GateEvidence:
       properties:
         name:
@@ -75121,6 +75587,58 @@ components:
       - stop_requested
       title: HeartbeatResult
       description: Return a stop request over the existing supervisor channel.
+    HeldRequestOut:
+      properties:
+        id:
+          type: string
+          title: Id
+        asked_by:
+          type: string
+          title: Asked By
+        tool:
+          type: string
+          title: Tool
+        server:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Server
+        arguments:
+          additionalProperties: true
+          type: object
+          title: Arguments
+        rule:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Rule
+        compared:
+          anyOf:
+          - {}
+          - type: 'null'
+          title: Compared
+        deadline:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Deadline
+        href:
+          type: string
+          title: Href
+      type: object
+      required:
+      - id
+      - asked_by
+      - tool
+      - server
+      - arguments
+      - rule
+      - compared
+      - deadline
+      - href
+      title: HeldRequestOut
+      description: The four facts a decider needs, read on open and never cached.
     HerdrAgent:
       properties:
         multiplexer:
@@ -77988,6 +78506,73 @@ components:
         halted is not privileged information, and hiding it would defeat the
 
         point of the banner.'
+    KindPageOut:
+      properties:
+        kind:
+          type: string
+          enum:
+          - person
+          - device
+          - expected
+          - agent
+          - discovered
+          - rule
+          - server
+          - model
+          - flow
+          title: Kind
+        total:
+          type: integer
+          title: Total
+        exact:
+          type: boolean
+          title: Exact
+        nodes:
+          items:
+            $ref: '#/components/schemas/MapNodeOut'
+          type: array
+          title: Nodes
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+      type: object
+      required:
+      - kind
+      - total
+      - exact
+      - nodes
+      - next_cursor
+      title: KindPageOut
+      description: A page of one kind. ``exact`` false means ``total`` is a lower
+        bound.
+    LaneOut:
+      properties:
+        lane:
+          type: string
+          enum:
+          - people_devices
+          - agents
+          - rules
+          - tools_models
+          - work
+          title: Lane
+        can_add:
+          type: boolean
+          title: Can Add
+        kinds:
+          items:
+            $ref: '#/components/schemas/KindPageOut'
+          type: array
+          title: Kinds
+      type: object
+      required:
+      - lane
+      - can_add
+      - kinds
+      title: LaneOut
+      description: A fixed lane and the kinds the caller may read in it.
     LedgerBackfillBucket:
       properties:
         day:
@@ -79943,6 +80528,101 @@ components:
       title: ManagedAgentUsageAggregate
       description: Historical usage aggregate across all sessions for one managed
         agent.
+    MapEdgeOut:
+      properties:
+        source:
+          type: string
+          title: Source
+        target:
+          type: string
+          title: Target
+        relationship:
+          type: string
+          title: Relationship
+        evidence:
+          type: string
+          enum:
+          - configured
+          - effective
+          - observed
+          title: Evidence
+        sign_in:
+          type: string
+          enum:
+          - own
+          - shared
+          - unknown
+          title: Sign In
+      type: object
+      required:
+      - source
+      - target
+      - relationship
+      - evidence
+      - sign_in
+      title: MapEdgeOut
+      description: A relationship with its evidence and whose sign-in carries it.
+    MapNodeOut:
+      properties:
+        id:
+          type: string
+          title: Id
+        kind:
+          type: string
+          enum:
+          - person
+          - device
+          - expected
+          - agent
+          - discovered
+          - rule
+          - server
+          - model
+          - flow
+          title: Kind
+        lane:
+          type: string
+          enum:
+          - people_devices
+          - agents
+          - rules
+          - tools_models
+          - work
+          title: Lane
+        name:
+          type: string
+          title: Name
+        state:
+          type: string
+          title: State
+        detail:
+          type: string
+          title: Detail
+        sign_in:
+          anyOf:
+          - type: string
+            enum:
+            - own
+            - shared
+            - unknown
+          - type: 'null'
+          title: Sign In
+        href:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Href
+      type: object
+      required:
+      - id
+      - kind
+      - lane
+      - name
+      - state
+      - detail
+      title: MapNodeOut
+      description: One node. ``href`` is the object's page; the client never builds
+        ids.
     Marketplace:
       properties:
         name:
@@ -80655,6 +81335,53 @@ components:
       - existing
       title: NativeShellPresetResult
       description: Counts of added, rebound and already current rules.
+    NodeOut:
+      properties:
+        revision:
+          type: string
+          title: Revision
+        node:
+          $ref: '#/components/schemas/MapNodeOut'
+        neighbour_count:
+          type: integer
+          title: Neighbour Count
+        neighbours:
+          items:
+            $ref: '#/components/schemas/MapNodeOut'
+          type: array
+          title: Neighbours
+        relations:
+          items:
+            $ref: '#/components/schemas/MapEdgeOut'
+          type: array
+          title: Relations
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+        held:
+          items:
+            $ref: '#/components/schemas/HeldRequestOut'
+          type: array
+          title: Held
+        cases:
+          items:
+            $ref: '#/components/schemas/CaseOut'
+          type: array
+          title: Cases
+      type: object
+      required:
+      - revision
+      - node
+      - neighbour_count
+      - neighbours
+      - relations
+      - next_cursor
+      - held
+      - cases
+      title: NodeOut
+      description: 'The drawer read: node, neighbours page, held requests and cases.'
     NotificationPreferencesResponse:
       properties:
         preferred_channel:
