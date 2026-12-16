@@ -241,15 +241,16 @@ export class StartView extends LitElement {
         .look {
           min-height: 44px;
         }
+        .mic {
+          min-width: 44px;
+          min-height: 44px;
+        }
       }
     `,
   ];
 
   connectedCallback(): void {
     super.connectedCallback();
-    // This page draws its own heading rather than view-header, so it names
-    // the tab itself; otherwise the tab keeps the marketing default.
-    document.title = pageTitle('Start');
     this.abort = new AbortController();
     const cache = currentConsoleSession()?.cache;
     if (cache)
@@ -274,6 +275,7 @@ export class StartView extends LitElement {
   }
 
   protected firstUpdated(): void {
+    document.title = pageTitle('Start');
     const page = this.renderRoot.querySelector<HTMLElement>('.page');
     if (page) this.cleanup.push(enterConsolePage(page));
     this.renderRoot

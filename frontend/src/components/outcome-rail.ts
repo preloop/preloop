@@ -174,6 +174,11 @@ export class OutcomeRailView extends LitElement {
         font-size: 16px;
         color: var(--console-meta-color);
       }
+      .title {
+        display: flex;
+        align-items: center;
+        gap: var(--sl-spacing-x-small);
+      }
       .icon.done {
         color: var(--sl-color-success-600);
       }
@@ -287,21 +292,36 @@ export class OutcomeRailView extends LitElement {
                       step.state === 'needs_you') &&
                     step.href
                   ? html`<a href=${action.href}>${action.label}</a>`
-                  : html`<sl-icon
-                      class="icon ${step.state}"
-                      name=${STATE_ICON[step.state] ?? 'circle'}
-                      label=${STATE_LABEL[step.state]}
-                    ></sl-icon>`;
+                  : step.state === 'done'
+                    ? nothing
+                    : html`<sl-icon
+                        class="icon ${step.state}"
+                        name=${STATE_ICON[step.state] ?? 'circle'}
+                        label=${STATE_LABEL[step.state]}
+                      ></sl-icon>`;
     const evidence =
       step.facts.reason === 'choose'
         ? words.need
         : step.state === 'todo'
           ? step.evidence || words.need
           : `${step.state === 'done' ? '' : STATE_LABEL[step.state] + ' · '}${step.evidence}`;
-    return html`<div class="step">
+    const named = this.rail?.target?.name;
+    const where =
+      step.state === 'done' && named && !evidence.includes(named)
+        ? ` · ${named}`
+        : '';
+    const doneMark =
+      step.state === 'done' && !personal
+        ? html`<sl-icon
+            class="icon done"
+            name="check-lg"
+            label="Done"
+          ></sl-icon>`
+        : nothing;
+    return html`<div class="step ${step.state}">
       <div>
-        <div>${words.title}</div>
-        <div class="evidence ${step.state}">${evidence}</div>
+        <div class="title">${doneMark}${words.title}</div>
+        <div class="evidence ${step.state}">${evidence}${where}</div>
       </div>
       ${right}
     </div>`;

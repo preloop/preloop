@@ -219,6 +219,32 @@ describe('Start: What should Preloop do first?', () => {
     }
   });
 
+  it('titles the tab Start and keeps Dictate a 44 px target at 390', async () => {
+    const old = Object.getOwnPropertyDescriptor(window, 'SpeechRecognition');
+    Object.defineProperty(window, 'SpeechRecognition', {
+      configurable: true,
+      value: class {},
+    });
+    const frame = document.createElement('iframe');
+    try {
+      const view = await mount();
+      expect(document.title.startsWith('Start')).to.be.true;
+      // Read the narrow rule from the stylesheet the view adopts.
+      const rules = [...view.shadowRoot!.adoptedStyleSheets]
+        .flatMap((sheet) => [...sheet.cssRules])
+        .filter((rule): rule is CSSMediaRule => rule instanceof CSSMediaRule)
+        .filter((rule) => rule.conditionText.includes('599px'))
+        .flatMap((rule) => [...rule.cssRules] as CSSStyleRule[]);
+      const mic = rules.find((rule) => rule.selectorText === '.mic')!;
+      expect(mic.style.minHeight).to.equal('44px');
+      expect(mic.style.minWidth).to.equal('44px');
+    } finally {
+      frame.remove();
+      if (old) Object.defineProperty(window, 'SpeechRecognition', old);
+      else Reflect.deleteProperty(window, 'SpeechRecognition');
+    }
+  });
+
   it('marks outcomes already chosen', async () => {
     read = outcomes({
       choices: [

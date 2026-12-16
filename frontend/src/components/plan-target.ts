@@ -187,10 +187,20 @@ export class PlanTarget extends LitElement {
     this.result = undefined;
   }
 
-  private open(): void {
+  private async open(): Promise<void> {
     this.draft = this.rail;
     this.selected = this.rail.target?.id ?? '';
     void this.load(0);
+    // A dialog rendered already open emits no initial-focus event: move
+    // focus to the search field ourselves once the dialog exists.
+    await this.updateComplete;
+    const dialog = this.renderRoot.querySelector('sl-dialog');
+    await (dialog as (Element & { updateComplete?: Promise<unknown> }) | null)
+      ?.updateComplete;
+    if (this.draft)
+      this.renderRoot
+        .querySelector<HTMLInputElement>('input[type="search"]')
+        ?.focus();
   }
 
   private filter(event: Event): void {
@@ -280,6 +290,8 @@ export class PlanTarget extends LitElement {
     const result = this.result;
     const label = target.label.toLowerCase();
     const stale = this.draft && this.draft.target?.revision !== target.revision;
+    if (target.only && !this.pickOnly)
+      return html`${target.label} · ${target.name}`;
     return html`${target.name ? html`${target.label} · ${target.name} · ` : nothing}
       <button class="link" @click=${this.open}>
         ${target.name ? 'Change' : 'Choose'} ${label}

@@ -69,6 +69,45 @@ describe('Your plan rail', () => {
     ).to.equal(null);
   });
 
+  it('marks a finished step done and names the chosen server', async () => {
+    const view = await mount({
+      ...rail([step('server', 'done', '/console/tools'), step('rule', 'todo')]),
+      target: {
+        key: 'server_id',
+        label: 'Server',
+        revision: 'r',
+        id: 's1',
+        name: 'Example server',
+        only: true,
+      },
+    });
+    const [done, todo] = [...view.shadowRoot!.querySelectorAll('.step')];
+    expect(done.querySelector('sl-icon.done')!.getAttribute('label')).to.equal(
+      'Done'
+    );
+    expect(done.querySelector('.evidence')!.textContent).to.contain(
+      'Example server'
+    );
+    expect(todo.querySelector('sl-icon.done')).to.equal(null);
+    const picker = view.shadowRoot!.querySelector('plan-target')!;
+    await picker.updateComplete;
+    expect(picker.shadowRoot!.textContent).to.contain(
+      'Server · Example server'
+    );
+    expect(picker.shadowRoot!.querySelector('.link')).to.equal(null);
+  });
+
+  it('marks a completed step without a destination only once', async () => {
+    const view = await mount(
+      rail([step('server', 'done'), step('rule', 'todo')])
+    );
+    const row = view.shadowRoot!.querySelector('.step')!;
+    expect(row.querySelectorAll('sl-icon.done')).to.have.length(1);
+    expect(row.querySelector('.title sl-icon')!.getAttribute('label')).to.equal(
+      'Done'
+    );
+  });
+
   it('never shows unknown evidence as done', async () => {
     const view = await mount(
       rail([step('server', 'unknown'), step('rule', 'todo')])

@@ -1,7 +1,9 @@
 import '../../../components/issue-key';
 import type { IssueKey } from '../../../components/issue-key';
-import '../../../components/console-windowed-list';
-import type { ConsoleRow } from '../../../components/console-windowed-list';
+import {
+  ConsoleWindowedList,
+  type ConsoleRow,
+} from '../../../components/console-windowed-list';
 import {
   consoleSessionReady,
   currentConsoleSession,
@@ -90,6 +92,45 @@ interface GovernanceToolDefinition {
   name: string;
   description?: string;
   schema?: Record<string, unknown>;
+}
+
+/**
+ * The key inventory with a selection box at the start of each row, as the
+ * old table had. The box rides in the row annotation so the shared list
+ * keeps its window, anchors and focus.
+ */
+@customElement('api-key-inventory-list')
+export class ApiKeyInventoryList extends ConsoleWindowedList<ApiKey> {
+  static styles = [
+    ...ConsoleWindowedList.styles,
+    css`
+      .name {
+        display: flex;
+        align-items: center;
+        gap: var(--sl-spacing-x-small);
+      }
+      .name a {
+        flex: 1;
+        min-width: 0;
+      }
+      .name .pick {
+        order: -1;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 32px;
+        min-height: 32px;
+        margin: 0;
+        cursor: pointer;
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        .name .pick {
+          min-width: 44px;
+          min-height: 44px;
+        }
+      }
+    `,
+  ];
 }
 
 @customElement('api-keys-view')
@@ -1097,6 +1138,19 @@ export class ApiKeysView extends LitElement {
           .refresh.catch(() => undefined);
       },
       facts: this.inventoryColumns.slice(1).map(({ id }) => facts[id]),
+      annotation: html`<label class="pick" data-key-pick
+        >${
+          retired
+            ? nothing
+            : html`<input
+                type="checkbox"
+                aria-label=${'Select ' + apiKeyDisplayName(key.name).name}
+                .checked=${this.selection.isSelected(key.id)}
+                ?disabled=${this.selection.busy}
+                @change=${() => this.selection.toggle(key.id)}
+              />`
+        }</label
+      >`,
       actions: html` <p>
           Recent usage · ${key.recent_model_calls ?? 0} model calls ·
           ${key.recent_tool_calls ?? 0} tool calls
@@ -1104,12 +1158,7 @@ export class ApiKeysView extends LitElement {
         <div class="settings-controls">
           ${
             !retired
-              ? html` <sl-checkbox
-                    ?checked=${this.selection.isSelected(key.id)}
-                    @sl-change=${() => this.selection.toggle(key.id)}
-                    >Select key</sl-checkbox
-                  >
-                  <tool-set-binding
+              ? html` <tool-set-binding
                     .sets=${this.sets}
                     .value=${key.tool_set_id || ''}
                     .path=${'/keys/' + key.id}
@@ -1133,6 +1182,13 @@ export class ApiKeysView extends LitElement {
     const pager = this.pager;
     const count = pager?.count;
     const empty = pager?.ready && !this.apiKeys.length;
+    const selectable = this.selection.order.length;
+    const selectionLabel =
+      selectable < this.apiKeys.length
+        ? 'Select all loaded active keys'
+        : pager?.hasMore || this.query.trim()
+          ? 'Select all loaded keys'
+          : 'Select all keys';
     return html` <view-header
         headerText="API keys"
         description="Manage the credentials you own. Open a key to check its access and recent activity."
@@ -1171,6 +1227,24 @@ export class ApiKeysView extends LitElement {
             <option value="retired">Retired</option>
             <option value="all">Any state</option>
           </select>
+          ${
+            selectable > 0
+              ? html`<label class="select-all">
+                  <input
+                    type="checkbox"
+                    data-select-all
+                    .checked=${this.selection.allSelected}
+                    .indeterminate=${this.selection.someSelected}
+                    ?disabled=${this.selection.busy}
+                    @change=${(e: Event) =>
+                      this.selection.toggleAll(
+                        (e.target as HTMLInputElement).checked
+                      )}
+                  />
+                  ${selectionLabel}
+                </label>`
+              : nothing
+          }
           ${renderHeaderColumnPicker(this.table)}
           <span class="settings-meta key-count" aria-live="polite">
             ${count ? count.matched + ' of ' + count.total + ' keys' : pager?.countFailed || this.error ? 'Count unavailable' : html`<sl-skeleton data-skeleton-count effect="none"></sl-skeleton>`}
@@ -1180,9 +1254,14 @@ export class ApiKeysView extends LitElement {
           this.selection.count
             ? html`<div class="settings-controls">
                 ${this.selection.count} selected
-                <sl-button @click=${() => this.selection.toggleAll(true)}
-                  >Select all loaded</sl-button
-                >
+                ${
+                  pager?.hasMore
+                    ? html`<span class="settings-meta"
+                        >of ${selectable} active keys loaded. Scroll to load
+                        more.</span
+                      >`
+                    : nothing
+                }
                 <sl-button @click=${() => this.selection.clear()}
                   >Clear</sl-button
                 >
@@ -1226,7 +1305,7 @@ export class ApiKeysView extends LitElement {
                           >`
                   }
                 </div>`
-              : html` <console-windowed-list
+              : html` <api-key-inventory-list
                   label="API keys"
                   .columns=${this.inventoryColumns}
                   .compact=${this.table.density === 'compact'}
@@ -1243,7 +1322,25 @@ export class ApiKeysView extends LitElement {
                     this.startInventory();
                   }}
                 >
-                </console-windowed-list>`
+                </api-key-inventory-list>`
+          }
+          ${
+            this.keyState === 'active' && !empty
+              ? html`<div class="table-footnote" data-show-all>
+                  <span>Revoked and expired keys are hidden.</span>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    class="link-button"
+                    @click=${() => {
+                      this.keyState = 'all';
+                      this.startInventory();
+                    }}
+                  >
+                    Show all
+                  </button>
+                </div>`
+              : nothing
           }
         </section>
       </div>
@@ -1567,6 +1664,19 @@ export class ApiKeysView extends LitElement {
         }
         .key-count sl-skeleton {
           width: 12ch;
+        }
+        .select-all {
+          display: inline-flex;
+          align-items: center;
+          gap: var(--sl-spacing-x-small);
+          min-height: 32px;
+          font-size: var(--console-text-meta);
+          cursor: pointer;
+        }
+        @media (max-width: 767px), (pointer: coarse) {
+          .select-all {
+            min-height: 44px;
+          }
         }
         .table-footnote {
           border-top: 1px solid
