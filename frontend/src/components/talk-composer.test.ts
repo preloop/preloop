@@ -63,6 +63,39 @@ describe('talk-composer', () => {
     expect(el.shadowRoot!.querySelector('.install-command')).to.not.exist;
   });
 
+  it('grows the box with its text, caps it and shrinks it when cleared', async () => {
+    const el = await mount(agent());
+    const field = textarea(el);
+    const inner = (): HTMLTextAreaElement =>
+      field.shadowRoot!.querySelector('textarea')!;
+    const frame = (): Promise<void> =>
+      new Promise((resolve) => requestAnimationFrame(() => resolve()));
+    await frame();
+    const empty = inner().getBoundingClientRect().height;
+    (el as unknown as { setMessage(text: string): void }).setMessage(
+      Array.from({ length: 6 }, (_, i) => `line ${i}`).join('\n')
+    );
+    await el.updateComplete;
+    await frame();
+    await frame();
+    const grown = inner().getBoundingClientRect().height;
+    expect(grown).to.be.greaterThan(empty);
+    (el as unknown as { setMessage(text: string): void }).setMessage(
+      Array.from({ length: 400 }, (_, i) => `line ${i}`).join('\n')
+    );
+    await el.updateComplete;
+    await frame();
+    await frame();
+    expect(inner().getBoundingClientRect().height).to.be.at.most(
+      Math.ceil(window.innerHeight * 0.3) + 1
+    );
+    (el as unknown as { setMessage(text: string): void }).setMessage('');
+    await el.updateComplete;
+    await frame();
+    await frame();
+    expect(inner().getBoundingClientRect().height).to.be.closeTo(empty, 1);
+  });
+
   it('offers the install command when the plugin is not connected', async () => {
     const el = await mount(
       agent({
