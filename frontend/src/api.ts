@@ -303,12 +303,43 @@ export function invalidateApiCaches(): void {
   }
 }
 
+/** The `sub` claim of an access token, or null when absent or unreadable. */
+export function tokenSubject(token: string | null | undefined): string | null {
+  const part = token?.split('.')[1];
+  if (!part) return null;
+  try {
+    const json = atob(part.replace(/-/g, '+').replace(/_/g, '/'));
+    const sub = (JSON.parse(json) as { sub?: unknown }).sub;
+    return typeof sub === 'string' && sub ? sub : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True for an `auth-change` that only renewed the same person's token.
+ * Sign-in, sign-out and another identity are not refreshes.
+ */
+export function isTokenRefresh(event: Event): boolean {
+  return (
+    (event as CustomEvent<{ reason?: string } | undefined>).detail?.reason ===
+    'refresh'
+  );
+}
+
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (event) => {
-    // Notify the app when the accessToken is changed by another tab
+    // Notify the app when the accessToken is changed by another tab. Another
+    // tab's refresh keeps the same subject; anything else is a new identity.
     if (event.key === 'accessToken') {
+      const old = tokenSubject(event.oldValue);
+      const refresh = old !== null && old === tokenSubject(event.newValue);
       window.dispatchEvent(
-        new CustomEvent('auth-change', { bubbles: true, composed: true })
+        new CustomEvent('auth-change', {
+          bubbles: true,
+          composed: true,
+          detail: refresh ? { reason: 'refresh' } : undefined,
+        })
       );
     }
   });
@@ -460,9 +491,14 @@ async function refreshToken(): Promise<RefreshResult> {
       localStorage.setItem('refreshToken', data.refresh_token);
 
       if (typeof window !== 'undefined') {
-        // Dispatch to current window
+        // Dispatch to current window. A refresh keeps the same person, so
+        // listeners may keep what they show (see isTokenRefresh).
         window.dispatchEvent(
-          new CustomEvent('auth-change', { bubbles: true, composed: true })
+          new CustomEvent('auth-change', {
+            bubbles: true,
+            composed: true,
+            detail: { reason: 'refresh' },
+          })
         );
       }
 

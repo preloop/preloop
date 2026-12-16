@@ -1,10 +1,11 @@
-/**
- * The person's console frame choice and navigation reveals.
- *
- * A minimal local-storage version: the frame reads it through these
- * exports only, so the server-backed version can replace this file without
- * touching the frame. Unset means the old frame (phase 1 default).
- */
+/** One in-memory snapshot for the current authenticated console membership. */
+import { ApiError, isTokenRefresh } from '../api';
+import {
+  fetchConsoleNavigation,
+  fetchConsolePreferences,
+  patchConsolePreferences,
+} from '../console-preferences-api';
+import { LOCATION_CHANGED, router } from '../router';
 
 const FRAME_KEY = 'preloop.console.frame';
 const SHOW_ALL_KEY = 'preloop.console.show-everything';
@@ -452,7 +453,9 @@ export async function setNewConsole(on: boolean): Promise<boolean> {
   }
 }
 
-window.addEventListener('auth-change', () => {
+window.addEventListener('auth-change', (event) => {
+  // A token refresh is the same person: keep the frame and the snapshot.
+  if (isTokenRefresh(event)) return;
   reset();
   if (framesReady) void loadConsolePreferences();
 });
