@@ -127,6 +127,22 @@ export interface SavedSessionView extends Omit<
   mode: 'keyword' | 'hybrid' | 'semantic';
 }
 
+export interface SessionViewMembers {
+  items: Array<{ id: string; name: string }>;
+  next_offset: number | null;
+}
+
+export type SessionViewDecision = 'allowed' | 'blocked' | 'indeterminate';
+export interface SessionViewPreview {
+  definition: SessionViewDecision;
+  turn: SessionViewDecision;
+}
+export interface SessionViewProposal {
+  saved_search_id?: string;
+  draft: Pick<SavedSessionView, 'name' | 'query' | 'visibility' | 'filters'> &
+    Partial<Pick<SavedSessionView, 'mode'>>;
+}
+
 export class SessionReadError extends Error {
   constructor(public readonly status: number) {
     super('Session request failed (' + status + ')');
@@ -203,6 +219,19 @@ const saved = '/runtime-sessions/search/saved';
 const viewPath = (id: string): string => saved + '/' + encodeURIComponent(id);
 
 export const sessionViews = {
+  members(offset: number, signal: AbortSignal): Promise<SessionViewMembers> {
+    return request(saved + '/preview/members?offset=' + offset, signal);
+  },
+  preview(
+    proposal: SessionViewProposal,
+    memberId: string,
+    signal: AbortSignal
+  ): Promise<SessionViewPreview> {
+    return request(saved + '/preview', signal, 'POST', {
+      ...proposal,
+      member_id: memberId,
+    });
+  },
   list(
     offset = 0,
     signal?: AbortSignal

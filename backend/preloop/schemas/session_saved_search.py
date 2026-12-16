@@ -170,6 +170,37 @@ def validate_definition(
         raise ValueError("Session views use keyword search")
 
 
+class SessionViewPreviewRequest(BaseModel):
+    """The proposed definition and one existing account membership."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    member_id: UUID
+    saved_search_id: UUID | None = None
+    draft: SessionSavedSearchCreate
+
+
+class SessionViewMember(BaseModel):
+    """Only the fields needed to identify a permitted preview subject."""
+
+    id: UUID
+    name: str
+
+
+class SessionViewMembers(BaseModel):
+    """A bounded page of active peers, without invitations or role data."""
+
+    items: list[SessionViewMember]
+    next_offset: int | None
+
+
+class SessionViewPreview(BaseModel):
+    """Independent results for opening the definition and reading a sample."""
+
+    definition: Literal["allowed", "blocked", "indeterminate"]
+    turn: Literal["allowed", "blocked", "indeterminate"]
+
+
 class SessionSavedSearchUpdate(BaseModel):
     """Change a saved search. Every field is optional; at least one is required.
 

@@ -16,10 +16,13 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import Any, Dict, List, Optional, Tuple
+from uuid import UUID
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+
+from preloop.models import models
 
 from ..models.session_saved_search import (
     FILTER_SCHEMA_VERSION,
@@ -151,6 +154,34 @@ class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
             statement = statement.where(SessionSavedSearch.id != exclude_id)
         return bool(db.execute(statement).scalar_one())
 
+    def preview_members(
+        self, db: Session, *, account_id: UUID, author_id: UUID, offset: int, limit: int
+    ) -> list[tuple[UUID, str]]:
+        """Page active peers only. Project no emails, roles or other memberships."""
+        user, person = models.User, models.Person
+        name = func.coalesce(
+            func.nullif(person.full_name, ""), person.username, "Member"
+        )
+        statement = (
+            select(user.id, name)
+            .join(person, person.id == user.person_id)
+            .where(
+                user.account_id == account_id,
+                user.id != author_id,
+                user.is_active.is_(True),
+                person.identity_status == "active",
+            )
+            .order_by(func.lower(name), user.id)
+            .offset(offset)
+            .limit(limit)
+        )
+        return [(key, label) for key, label in db.execute(statement)]
+
+    @staticmethod
+    def visible_to(*, owner_user_id: Any, visibility: Any, user_id: Any) -> Any:
+        """Apply the same within-account rule to SQL columns and draft values."""
+        return (owner_user_id == user_id) | (visibility == VISIBILITY_ACCOUNT)
+
     def get_visible(
         self,
         db: Session,
@@ -168,10 +199,10 @@ class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
         statement = select(SessionSavedSearch).where(
             SessionSavedSearch.id == saved_search_id,
             SessionSavedSearch.account_id == account_id,
-            SessionSavedSearch.filters_version == FILTER_SCHEMA_VERSION,
-            or_(
-                SessionSavedSearch.owner_user_id == user_id,
-                SessionSavedSearch.visibility == VISIBILITY_ACCOUNT,
+            self.visible_to(
+                owner_user_id=SessionSavedSearch.owner_user_id,
+                visibility=SessionSavedSearch.visibility,
+                user_id=user_id,
             ),
         )
         if for_update:
@@ -220,10 +251,10 @@ class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
         """
         visible = (
             SessionSavedSearch.account_id == account_id,
-            SessionSavedSearch.filters_version == FILTER_SCHEMA_VERSION,
-            or_(
-                SessionSavedSearch.owner_user_id == user_id,
-                SessionSavedSearch.visibility == VISIBILITY_ACCOUNT,
+            self.visible_to(
+                owner_user_id=SessionSavedSearch.owner_user_id,
+                visibility=SessionSavedSearch.visibility,
+                user_id=user_id,
             ),
         )
         total = int(
