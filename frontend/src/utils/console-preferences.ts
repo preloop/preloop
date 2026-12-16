@@ -1,56 +1,24 @@
-/** One in-memory snapshot for the current authenticated console membership. */
-import { ApiError } from '../api';
-import {
-  fetchConsoleNavigation,
-  fetchConsolePreferences,
-  patchConsolePreferences,
-} from '../console-preferences-api';
-import { LOCATION_CHANGED, router } from '../router';
+/**
+ * The person's console frame choice and navigation reveals.
+ *
+ * A minimal local-storage version: the frame reads it through these
+ * exports only, so the server-backed version can replace this file without
+ * touching the frame. Unset means the old frame (phase 1 default).
+ */
 
-export const revealableEntries = [
-  'agents',
-  'people',
-  'devices',
-  'tools',
-  'models',
-  'rules',
-  'flows',
-  'runs',
-  'sessions',
-  'spend',
-  'reports',
-] as const;
-export type RevealableEntry = (typeof revealableEntries)[number];
-export type NavigationEntry =
-  | RevealableEntry
-  | 'home'
-  | 'inbox'
-  | 'audit'
-  | 'settings'
-  | 'invite'
-  | 'emergency';
-export type ConsoleSection =
-  'usage' | 'activity' | 'delivery' | 'compliance' | 'gateway' | 'inventory';
+const FRAME_KEY = 'preloop.console.frame';
+const SHOW_ALL_KEY = 'preloop.console.show-everything';
+const REVEALS_KEY = 'preloop.console.reveals';
 
-export interface ConsolePreferences {
-  scope: string;
-  revision: string;
-  impersonating: boolean;
-  new_console: boolean | null;
-  revealed: RevealableEntry[];
-  show_everything: boolean;
-  sections: Partial<Record<ConsoleSection, boolean>>;
-  home_tab: 'briefing' | 'map' | null;
-}
-export type ConsolePreferenceUpdate = Partial<
-  Omit<ConsolePreferences, 'scope' | 'revision' | 'impersonating'>
->;
+/** Local profile gates stand in for the scoped navigation read. */
 export interface ConsoleNavigation {
   scope: string;
-  permission_revision: string;
-  children: Partial<Record<NavigationEntry, string[]>>;
-  exists: Partial<Record<NavigationEntry, boolean>>;
-  sections: ConsoleSection[];
+  children: Record<string, string[]>;
+  exists: Record<string, boolean>;
+  /** Entry ids revealed so far (by existence, visit or pin). */
+  revealed: string[];
+  /** Show everything: every permitted entry, reversible. */
+  showAll: boolean;
 }
 
 const defaults: ConsolePreferences = {
@@ -98,33 +66,111 @@ export function getNavigation(): ConsoleNavigation | null {
   return navigation;
 }
 
-export function consoleSwitchState():
-  'hidden' | 'loading' | 'ready' | 'saving' {
-  if (!framesReady) return 'hidden';
-  if (!preferences.scope) return reading ? 'loading' : 'hidden';
-  return pending ? 'saving' : 'ready';
+/** Read the local choice until the authorized projection is available. */
+export function getNavigation(): ConsoleNavigation {
+  let revealed: string[] = [];
+  try {
+    const parsed: unknown = JSON.parse(read(REVEALS_KEY) ?? '[]');
+    if (Array.isArray(parsed)) {
+      revealed = parsed.filter((id): id is string => typeof id === 'string');
+    }
+  } catch {
+    revealed = [];
+  }
+  return {
+    scope: 'local',
+    // The local stand-in leaves access checks to the profile gates.
+    children: {
+      home: ['briefing'],
+      inbox: ['attention'],
+      agents: ['agents'],
+      people: ['members', 'teams', 'invitations', 'grants'],
+      devices: ['devices'],
+      tools: ['tools'],
+      models: ['models'],
+      rules: ['rules'],
+      flows: ['flows', 'runners', 'trackers'],
+      runs: ['runs'],
+      sessions: ['sessions'],
+      audit: ['events', 'records', 'artifacts'],
+      spend: ['spend'],
+      reports: ['delivery', 'weekly', 'compliance'],
+      settings: ['account', 'personal'],
+      invite: ['invite'],
+      emergency: ['emergency'],
+    },
+    exists: {},
+    revealed,
+    showAll: read(SHOW_ALL_KEY) === 'true',
+  };
 }
 
-export function subscribeConsolePreferences(listener: () => void): () => void {
+export async function loadNavigation(): Promise<ConsoleNavigation> {
+  return getNavigation();
+}
+
+export function getConsolePreferences(): {
+  scope: string;
+  revealed: string[];
+  show_everything: boolean;
+} {
+  const { scope, revealed, showAll } = getNavigation();
+  return { scope, revealed, show_everything: showAll };
+}
+
+export async function setShowEverything(on: boolean): Promise<void> {
+  write(SHOW_ALL_KEY, String(on));
+  if (getNavigation().showAll !== on) throw new Error('Sidebar unavailable.');
+  notify();
+}
+
+export async function revealEntries(ids: readonly string[]): Promise<void> {
+  const { revealed } = getNavigation();
+  const next = new Set([...revealed, ...ids]);
+  if (next.size === revealed.length) return;
+  write(REVEALS_KEY, JSON.stringify([...next]));
+  const saved = getNavigation();
+  if (!ids.every((id) => saved.revealed.includes(id)))
+    throw new Error('Sidebar unavailable.');
+  notify();
+}
+
+export async function revealEntry(id: string): Promise<boolean> {
+  try {
+    await revealEntries([id]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Subscribe to changes; returns the unsubscribe function. */
+export function subscribeConsolePreferences(listener: Listener): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
 export { subscribeConsolePreferences as subscribe };
 
-function notify(): void {
-  listeners.forEach((listener) => listener());
-}
+// Another tab's choice applies here too (on its next render).
+window.addEventListener('storage', (event) => {
+  if (event.key === FRAME_KEY) {
+    frameOverride = null;
+    notify();
+  } else if (event.key === REVEALS_KEY || event.key === SHOW_ALL_KEY) {
+    notify();
+  }
+});
 
-function reset(): void {
-  identity.abort();
-  identity = new AbortController();
-  preferences = defaults;
-  optimistic.clear();
-  navigation = null;
-  reading = projecting = returnTo = undefined;
-  writes = Promise.resolve();
-  stale = pending = false;
-  version++;
+/** Test helper: forget the in-memory choice. */
+export function resetConsolePreferencesForTest(): void {
+  frameOverride = null;
+  try {
+    window.localStorage.removeItem(FRAME_KEY);
+    window.localStorage.removeItem(REVEALS_KEY);
+    window.localStorage.removeItem(SHOW_ALL_KEY);
+  } catch {
+    // Nothing stored.
+  }
   notify();
 }
 

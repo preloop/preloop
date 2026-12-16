@@ -57,7 +57,7 @@ import { flowListSession, flowsRoute } from './flows-route';
 import { showToast } from '../../components/confirm-dialog';
 import '../../components/plan-choice-screen';
 import { consoleDialogStyles } from '../../styles/console-dialog';
-import { LOCATION_CHANGED, Router } from '../../router';
+import { LOCATION_CHANGED, Router, router } from '../../router';
 import { planPageUrl, premiumFeatureLabel } from '../../utils/premium-features';
 import {
   navOwner,
@@ -74,9 +74,6 @@ import {
 } from '../../components/console-launchers';
 import {
   isNewConsole,
-  loadNavigation,
-  revealEntry,
-  setConsoleFramesAvailable,
   subscribeConsolePreferences,
 } from '../../utils/console-preferences';
 import { legacyConsolePath } from '../../console-route-aliases';
@@ -1213,10 +1210,10 @@ export class ConsoleShell extends LitElement {
 
   private _handleLocationChanged = (event?: Event) => {
     this._fullBleed = false;
-    this._currentPath = window.location.pathname;
+    // A popstate can still be cancelled. Wait for the router to commit it.
+    if (!this._newFrame || event?.type !== 'popstate')
+      this._currentPath = window.location.pathname;
     this._drawerOpen = false;
-    const owner = navOwner(this._currentPath);
-    if (owner) revealEntry(owner);
     this.outletTransitionHook(this._currentPath);
     this._windowMode = isWindowChromeRequested(window.location.search);
     this._publishMainOffset();
@@ -2045,10 +2042,18 @@ export class ConsoleShell extends LitElement {
   private _renderNewNavigation(): TemplateResult {
     const loading = !this._featuresLoaded || !this._permissionsLoaded;
     const access = this._navAccess();
+    const path = this._currentPath;
+    const denied =
+      loading ||
+      this._profileUnavailable ||
+      router.location?.route.component === 'not-found-view' ||
+      this._deniedPermissionForPath(path);
     return html`<console-navigation
       .tree=${loading ? [] : navigationTree(access)}
       .foot=${loading ? [] : navigationFoot(access)}
-      .owner=${navOwner(this._currentPath)}
+      .path=${path}
+      .owner=${denied ? null : navOwner(path)}
+      .canStart=${access.can(['manage_account'])}
       .waiting=${this._pendingApprovalsCount}
       ?open=${this._drawerOpen}
       ?loading=${loading}
