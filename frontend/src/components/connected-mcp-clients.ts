@@ -26,6 +26,19 @@ export class ConnectedMcpClients extends LitElement {
       display: block;
       overflow-x: auto;
     }
+    .empty {
+      padding: var(--sl-spacing-large) 0;
+      color: var(--console-help-color);
+    }
+    .empty strong {
+      color: var(--console-body-color, inherit);
+    }
+    .empty p {
+      margin: 0 0 var(--sl-spacing-x-small);
+    }
+    .empty a {
+      color: var(--console-link-color);
+    }
     table {
       width: 100%;
       border-collapse: collapse;
@@ -291,7 +304,17 @@ export class ConnectedMcpClients extends LitElement {
                   )}
                 </tbody>
               </table>`
-            : html`<p>No signed-in clients.</p>`
+            : this.newConsole
+              ? html`<div class="empty" data-empty>
+                  <p><strong>No client has signed in yet.</strong></p>
+                  <p>
+                    When an editor or agent signs in to the gateway, it is
+                    listed here with the person it acts for, its tool set and
+                    its last use.
+                  </p>
+                  <a href="/console/tools?setup=mcp">Set up a connection</a>
+                </div>`
+              : html`<p>No signed-in clients.</p>`
       }
     `;
   }
