@@ -19,7 +19,11 @@ import {
 import '../../components/console-windowed-list';
 import { warmOnIntent } from '../../console-intent';
 import { ConsoleWrites } from '../../console-optimistic-write';
-import { ConsolePager, type CursorSource } from '../../console-paging';
+import {
+  CONSOLE_PAGE_SIZE,
+  ConsolePager,
+  type CursorSource,
+} from '../../console-paging';
 import { type ConsoleReadCache, readStatus } from '../../console-read-cache';
 import { enterConsolePage } from '../../console-transition';
 import { hasPermission } from '../../permissions';
@@ -99,6 +103,23 @@ const source: CursorSource<FlowRow> = {
   },
 };
 
+const listQuery = { resource: 'flows', sort: 'created_at,id' };
+
+/**
+ * Warm the list's module and first page on a navigation link's intent, keyed
+ * exactly as the pager reads it, so the visit starts from the cache.
+ */
+export function warmFlowsList(session: FlowListSession): () => void {
+  return warmOnIntent({
+    cache: session.cache,
+    allowed: () =>
+      session.enabled && hasPermission(session.permissions, 'view_flows'),
+    load: consoleRouteLoaders['flows-view'],
+    query: { ...listQuery, cursor: null },
+    summary: (signal) => source.page(null, CONSOLE_PAGE_SIZE, signal),
+  });
+}
+
 /** The opt-in list shares the existing flows-view route and leaves its legacy path intact. */
 export class PagedFlows {
   private readonly pager: ConsolePager<FlowRow>;
@@ -117,15 +138,10 @@ export class PagedFlows {
   ) {
     this.cache = session.cache;
     this.writes = new ConsoleWrites(this.cache);
-    this.pager = new ConsolePager(
-      this.cache,
-      { resource: 'flows', sort: 'created_at,id' },
-      source,
-      () => {
-        if (this.connected)
-          changed(!this.pager.ready && !this.pager.pageFailed && this.allowed);
-      }
-    );
+    this.pager = new ConsolePager(this.cache, listQuery, source, () => {
+      if (this.connected)
+        changed(!this.pager.ready && !this.pager.pageFailed && this.allowed);
+    });
   }
 
   private get allowed(): boolean {

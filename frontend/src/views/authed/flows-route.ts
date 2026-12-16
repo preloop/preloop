@@ -1,5 +1,9 @@
 import type { ConsoleRouteShape } from '../../components/console-route-skeleton';
 import type { ConsoleReadCache } from '../../console-read-cache';
+import {
+  currentConsoleSession,
+  isHistoryTraversal,
+} from '../../console-session';
 import { hasPermission } from '../../permissions';
 
 /** Passed by the authenticated host before connection, never read from a URL. */
@@ -14,7 +18,7 @@ export interface FlowListSession {
 
 export function flowsRoute({
   permissions,
-}: FlowListSession): ConsoleRouteShape {
+}: Pick<FlowListSession, 'permissions'>): ConsoleRouteShape {
   const tabs = [
     { label: 'Flows', href: '/console/flows' },
     { label: 'Proposals', href: '/console/flows/proposals' },
@@ -40,5 +44,17 @@ export function flowsRoute({
       { label: 'Last run' },
       { label: 'Runs', numeric: true },
     ],
+  };
+}
+
+/** The frame's current session for the Flows list, or undefined when signed out. */
+export function flowListSession(): FlowListSession | undefined {
+  const session = currentConsoleSession();
+  if (!session) return undefined;
+  return {
+    enabled: session.enabled,
+    cache: session.cache,
+    permissions: session.permissions,
+    back: isHistoryTraversal(),
   };
 }

@@ -131,7 +131,11 @@ describe('Inference hook console', () => {
       capabilityRoutesFor(
         new Set<Capability>(['anthropic_inference_hooks'])
       ).map((r) => r.path)
-    ).to.eql(['settings/inference-hooks']);
+      // The phase 1 alias registers under the same capability.
+    ).to.eql([
+      'settings/inference-hooks',
+      'settings/integrations/inference-hooks',
+    ]);
   });
 
   it('hides and sends no integration or profile request when disabled', async () => {

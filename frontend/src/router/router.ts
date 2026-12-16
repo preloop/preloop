@@ -108,6 +108,8 @@ export interface LoadingSlot {
    * paint; without this, `replaceChildren` would clobber the current view.
    */
   isCurrent?: () => boolean;
+  /** The path being loaded, so a renderer can draw that page's skeleton. */
+  pathname?: string;
 }
 
 /** How the router should render a pending or failed `Route.load()`. */
@@ -693,6 +695,7 @@ export class Router {
       renderId === this.#renderId
         ? this.#loading?.pending({
             ...slot,
+            pathname: target.pathname,
             isCurrent: () => renderId === this.#renderId,
           })
         : undefined;
@@ -713,7 +716,7 @@ export class Router {
       if (renderId !== this.#renderId) return 'failed';
       if (!this.#loading) throw error;
       stopPending?.();
-      this.#loading.failed(slot, error);
+      this.#loading.failed({ ...slot, pathname: target.pathname }, error);
       return 'failed';
     } finally {
       stopPending?.();

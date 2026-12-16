@@ -43,6 +43,15 @@ import {
 } from '../../api';
 import '../../components/permission-denied';
 import '../../components/route-loading';
+import { ConsoleReadCache, sameScope } from '../../console-read-cache';
+import {
+  currentConsoleSession,
+  markHistoryTraversal,
+  setConsoleSession,
+} from '../../console-session';
+import { enterConsolePage } from '../../console-transition';
+import '../../components/console-route-skeleton';
+import { flowListSession, flowsRoute } from './flows-route';
 import { showToast } from '../../components/confirm-dialog';
 import '../../components/plan-choice-screen';
 import { consoleDialogStyles } from '../../styles/console-dialog';
@@ -58,8 +67,11 @@ import {
 } from '../../components/console-navigation';
 import '../../components/console-navigation';
 import {
+  getConsolePreferences,
   isNewConsole,
+  loadNavigation,
   revealEntry,
+  setConsoleFramesAvailable,
   subscribeConsolePreferences,
 } from '../../utils/console-preferences';
 import { legacyConsolePath } from '../../console-route-aliases';
@@ -250,6 +262,8 @@ export class ConsoleShell extends LitElement {
 
   private _drawerTrigger: HTMLElement | null = null;
   private _unsubscribePreferences?: () => void;
+  private _profile: UserProfile | null = null;
+  private _cancelOutletMotion?: () => void;
   private _onResize = () => this._publishMainOffset();
 
   private _mediaQuery?: MediaQueryList;
@@ -755,7 +769,11 @@ export class ConsoleShell extends LitElement {
           console.error('Failed to fetch user profile for permissions:', error);
           return null;
         }),
+        // Both frames are mounted by this shell, so it opts in here. A
+        // missing or unreachable server leaves the person on the old frame.
+        setConsoleFramesAvailable(true).catch(() => undefined),
       ]);
+      this._profile = profile;
       this._profileUnavailable = profile === null;
       if (profile?.enroll_only) {
         Router.go('/enroll-sign-in');
@@ -777,7 +795,52 @@ export class ConsoleShell extends LitElement {
     } finally {
       this._featuresLoaded = true;
       this._permissionsLoaded = true;
+      this._newFrame = isNewConsole();
+      this._refreshSession();
+      if (this._newFrame) this._loadNavigation();
     }
+  }
+
+  /**
+   * Keep one read cache per verified person, account, scope, impersonation
+   * and access revision. Any change disposes the old cache before a new
+   * one is published, so no list can read across a boundary.
+   */
+  private _refreshSession(): void {
+    const profile = this._profile;
+    const preferences = getConsolePreferences();
+    if (!this.isConnected || !profile || !preferences.scope) {
+      setConsoleSession(null);
+      return;
+    }
+    const scope = {
+      person: profile.person_id || profile.id,
+      effectivePerson: profile.id,
+      account: profile.account_id,
+      scope: `${preferences.scope}${preferences.impersonating ? ':as' : ''}`,
+      // The profile's permissions, read for both frames, so entering the new
+      // frame (and its navigation read) never rebuilds a warm cache.
+      accessRevision: [...(this._permissions ?? ['*'])].sort().join(','),
+    };
+    const session = currentConsoleSession();
+    const cache =
+      session && sameScope(session.cache.scope, scope)
+        ? session.cache
+        : new ConsoleReadCache(scope);
+    setConsoleSession({
+      enabled: this._newFrame,
+      permissions: this._permissions ?? null,
+      cache,
+    });
+  }
+
+  /** Entering the new frame or a new scope reads the permitted tree once. */
+  private _loadNavigation(): void {
+    void loadNavigation()
+      .catch(() => null)
+      .then(() => {
+        if (this.isConnected) this._refreshSession();
+      });
   }
 
   /**
@@ -929,8 +992,14 @@ export class ConsoleShell extends LitElement {
    */
   private _handlePreferencesChanged = () => {
     const next = isNewConsole();
-    if (next === this._newFrame) return;
+    const changed = next !== this._newFrame;
     this._newFrame = next;
+    // A scope, impersonation or revision change also lands here.
+    if (this._permissionsLoaded) {
+      this._refreshSession();
+      if (changed && next) this._loadNavigation();
+    }
+    if (!changed) return;
     this._drawerOpen = false;
     this._navigationAnnouncement = next
       ? 'New console. Switch back from your person menu.'
@@ -961,6 +1030,25 @@ export class ConsoleShell extends LitElement {
       ?.focus();
   };
 
+  /**
+   * Warm a permitted destination on link intent: its module and a passive
+   * first page, in the frame's scoped cache. Only adopted lists take part.
+   */
+  private _warmLink = (href: string) => {
+    const session = flowListSession();
+    if (!session?.enabled) return;
+    let path: string;
+    try {
+      path = new URL(href, window.location.origin).pathname;
+    } catch {
+      return;
+    }
+    if (legacyConsolePath(path) !== '/console/flows') return;
+    void import('./paged-flows').then(({ warmFlowsList }) =>
+      warmFlowsList(session)()
+    );
+  };
+
   /** What the new frame may show, from the same reads as the old one. */
   private _navAccess(): NavAccess {
     return {
@@ -981,16 +1069,34 @@ export class ConsoleShell extends LitElement {
   }
 
   /**
-   * Phase 1 hook for the page transition (issue 05 fills it in). Called once
-   * per navigation of the outlet; the frame itself never animates the page.
+   * Called once per navigation of the outlet, after the router attached the
+   * page. In the new frame the page (never the shell) cross-fades in with
+   * the shared navigation motion; reduced motion switches instantly. A page
+   * that animates its own skeleton (the paged Flows list) is left alone.
    */
-  protected outletTransitionHook(_path: string): void {}
+  protected outletTransitionHook(_path: string): void {
+    this._cancelOutletMotion?.();
+    this._cancelOutletMotion = undefined;
+    if (!this._newFrame) return;
+    const page = this.firstElementChild as HTMLElement | null;
+    if (!page || page.localName === 'flows-view') return;
+    this._cancelOutletMotion = enterConsolePage(page);
+  }
 
   /**
-   * Phase 1 hook for the outlet skeleton (issue 05 replaces the body). Shown
-   * while the profile and features that gate the page are still loading.
+   * The outlet placeholder while the profile and features that gate the page
+   * are still loading. The new frame draws the page's own static skeleton
+   * where the route declares one; everything else keeps route-loading.
    */
   protected outletSkeletonHook(): TemplateResult {
+    if (
+      this._newFrame &&
+      legacyConsolePath(this._currentPath) === '/console/flows'
+    ) {
+      return html`<console-route-skeleton
+        .shape=${flowsRoute({ permissions: this._permissions ?? null })}
+      ></console-route-skeleton>`;
+    }
     return html`<route-loading></route-loading>`;
   }
 
@@ -1102,6 +1208,7 @@ export class ConsoleShell extends LitElement {
     this.outletTransitionHook(this._currentPath);
     this._windowMode = isWindowChromeRequested(window.location.search);
     this._publishMainOffset();
+    markHistoryTraversal(event?.type === 'popstate');
     if (event?.type === 'popstate') {
       this._historyTraversal = true;
       return;
@@ -1299,6 +1406,9 @@ export class ConsoleShell extends LitElement {
     window.removeEventListener('popstate', this._handleLocationChanged);
     window.removeEventListener('resize', this._onResize);
     this._unsubscribePreferences?.();
+    this._cancelOutletMotion?.();
+    setConsoleSession(null);
+    void setConsoleFramesAvailable(false);
     window.removeEventListener(
       PENDING_APPROVALS_EVENT,
       this._handlePendingApprovals
@@ -1928,6 +2038,7 @@ export class ConsoleShell extends LitElement {
       .waiting=${this._pendingApprovalsCount}
       ?open=${this._drawerOpen}
       ?loading=${loading}
+      .warm=${this._warmLink}
       @console-nav-open=${this._openDrawer}
       @console-nav-close=${this._closeDrawer}
     ></console-navigation>`;
