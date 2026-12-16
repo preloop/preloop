@@ -153,8 +153,7 @@ describe('inbox-discovery', () => {
         .textContent!.replace(/\s+/g, ' ');
       for (const fact of [
         'Skill for Codex',
-        'Reported by 2 devices',
-        'laptop-a, laptop-b',
+        '2 devices: laptop-a, laptop-b',
         'Version 1.2.0',
         'file',
         '1 pinned version',
@@ -162,6 +161,9 @@ describe('inbox-discovery', () => {
       ])
         expect(meta).to.contain(fact);
       expect(meta).not.to.contain('codex ·');
+      // The reporters are said once on Home, not as a sentence and a list.
+      expect(meta).not.to.contain('Reported by');
+      expect(meta.match(/2 devices/g)).to.have.length(1);
       expect(el.shadowRoot!.querySelector('dl')).to.equal(null);
     });
 
@@ -186,6 +188,53 @@ describe('inbox-discovery', () => {
         meta.getBoundingClientRect().right - 1
       );
       expect(el.offsetHeight).to.be.below(80);
+    });
+    it('keeps the links beside the facts on a tablet column', async () => {
+      const el = await fixture<InboxDiscovery>(
+        html`<inbox-discovery
+          compact
+          style="width: 680px"
+          .row=${discovery({ review_id: 'r1' })}
+        ></inbox-discovery>`
+      );
+      await el.updateComplete;
+      const actions = el.shadowRoot!.querySelector<HTMLElement>('.actions')!;
+      const meta = el.shadowRoot!.querySelector<HTMLElement>('.meta')!;
+      expect(actions.getBoundingClientRect().left).to.be.greaterThan(
+        meta.getBoundingClientRect().right - 1
+      );
+      expect(el.shadowRoot!.querySelector('.links a')).to.exist;
+      expect(el.shadowRoot!.querySelector('.decide a')).to.exist;
+    });
+    it('stacks a phone row as facts, then one line of links', async () => {
+      const el = await fixture<InboxDiscovery>(
+        html`<inbox-discovery
+          compact
+          style="width: 326px"
+          .row=${discovery({ review_id: 'r1', people: 2 })}
+        ></inbox-discovery>`
+      );
+      await el.updateComplete;
+      const root = el.shadowRoot!;
+      const meta = root.querySelector<HTMLElement>('.meta')!;
+      const open = root.querySelector<HTMLElement>('.links a')!;
+      const review = root.querySelector<HTMLElement>('.decide a')!;
+      // Every fact stays; only the order of words is shorter.
+      for (const fact of ['2 devices, 2 people: laptop-a, laptop-b', '1.2.0'])
+        expect(meta.textContent!.replace(/\s+/g, ' ')).to.contain(fact);
+      expect(open.getBoundingClientRect().top).to.be.at.least(
+        meta.getBoundingClientRect().bottom - 1
+      );
+      // One line of links, review last in focus order and visually primary.
+      expect(
+        Math.abs(
+          open.getBoundingClientRect().top - review.getBoundingClientRect().top
+        )
+      ).to.be.below(2);
+      expect(getComputedStyle(review).fontWeight).to.equal('600');
+      expect(
+        open.compareDocumentPosition(review) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).to.be.ok;
     });
   });
 });

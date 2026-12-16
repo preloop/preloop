@@ -315,6 +315,64 @@ describe('Needs you and the Inbox badge', () => {
     expect(el.shadowRoot!.querySelectorAll('article.notice')).to.have.length(1);
   });
 
+  for (const width of [358, 680, 1100])
+    it(`reserves three discovery rows at their arrived height at ${width} px`, async () => {
+      const discovery = (i: number): InboxRow =>
+        ({
+          ...row(i),
+          id: `discovery:claude_code:skill:example-${i}`,
+          kind: 'discoveries',
+          title: `Example skill ${i} loaded on 3 devices`,
+          evidence: {
+            agent_kind: 'claude_code',
+            extension_kind: 'skill',
+            extension_id: `example-${i}`,
+            name: `Example skill ${i}`,
+            versions: ['1.0.3'],
+            sources: ['Project settings'],
+            devices: 3,
+            people: 2,
+            device_refs: ['Laptop A', 'Laptop B', 'Builder'],
+            approval_state: 'unknown',
+            effective_state: 'unknown',
+            review_id: `r${i}`,
+            last_seen_at: new Date().toISOString(),
+          },
+        }) as InboxRow;
+      const counts = { waiting: 3, by_kind: { discoveries: 3 } };
+      (window.fetch as sinon.SinonStub).callsFake(async () => json(counts));
+      await readInboxCounts({});
+      const page = Promise.withResolvers<Response>();
+      (window.fetch as sinon.SinonStub).callsFake((input) =>
+        String(input).includes('/inbox/count')
+          ? Promise.resolve(json(counts))
+          : page.promise
+      );
+      const el = fixtureSync<InboxNeedsYou>(
+        html`<inbox-needs-you
+          style=${`display:block;width:${width}px`}
+        ></inbox-needs-you>`
+      );
+      await el.updateComplete;
+      const rows = () => [...el.shadowRoot!.querySelectorAll('article')];
+      const reserved = rows().map((a) => a.getBoundingClientRect().height);
+      expect(rows().every((a) => a.classList.contains('discovery'))).to.equal(
+        true
+      );
+      page.resolve(
+        json({ items: [1, 2, 3].map(discovery), next_cursor: null })
+      );
+      await waitUntil(() => label(el) === '3 waiting');
+      await new Promise(requestAnimationFrame);
+      const arrived = rows().map((a) => a.getBoundingClientRect().height);
+      expect(arrived).to.have.length(3);
+      arrived.forEach((h, i) => {
+        // The placeholder follows the row's own shape: no fixed tall block.
+        expect(Math.abs(h - reserved[i]), `row ${i}`).to.be.below(24);
+        expect(h).to.be.below(width < 640 ? 150 : 110);
+      });
+    });
+
   it('leaves no gap when the first count is zero and the page is pending', async () => {
     const count = Promise.withResolvers<Response>();
     const page = Promise.withResolvers<Response>();
