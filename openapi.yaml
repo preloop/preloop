@@ -11631,6 +11631,14 @@ paths:
             maxLength: 256
           - type: 'null'
           title: Error
+      - name: error_description
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error Description
       - name: iss
         in: query
         required: false
@@ -11644,7 +11652,7 @@ paths:
         '302':
           description: Successful Response
         '400':
-          description: Authorization expired or browser did not match
+          description: Provider error, expired authorization or browser mismatch
           content:
             text/html: {}
         '422':

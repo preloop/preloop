@@ -769,6 +769,7 @@ def test_oauth_durable_callback_and_disconnect(
     assert callback.headers["location"].endswith("setup_mcp=success")
     read = client.get(f"/api/v1/mcp-servers/{server.id}").json()
     assert read["connection_state"] == "connected"
+    assert read["status"] == "active" and read["last_error"] is None
     assert read["auth_config"]["access_token"] == "***REDACTED***"
     assert "synthetic-access-token" not in str(read)
     assert "synthetic-refresh-token" not in str(read)
@@ -850,6 +851,11 @@ def test_second_endpoint_signs_in_with_public_document(
     document = "https://console.example.com/api/v1/mcp-servers/oauth/client.json"
     assert params["client_id"] == [document]
     assert params["resource"] == [resource]
+    pending = client.get(f"/api/v1/mcp-servers/{servers[1]}").json()
+    assert (
+        pending["last_error"]
+        == "Sign-in not completed. Client metadata document (CIMD)."
+    )
     callback = client.get(
         str(client.base_url).replace("http:", "https:").rstrip("/")
         + "/api/v1/mcp-servers/oauth/callback",
@@ -871,9 +877,70 @@ def test_second_endpoint_signs_in_with_public_document(
     assert parse_qs(token.content.decode())["client_id"] == [document]
 
 
+def test_retry_supersedes_abandoned_sign_in(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    synthetic_oauth: list,
+) -> None:
+    """A fresh sign-in invalidates the first callback and clears the diagnostic."""
+    from urllib.parse import parse_qs, urlsplit
+
+    from preloop.models.crud import crud_mcp_server
+
+    server = crud_mcp_server.create(
+        db_session,
+        obj_in={
+            "account_id": test_user.account_id,
+            "name": "Example",
+            "url": "https://ext.example/mcp",
+            "auth_type": "oauth",
+            "auth_config": {},
+            "status": "active",
+        },
+    )
+    base = f"/api/v1/mcp-servers/{server.id}"
+    callback = "/api/v1/mcp-servers/oauth/callback"
+
+    def start() -> str:
+        """Begin a new authorization in this browser."""
+        ticket = client.post(base + "/oauth/authorize-token").json()["authorize_token"]
+        response = client.get(
+            base + "/oauth/authorize", params={"code": ticket}, follow_redirects=False
+        )
+        return parse_qs(urlsplit(response.headers["location"]).query)["state"][0]
+
+    first = start()
+    # Simulate a saved sign-in from before diagnostics were recorded.
+    crud_mcp_server.update(
+        db_session, db_obj=server, obj_in={"status": "active", "last_error": None}
+    )
+    pending = client.get("/api/v1/mcp-servers").json()[0]
+    assert pending["status"] == "error"
+    assert (
+        pending["last_error"]
+        == "Sign-in not completed. Registration method unavailable."
+    )
+    second = start()
+    stale = client.get(callback, params={"state": first, "error": "access_denied"})
+    assert stale.status_code == 400
+    assert "access_denied" not in stale.text
+    assert "Dynamic registration" in client.get(base).json()["last_error"]
+    result = client.get(
+        callback, params={"state": second, "code": "fixture"}, follow_redirects=False
+    )
+    assert result.status_code == 302
+    saved = client.get(base).json()
+    assert saved["status"] == "active" and saved["last_error"] is None
+
+
 def test_callback_wrong_browser_and_provider_denial_do_not_exchange(
-    client, db_session, test_user, synthetic_oauth
-):
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    synthetic_oauth: list,
+) -> None:
+    """Only the initiating browser sees the escaped provider response."""
     from urllib.parse import parse_qs, urlsplit
 
     server = _oauth_server(db_session, test_user)
@@ -886,6 +953,9 @@ def test_callback_wrong_browser_and_provider_denial_do_not_exchange(
         follow_redirects=False,
     )
     state = parse_qs(urlsplit(authorization.headers["location"]).query)["state"][0]
+    pending = client.get(f"/api/v1/mcp-servers/{server.id}").json()
+    assert pending["status"] == "error"
+    assert pending["last_error"] == "Sign-in not completed. Dynamic registration (DCR)."
     cookies = dict(client.cookies)
     client.cookies.clear()
     bad = client.get(
@@ -902,10 +972,19 @@ def test_callback_wrong_browser_and_provider_denial_do_not_exchange(
     client.cookies.update(cookies)
     denied = client.get(
         "/api/v1/mcp-servers/oauth/callback",
-        params={"state": state, "error": "access_denied"},
+        params={
+            "state": state,
+            "error": "access_denied",
+            "error_description": "Request declined. <script>alert(1)</script>",
+        },
         follow_redirects=False,
     )
-    assert denied.headers["location"].endswith("setup_mcp=error&stage=authorization")
+    assert denied.status_code == 400
+    assert "access_denied" in denied.text and "Request declined" in denied.text
+    assert "<script>" not in denied.text and state not in denied.text
+    assert "setup_mcp=error&amp;stage=authorization" in denied.text
+    assert denied.headers["cache-control"] == "no-store"
+    assert "Request declined" not in client.get(f"/api/v1/mcp-servers/{server.id}").text
     assert not any(request.url.path == "/token" for request in synthetic_oauth)
     assert (
         client.get(f"/api/v1/mcp-servers/{server.id}").json()["connection_state"]
@@ -923,11 +1002,17 @@ def test_oauth_client_metadata_uses_configured_origin(
     document = client.get(
         route, headers={"X-Forwarded-Host": "other.example.com"}
     ).json()
+    assert document["client_uri"] == "https://console.example.com"
+    assert document["logo_uri"] == "https://console.example.com/images/mcp-client.png"
     assert document["client_id"] == "https://console.example.com" + route
+    assert document["client_name"] == "Preloop"
+    assert document["grant_types"] == ["authorization_code", "refresh_token"]
+    assert document["response_types"] == ["code"]
     assert document["redirect_uris"] == [
         "https://console.example.com/api/v1/mcp-servers/oauth/callback"
     ]
     assert document["token_endpoint_auth_method"] == "none"
+    assert document["token_endpoint_auth_methods_supported"] == ["none"]
     monkeypatch.setenv("PRELOOP_URL", "http://localhost:8000")
     assert client.get(route).status_code == 404
 
@@ -974,6 +1059,9 @@ def test_browser_can_recover_from_rejected_registration(
     fragment = parse_qs(location.fragment)
     assert fragment["server"] == [server["id"]]
     assert fragment["stage"] == ["callback_rejected"]
+    failed = client.get(f"/api/v1/mcp-servers/{server['id']}").json()
+    assert failed["status"] == "error"
+    assert "Dynamic registration" in failed["last_error"]
     assert ("api_key" in fragment) == has_key
     assert response.headers["referrer-policy"] == "no-referrer"
     assert ticket not in response.headers["location"]

@@ -9,6 +9,7 @@ import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
 import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
 import type SlInput from '@shoelace-style/shoelace/dist/components/input/input.js';
+import { incompleteSignIn } from '../utils/mcp-sign-in';
 import type { MCPServer } from './mcp-server-card';
 import { serverLocation } from '../utils/tools-organisation';
 import '@shoelace-style/shoelace/dist/components/tab-group/tab-group.js';
@@ -474,7 +475,7 @@ export class MCPServerForm extends LitElement {
               ${
                 this.server
                   ? html`<p role="status">
-                      ${this.oauthConnecting ? 'Connecting…' : ({ disconnected: 'Disconnected', connecting: 'Connecting…', connected: 'Connected', reconnect_required: 'Reconnect required' } as Record<string, string>)[this.server?.connection_state || 'disconnected']}
+                      ${this.oauthConnecting ? 'Connecting…' : incompleteSignIn(this.server) || ({ disconnected: 'Disconnected', connecting: 'Connecting…', connected: 'Connected', reconnect_required: 'Reconnect required' } as Record<string, string>)[this.server?.connection_state || 'disconnected']}
                     </p>`
                   : ''
               }
