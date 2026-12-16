@@ -24,6 +24,10 @@ import '../../components/work-case';
 import '../../components/preloop-session-observer';
 import '../../components/talk-composer';
 import '../../components/session-live-transcript';
+import {
+  CaseOptimization,
+  caseOptimizationStyles,
+} from '../../components/session-case-optimization';
 import type { CaseLink } from '../../work-case-api';
 import type { ChipTone, CaseTab } from '../../components/work-case';
 import {
@@ -221,6 +225,38 @@ export class SessionCaseView extends LitElement {
   @state() private noAccess = false;
   @state() private agent: ManagedAgentSummary | null = null;
   @state() private optimize = false;
+  private readonly analysis = new CaseOptimization(this, (id) =>
+    this.inspectTurn(id)
+  );
+  private inspecting = false;
+  private originalTurn: string | null = null;
+
+  protected updated(): void {
+    const id = this.row?.runtime_session_id;
+    this.analysis.sync(
+      id ?? '',
+      Boolean(id && this.optimize && this.query.mode === 'optimize')
+    );
+  }
+
+  private inspectTurn(id: string): void {
+    this.originalTurn = this.query.turn;
+    this.inspecting = true;
+    this.setTurn(id);
+    this.selectMode('live');
+    void this.updateComplete.then(() =>
+      this.shadowRoot?.querySelector<HTMLElement>('.return-analysis')?.focus()
+    );
+  }
+
+  private setTurn(id: string | null): void {
+    this.query = { ...this.query, turn: id };
+    const url = new URL(location.href);
+    if (id) url.searchParams.set('turn', id);
+    else url.searchParams.delete('turn');
+    history.replaceState(history.state, '', url);
+  }
+
   @state() private playing = false;
   /** This window claimed control by sending; cleared on release. */
   @state() private claimed = false;
@@ -255,11 +291,13 @@ export class SessionCaseView extends LitElement {
 
   static styles = [
     unsafeCSS(consoleStyles),
+    caseOptimizationStyles,
     css`
       :host {
         display: block;
       }
       .reader {
+        position: relative;
         display: flex;
         flex-direction: column;
         gap: 12px;
@@ -272,6 +310,18 @@ export class SessionCaseView extends LitElement {
         border-top: var(--console-card-border);
         padding-top: 8px;
         z-index: 1;
+      }
+      /* Keep the auto-sized textarea at its Live width while it is inert.
+         Measuring it at zero on mode changes loses its draft height. */
+      .dock[hidden] {
+        display: block !important;
+        visibility: hidden;
+        position: absolute;
+        inset: 0 0 auto;
+        height: 0;
+        overflow: hidden;
+        padding: 0;
+        border: 0;
       }
       button.link {
         font: inherit;
@@ -379,6 +429,8 @@ export class SessionCaseView extends LitElement {
   }
 
   private stopReads(): void {
+    this.analysis.reset();
+    this.inspecting = false;
     this.generation++;
     this.reads?.abort();
     this.reads = null;
@@ -417,7 +469,10 @@ export class SessionCaseView extends LitElement {
           this.selectMode('live');
       })
       .catch(() => {
-        if (generation === this.generation) this.optimize = false;
+        if (generation === this.generation) {
+          this.optimize = false;
+          if (this.query.mode === 'optimize') this.selectMode('live');
+        }
       });
     this.load();
   }
@@ -598,6 +653,10 @@ export class SessionCaseView extends LitElement {
 
   private selectMode(mode: SessionMode, requests = false): void {
     if (mode === this.query.mode && requests === this.query.requests) return;
+    if (this.inspecting && mode === 'optimize') {
+      this.setTurn(this.originalTurn);
+      this.inspecting = false;
+    }
     this.query = { ...this.query, mode, requests };
     const url = new URL(location.href);
     url.searchParams.set('mode', mode);
@@ -638,6 +697,7 @@ export class SessionCaseView extends LitElement {
     );
     const writable = !!row && !this.reason;
     return html`<div class="actions" slot="actions">
+      ${this.optimize && row && this.query.mode === 'optimize' ? this.analysis.primary() : nothing}
       ${
         this.query.mode === 'replay'
           ? html`<sl-button
@@ -758,6 +818,21 @@ export class SessionCaseView extends LitElement {
       !this.claimed && row?.control.controller !== 'you' && !this.sentHere;
     return html`<div class="reader" slot="reader">
       ${
+        this.inspecting && live
+          ? html`<button
+              class="link return-analysis"
+              @click=${async () => {
+                this.selectMode('optimize');
+                await this.updateComplete;
+                this.analysis.returnFocus();
+              }}
+            >
+              Return to Optimize
+            </button>`
+          : nothing
+      }
+      ${row?.runtime_session_id && this.optimize && this.query.mode === 'optimize' ? this.analysis.render() : nothing}
+      ${
         row?.runtime_session_id && live && !this.query.requests
           ? html`<session-live-transcript
               .sessionId=${row.runtime_session_id}
@@ -779,7 +854,8 @@ export class SessionCaseView extends LitElement {
           : nothing
       }
       ${
-        row?.runtime_session_id && (!live || this.query.requests)
+        row?.runtime_session_id &&
+        (this.query.mode === 'replay' || (live && this.query.requests))
           ? html`<preloop-session-observer
               layout="full"
               hideSidebar
@@ -810,7 +886,12 @@ export class SessionCaseView extends LitElement {
       }
       ${
         row && !reason && this.agent
-          ? html`<div class="dock" ?hidden=${!live} data-testid="case-dock">
+          ? html`<div
+              class="dock"
+              ?inert=${!live}
+              ?hidden=${!live}
+              data-testid="case-dock"
+            >
               <talk-composer
                 docked
                 .agent=${this.agent}

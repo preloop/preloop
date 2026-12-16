@@ -28866,6 +28866,234 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/billing/cost/runtime-sessions/{runtime_session_id}/optimizations/scope:
+    post:
+      tags:
+      - Session Optimization
+      - Session Optimization
+      summary: Optimization Scope
+      description: Read an exact result or resume an active job without calling a
+        model.
+      operationId: optimization_scope_api_v1_billing_cost_runtime_sessions__runtime_session_id__optimizations_scope_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: runtime_session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Runtime Session Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Selection'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Optimization Scope Api V1 Billing Cost Runtime Sessions  Runtime
+                  Session Id  Optimizations Scope Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/billing/cost/runtime-sessions/{runtime_session_id}/optimizations/generate:
+    post:
+      tags:
+      - Session Optimization
+      - Session Optimization
+      summary: Generate Selection
+      description: Charge only on explicit admission of a still-valid selection.
+      operationId: generate_selection_api_v1_billing_cost_runtime_sessions__runtime_session_id__optimizations_generate_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: runtime_session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Runtime Session Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GenerateRequest'
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuntimeSessionOptimizationJobSubmitResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/billing/cost/runtime-sessions/{runtime_session_id}/optimizations/preview:
+    post:
+      tags:
+      - Session Optimization
+      - Session Optimization
+      summary: Preview Selection
+      description: Preview a specific settings diff or the scope and charge of a replay.
+      operationId: preview_selection_api_v1_billing_cost_runtime_sessions__runtime_session_id__optimizations_preview_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: runtime_session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Runtime Session Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OptimizationReview'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Preview Selection Api V1 Billing Cost Runtime Sessions  Runtime
+                  Session Id  Optimizations Preview Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/billing/cost/runtime-sessions/{runtime_session_id}/optimizations/confirm:
+    post:
+      tags:
+      - Session Optimization
+      - Session Optimization
+      summary: Confirm Selection
+      description: Execute only the reviewed operation, with current rights and settings.
+      operationId: confirm_selection_api_v1_billing_cost_runtime_sessions__runtime_session_id__optimizations_confirm_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: runtime_session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Runtime Session Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OptimizationReview'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Confirm Selection Api V1 Billing Cost Runtime Sessions  Runtime
+                  Session Id  Optimizations Confirm Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/billing/cost/runtime-sessions/{runtime_session_id}/optimizations/history:
+    post:
+      tags:
+      - Session Optimization
+      - Session Optimization
+      summary: Selection History
+      description: Return one authorized page of changes and an independent count.
+      operationId: selection_history_api_v1_billing_cost_runtime_sessions__runtime_session_id__optimizations_history_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: runtime_session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Runtime Session Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HistoryPage'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Selection History Api V1 Billing Cost Runtime Sessions  Runtime
+                  Session Id  Optimizations History Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/private/webhooks/{tracker_type}/{organization_id}:
     post:
       tags:
@@ -71414,7 +71642,24 @@ components:
       required:
       - yaml
       title: GeneratePolicyResponse
-      description: Generated draft and optional alternative for explicit tool decisions.
+      description: Response from a policy generation endpoint.
+    GenerateRequest:
+      properties:
+        selection:
+          $ref: '#/components/schemas/Selection'
+        key:
+          type: string
+          title: Key
+        regenerate:
+          type: boolean
+          title: Regenerate
+          default: false
+      type: object
+      required:
+      - selection
+      - key
+      title: GenerateRequest
+      description: The reviewed selection, with no arbitrary activity ids.
     GitCloneConfig-Input:
       properties:
         enabled:
@@ -72555,6 +72800,16 @@ components:
       title: HerdrInventory
       description: Complete observation snapshot; malformed lists must never imply
         closure.
+    HistoryPage:
+      properties:
+        offset:
+          type: integer
+          minimum: 0.0
+          title: Offset
+          default: 0
+      type: object
+      title: HistoryPage
+      description: Page through retained changes without reading the full history.
     HollowSuccessSignal:
       properties:
         count:
@@ -79355,6 +79610,43 @@ components:
       title: OperatorSessionEndResponse
       description: 'What the sweep changed: the bound session and how many notes it
         failed.'
+    OptimizationReview:
+      properties:
+        job_id:
+          type: string
+          format: uuid
+          title: Job Id
+        suggestion_id:
+          type: string
+          title: Suggestion Id
+        operation:
+          type: string
+          enum:
+          - verify
+          - apply
+          title: Operation
+        tools:
+          items:
+            type: string
+          type: array
+          title: Tools
+        revision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Revision
+        consented:
+          type: boolean
+          title: Consented
+          default: false
+      additionalProperties: false
+      type: object
+      required:
+      - job_id
+      - suggestion_id
+      - operation
+      title: OptimizationReview
+      description: Specify a saved suggestion and a subset of its proposed tools.
     OrganizationCreate:
       properties:
         name:
@@ -90223,6 +90515,55 @@ components:
         \    threshold: Finite threshold in [0, 1] this deployment screens at.\n \
         \   primary_outcome: Optional lowercase label naming the dominant rule\n \
         \       category; omitted for benign content."
+    Selection:
+      properties:
+        watermark:
+          anyOf:
+          - type: integer
+            maximum: 9.223372036854776e+18
+            minimum: 0.0
+          - type: 'null'
+          title: Watermark
+        first:
+          type: integer
+          minimum: 1.0
+          title: First
+          default: 1
+        through:
+          anyOf:
+          - type: integer
+            minimum: 1.0
+          - type: 'null'
+          title: Through
+        sources:
+          items:
+            type: string
+            enum:
+            - user
+            - agent
+            - system
+            - developer
+            - tool
+          type: array
+          maxItems: 5
+          minItems: 1
+          title: Sources
+          default:
+          - user
+          - agent
+          - system
+          - developer
+          - tool
+        model_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Model Id
+      additionalProperties: false
+      type: object
+      title: Selection
+      description: One-based Live turns, inclusive, at a frozen reader revision.
     SelectionApplyRequest:
       properties:
         idempotency_key:
