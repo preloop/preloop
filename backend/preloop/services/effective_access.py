@@ -401,10 +401,15 @@ def preview_access(
     assign_proposal: bool = False,
     private_copy: bool = False,
     invitee: Invitee | None = None,
+    preview_scoped: list[dict[str, Any]] | None = None,
+    preview_rules: tuple[models.ToolConfiguration, list[models.ToolAccessRule]]
+    | None = None,
 ) -> Preview:
     """Explain the decision a live call would get, without side effects.
 
     Args:
+        preview_scoped: Proposed rules for this agent only.
+        preview_rules: Validated ordered rules on this exact route.
         db: Database session. Nothing is added, flushed or committed.
         account_id: The operator's account; every reference must belong to it.
         subject_kind: ``member``, ``agent`` or ``client``.
@@ -639,6 +644,8 @@ def preview_access(
         subject_context=subject_context,
         record=False,
         trace=trace,
+        preview_scoped=preview_scoped,
+        preview_rules=preview_rules,
     )
     errors = [r for r in trace if r.get("error")]
     approval_workflow = decision.approval_workflow_id
@@ -714,7 +721,12 @@ def preview_access(
         route = _workflow_route(db, account_id, workflow_id)
     return Preview(
         outcome=outcome,
-        scope="proposed" if applied or invitee_sources is not None else "saved",
+        scope="proposed"
+        if preview_rules is not None
+        or preview_scoped is not None
+        or applied
+        or invitee_sources is not None
+        else "saved",
         controlling=controlling,
         stages=stages,
         assignments=assignments,

@@ -4512,7 +4512,14 @@ export class AgentDetailView extends LitElement {
                                 shell commands, file edits) require human
                                 approval, and which workflow decides. The
                                 account default is configured in
-                                <a href="/console/tools">Tools</a>.
+                                ${
+                                  isNewConsole()
+                                    ? html`<a href="/console/tools/native"
+                                          >Native tools</a
+                                        >.
+                                        ${this.agentId && currentConsoleSession()?.enabled && hasPermission(currentConsoleSession()?.permissions, 'manage_tools') ? html`<a href=${'/console/rules/edit?agent_id=' + encodeURIComponent(this.agentId) + '&back=' + encodeURIComponent(location.pathname + location.search)}>Write a rule for this agent</a>` : nothing}`
+                                    : html`<a href="/console/tools">Tools</a>.`
+                                }
                               </div>
                             </div>
                             <div

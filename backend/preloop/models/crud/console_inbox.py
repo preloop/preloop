@@ -1030,10 +1030,14 @@ def _access_query(
         ):
             return None
         query = query.filter(
-            r.state == "pending", r.requester_id != user.id, u.is_active.is_(True)
+            r.state.in_(("pending", "proposed")),
+            r.requester_id != user.id,
+            u.is_active.is_(True),
         )
     else:
-        query = query.filter(r.requester_id == user.id, r.state != "pending")
+        query = query.filter(
+            r.requester_id == user.id, r.state.not_in(("pending", "proposed"))
+        )
         if since:
             query = query.filter(r.updated_at >= _naive(since))
     if search:
@@ -1082,7 +1086,10 @@ def _access_rows(
         query = query.order_by(r.updated_at.desc(), key)
     entries = []
     for row, name in query.limit(limit):
+        proposal = row.state in ("proposed", "proposal_reviewed", "proposal_withdrawn")
         result = {
+            "proposal_reviewed": "Rule proposal reviewed",
+            "proposal_withdrawn": "Rule proposal withdrawn",
             "granted": "Access given",
             "declined": "Request declined",
             "withdrawn": "Request withdrawn",
@@ -1099,8 +1106,18 @@ def _access_rows(
                 eligible=waiting,
                 state=state,
                 decided_at=None if waiting else row.updated_at,
-                title=f"{name} asks for {row.tool_name}" if waiting else result,
-                detail="Review the original refusal."
+                title=(
+                    f"{name} proposes a rule for {row.tool_name}"
+                    if proposal
+                    else f"{name} asks for {row.tool_name}"
+                )
+                if waiting
+                else result,
+                detail=(
+                    "Review future calls. The original decision stays unchanged."
+                    if proposal
+                    else "Review the original refusal."
+                )
                 if waiting
                 else "Open your request for details.",
                 evidence=dict(
@@ -1109,6 +1126,7 @@ def _access_rows(
                     requested=row.tool_name if waiting else None,
                     reason=row.reason if waiting else None,
                     refused_case_id=str(row.case_id),
+                    **({"proposal": True} if proposal else {}),
                     state=row.state,
                 ),
             )

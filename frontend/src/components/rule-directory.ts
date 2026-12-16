@@ -1,0 +1,1125 @@
+import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
+import { customElement, property, state } from 'lit/decorators.js';
+import { keyed } from 'lit/directives/keyed.js';
+import {
+  getApprovalWorkflow,
+  getFeatures,
+  getAccountGovernanceDefaults,
+} from '../api';
+import { hasCapability } from '../capabilities';
+import type { ConsoleSession } from '../console-session';
+import { pressConsoleLink } from '../console-transition';
+import { Router } from '../router';
+import { hasPermission } from '../permissions';
+import { formatRelativeTime } from '../utils/date';
+import { pageTitle } from '../utils/page-title';
+import { statusBadge } from '../utils/status-badge';
+import { confirmDialog } from './confirm-dialog';
+import { Directory, tabs, filter, request, focusTitle } from './tool-directory';
+import {
+  NATIVE_ADAPTERS,
+  nativeAdapterGroupName,
+} from './tools-editor-component';
+import type { ConsoleColumn, ConsoleRow } from './console-windowed-list';
+import {
+  directory,
+  index,
+  root,
+  actions,
+  send,
+  invalidateRules,
+  routeText,
+  duration,
+  ruleStyles,
+  type Tool,
+  type Destination,
+  type Detail,
+  type Action,
+} from './rule-matches';
+import type { ApprovalWorkflow } from './tool-card';
+import './write-rule';
+import './approval-workflow-dialog';
+
+type Kind = 'rules' | 'workflows' | 'native';
+interface Entry extends Tool, Destination {
+  tool_name: string;
+  source: string;
+  action: Action;
+  priority: number;
+  is_enabled: boolean;
+  workflow?: string;
+  workflow_id?: string;
+  case?: { id: string; time: string };
+  mode: string;
+  rule?: string;
+  rule_id?: string;
+  enabled: boolean;
+  state: string;
+}
+interface Plan {
+  revision: string;
+  overrides: number;
+  inherited: number;
+  warnings: string[];
+  route?: Destination;
+  items: { id?: string; tool: string; label: string; state: string }[];
+}
+const titles = {
+  rules: 'Rules',
+  workflows: 'Approval workflows',
+  native: 'Native tools',
+};
+const columns: Record<Kind, ConsoleColumn[]> = {
+  rules: [
+    { label: 'Rule', sort: 'name' },
+    { label: 'State' },
+    { label: 'Applies to', sort: 'source' },
+    { label: 'Outcome', sort: 'action' },
+    { label: 'Workflow' },
+    { label: 'Order', sort: 'order', numeric: true },
+    { label: 'Last match' },
+  ],
+  workflows: [
+    { label: 'Workflow', sort: 'name' },
+    { label: 'State', sort: 'state' },
+    { label: 'Who decides', sort: 'reviewers' },
+    { label: 'Where', sort: 'channel' },
+    { label: 'If unanswered', sort: 'timeout' },
+    { label: 'Used by', sort: 'used', numeric: true },
+  ],
+  native: [
+    { label: 'Tool', sort: 'name' },
+    { label: 'Mode', sort: 'state' },
+    { label: 'Agent kind' },
+    { label: 'Rule' },
+    { label: 'Workflow' },
+  ],
+};
+const nativeFilters: Record<string, string> = {
+  with_rules: 'With rules',
+  no_rules: 'No rules',
+  require_approval: 'Needs approval',
+  allowed: 'Allowed',
+  blocked: 'Blocked',
+};
+const workflowPage = '/console/rules/approval-workflows';
+const writeDialog = (params: URLSearchParams): boolean =>
+  ['write', 'write-rule'].includes(params.get('dialog') || '');
+const flowLink = (id: string): string =>
+  workflowPage + '?edit_workflow=' + encodeURIComponent(id);
+const result = (action: Action): string =>
+  action === 'require_approval'
+    ? 'Held'
+    : action === 'deny'
+      ? 'Refused'
+      : 'Allowed';
+
+@customElement('rule-directory')
+export class RuleDirectory extends LitElement {
+  static styles = [
+    ...ruleStyles,
+    css`
+      .bar .search {
+        width: clamp(12rem, 23vw, 22rem);
+      }
+      .bar .more {
+        width: 11rem;
+      }
+      .bar .fine {
+        width: 10rem;
+      }
+      .surface h2 {
+        margin: 0;
+      }
+      tool-directory-list[label='Rules'] {
+        --console-columns: minmax(0, 2.6fr) minmax(0, 0.75fr) minmax(0, 1.8fr)
+          minmax(0, 1fr) minmax(0, 1.55fr) 4.5rem 7rem 5rem;
+      }
+      tool-directory-list[label='Approval workflows'] {
+        --console-columns: minmax(0, 2fr) minmax(0, 1.15fr) minmax(0, 1.7fr)
+          minmax(0, 1.35fr) minmax(0, 1.65fr) 6rem 5rem;
+      }
+      .count {
+        display: inline-flex;
+        align-items: center;
+        justify-content: flex-end;
+        min-height: var(--target);
+        width: 6rem;
+      }
+      .count sl-skeleton {
+        width: 100%;
+        height: 1em;
+      }
+      summary {
+        min-height: var(--target);
+        line-height: var(--target);
+      }
+      summary sl-skeleton {
+        display: inline-block;
+        width: 13rem;
+        vertical-align: middle;
+      }
+      @media (max-width: 767px) {
+        .count {
+          justify-content: flex-start;
+        }
+      }
+      .notice {
+        border-block-start: 1px solid var(--console-hairline);
+        padding-block: var(--sl-spacing-medium);
+      }
+      .actions sl-button {
+        max-width: 100%;
+      }
+      @media (max-width: 767px) {
+        .bar .search,
+        .bar .more,
+        .bar .fine {
+          width: 100%;
+        }
+        .bar .count {
+          margin: 0;
+        }
+        nav {
+          gap: 0 var(--sl-spacing-medium);
+        }
+      }
+    `,
+  ];
+  @property({ attribute: false }) session!: ConsoleSession;
+  @property() address = location.href;
+  @property() kind: Kind = 'rules';
+  @state() private filters: Record<string, string> = {};
+  @state() private message = '';
+  @state() private error = '';
+  @state() private dialog = '';
+  @state() private policy: ApprovalWorkflow | null = null;
+  @state() private selected?: Entry;
+  @state() private defaults?: Awaited<
+    ReturnType<typeof getAccountGovernanceDefaults>
+  >;
+  @state() private plan?: Plan;
+  @state() private mode = 'enforce';
+  @state() private workflow = '';
+  @state() private busy = false;
+  @state() private secret = '';
+  @state() private features: Record<string, boolean | string[]> = {};
+  @state() private extra = false;
+  private timer?: number;
+  private list?: Directory<Entry>;
+  private exceptions?: Directory<{ id: string; name: string }>;
+  private controller?: AbortController;
+  private stop?: () => void;
+  private get heading(): string {
+    return titles[this.kind];
+  }
+  private get native(): boolean {
+    return this.kind === 'native';
+  }
+  private get workflows(): boolean {
+    return this.kind === 'workflows';
+  }
+  private can(permission: string): boolean {
+    return hasPermission(this.session.permissions, permission);
+  }
+  private get manage(): boolean {
+    return this.can(
+      this.workflows
+        ? 'manage_approval_workflows'
+        : this.native
+          ? 'manage_policies'
+          : 'manage_tools'
+    );
+  }
+  private get allowed(): boolean {
+    return this.workflows
+      ? this.can('view_approvals')
+      : this.can('view_tools') && (this.native || this.can('view_policies'));
+  }
+  private readonly shortcut = (e: KeyboardEvent): void => {
+    const el = e.composedPath()[0] as HTMLElement;
+    if (
+      e.key === '/' &&
+      !this.dialog &&
+      !el.isContentEditable &&
+      !['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey
+    ) {
+      e.preventDefault();
+      this.renderRoot.querySelector('sl-input')?.focus();
+    }
+  };
+  connectedCallback(): void {
+    super.connectedCallback();
+    window.addEventListener('keydown', this.shortcut);
+  }
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    window.removeEventListener('keydown', this.shortcut);
+    this.stop?.();
+    this.reset();
+  }
+  private reset(): void {
+    clearTimeout(this.timer);
+    this.controller?.abort();
+    this.list?.pager.disconnect();
+    this.list = undefined;
+    this.exceptions?.pager.disconnect();
+    this.exceptions = undefined;
+    this.features = {};
+    this.dialog = '';
+    this.selected = undefined;
+    this.policy = null;
+    this.secret = '';
+    this.mode = 'enforce';
+    this.workflow = '';
+    this.plan = undefined;
+    this.defaults = undefined;
+    this.error = this.message = '';
+    this.busy = false;
+  }
+  protected willUpdate(changes: PropertyValues<this>): void {
+    if (
+      changes.has('address') ||
+      changes.has('session') ||
+      changes.has('kind')
+    ) {
+      this.stop?.();
+      this.reset();
+      if (
+        !this.session?.enabled ||
+        this.session.cache.disposed ||
+        !this.allowed
+      )
+        return;
+      this.stop = this.session.cache.onDispose(() => {
+        this.reset();
+        this.requestUpdate();
+      });
+      const { signal } = (this.controller = new AbortController());
+      const url = new URL(this.address),
+        p = url.searchParams;
+      this.filters = {
+        q: p.get(this.native ? 'native_q' : 'q') || '',
+        state: this.native
+          ? nativeFilters[p.get('native_rule') || ''] || ''
+          : p.get('state') || '',
+        source: p.get(this.native ? 'native_agent' : 'server') || '',
+        scope: p.get('tool') || '',
+        action: p.get('outcome') || '',
+        workflow: p.get('workflow') || '',
+        sort: p.get('sort') || 'name',
+      };
+      this.extra = !!(
+        this.filters.workflow ||
+        this.filters.scope ||
+        (this.filters.source && !this.native)
+      );
+      document.title = pageTitle(this.heading);
+      this.refresh();
+      if (this.native && this.can('view_policies'))
+        void this.loadDefaults(signal);
+      if (this.workflows && (p.has('edit_workflow') || p.has('ai_model_id'))) {
+        const id = p.get('edit_workflow') || 'new';
+        url.searchParams.delete('edit_workflow');
+        if (url.pathname === '/console/tools')
+          url.searchParams.set('tab', 'workflows');
+        if (this.manage)
+          void this.editWorkflow(id).then(() => {
+            if (!signal.aborted) history.replaceState(history.state, '', url);
+          });
+        else this.error = 'You cannot edit approval workflows here.';
+      }
+      if (this.kind === 'rules') {
+        if (writeDialog(p) && this.manage) this.dialog = 'write';
+        void getFeatures()
+          .then((r) => {
+            if (!signal.aborted) this.features = r.features;
+          })
+          .catch(() => {});
+      }
+    }
+  }
+  private async loadDefaults(signal: AbortSignal): Promise<void> {
+    const saved = this.session.cache.read(
+      { resource: 'native.defaults' },
+      () => getAccountGovernanceDefaults(),
+      signal
+    );
+    if (saved.hit) this.defaults = saved.hit.value;
+    try {
+      const row = await saved.refresh;
+      if (!signal.aborted) this.defaults = row;
+    } catch {
+      if (!signal.aborted) this.error = 'Could not load the account default.';
+    }
+  }
+  private refresh(): void {
+    this.list?.pager.disconnect();
+    this.list = new Directory(
+      this,
+      this.session,
+      this.kind === 'rules' ? index : directory,
+      { ...this.filters, ...(this.kind === 'rules' ? {} : { kind: this.kind }) }
+    );
+  }
+  private updateFilter(key: string, value: string): void {
+    clearTimeout(this.timer);
+    const url = new URL(location.href);
+    const name = (
+      {
+        q: this.native ? 'native_q' : 'q',
+        state: this.native ? 'native_rule' : 'state',
+        source: this.native ? 'native_agent' : 'server',
+        action: 'outcome',
+        workflow: 'workflow',
+        scope: 'tool',
+        sort: 'sort',
+      } as Record<string, string>
+    )[key];
+    const wire =
+      key === 'state' && this.native
+        ? Object.keys(nativeFilters).find((k) => nativeFilters[k] === value)
+        : value;
+    if (name) {
+      if (wire) url.searchParams.set(name, wire);
+      else url.searchParams.delete(name);
+    } else
+      for (const k of [
+        'q',
+        'native_q',
+        'state',
+        'native_rule',
+        'native_agent',
+        'server',
+        'tool',
+        'workflow',
+        'outcome',
+        'sort',
+      ])
+        url.searchParams.delete(k);
+    history.replaceState(history.state, '', url);
+    this.filters = key ? { ...this.filters, [key]: value } : { sort: 'name' };
+    if (['q', 'workflow', 'scope'].includes(key))
+      this.timer = window.setTimeout(() => this.refresh(), 200);
+    else this.refresh();
+  }
+  private async editWorkflow(id: string): Promise<void> {
+    if (this.busy) return;
+    const signal = this.controller!.signal;
+    this.error = '';
+    this.busy = true;
+    try {
+      const [policy, facts] =
+        id === 'new'
+          ? [null, undefined]
+          : await Promise.all([
+              getApprovalWorkflow(encodeURIComponent(id)),
+              request<{ items: Entry[] }>(
+                directory + '?kind=workflows&scope=' + encodeURIComponent(id),
+                { signal }
+              ),
+            ]);
+      if (signal.aborted) return;
+      this.policy = policy;
+      this.selected = facts?.items[0];
+      this.dialog = 'workflow';
+    } catch {
+      if (!signal.aborted)
+        this.error =
+          'The approval workflow is no longer available. Choose a workflow in this list.';
+    } finally {
+      if (!signal.aborted) this.busy = false;
+    }
+  }
+  private close(): void {
+    const url = new URL(location.href);
+    if (this.dialog === 'write' && writeDialog(url.searchParams)) {
+      url.searchParams.delete('dialog');
+      history.replaceState(history.state, '', url);
+    }
+    const previous = this.dialog;
+    void this.updateComplete.then(() => {
+      if (!this.isConnected || this.dialog || !previous) return;
+      const root = this.renderRoot.querySelector(
+        'tool-directory-list'
+      )?.shadowRoot;
+      const active = root?.querySelector<HTMLElement>('tr.open .action button');
+      const fallback = this.renderRoot.querySelector<HTMLElement>(
+        'header sl-button[variant=primary]'
+      );
+      (active || fallback)?.focus({ preventScroll: true });
+    });
+    this.dialog = '';
+    this.plan = undefined;
+    this.selected = undefined;
+    this.policy = null;
+    this.secret = '';
+    this.error = '';
+    this.workflow = '';
+  }
+  private changed(): void {
+    invalidateRules(this.session);
+    void this.list?.pager.refresh(true);
+  }
+  private async saved(e: CustomEvent): Promise<void> {
+    this.changed();
+    const signal = this.controller!.signal;
+    const { policy } = e.detail;
+    try {
+      const row = await getApprovalWorkflow(policy.id);
+      if (signal.aborted) return;
+      this.message =
+        row.name === policy.name
+          ? 'Routing saved. Waiting for a real request.'
+          : 'Routing changed. Check the current workflow.';
+      if (policy.webhook_secret) {
+        this.secret = policy.webhook_secret;
+        this.dialog = 'secret';
+      }
+    } catch {
+      if (!signal.aborted)
+        this.error = 'Routing was saved. Refresh to verify it.';
+    }
+  }
+  private async removeWorkflow(): Promise<void> {
+    const row = this.selected!;
+    const signal = this.controller!.signal;
+    if (
+      this.busy ||
+      !(await confirmDialog({
+        title: 'Delete this approval workflow?',
+        message:
+          'Future calls will use the reviewed replacement or remaining defaults.',
+        confirmLabel: 'Delete workflow',
+        variant: 'danger',
+      })) ||
+      signal.aborted
+    )
+      return;
+    this.busy = true;
+    try {
+      await send(
+        '/workflows/' + row.id + '/remove',
+        { revision: row.revision, replacement: this.workflow || null },
+        signal
+      );
+      if (!signal.aborted) {
+        this.close();
+        this.changed();
+        this.message = 'Workflow deleted.';
+      }
+    } catch (e) {
+      if (!signal.aborted) this.error = (e as Error).message;
+    } finally {
+      if (!signal.aborted) this.busy = false;
+    }
+  }
+  private async rotate(row: Entry): Promise<void> {
+    const signal = this.controller!.signal;
+    if (
+      !(await confirmDialog({
+        title: 'Rotate webhook secret?',
+        message:
+          'The next delivery for ' +
+          row.name +
+          ' will use a new signing secret. Update the receiver immediately.',
+        confirmLabel: 'Rotate secret',
+        variant: 'danger',
+      })) ||
+      signal.aborted
+    )
+      return;
+    try {
+      const response = await request<{ webhook_secret: string }>(
+        '/approval-workflows/' + row.id + '/webhook-secret/rotate',
+        { method: 'POST', signal }
+      );
+      if (signal.aborted) return;
+      this.secret = response.webhook_secret;
+      this.dialog = 'secret';
+      this.changed();
+    } catch (e) {
+      if (!signal.aborted) this.error = (e as Error).message;
+    }
+  }
+  private openNative(preset: boolean): void {
+    this.mode = preset
+      ? 'preset'
+      : this.defaults?.defaults.native_tool_approvals === 'off'
+        ? 'off'
+        : 'enforce';
+    this.workflow = this.defaults?.defaults.approval_workflow_id || '';
+    this.dialog = preset ? 'Apply shell preset' : 'Change default';
+    this.error = '';
+    this.plan = undefined;
+    void focusTitle(this);
+  }
+  private async updateNative(): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    this.error = '';
+    const signal = this.controller!.signal;
+    try {
+      const result = await send<Plan>(
+        '/native',
+        {
+          mode: this.mode,
+          workflow_id: this.mode === 'off' ? null : this.workflow || null,
+          revision: this.plan?.revision,
+        },
+        signal
+      );
+      if (signal.aborted) return;
+      if (this.plan) {
+        const verified =
+          this.mode !== 'preset' ||
+          (result.items.length === this.plan.items.length &&
+            result.items.every((r) => r.id && r.state === 'Unchanged'));
+        this.message = !verified
+          ? 'Shell rules changed. Review them again.'
+          : this.mode === 'preset'
+            ? 'Shell rules saved. Waiting for a real call.'
+            : 'Default saved. Waiting for a real call.';
+        this.close();
+        this.changed();
+        void this.loadDefaults(signal);
+      } else this.plan = result;
+    } catch (e) {
+      if (!signal.aborted) {
+        this.error = (e as Error).message;
+        this.plan = undefined;
+      }
+    } finally {
+      if (!signal.aborted) this.busy = false;
+    }
+  }
+  private workflowRow(row: Entry): ConsoleRow {
+    const href = flowLink(row.id);
+    return {
+      id: row.id,
+      name: row.name,
+      href: this.manage ? href : workflowPage + '?tool=' + row.id,
+      activate: this.manage ? () => this.editWorkflow(row.id) : undefined,
+      facts: [
+        statusBadge(row.state, row.ready ? 'success' : 'warning'),
+        row.reviewers || 'No eligible reviewer',
+        row.channel,
+        row.unanswered + ' · ' + duration(row.timeout),
+        row.used,
+      ],
+      actions: html`<section>
+        <div class="full">
+          <p>
+            ${row.default ? 'Account default · ' : ''}${row.required} required ·
+            ${row.channel === 'Inbox and Slack' ? 'Reply in Slack or Inbox.' : 'Open the case to decide.'}
+            ${row.fallback ? 'Fallback · ' + row.fallback : ''}
+          </p>
+          <p>
+            Notice preview · An agent requested a tool call. Review the matching
+            rule and protected arguments in the case.
+          </p>
+          ${row.used ? html`<a href=${'/console/rules?workflow=' + row.id}>Used by ${row.used}</a> ${row.rules.join(', ')}` : nothing}
+        </div>
+        ${
+          this.manage
+            ? html`<button @click=${() => this.editWorkflow(row.id)}>
+                  Edit workflow
+                </button>
+                ${row.webhook ? html`<button @click=${() => this.rotate(row)}>Rotate secret</button>` : nothing}
+                <sl-button
+                  size="small"
+                  variant="danger"
+                  outline
+                  class="danger"
+                  @click=${() => {
+                    this.selected = row;
+                    this.dialog = 'remove';
+                  }}
+                  >Delete</sl-button
+                >`
+            : nothing
+        }
+      </section>`,
+    };
+  }
+  private nativeRow(row: Entry): ConsoleRow {
+    const href =
+      '/console/rules/edit?' +
+      new URLSearchParams({
+        tool: row.name,
+        source: 'agent',
+        back: location.pathname + location.search,
+      });
+    const label = !row.enabled
+      ? 'Disabled'
+      : row.mode === 'off'
+        ? 'Automatic'
+        : row.action === 'deny'
+          ? 'Refused'
+          : row.action === 'allow'
+            ? 'Allowed'
+            : 'Ask';
+    return {
+      id: row.id,
+      name: row.name,
+      href: this.can('manage_tools')
+        ? href
+        : '/console/rules?tool=' + encodeURIComponent(row.name),
+      facts: [
+        statusBadge(label, label === 'Ask' ? 'warning' : 'neutral'),
+        row.adapters.map(nativeAdapterGroupName).join(', ') ||
+          'Seen from agents',
+        row.rule || 'Account default',
+        row.workflow || 'Inherited',
+      ],
+      actions: html`<section>
+        <p class="full">
+          No device evidence. A native call can be held only when the agent
+          reports it through an installed approval check.
+        </p>
+        ${this.can('manage_tools') ? html`<a href=${href}>Write a rule</a>${row.rule_id ? html`<a href=${href + '&rule=' + row.rule_id}>Edit rule</a>` : nothing}` : nothing}
+        <a href=${'/console/rules?tool=' + encodeURIComponent(row.name)}
+          >All rules</a
+        ><a href="/console/agents">Agents</a>
+      </section>`,
+    };
+  }
+  private row = (row: Entry): ConsoleRow => {
+    if (this.workflows) return this.workflowRow(row);
+    if (this.native) return this.nativeRow(row);
+    const href =
+      '/console/rules/edit?' +
+      new URLSearchParams({
+        rule: row.id,
+        back: location.pathname + location.search,
+      });
+    const source =
+      row.source === 'agent'
+        ? 'Native tools'
+        : row.source === 'builtin'
+          ? 'Preloop'
+          : row.source;
+    return {
+      id: row.id,
+      name: row.name,
+      href: this.manage ? href : '/console/rules?tool=' + row.id,
+      warm: this.manage
+        ? () => {
+            const filters = { rule_id: row.id };
+            const saved = this.session.cache.read<Detail>(
+              { resource: root + '/detail', filters },
+              (signal) =>
+                request(root + '/detail?' + new URLSearchParams(filters), {
+                  signal,
+                })
+            );
+            void saved.refresh.catch(() => {});
+          }
+        : undefined,
+      facts: [
+        statusBadge(
+          row.is_enabled ? 'On' : 'Off',
+          row.is_enabled ? 'success' : 'neutral'
+        ),
+        source + ' · ' + row.tool_name,
+        result(row.action),
+        row.workflow || '—',
+        row.priority + 1,
+        row.case
+          ? html`<a
+              href=${'/console/approvals/' + row.case.id}
+              title=${row.case.time}
+              >${formatRelativeTime(row.case.time)}</a
+            >`
+          : '—',
+      ],
+      actions: html`<section>
+        ${this.manage ? html`<a href=${href}>Compare and edit</a><a href=${href + '&operation=toggle'}>${row.is_enabled ? 'Disable' : 'Enable'}</a>` : nothing}
+        ${row.workflow_id ? html`<a href=${this.can('manage_approval_workflows') ? flowLink(row.workflow_id) : workflowPage}>Workflow</a>` : nothing}
+        ${this.manage ? html`<sl-button variant="danger" outline class="danger" size="small" href=${href + '&operation=delete'}>Delete</sl-button>` : nothing}
+      </section>`,
+    };
+  };
+  private navigation(): unknown {
+    if (this.native) return tabs('Native tools');
+    return html`<nav aria-label="Rules">
+      ${[
+        ['Rules', '/console/rules'],
+        ['Approval workflows', workflowPage],
+        ['Sensitive data', root + '/sensitive-data'],
+        ['Policy file', root + '/policy-file'],
+      ].map(([label, href]) =>
+        (
+          href === workflowPage
+            ? this.can('view_approvals')
+            : this.can('view_policies')
+        )
+          ? html`<a
+              href=${href}
+              @pointerdown=${pressConsoleLink}
+              aria-current=${label === this.heading ? 'page' : 'false'}
+              >${label}</a
+            >`
+          : nothing
+      )}
+    </nav>`;
+  }
+  private more(): unknown {
+    if (this.workflows) return nothing;
+    return html`<sl-dropdown hoist placement="bottom-end"
+      ><sl-button slot="trigger" size="small" caret>More</sl-button
+      ><sl-menu
+        @sl-select=${(e: CustomEvent) => {
+          const path = e.detail.item.value;
+          if (path) Router.go(path);
+        }}
+      >
+        ${
+          this.native
+            ? html`${this.can('manage_tools') ? html`<sl-menu-item @click=${() => this.openNative(true)}>Apply shell preset</sl-menu-item>` : nothing}
+                <sl-menu-item value=${this.advancedNativeUrl()}
+                  >Usage and tool settings</sl-menu-item
+                >
+                ${this.can('view_approvals') ? html`<sl-menu-item value="/console/rules/approval-workflows">Approval workflows</sl-menu-item>` : nothing}`
+            : html`${hasCapability(this.features, 'abac_rules') ? html`<sl-menu-item value="/console/rules?tab=access-rules">Access rules</sl-menu-item>` : nothing}
+                ${hasCapability(this.features, 'governance_review') ? html`<sl-menu-item value="/console/rules?tab=governance">AI usage policy</sl-menu-item>` : nothing}
+                <sl-menu-item value="/console/rules?tab=tools-seen"
+                  >Tools seen</sl-menu-item
+                >
+                <sl-menu-item value="/console/rules?defaults=1"
+                  >Policy defaults</sl-menu-item
+                >
+                <sl-menu-item value="/console/rules?editor=advanced"
+                  >Model rules and server coverage</sl-menu-item
+                >
+                ${this.can('manage_tools') ? html`<sl-menu-item value="/console/rules/edit?editor=advanced">Advanced conditions and past calls</sl-menu-item>` : nothing}
+                ${this.can('manage_agents') ? html`<sl-menu-item value="/console/agents/extensions">New extensions need approval</sl-menu-item>` : nothing}
+                ${this.features.preloop_agent === true ? html`<sl-menu-item value="/console/rules/edit?builtin=preloop_agent">Preloop agent · Built-in rule</sl-menu-item>` : nothing}`
+        }
+      </sl-menu></sl-dropdown
+    >`;
+  }
+  private advancedNativeUrl(): string {
+    const url = new URL(location.href);
+    url.searchParams.set('editor', 'advanced');
+    return url.pathname + url.search + url.hash;
+  }
+  private toggleExceptions(event: Event): void {
+    this.exceptions?.pager.disconnect();
+    this.exceptions = undefined;
+    if (
+      (event.currentTarget as HTMLDetailsElement).open &&
+      this.can('view_agents') &&
+      this.defaults?.override_agent_ids.length
+    )
+      this.exceptions = new Directory(this, this.session, directory, {
+        kind: 'overrides',
+      });
+    this.requestUpdate();
+  }
+  private dialogs(): unknown {
+    if (!this.dialog) return nothing;
+    if (this.dialog === 'write')
+      return html`<write-rule
+        overlay
+        .session=${this.session}
+        @close=${() => this.close()}
+        @rule-saved=${() => this.changed()}
+      ></write-rule>`;
+    if (this.dialog === 'workflow')
+      return html`<approval-workflow-dialog
+        open
+        reviewed
+        .initialModel=${new URL(this.address).searchParams.get('ai_model_id') || ''}
+        .policy=${this.policy}
+        .dependencies=${this.selected?.used || 0}
+        .existingPolicies=${this.list?.pager.rows || []}
+        @saved=${this.saved}
+        @close=${() => this.close()}
+      ></approval-workflow-dialog>`;
+    const row = this.selected;
+    const removing = this.dialog === 'remove';
+    const preset = this.mode === 'preset';
+    return html`<sl-dialog
+      open
+      label=${this.secret ? 'Webhook signing secret' : removing ? 'Delete workflow' : this.dialog}
+      @sl-request-close=${(e: Event) => {
+        if (e.target === e.currentTarget) {
+          e.preventDefault();
+          if (!this.busy) this.close();
+        }
+      }}
+    >
+      <div class="fields" ?inert=${this.busy}>
+        ${
+          this.secret
+            ? html`<p>Save this secret now. You can only see it once.</p>
+                <code>${this.secret}</code>`
+            : removing && row
+              ? html`<p>
+                    ${row.name} · ${row.used} dependent rules and tool defaults.
+                    ${row.rules.join(', ')}
+                  </p>
+                  ${row.used || row.default ? this.picker('Replacement workflow') : nothing}`
+              : this.plan
+                ? html`<p>
+                      ${this.plan.route ? routeText(this.plan.route) : 'Native approval prompts will be approved automatically.'}
+                    </p>
+                    <p>
+                      ${this.plan.inherited} agents inherit the default.
+                      ${this.plan.overrides} agent overrides stay in place. No
+                      device evidence. Agents need an installed approval check.
+                    </p>
+                    ${this.plan.warnings.map((issue) => html`<small>${issue}</small>`)}
+                    ${this.plan.items.map((item) => html`<div class="line"><span>${item.tool} · ${item.label}</span>${item.state}</div>`)}`
+                : html`${
+                    preset
+                      ? html`<p>
+                          Review destructive shell commands before they run.
+                          Existing rules stay ahead of new permissions.
+                        </p>`
+                      : html`<label
+                          >Default for native calls<select
+                            @change=${(e: Event) => (this.mode = (e.target as HTMLSelectElement).value)}
+                          >
+                            <option
+                              value="enforce"
+                              ?selected=${this.mode === 'enforce'}
+                            >
+                              Enforce
+                            </option>
+                            <option
+                              value="off"
+                              ?selected=${this.mode === 'off'}
+                            >
+                              Approve automatically
+                            </option>
+                          </select></label
+                        >`
+                  }
+                  ${this.mode !== 'off' ? this.picker('Approval workflow') : nothing}`
+        }
+        ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
+      </div>
+      <footer slot="footer">
+        <sl-button
+          size="small"
+          ?disabled=${this.busy}
+          @click=${() => (this.plan ? (this.plan = undefined) : this.close())}
+          >${this.plan ? 'Back' : 'Close'}</sl-button
+        >
+        ${
+          this.secret
+            ? nothing
+            : removing
+              ? html`<sl-button
+                  size="small"
+                  variant="danger"
+                  outline
+                  ?disabled=${this.busy}
+                  @click=${this.removeWorkflow}
+                  >Delete</sl-button
+                >`
+              : html`<sl-button
+                  size="small"
+                  variant="primary"
+                  ?disabled=${this.busy}
+                  @click=${this.updateNative}
+                  >${this.plan ? (preset ? 'Apply shell preset' : 'Save default') : 'Review'}</sl-button
+                >`
+        }
+      </footer></sl-dialog
+    >`;
+  }
+  private picker(label: string): unknown {
+    return html`<rule-picker
+      kind="workflows"
+      .session=${this.session}
+      .label=${label}
+      placeholder="Choose a workflow"
+      .selected=${this.workflow}
+      @choose=${(e: CustomEvent) => (this.workflow = e.detail?.id || '')}
+    ></rule-picker>`;
+  }
+  private toolbar(): unknown {
+    const f = this.filters,
+      count = this.list?.totals;
+    const choice = (key: string, label: string, choices: string[][]): unknown =>
+      filter(
+        label,
+        (f[key] || '').replace(/ /g, '_'),
+        choices.map(([id, text]) => [id.replace(/ /g, '_'), text]),
+        (v) =>
+          this.updateFilter(
+            key,
+            choices.find(([id]) => id.replace(/ /g, '_') === v)?.[0] || ''
+          )
+      );
+    const text = (key: string, label: string): unknown =>
+      html`<sl-input
+        size="small"
+        clearable
+        aria-label=${label}
+        placeholder=${label}
+        .value=${f[key] || ''}
+        class=${key === 'q' ? 'search' : 'fine'}
+        @sl-input=${(e: Event) => this.updateFilter(key, (e.target as HTMLInputElement).value)}
+      ></sl-input>`;
+    return html`<div class="bar">
+      ${text('q', 'Search ' + this.heading.toLowerCase())}
+      ${choice(
+        'state',
+        'All states',
+        this.native
+          ? Object.values(nativeFilters).map((v) => [v, v])
+          : this.workflows
+            ? [
+                ['Ready', 'Ready'],
+                ['Needs setup', 'Needs setup'],
+              ]
+            : [
+                ['on', 'On'],
+                ['off', 'Off'],
+              ]
+      )}
+      ${
+        this.native
+          ? choice('source', 'Any agent', [
+              ...NATIVE_ADAPTERS.map((a) => [a.value, a.label]),
+              ['seen', 'Seen from agents'],
+            ])
+          : this.workflows
+            ? choice(
+                'scope',
+                'All channels',
+                [
+                  'Inbox',
+                  'Slack',
+                  'Model',
+                  'Webhook',
+                  'Teams',
+                  'Mattermost',
+                ].map((v) => [v, v])
+              )
+            : html` ${choice('action', 'All decisions', Object.entries(actions))}
+                <sl-button
+                  size="small"
+                  aria-expanded=${this.extra}
+                  @click=${() => (this.extra = !this.extra)}
+                  >Filters</sl-button
+                >
+                ${
+                  this.extra
+                    ? html`${choice('source', 'All sources', [
+                        ['mcp', 'Servers'],
+                        ['builtin', 'Preloop'],
+                        ['agent', 'Native tools'],
+                      ])}${text('workflow', 'Workflow')}${text('scope', 'Tool or agent')}`
+                    : nothing
+                }`
+      }
+      <span class="count" data-skeleton-count aria-live="polite"
+        >${count ? (count.total ? count.matched.toLocaleString() + ' of ' + count.total.toLocaleString() : nothing) : html`<sl-skeleton effect="none"></sl-skeleton>`}</span
+      >
+    </div>`;
+  }
+  render(): unknown {
+    if (!this.session?.enabled || this.session.cache.disposed) return nothing;
+    if (!this.allowed)
+      return html`<p role="alert">
+        You cannot open ${this.heading} here. An account admin can review your
+        access. <a href="/console">Home</a>
+      </p>`;
+    const overrides = this.defaults?.override_agent_ids;
+    return html`<main class="page">
+      <header>
+        <div>
+          <h1 tabindex="-1">${this.heading}</h1>
+          <div class="state">
+            ${this.native ? 'Native calls run through the agent’s local approval check.' : this.workflows ? 'Choose where held calls go and how long they wait.' : 'See which calls will be held and who will be asked.'}
+          </div>
+        </div>
+        <div class="actions">
+          ${this.more()}${this.manage ? html`<sl-button size="small" variant="primary" ?disabled=${this.busy || (this.native && !this.defaults)} @click=${() => (this.native ? this.openNative(false) : this.workflows ? this.editWorkflow('new') : (this.dialog = 'write'))}>${this.native ? 'Change default' : this.workflows ? 'Create workflow' : 'Write a rule'}</sl-button>` : nothing}
+        </div>
+      </header>
+      ${this.navigation()}
+      ${
+        this.native && this.can('view_policies')
+          ? html`<details @toggle=${this.toggleExceptions}>
+              <summary>
+                ${this.defaults ? 'Account default · ' + (this.defaults.defaults.native_tool_approvals === 'off' ? 'Approve automatically' : 'Enforce') + ' · ' + overrides?.length + (overrides?.length === 1 ? ' override' : ' overrides') : html`<sl-skeleton effect="none"></sl-skeleton>`}
+              </summary>
+              <p>
+                No device evidence. A missing approval check can leave calls
+                outside this default.
+              </p>
+              ${this.exceptions?.render(
+                'Agent overrides',
+                [{ label: 'Agent' }],
+                ({ id, name }) => ({
+                  id,
+                  name,
+                  href: '/console/agents/' + id + '?tab=rules',
+                  facts: [],
+                }),
+                () => {},
+                'No visible agent overrides.',
+                true
+              )}
+            </details>`
+          : nothing
+      }
+      ${!this.manage ? html`<small>Read only. An account admin can review your access.</small>` : nothing}
+      ${this.message ? html`<p role="status">${this.message}</p>` : nothing}
+      ${
+        this.error && !this.dialog
+          ? html`<p role="alert">
+              ${this.error}
+              <sl-button
+                size="small"
+                @click=${() => {
+                  this.error = '';
+                  this.refresh();
+                  if (this.native)
+                    void this.loadDefaults(this.controller!.signal);
+                }}
+                >Retry</sl-button
+              >
+            </p>`
+          : nothing
+      }
+      ${this.toolbar()}
+      ${
+        this.list
+          ? keyed(
+              this.kind,
+              this.list.render(
+                this.heading,
+                columns[this.kind],
+                this.row,
+                (order) => this.updateFilter('sort', order),
+                this.list.totals?.total
+                  ? html`No matches.
+                      <sl-button
+                        size="small"
+                        @click=${() => this.updateFilter('', '')}
+                        >Clear filters</sl-button
+                      >`
+                  : this.native
+                    ? html`<a href="/console/agents">Onboard an agent</a> to see
+                        its native tools.`
+                    : this.workflows
+                      ? 'Create a workflow to send held calls to the right people.'
+                      : 'Write a rule to decide when a call needs approval.'
+              )
+            )
+          : nothing
+      }
+      ${this.dialogs()}
+    </main>`;
+  }
+}

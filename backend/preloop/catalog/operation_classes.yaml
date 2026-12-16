@@ -1768,3 +1768,27 @@
   count_worker_results_api_v1_runtime_sessions_workers_results_counts_get
 - R GET /api/v1/runtime-sessions/workers/spawns/{spawn_id}
   read_worker_spawn_api_v1_runtime_sessions_workers_spawns__spawn_id__get
+- H GET /api/v1/console/rules/index
+  rule_index_api_v1_console_rules_index_get
+- H GET /api/v1/console/rules/directory
+  rule_directory_api_v1_console_rules_directory_get
+- H GET /api/v1/console/rules/detail
+  rule_detail_api_v1_console_rules_detail_get
+- H GET /api/v1/console/rules/case/{case_id}
+  rule_source_api_v1_console_rules_case__case_id__get
+- H POST /api/v1/console/rules/case/{case_id}/proposal
+  propose_rule_api_v1_console_rules_case__case_id__proposal_post
+- H POST /api/v1/console/rules/proposal/{request_id}/close
+  close_proposal_api_v1_console_rules_proposal__request_id__close_post
+- H POST /api/v1/console/rules/review
+  review_rule_api_v1_console_rules_review_post
+- H POST /api/v1/console/rules/verify
+  verify_rule_api_v1_console_rules_verify_post
+- H POST /api/v1/console/rules/apply
+  apply_rules_api_v1_console_rules_apply_post
+- H POST /api/v1/console/rules/native
+  native_change_api_v1_console_rules_native_post
+- H POST /api/v1/console/rules/workflows/{workflow_id}/remove
+  remove_workflow_api_v1_console_rules_workflows__workflow_id__remove_post
+- H POST /api/v1/console/rules/routing
+  review_routing_api_v1_console_rules_routing_post
