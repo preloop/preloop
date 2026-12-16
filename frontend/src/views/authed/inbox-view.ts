@@ -12,8 +12,18 @@ import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
-import { dismissAttentionItem, restoreAttentionItem } from '../../api';
+import {
+  dismissAttentionItem,
+  getUserProfile,
+  restoreAttentionItem,
+} from '../../api';
+import { confirmBulkAction } from '../../components/list-selection';
 import '../../components/inbox-access';
+import '../../components/inbox-notice';
+import type { NoticeDismissDetail } from '../../components/inbox-notice';
+import '../../components/inbox-summary';
+import { resetInboxStats } from '../../components/inbox-summary';
+import '../../components/spend-outlier-settings-dialog.ts';
 import '../../components/inbox-decision';
 import { decisionChip, timeLeft } from '../../components/inbox-decision';
 import '../../components/inbox-discovery';
@@ -37,6 +47,14 @@ import {
   type InboxRow,
 } from '../../console-inbox-item';
 import {
+  bulkChoices,
+  bulkKind,
+  bulkName,
+  markNewSinceLastVisit,
+  runBulk,
+  type BulkChoice,
+} from '../../console-inbox-bulk';
+import {
   CONSOLE_PAGE_SIZE,
   ConsolePager,
   type CursorSource,
@@ -44,6 +62,7 @@ import {
 import { ConsoleReadCache } from '../../console-read-cache';
 import { currentConsoleSession } from '../../console-session';
 import { enterConsolePage } from '../../console-transition';
+import { hasPermission, type UserPermissions } from '../../permissions';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../../styles/reduced-motion';
@@ -148,6 +167,14 @@ export class InboxView extends LitElement {
   @state() private windowStart = 0;
   @state() private notice = '';
   @state() private tick = 0;
+  /** Rows picked for a bulk decision, by id; kept across a partial failure. */
+  @state() private selected = new Map<string, InboxRow>();
+  @state() private bulkBusy = false;
+  @state() private bulkResult = '';
+  /** Waiting rows that arrived since the last visit: one dot each, once. */
+  @state() private fresh = new Set<string>();
+  @state() private spendAlerts = false;
+  @state() private permissions: UserPermissions = undefined;
 
   private pager?: ConsolePager<InboxRow>;
   private cache?: ConsoleReadCache;
@@ -158,6 +185,7 @@ export class InboxView extends LitElement {
   private searchTimer?: number;
   private openedFor = '';
   private transitioned = false;
+  private markedFresh = false;
 
   static styles = [
     unsafeCSS(consoleStyles),
@@ -348,10 +376,71 @@ export class InboxView extends LitElement {
       details.dismissed ul {
         padding: 0;
       }
-      .classic {
-        margin-top: var(--sl-spacing-large);
+      .line {
+        display: flex;
+        align-items: center;
+        gap: var(--sl-spacing-x-small);
+      }
+      .line .row {
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+      .pick {
+        flex: 0 0 20px;
+        display: inline-flex;
+        justify-content: center;
+      }
+      article.picked {
+        background: var(--console-hover-tint);
+      }
+      .bulk {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--sl-spacing-x-small) var(--sl-spacing-small);
+        margin: 0 0 var(--sl-spacing-small);
         font-size: var(--console-text-meta);
         color: var(--console-meta-color);
+        min-height: 34px;
+      }
+      .bulk .pick-all {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--sl-spacing-x-small);
+        cursor: pointer;
+      }
+      .bulk .hint {
+        color: var(--console-meta-color);
+      }
+      .bulk-result {
+        margin: 0 0 var(--sl-spacing-small);
+        font-size: var(--console-text-meta);
+      }
+      sl-button[variant='success']::part(base) {
+        background: color-mix(
+          in srgb,
+          var(--sl-color-success-500) 16%,
+          transparent
+        );
+        border-color: transparent;
+        color: var(--sl-color-success-800);
+      }
+      .dot {
+        display: inline-block;
+        inline-size: 8px;
+        block-size: 8px;
+        margin-inline-end: 6px;
+        border-radius: 50%;
+        background: var(--sl-color-primary-600);
+        vertical-align: middle;
+      }
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+        white-space: nowrap;
       }
       @media (max-width: 767px) {
         .page {
@@ -362,8 +451,27 @@ export class InboxView extends LitElement {
         }
         .filters input,
         .filters select,
-        .row {
+        .row,
+        .bulk .pick-all {
           min-height: 44px;
+        }
+        .pick {
+          flex-basis: 44px;
+          min-height: 44px;
+          align-items: center;
+        }
+        .pick input,
+        .pick-all input {
+          inline-size: 20px;
+          block-size: 20px;
+        }
+        .bulk .hint {
+          display: none;
+        }
+        .filters sl-button::part(base),
+        .bulk sl-button::part(base) {
+          min-height: 44px;
+          align-items: center;
         }
         .list {
           padding: var(--sl-spacing-x-small) var(--sl-spacing-medium);
@@ -398,6 +506,7 @@ export class InboxView extends LitElement {
         this.tick++;
       })
     );
+    this.readPermissions(session?.permissions);
     this.readLocation();
     const changed = () => this.onChanged();
     window.addEventListener(INBOX_CHANGED_EVENT, changed);
@@ -443,10 +552,46 @@ export class InboxView extends LitElement {
 
   private onPopState = (): void => this.readLocation();
 
+  /** The session's permissions, else the profile's (tests, cold loads). */
+  private readPermissions(known: UserPermissions): void {
+    if (known !== undefined) {
+      this.permissions = known;
+      return;
+    }
+    void getUserProfile()
+      .then((profile) => {
+        if (this.isConnected) this.permissions = profile?.permissions ?? null;
+      })
+      .catch(() => {
+        // Without a profile the server still refuses what is not allowed.
+      });
+  }
+
+  private get canManageBudgets(): boolean {
+    return (
+      this.permissions !== undefined &&
+      hasPermission(this.permissions, 'manage_budgets')
+    );
+  }
+
   private readLocation(): void {
     const where = this.location ?? window.location;
+    // Spend links to its outlier alerts with this fragment: show the limits
+    // and open the alert settings for someone who may change them.
+    const spend = window.location.hash === '#spend-outliers';
     const next = inboxFilters(where.pathname, where.search);
-    this.apply(next, false);
+    this.apply(spend ? { ...next, kind: 'limits' } : next, false);
+    if (spend) void this.openSpendAlertsWhenAllowed();
+  }
+
+  private async openSpendAlertsWhenAllowed(): Promise<void> {
+    if (this.permissions === undefined) {
+      const profile = await getUserProfile().catch(() => null);
+      if (!this.isConnected) return;
+      if (this.permissions === undefined)
+        this.permissions = profile?.permissions ?? null;
+    }
+    if (this.canManageBudgets) this.spendAlerts = true;
   }
 
   /** Switch filters: restart paging and the independent count. */
@@ -466,6 +611,8 @@ export class InboxView extends LitElement {
     if (same) return;
     this.pager?.disconnect();
     this.expanded = new Set();
+    this.selected = new Map();
+    this.bulkResult = '';
     this.windowStart = 0;
     this.openedFor = '';
     this.pager = new ConsolePager(
@@ -507,6 +654,20 @@ export class InboxView extends LitElement {
         );
       if (target) this.expanded = new Set([target.id]);
     }
+    if (pager.ready && !this.markedFresh && this.filters.state === 'waiting') {
+      this.markedFresh = true;
+      this.fresh = markNewSinceLastVisit(pager.rows);
+    }
+    if (this.selected.size) {
+      // A row decided elsewhere or expired leaves the selection by itself.
+      const live = new Map(pager.rows.map((row) => [row.id, row]));
+      const kept = new Map<string, InboxRow>();
+      for (const id of this.selected.keys()) {
+        const row = live.get(id);
+        if (row && bulkKind(row)) kept.set(id, row);
+      }
+      if (kept.size !== this.selected.size) this.selected = kept;
+    }
     this.tick++;
   }
 
@@ -544,6 +705,7 @@ export class InboxView extends LitElement {
   }
 
   private onChanged(): void {
+    resetInboxStats();
     this.cache?.invalidate('console.inbox');
     void this.pager?.refresh();
     void this.loadCounts();
@@ -623,8 +785,22 @@ export class InboxView extends LitElement {
   }
 
   private onKeydown(event: KeyboardEvent): void {
-    if (!['j', 'k', 'ArrowDown', 'ArrowUp'].includes(event.key)) return;
     const target = event.composedPath()[0] as HTMLElement;
+    if (event.key === 'Escape' && this.selected.size) {
+      event.preventDefault();
+      this.clearSelection();
+      return;
+    }
+    if (event.key === 'x' && target.classList?.contains('row')) {
+      const id = target.closest('article')?.getAttribute('data-id');
+      const row = this.pager?.rows.find((item) => item.id === id);
+      if (row && bulkKind(row)) {
+        event.preventDefault();
+        this.toggleSelected(row);
+      }
+      return;
+    }
+    if (!['j', 'k', 'ArrowDown', 'ArrowUp'].includes(event.key)) return;
     if (!target.classList?.contains('row')) return;
     const rows = Array.from(
       this.renderRoot.querySelectorAll<HTMLElement>('.row')
@@ -636,6 +812,86 @@ export class InboxView extends LitElement {
       event.preventDefault();
       next.focus();
     }
+  }
+
+  private toggleSelected(row: InboxRow): void {
+    const next = new Map(this.selected);
+    if (next.has(row.id)) next.delete(row.id);
+    else next.set(row.id, row);
+    this.selected = next;
+    this.bulkResult = '';
+  }
+
+  private clearSelection(): void {
+    this.selected = new Map();
+    this.bulkResult = '';
+  }
+
+  /** Select every decidable row in view, or clear when all already are. */
+  private toggleAll(rows: readonly InboxRow[]): void {
+    const pickable = rows.filter((row) => bulkKind(row));
+    if (pickable.every((row) => this.selected.has(row.id))) {
+      this.clearSelection();
+      return;
+    }
+    this.selected = new Map(pickable.map((row) => [row.id, row]));
+    this.bulkResult = '';
+  }
+
+  /**
+   * Decide the selection after a confirm that names every row. Failed rows
+   * stay selected with the reason, so a retry takes only those.
+   */
+  private async decideSelection(choice: BulkChoice): Promise<void> {
+    const rows = [...this.selected.values()];
+    if (!rows.length || this.bulkBusy) return;
+    const approve = choice === 'approve';
+    const extensions = rows.some((row) => bulkKind(row) === 'extension');
+    const noun = rows.length === 1 ? 'item' : 'items';
+    const confirmed = await confirmBulkAction({
+      title: `${approve ? 'Approve' : 'Deny'} ${rows.length} ${noun}?`,
+      message: approve
+        ? extensions
+          ? 'Held calls run as soon as you confirm. Extensions are approved across the account with the content devices report now pinned; existing decisions are kept.'
+          : 'These calls run as soon as you confirm, each once.'
+        : 'These calls will not run.',
+      names: rows.map(bulkName),
+      confirmLabel: approve ? 'Approve' : 'Deny',
+      variant: approve ? 'primary' : 'danger',
+    });
+    if (!confirmed) return;
+    this.bulkBusy = true;
+    this.bulkResult = '';
+    try {
+      const { done, failed } = await runBulk(rows, choice);
+      const verb = approve ? 'Approved' : 'Denied';
+      const parts: string[] = [];
+      if (done.length) parts.push(`${verb} ${done.length}.`);
+      if (failed.length) {
+        const reasons = new Map<string, string[]>();
+        for (const { row, message } of failed)
+          reasons.set(message, [
+            ...(reasons.get(message) ?? []),
+            bulkName(row),
+          ]);
+        parts.push(
+          `Could not ${approve ? 'approve' : 'deny'} ${failed.length}: ` +
+            [...reasons]
+              .map(([message, names]) => `${names.join(', ')} (${message})`)
+              .join('; ') +
+            '. They stay selected.'
+        );
+      }
+      this.bulkResult = parts.join(' ');
+      this.selected = new Map(failed.map(({ row }) => [row.id, row]));
+      if (done.length) this.onChanged();
+    } finally {
+      this.bulkBusy = false;
+    }
+  }
+
+  private onNoticeDismiss(event: CustomEvent<NoticeDismissDetail>): void {
+    void this.dismiss(event.detail.row, event.detail.reason);
   }
 
   private set<K extends keyof InboxFilters>(
@@ -702,6 +958,65 @@ export class InboxView extends LitElement {
     </nav>`;
   }
 
+  /** Whether any row in view can join a bulk decision. */
+  private get selecting(): boolean {
+    if (this.filters.state !== 'waiting') return false;
+    return (this.pager?.rows ?? []).some((row) => bulkKind(row));
+  }
+
+  private renderBulkBar(rows: readonly InboxRow[]): unknown {
+    if (!this.selecting) return nothing;
+    const count = this.selected.size;
+    const pickable = rows.filter((row) => bulkKind(row));
+    const all =
+      pickable.length > 0 && pickable.every((row) => this.selected.has(row.id));
+    const choices = bulkChoices([...this.selected.values()]);
+    return html`<div class="bulk" role="group" aria-label="Bulk decisions">
+        <label class="pick-all">
+          <input
+            type="checkbox"
+            .checked=${all}
+            .indeterminate=${count > 0 && !all}
+            @change=${() => this.toggleAll(rows)}
+          />
+          ${count ? `${count.toLocaleString()} selected` : 'Select decidable rows'}
+        </label>
+        ${
+          count
+            ? html`${choices.map(
+                  (choice) =>
+                    html`<sl-button
+                      size="small"
+                      variant=${choice === 'approve' ? 'success' : 'default'}
+                      ?loading=${this.bulkBusy}
+                      ?disabled=${this.bulkBusy}
+                      @click=${() => this.decideSelection(choice)}
+                      >${choice === 'approve' ? 'Approve' : 'Deny'}
+                      ${count.toLocaleString()}</sl-button
+                    >`
+                )}
+                <sl-button
+                  size="small"
+                  variant="text"
+                  ?disabled=${this.bulkBusy}
+                  @click=${() => this.clearSelection()}
+                  >Clear</sl-button
+                >`
+            : html`<span class="hint">Press X on a row to select it.</span>`
+        }
+      </div>
+      ${
+        this.bulkResult
+          ? html`<div
+              class="bulk-result"
+              role=${this.bulkResult.includes('Could not') ? 'alert' : 'status'}
+            >
+              ${this.bulkResult}
+            </div>`
+          : nothing
+      }`;
+  }
+
   private renderFilters(): unknown {
     const pager = this.pager;
     const shown = pager?.rows.length ?? 0;
@@ -760,6 +1075,15 @@ export class InboxView extends LitElement {
         )}
       </select>
       ${
+        this.filters.kind === 'limits' && this.canManageBudgets
+          ? html`<sl-button
+              size="small"
+              @click=${() => (this.spendAlerts = true)}
+              >Spend alerts</sl-button
+            >`
+          : nothing
+      }
+      ${
         pinHandler
           ? html`<sl-button
               size="small"
@@ -785,87 +1109,6 @@ export class InboxView extends LitElement {
     </div>`;
   }
 
-  private renderAdvisory(row: InboxRow): unknown {
-    const evidence = row.evidence as Record<string, unknown>;
-    if (row.kind === 'failures') {
-      const flowId = encodeURIComponent(String(evidence.flow_id ?? ''));
-      const newest = evidence.newest_at as string | undefined;
-      return html`<p class="facts">
-          ${evidence.flow} failed ${evidence.count}
-          time${evidence.count === 1 ? '' : 's'} in the last 7 days. Cause:
-          ${row.detail.toLowerCase()}.
-          ${
-            newest
-              ? html`Newest
-                  <time datetime=${newest} title=${formatLocalDateTime(newest)}
-                    >${formatRelativeTime(newest)}</time
-                  >.`
-              : nothing
-          }
-        </p>
-        <div class="advisory-actions">
-          <a href=${`/console/flows/executions?flow_id=${flowId}&status=failed`}
-            >Open failed runs</a
-          >
-          <a href=${`/console/flows/${flowId}`}>Open flow</a>
-          ${this.renderDismiss(row)}
-        </div>`;
-    }
-    if (row.kind === 'limits' && evidence.price_gap) {
-      const model = encodeURIComponent(String(evidence.model));
-      const target = evidence.ai_model_id
-        ? `/console/models/${encodeURIComponent(String(evidence.ai_model_id))}?pricing=edit`
-        : `/console/models?search=${model}`;
-      return html`<p class="facts">
-          ${evidence.requests} unpriced requests. These stay here until the
-          rates are applied.
-        </p>
-        <div class="advisory-actions">
-          <a
-            href=${target + '&back=' + encodeURIComponent('/console/spend?group=model')}
-            >Fix price</a
-          >
-          <a href="/console/spend?group=model">Open Spend</a>
-        </div>`;
-    }
-    if (row.kind === 'limits') {
-      const money = (value: unknown) =>
-        typeof value === 'number' ? `$${value.toFixed(2)}` : '—';
-      return html`<p class="facts">
-          ${evidence.scope} spent ${money(evidence.spent_usd)} est. this
-          ${evidence.period} period. Warning at
-          ${money(evidence.soft_limit_usd)}, stop at
-          ${money(evidence.hard_limit_usd)}.
-          ${evidence.stopped ? 'Requests in this scope are stopped.' : ''}
-        </p>
-        <div class="advisory-actions">
-          <a href="/console/cost">Open Spend</a>
-          ${
-            evidence.can_edit
-              ? html`<a href="/console/settings/budgets">Edit limit</a>`
-              : nothing
-          }
-          ${this.renderDismiss(row)}
-        </div>`;
-    }
-    return html`<p class="facts">${row.detail}</p>`;
-  }
-
-  private renderDismiss(row: InboxRow): unknown {
-    if (!row.fingerprint) return nothing;
-    return html`<sl-button
-        size="small"
-        @click=${() => this.dismiss(row, 'expected')}
-        >Expected</sl-button
-      >
-      <sl-button size="small" @click=${() => this.dismiss(row, 'snoozed')}
-        >Snooze 7 days</sl-button
-      >
-      <sl-button size="small" @click=${() => this.dismiss(row, 'fixed')}
-        >Fixed</sl-button
-      >`;
-  }
-
   private renderBody(row: InboxRow): unknown {
     switch (row.kind) {
       case 'approvals':
@@ -876,36 +1119,69 @@ export class InboxView extends LitElement {
       case 'discoveries':
         return html`<inbox-discovery .row=${row}></inbox-discovery>`;
       default:
-        return this.renderAdvisory(row);
+        return html`<inbox-notice
+          .row=${row}
+          .permissions=${this.permissions ?? null}
+        ></inbox-notice>`;
     }
   }
 
   private renderRow(row: InboxRow): unknown {
     const open = this.expanded.has(row.id);
     const bodyId = `body-${row.id}`;
-    return html`<article data-id=${row.id} id=${`item-${row.id}`}>
-      <button
-        type="button"
-        class="row"
-        aria-expanded=${open ? 'true' : 'false'}
-        aria-controls=${bodyId}
-        @click=${() => this.toggle(row)}
-      >
-        <sl-icon
-          name=${KIND_ICON[row.kind] ?? 'circle'}
-          aria-hidden="true"
-        ></sl-icon>
-        <span>
-          <span class="title">${row.title}</span><br />
-          <span class="detail">${row.detail}</span>
-        </span>
-        <span class="meta">${rowMeta(row)}</span>
-        <sl-icon
-          class="chevron"
-          name="chevron-right"
-          aria-hidden="true"
-        ></sl-icon>
-      </button>
+    const pick = bulkKind(row);
+    const picked = this.selected.has(row.id);
+    return html`<article
+      data-id=${row.id}
+      id=${`item-${row.id}`}
+      class=${picked ? 'picked' : ''}
+    >
+      <div class="line">
+        ${
+          this.selecting
+            ? html`<span class="pick"
+                >${
+                  pick
+                    ? html`<input
+                        type="checkbox"
+                        .checked=${picked}
+                        aria-label=${`Select ${row.title}`}
+                        @change=${() => this.toggleSelected(row)}
+                      />`
+                    : nothing
+                }</span
+              >`
+            : nothing
+        }
+        <button
+          type="button"
+          class="row"
+          aria-expanded=${open ? 'true' : 'false'}
+          aria-controls=${bodyId}
+          @click=${() => this.toggle(row)}
+        >
+          <sl-icon
+            name=${KIND_ICON[row.kind] ?? 'circle'}
+            aria-hidden="true"
+          ></sl-icon>
+          <span>
+            ${
+              this.fresh.has(row.id)
+                ? html`<span class="dot" title="New since your last visit"
+                    ><span class="sr-only">New. </span></span
+                  >`
+                : nothing
+            }<span class="title">${row.title}</span><br />
+            <span class="detail">${row.detail}</span>
+          </span>
+          <span class="meta">${rowMeta(row)}</span>
+          <sl-icon
+            class="chevron"
+            name="chevron-right"
+            aria-hidden="true"
+          ></sl-icon>
+        </button>
+      </div>
       ${open ? html`<div class="body" id=${bodyId}>${this.renderBody(row)}</div>` : nothing}
     </article>`;
   }
@@ -1004,10 +1280,13 @@ export class InboxView extends LitElement {
             </div>`
           : nothing
       }
+      ${this.renderBulkBar(rows)}
       <div
         class="list"
         @keydown=${this.onKeydown}
         @inbox-decided=${() => this.onDecided()}
+        @inbox-notice-dismiss=${this.onNoticeDismiss}
+        @inbox-spend-alerts=${() => (this.spendAlerts = true)}
       >
         ${repeat(
           rows,
@@ -1074,19 +1353,29 @@ export class InboxView extends LitElement {
 
   render(): unknown {
     void this.tick;
-    const classic =
-      this.filters.kind === 'approvals' || !this.filters.kind
-        ? '/console/approvals?classic=1'
-        : '/console/attention?classic=1';
+    const waiting = this.filters.state === 'waiting';
+    const native = (this.pager?.rows ?? []).some(
+      (row) =>
+        typeof (row.evidence as { arguments?: Record<string, unknown> })
+          .arguments?._preloop_native_delivery_warning === 'string'
+    );
     return html`<div class="page">
-      ${this.renderHeader()} ${this.renderTabs()} ${this.renderFilters()}
+      ${this.renderHeader()} ${this.renderTabs()}
+      ${
+        waiting
+          ? html`<inbox-summary
+              mode="waiting"
+              ?native-warning=${native}
+            ></inbox-summary>`
+          : html`<inbox-summary mode="decided"></inbox-summary>`
+      }
+      ${this.renderFilters()}
       ${this.notice ? html`<div role="alert">${this.notice}</div>` : nothing}
-      ${this.renderDismissed()}
-      <p class="classic">
-        Statistics, delivery checks and bulk decisions are on the
-        <a href=${classic}>full list</a>.
-      </p>
-      ${this.renderList()}
+      ${this.renderDismissed()} ${this.renderList()}
+      <spend-outlier-settings-dialog
+        ?open=${this.spendAlerts}
+        @spend-outlier-settings-hide=${() => (this.spendAlerts = false)}
+      ></spend-outlier-settings-dialog>
     </div>`;
   }
 }
