@@ -12534,6 +12534,16 @@ paths:
       summary: Choices
       description: List the account's members, agents, clients and discovered tools.
       operationId: choices_api_v1_effective_access_choices_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: tools_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Tools Only
       responses:
         '200':
           description: Successful Response
@@ -12541,14 +12551,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Choices'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
         '401':
           description: Invalid or expired credential
         '403':
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
-      security:
-      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/flow-governor:
     get:
@@ -16758,6 +16772,42 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/KillSwitchStatus'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/account/kill-switch/preview:
+    post:
+      tags:
+      - Kill Switch
+      summary: Preview Recovery
+      description: Evaluate new work under a proposed recovery without lifting any
+        stop.
+      operationId: preview_recovery_api_v1_account_kill_switch_preview_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecoveryPreview'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DraftView'
         '422':
           description: Validation Error
           content:
@@ -65456,6 +65506,29 @@ components:
       - retention_days
       title: DiscoverySaltResponse
       description: The per-account hash salt and current inventory collection settings.
+    DraftCall:
+      properties:
+        tool_id:
+          type: string
+          maxLength: 600
+          minLength: 3
+          title: Tool Id
+        arguments:
+          additionalProperties: true
+          type: object
+          title: Arguments
+        schema_revision:
+          type: string
+          maxLength: 64
+          minLength: 64
+          title: Schema Revision
+      additionalProperties: false
+      type: object
+      required:
+      - tool_id
+      - schema_revision
+      title: DraftCall
+      description: A custom call cannot replace the verified subject or the draft.
     DraftRule:
       properties:
         tool:
@@ -65493,6 +65566,33 @@ components:
       - action
       title: DraftRule
       description: 'A rule as the client holds it: a suggestion or the user''s revision.'
+    DraftSample:
+      properties:
+        label:
+          type: string
+          title: Label
+        reason:
+          type: string
+          title: Reason
+        preview:
+          $ref: '#/components/schemas/PreviewView'
+        before:
+          anyOf:
+          - type: string
+            enum:
+            - allowed
+            - approval_required
+            - blocked
+            - indeterminate
+          - type: 'null'
+          title: Before
+      type: object
+      required:
+      - label
+      - reason
+      - preview
+      title: DraftSample
+      description: The same request evaluated against the current and proposed stops.
     DraftToolRule:
       properties:
         action:
@@ -65531,6 +65631,23 @@ components:
       - action
       title: DraftToolRule
       description: Unsaved rule with the same actions as a tool access rule.
+    DraftView:
+      properties:
+        samples:
+          items:
+            $ref: '#/components/schemas/DraftSample'
+          type: array
+          maxItems: 5
+          title: Samples
+        can_test_tools:
+          type: boolean
+          title: Can Test Tools
+      type: object
+      required:
+      - samples
+      - can_test_tools
+      title: DraftView
+      description: Only administrators can receive tool data or edit examples.
     DuplicateAccessRuleDetail:
       properties:
         code:
@@ -77546,6 +77663,24 @@ components:
       - name
       title: KeyGrant
       description: Submit the reviewed choices with the handle and fresh step-up.
+    KeySubject:
+      properties:
+        kind:
+          type: string
+          const: key
+          title: Kind
+        id:
+          type: string
+          format: uuid
+          title: Id
+      additionalProperties: false
+      type: object
+      required:
+      - kind
+      - id
+      title: KeySubject
+      description: Only the key's public identifier. The server resolves its owner
+        and set.
     KeywordListDefinition:
       properties:
         name:
@@ -84298,8 +84433,6 @@ components:
       description: Only badges shown by the picker.
     PreviewRequest:
       properties:
-        subject:
-          $ref: '#/components/schemas/Subject'
         tool_id:
           type: string
           maxLength: 600
@@ -84309,6 +84442,11 @@ components:
           additionalProperties: true
           type: object
           title: Arguments
+        subject:
+          anyOf:
+          - $ref: '#/components/schemas/Subject'
+          - $ref: '#/components/schemas/KeySubject'
+          title: Subject
         schema_revision:
           anyOf:
           - type: string
@@ -84339,8 +84477,8 @@ components:
           - type: 'null'
       type: object
       required:
-      - subject
       - tool_id
+      - subject
       title: PreviewRequest
       description: 'One caller, one tool, sample arguments and an optional proposal.
 
@@ -86539,6 +86677,51 @@ components:
       - recovery_codes
       title: RecoveryCodes
       description: New recovery codes, shown once and never returned by status.
+    RecoveryPreview:
+      properties:
+        expected_account_id:
+          type: string
+          format: uuid
+          title: Expected Account Id
+        expected_user_id:
+          type: string
+          format: uuid
+          title: Expected User Id
+        expected_activation:
+          additionalProperties:
+            type: string
+            format: date-time
+          propertyNames:
+            enum:
+            - gateway
+            - tools
+            - flows
+          type: object
+          title: Expected Activation
+        scopes:
+          items:
+            type: string
+            enum:
+            - gateway
+            - tools
+            - flows
+          type: array
+          maxItems: 3
+          minItems: 1
+          title: Scopes
+        call:
+          anyOf:
+          - $ref: '#/components/schemas/DraftCall'
+          - type: 'null'
+      additionalProperties: false
+      type: object
+      required:
+      - expected_account_id
+      - expected_user_id
+      - expected_activation
+      - scopes
+      title: RecoveryPreview
+      description: Compare a selection with the complete stop snapshot on screen.
     RefinalizeRequest:
       properties:
         dry_run:
@@ -92480,7 +92663,10 @@ components:
     SamplesRequest:
       properties:
         subject:
-          $ref: '#/components/schemas/Subject'
+          anyOf:
+          - $ref: '#/components/schemas/Subject'
+          - $ref: '#/components/schemas/KeySubject'
+          title: Subject
         tool_set_id:
           anyOf:
           - type: string

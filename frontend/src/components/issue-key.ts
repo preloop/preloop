@@ -375,7 +375,7 @@ export class IssueKey extends LitElement {
                         ? this.agent
                         : session.cache.scope.effectivePerson,
                     }}
-                    .keyBinding=${!!this.setId}
+                    .keyBinding=${true}
                     .assign=${!!this.setId}
                     .toolSetId=${this.setId}
                   ></what-this-allows>`
@@ -396,7 +396,7 @@ export class IssueKey extends LitElement {
                             <effective-access-preview
                               .fixedCaller=${true}
                               .subject=${{ kind: agent ? 'agent' : 'member', id: agent ? this.agent : session.cache.scope.effectivePerson }}
-                              .keyBinding=${!!this.setId}
+                              .keyBinding=${true}
                               .assign=${!!this.setId}
                               .toolSetId=${this.setId}
                             ></effective-access-preview>

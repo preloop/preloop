@@ -25,16 +25,23 @@ from preloop.services.subject_governance import (
 )
 
 
+def consent_consumed(db: Session, *, user: models.User, nonce: UUID) -> bool:
+    """Check a browser review without consuming it."""
+    return bool(
+        crud_audit_log.get_by_account(
+            db,
+            account_id=user.account_id,
+            action="oauth_consent_reviewed",
+            resource_id=str(nonce),
+            limit=1,
+        )
+    )
+
+
 def claim_consent(db: Session, *, user: models.User, nonce: UUID) -> bool:
     """Claim a browser review before calling the external code issuer."""
     crud_account.lock_for_update(db, account_id=user.account_id)
-    if crud_audit_log.get_by_account(
-        db,
-        account_id=user.account_id,
-        action="oauth_consent_reviewed",
-        resource_id=str(nonce),
-        limit=1,
-    ):
+    if consent_consumed(db, user=user, nonce=nonce):
         return False
     crud_audit_log.log_action(
         db,

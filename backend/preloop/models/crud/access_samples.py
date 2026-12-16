@@ -42,6 +42,9 @@ def recent_calls(
     principal_ids: list[str],
     since: datetime,
     limit: int = 20,
+    *,
+    principal_type: str,
+    key_id: UUID | None = None,
 ) -> list[RecentCall]:
     """Distinct tools a principal called since ``since``, newest first.
 
@@ -52,6 +55,8 @@ def recent_calls(
             member id, an agent id).
         since: Oldest call considered.
         limit: Most distinct tools returned.
+        principal_type: Distinguish an agent from a person with the same id.
+        key_id: Use only activity attributed to this issued credential.
 
     Returns:
         One row per (server, tool), ordered by recency then tool name.
@@ -70,7 +75,10 @@ def recent_calls(
             activity.activity_type == "tool_call",
             activity.timestamp >= since,
             activity.tool_name.is_not(None),
-            session.runtime_principal_id.in_(principal_ids),
+            activity.api_key_id == key_id
+            if key_id is not None
+            else (session.runtime_principal_type == principal_type)
+            & session.runtime_principal_id.in_(principal_ids),
         )
         .group_by(activity.server_name, activity.tool_name)
         .order_by(last.desc(), activity.tool_name, activity.server_name)
@@ -80,6 +88,41 @@ def recent_calls(
         RecentCall(server or "", tool, when)
         for server, tool, when in rows
         if tool is not None
+    ]
+
+
+def recent_client_calls(
+    db: Session, account_id: UUID, user_id: UUID, client_id: str, since: datetime
+) -> list[RecentCall]:
+    """Read only calls whose server-recorded caller identifies this exact app.
+
+    Session activity has no OAuth client id. Held calls can carry a verified
+    caller in rule context. Do not infer identity from summaries or arguments.
+    """
+    request = models.ApprovalRequest
+    caller = request.rule_context["tool_set_caller"]
+    last = func.max(request.requested_at).label("last")
+    rows = db.execute(
+        select(request.server_name, request.tool_name, last)
+        .where(
+            request.account_id == account_id,
+            request.requested_at >= since.replace(tzinfo=None),
+            request.server_name.is_not(None),
+            request.api_key_id.is_(None),
+            request.managed_agent_id.is_(None),
+            caller["user_id"].astext == str(user_id),
+            caller["client_id"].astext == client_id,
+            caller["agent_id"].astext.is_(None),
+            caller["api_key_id"].astext.is_(None),
+        )
+        .group_by(request.server_name, request.tool_name)
+        .order_by(last.desc(), request.tool_name, request.server_name)
+        .limit(20)
+    )
+    return [
+        RecentCall(server, tool, when)
+        for server, tool, when in rows
+        if server is not None
     ]
 
 

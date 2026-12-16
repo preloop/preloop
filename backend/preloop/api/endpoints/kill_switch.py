@@ -13,10 +13,17 @@ from datetime import UTC, datetime
 from typing import List
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
+from preloop.api.endpoints.effective_access import (
+    DraftCall,
+    DraftView,
+    draft_call,
+    draft_view,
+)
 from preloop.models import models
 from preloop.models.crud import (
     crud_account,
@@ -25,15 +32,18 @@ from preloop.models.crud import (
     crud_team,
     crud_team_role,
     crud_user_role,
+    tool_sets,
 )
 from preloop.models.db.session import get_db_session
 from preloop.models.models.account_halt import HALT_SCOPE_FLOWS, HALT_SCOPE_TOOLS
 from preloop.schemas.kill_switch import (
+    HaltScope,
     KillSwitchActivateRequest,
     KillSwitchDeactivateRequest,
     KillSwitchScopeState,
     KillSwitchStatus,
 )
+from preloop.services.draft_access import recovery_examples
 from preloop.services.key_reveal import require_person
 from preloop.services.kill_switch import invalidate_kill_switch_cache
 from preloop.services.runner_sessions import end_sessions_for_kill_switch
@@ -225,6 +235,71 @@ def activate_kill_switch(
         current_user.id,
     )
     return _status_response(db, current_user.account_id)
+
+
+class RecoveryPreview(BaseModel):
+    """Compare a selection with the complete stop snapshot on screen."""
+
+    model_config = ConfigDict(extra="forbid")
+    expected_account_id: UUID
+    expected_user_id: UUID
+    expected_activation: dict[HaltScope, datetime]
+    scopes: list[HaltScope] = Field(min_length=1, max_length=3)
+    call: DraftCall | None = None
+
+
+@router.post("/preview")
+@require_permission("manage_kill_switch")
+def preview_recovery(
+    payload: RecoveryPreview,
+    request: Request,
+    response: Response,
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> DraftView:
+    """Evaluate new work under a proposed recovery without lifting any stop."""
+    require_person(request, current_user)
+    _ensure_toggle_authorized(db, current_user)
+    if (
+        payload.expected_account_id != current_user.account_id
+        or payload.expected_user_id != current_user.id
+    ):
+        raise HTTPException(409, "The account changed. Review recovery again.")
+    if len(set(payload.scopes)) != len(payload.scopes):
+        raise HTTPException(422, "Choose each area once.")
+    halted = crud_account_halt.snapshot_for_account(
+        db, account_id=current_user.account_id
+    )["scopes"]
+    if (
+        halted.keys() != payload.expected_activation.keys()
+        or not set(payload.scopes).issubset(halted)
+        or any(
+            not row["activated_at"]
+            or datetime.fromisoformat(row["activated_at"])
+            != payload.expected_activation[area]
+            for area, row in halted.items()
+        )
+    ):
+        raise HTTPException(409, "The stop changed. Review recovery again.")
+    response.headers["Cache-Control"] = "no-store"
+    can_test = tool_sets.can_manage(db, current_user)
+    custom = draft_call(db, current_user, payload.call, can_test)
+    from preloop.api.auth.router import _resolve_user_permissions
+
+    permissions = _resolve_user_permissions(current_user, db) if not custom else None
+    try:
+        rows = recovery_examples(
+            db,
+            current_user,
+            active=set(halted),
+            can_start_flow=permissions is None or "execute_flows" in permissions,
+            selected=set(payload.scopes),
+            can_test_tools=can_test,
+            custom=custom,
+        )
+    except LookupError as exc:
+        raise HTTPException(404, "Example unavailable") from exc
+    return draft_view(db, current_user, rows, can_test)
 
 
 @router.post("/deactivate", response_model=KillSwitchStatus)

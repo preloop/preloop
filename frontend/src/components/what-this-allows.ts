@@ -33,7 +33,7 @@ import type {
  * them is stored.
  */
 export interface AllowsSubject {
-  kind: 'member' | 'agent' | 'client' | 'invitee';
+  kind: 'member' | 'agent' | 'client' | 'invitee' | 'key';
   id: string;
 }
 
@@ -392,7 +392,7 @@ export class WhatThisAllows extends LitElement {
   ];
 
   get scope(): AllowsScope {
-    if (this.invitee) return 'proposed';
+    if (this.invitee || this.keyBinding) return 'proposed';
     if (this.loaded.length) return this.loaded[0].preview.scope;
     return this.proposed || this.assign ? 'proposed' : 'saved';
   }
@@ -486,7 +486,17 @@ export class WhatThisAllows extends LitElement {
           typeof detail?.detail === 'string' ? detail.detail : ''
         );
       } else {
-        this.loaded = (await response.json()).samples ?? [];
+        const data = await response.json();
+        if (request !== this.request) return;
+        if (
+          this.keyBinding &&
+          (!Array.isArray(data.samples) ||
+            data.samples.some(
+              (row: AccessSample) => row.preview?.scope !== 'proposed'
+            ))
+        )
+          throw new Error('Could not verify the proposed key limits.');
+        this.loaded = data.samples ?? [];
         this.fresh = true;
         this.savedAt = new Date();
       }

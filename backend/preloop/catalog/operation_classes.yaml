@@ -102,6 +102,8 @@
   activate_kill_switch_api_v1_account_kill_switch_activate_post
 - H POST /api/v1/account/kill-switch/deactivate
   deactivate_kill_switch_api_v1_account_kill_switch_deactivate_post
+- H POST /api/v1/account/kill-switch/preview
+  preview_recovery_api_v1_account_kill_switch_preview_post
 - R GET /api/v1/account/kill-switch/status
   get_kill_switch_status_api_v1_account_kill_switch_status_get
 - R GET /api/v1/account/member-visibility

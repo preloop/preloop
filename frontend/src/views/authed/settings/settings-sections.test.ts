@@ -29,6 +29,7 @@ import type { IssueKey } from '../../../components/issue-key';
 import './emergency-view';
 import './security-view';
 import './api-keys-view';
+import './api-key-view';
 import type { ApiKeysView } from './api-keys-view';
 import { keyFacts } from './key-facts';
 import type { ApiKey } from '../../../types';
@@ -277,7 +278,7 @@ describe('Settings in the new console', () => {
               read_only: true,
               preview: {
                 outcome: 'allowed',
-                scope: 'saved',
+                scope: 'proposed',
                 controlling: null,
                 stages: [],
                 assignments: [],
@@ -308,12 +309,16 @@ describe('Settings in the new console', () => {
     const block = root.querySelector('what-this-allows');
     expect(block).to.exist;
     await waitUntil(() => samples.length === 1);
-    expect(samples[0]).to.eql({ subject: { kind: 'member', id: 'member' } });
+    expect(samples[0]).to.eql({
+      subject: { kind: 'member', id: 'member' },
+      key_binding: true,
+    });
     await waitUntil(
       () =>
         !!block!.shadowRoot?.querySelector('li[data-tool="server/list_items"]')
     );
     expect(block!.shadowRoot!.textContent).not.to.contain('Test a call');
+    expect(block!.shadowRoot!.textContent).to.contain('Proposed');
     el.sets = [
       {
         id: 'limited',
@@ -347,11 +352,95 @@ describe('Settings in the new console', () => {
     expect(samples).to.have.length(2);
   });
 
+  it('discards a saved result returned for a proposed key', async () => {
+    sinon.stub(window, 'fetch').callsFake(async () =>
+      response({
+        samples: [
+          {
+            tool_id: 'server/list_items',
+            preview: { scope: 'saved', outcome: 'allowed' },
+          },
+        ],
+      })
+    );
+    const el = await fixture<IssueKey>(html`<issue-key></issue-key>`);
+    el.show();
+    await el.updateComplete;
+    const scope = el.shadowRoot!.querySelector<HTMLSelectElement>(
+      'sl-select[label=Access]'
+    )!;
+    scope.value = 'write';
+    scope.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    const block = el.shadowRoot!.querySelector('what-this-allows')!.shadowRoot!;
+    await waitUntil(() => !!block.querySelector('[role=alert]'));
+    expect(block.querySelector('li[data-tool]')).to.equal(null);
+    cache.dispose();
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('what-this-allows')).to.equal(null);
+  });
+
+  it('uses the issued key alone for saved examples and drops them on access loss', async () => {
+    const calls: unknown[] = [];
+    sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      const path = String(input);
+      if (path.endsWith('/api-keys/sample'))
+        return response({
+          id: 'sample',
+          name: 'Tool calls',
+          created_at: '2026-01-02T03:04:05Z',
+          scopes: ['mcp:read', 'mcp:write'],
+          tool_set_id: 'limited',
+        });
+      if (path.endsWith('/sample/governance')) return response({ config: {} });
+      if (path.includes('/budget/directory'))
+        return response({ items: [], matched: 0, total: 0, next_cursor: null });
+      if (path.includes('/gateway-usage/summary')) return response(null);
+      if (path.endsWith('/effective-access/samples')) {
+        calls.push(JSON.parse(String(init?.body)));
+        return response({ samples: [] });
+      }
+      if (path.endsWith('/features')) return response({ features: {} });
+      return response([]);
+    });
+    const el = await fixture(
+      html`<api-key-view
+        .location=${{ params: { keyId: 'sample' } }}
+      ></api-key-view>`
+    );
+    await waitUntil(() => calls.length > 0);
+    expect(calls).to.eql([{ subject: { kind: 'key', id: 'sample' } }]);
+    const block = el.shadowRoot!.querySelector('what-this-allows')!;
+    await waitUntil(
+      () => !!block.shadowRoot?.querySelector('effective-access-preview')
+    );
+    expect(block.shadowRoot!.textContent).to.contain('Saved');
+    cache.dispose();
+    await waitUntil(() => !el.shadowRoot!.querySelector('what-this-allows'));
+  });
+
   it('shows pending stops, starts with no selection and resumes only the reviewed gateway', async () => {
     const activated_at = '2026-01-02T03:04:05Z';
     let areas = ['gateway', 'tools', 'flows'];
     const requests: Record<string, unknown>[] = [];
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      if (String(input).endsWith('/kill-switch/preview')) {
+        return response({
+          can_test_tools: false,
+          samples: [
+            {
+              label: 'Model request',
+              reason: 'gateway',
+              before: 'blocked',
+              preview: {
+                scope: 'proposed',
+                outcome: 'indeterminate',
+                unknowns: [],
+              },
+            },
+          ],
+        });
+      }
       if (String(input).endsWith('/deactivate')) {
         requests.push(JSON.parse(String(init?.body)));
         areas = ['tools', 'flows'];
@@ -412,6 +501,7 @@ describe('Settings in the new console', () => {
   });
 
   it('clears recovery choices when a different stop replaces the first', async () => {
+    sinon.stub(window, 'fetch').callsFake(async () => response({}, 503));
     const status = (operation_id: string) => ({
       account_id: 'account',
       active: true,
