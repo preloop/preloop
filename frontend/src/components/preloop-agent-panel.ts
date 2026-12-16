@@ -422,6 +422,8 @@ export class PreloopAgentPanel extends LitElement {
         background: var(--console-surface);
         border-left: 1px solid var(--console-hairline);
         color: var(--console-body-color, inherit);
+        font-size: var(--console-text-body);
+        line-height: 1.45;
         transform: translateX(0);
       }
       aside[data-layout='overlay'] {
@@ -966,12 +968,14 @@ export class PreloopAgentPanel extends LitElement {
             <div class="eyebrow">
               You${message.input_source === 'voice' ? ' · dictated' : ''}
             </div>
-            <p class="words">${message.text}</p>
+            <p class="words" .textContent=${message.text}></p>
             ${
               message.answer
-                ? html`<p class="answer" data-testid="agent-answer">
-                    ${message.answer}
-                  </p>`
+                ? html`<p
+                    class="answer"
+                    data-testid="agent-answer"
+                    .textContent=${message.answer}
+                  ></p>`
                 : message.status === 'pending'
                   ? html`<p class="answer pending">Working…</p>`
                   : nothing
