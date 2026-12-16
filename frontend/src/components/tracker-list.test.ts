@@ -168,6 +168,36 @@ describe('TrackerList', () => {
     await el.updateComplete;
   });
 
+  it('sends the same soft delete as Disconnect only after confirmation', async () => {
+    const deletions: string[] = [];
+    fetchStub.callsFake(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'DELETE') deletions.push(String(url));
+      return Response.json(deletions.length ? [] : [mockTrackers[0]]);
+    });
+    const list = await fixture<TrackerList>(
+      html`<tracker-list></tracker-list>`
+    );
+    const root = list.shadowRoot!;
+    const remove = () =>
+      root
+        .querySelector('resource-actions')
+        ?.shadowRoot?.querySelector<HTMLElement>('[data-action="delete"]');
+    await waitUntil(() => !!remove());
+    remove()!.click();
+    await list.updateComplete;
+    expect(deletions).to.be.empty;
+    expect(root.querySelector('sl-dialog[open]')?.textContent).to.include(
+      mockTrackers[0].name
+    );
+    root
+      .querySelector<HTMLElement>(
+        'sl-dialog[open] sl-button[variant="danger"]'
+      )!
+      .click();
+    await waitUntil(() => deletions.length > 0);
+    expect(deletions).to.deep.equal(['/api/v1/trackers/tracker-1']);
+  });
+
   it('renders tracker items when data is loaded', async () => {
     fetchStub.resolves(
       new Response(JSON.stringify(mockTrackers), {

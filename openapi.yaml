@@ -36333,10 +36333,13 @@ paths:
         \nCoverage is guidance: the enable call reserves events atomically and is\
         \ the\nonly authority. Reviewers the caller cannot see are counted, not named.\n\
         \nArgs:\n    db: Database session.\n    tracker_id: Tracker of the repositories.\n\
-        \    ai_model_id: Selected reviewer model.\n    response: For private cache\
+        \    ai_model_id: Selected reviewer model.\n    candidate_id: Up to 50 model\
+        \ choices to check before selecting one.\n    response: For private cache\
         \ controls.\n    project_id: Repositories to check, at most 100.\n    trigger:\
         \ ``opened`` or ``updates`` (opened and later changes).\n    current_user:\
-        \ Caller.\n\nReturns:\n    ``repositories`` with their coverage and an ``estimate``."
+        \ Caller.\n\nReturns:\n    ``repositories`` with their coverage and an ``estimate``.\
+        \ A candidate-only\n    request returns ``choices`` keyed by eligible model\
+        \ ID with a current\n    estimate, or null when the caller cannot see costs."
       operationId: read_review_coverage_api_v1_flows_review_setup_coverage_get
       security:
       - bearerAuth: []
@@ -36366,6 +36369,16 @@ paths:
             type: string
             format: uuid
           title: Project Id
+      - name: candidate_id
+        in: query
+        required: false
+        schema:
+          type: array
+          items:
+            type: string
+            format: uuid
+          maxItems: 50
+          title: Candidate Id
       - name: trigger
         in: query
         required: false

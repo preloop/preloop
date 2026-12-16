@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 from dataclasses import asdict
 from typing import Any
 from uuid import UUID
@@ -15,6 +16,7 @@ from sqlalchemy.orm import Session
 from preloop.models import models
 from preloop.models.crud import crud_account, crud_tracker
 from preloop.models.crud.tracker import visible_project
+from preloop.schemas.ai_model_pricing import AIModelPricingResponse
 from preloop.services import effective_access as access
 from preloop.services.action_catalogue import definitions
 from preloop.services.review_publication import (
@@ -438,85 +440,145 @@ async def repair_check(
     return result
 
 
-def reviewer_price(
-    db: Session, user: models.User, model_id: UUID
-) -> tuple[models.AIModel, Any]:
-    """Enforce the same hosted, priced Responses model choices on both reads and writes."""
-    from preloop.models.crud import crud_ai_model
-    from preloop.services.ai_model_pricing import get_effective_pricing
-    from preloop.services.hosted_spend_guard import hosted_model_selectable
-    from preloop.services.model_executor_eligibility import model_executor_eligibility
+def _supports_review(model: models.AIModel) -> bool:
+    """Check the protocol required by the hosted reviewer."""
+    meta = model.meta_data or {}
+    if not isinstance(meta, dict):
+        return False
+    gateway = meta.get("gateway") or {}
+    if not isinstance(gateway, dict):
+        return False
+    provider = model.provider_name.strip().lower()
+    native = gateway.get("responses_api", meta.get("responses_api")) == "native"
+    return (
+        gateway.get("enabled") is True
+        or provider == "openai"
+        or (native and provider in {"openai-codex", "openai-compatible", "custom"})
+    )
 
+
+def _complete_quote(quote: AIModelPricingResponse) -> bool:
+    """Accept zero, but never silently substitute zero for a missing token rate."""
+    rates = quote.price
+    if (
+        quote.source == "none"
+        or len(quote.currency or "") != 3
+        or not quote.currency.isascii()
+        or not quote.currency.isalpha()
+        or any(
+            not math.isfinite(price) or price < 0
+            for price in rates.model_dump(exclude_none=True).values()
+        )
+    ):
+        return False
+    if rates.input_per_1m is not None or rates.output_per_1m is not None:
+        return rates.input_per_1m is not None and rates.output_per_1m is not None
+    return rates.blended_per_1m is not None or (
+        rates.request_price is not None and rates.cached_input_per_1m is None
+    )
+
+
+def _reviewers(
+    db: Session,
+    user: models.User,
+    ids: list[UUID],
+) -> dict[str, tuple[models.AIModel, AIModelPricingResponse]]:
+    """Apply identical visibility, execution and price checks to choices and saves."""
+    from preloop.models.crud import crud_ai_model
+    from preloop.plugins.account_hooks import VISIBLE_AI_MODEL, filter_viewable
+    from preloop.services.ai_model_pricing import get_effective_pricing_bulk
     from preloop.services.built_in_models import (
         built_in_models_enabled,
         is_available_built_in_model,
     )
-    from preloop.plugins.account_hooks import VISIBLE_AI_MODEL, filter_viewable
+    from preloop.services.hosted_spend_guard import hosted_model_selectable
+    from preloop.services.model_executor_eligibility import model_executor_eligibilities
 
-    model = crud_ai_model.get(db, id=model_id)
-    if (
-        model is None
-        or not (
-            (
-                model.account_id == user.account_id
-                and filter_viewable(db, user, VISIBLE_AI_MODEL, [model])
-            )
-            or (
-                model.account_id is None
-                and built_in_models_enabled()
-                and is_available_built_in_model(model)
-            )
+    rows = crud_ai_model.get_by_ids(db, ids).values()
+    visible = list(
+        filter_viewable(
+            db,
+            user,
+            VISIBLE_AI_MODEL,
+            [row for row in rows if row.account_id == user.account_id],
         )
-        or model.model_kind != "llm"
-        or not hosted_model_selectable(model)
-        or not model_executor_eligibility(db, model, user)["hosted"].eligible
-    ):
-        raise HTTPException(422, "Add a model available for hosted review.")
-    meta = model.meta_data or {}
-    gateway = meta.get("gateway") or {}
-    provider = model.provider_name.strip().lower()
-    native = gateway.get("responses_api", meta.get("responses_api")) == "native"
-    if not (
-        gateway.get("enabled")
-        or provider == "openai"
-        or (native and provider in {"openai-codex", "openai-compatible", "custom"})
-    ):
-        raise HTTPException(422, "Choose a model with Responses API or gateway access.")
-    quote = get_effective_pricing(db, account_id=user.account_id, ai_model=model)
-    rates = quote.price
-    if (
-        len(quote.currency or "") != 3
-        or not quote.currency.isascii()
-        or not quote.currency.isalpha()
-    ):
-        raise HTTPException(422, "Choose a model priced in a known currency.")
-    if quote.source == "none" or (
-        rates.blended_per_1m is None
-        and (rates.input_per_1m is None or rates.output_per_1m is None)
-        and rates.request_price is None
-    ):
-        raise HTTPException(
-            422, "This model has no complete price. Choose a priced model."
+    )
+    if built_in_models_enabled():
+        visible.extend(
+            row
+            for row in rows
+            if row.account_id is None and is_available_built_in_model(row)
         )
-    return model, quote
+    candidates = [
+        model
+        for model in visible
+        if model.model_kind == "llm"
+        and hosted_model_selectable(model)
+        and _supports_review(model)
+    ]
+    grants = model_executor_eligibilities(db, candidates, user)
+    eligible = [
+        model for model in candidates if grants[str(model.id)]["hosted"].eligible
+    ]
+    prices = get_effective_pricing_bulk(
+        db, account_id=user.account_id, ai_models=eligible
+    )
+    return {
+        str(model.id): (model, prices[str(model.id)])
+        for model in eligible
+        if _complete_quote(prices[str(model.id)])
+    }
 
 
-def estimate(
-    db: Session, user: models.User, preset: models.Flow, quote: Any
-) -> dict[str, Any]:
-    """Reprice complete, visible reviewer attempts at today's selected model rates."""
+def reviewer_price(
+    db: Session, user: models.User, model_id: UUID
+) -> tuple[models.AIModel, AIModelPricingResponse]:
+    """Revalidate the selected registration and current price before use."""
+    selection = _reviewers(db, user, [model_id]).get(str(model_id))
+    if not selection:
+        raise HTTPException(422, "Choose a priced model available for hosted review.")
+    return selection
+
+
+def _attempts(db: Session, user: models.User, preset: models.Flow) -> list[Any]:
+    """Read usage only from visible reviewer flows in the caller's account."""
     from preloop.models.crud import review_scope
     from preloop.plugins.account_hooks import VISIBLE_FLOW, filter_viewable
 
-    from preloop.services.work_selection import holds_permission
-
-    if not holds_permission(db, user, "view_cost"):
-        return {"per_review": None, "samples": 0, "basis": "Cost access required."}
     flows = review_scope.flows_from_preset(
         db, account_id=user.account_id, preset_id=preset.id
     )
     ids = [row.id for row in filter_viewable(db, user, VISIBLE_FLOW, flows)]
-    attempts = review_scope.comparable_usage(db, user.account_id, ids)
+    return review_scope.comparable_usage(db, user.account_id, ids)
+
+
+def reviewer_choices(
+    db: Session, user: models.User, preset: models.Flow, ids: list[UUID]
+) -> dict[str, Any]:
+    """Return only eligible IDs, with a price when the caller can see costs."""
+    from preloop.services.work_selection import holds_permission
+
+    eligible = _reviewers(db, user, ids)
+    if not eligible or not holds_permission(db, user, "view_cost"):
+        return dict.fromkeys(eligible)
+    attempts = _attempts(db, user, preset)
+    return {
+        key: _quoted_estimate(attempts, quote) for key, (_, quote) in eligible.items()
+    }
+
+
+def estimate(
+    db: Session,
+    user: models.User,
+    preset: models.Flow,
+    quote: AIModelPricingResponse | None,
+) -> dict[str, Any]:
+    """Reprice complete, visible reviewer attempts at the selected model's rates."""
+    from preloop.services.work_selection import holds_permission
+
+    if not holds_permission(db, user, "view_cost"):
+        return {"per_review": None, "samples": 0, "basis": "Cost access required."}
+    attempts = _attempts(db, user, preset)
     if quote is None:
         # Legacy callers request coverage before selecting a model.
         costs = [
@@ -533,46 +595,51 @@ def estimate(
                 else "Estimate unavailable. No fully priced reviews to compare."
             ),
         }
+    return _quoted_estimate(attempts, quote)
+
+
+def _quoted_estimate(
+    attempts: list[Any], quote: AIModelPricingResponse
+) -> dict[str, Any]:
+    """Use complete attempts on one registration, or show the actual unit price."""
     prices = []
     rate = quote.price
+    input_rate = (
+        rate.input_per_1m if rate.input_per_1m is not None else rate.blended_per_1m
+    )
+    output_rate = (
+        rate.output_per_1m if rate.output_per_1m is not None else rate.blended_per_1m
+    )
     for attempt in attempts:
         if (
             not attempt.requests
-            or attempt.inputs != attempt.requests
-            or attempt.outputs != attempt.requests
+            or attempt.status == "FAILED"
+            or attempt.incomplete
+            or attempt.models != 1
+            or attempt.model_id != quote.ai_model_id
         ):
             continue
-        cached = min(attempt.cached or 0, attempt.prompt)
-        input_rate = (
-            rate.input_per_1m
-            if rate.input_per_1m is not None
-            else rate.blended_per_1m or 0
-        )
-        output_rate = (
-            rate.output_per_1m
-            if rate.output_per_1m is not None
-            else rate.blended_per_1m or 0
-        )
-        cached_rate = (
-            rate.cached_input_per_1m
-            if rate.cached_input_per_1m is not None
-            else input_rate
-        )
-        prices.append(
-            (
+        price = (rate.request_price or 0) * attempt.requests
+        if input_rate is not None and output_rate is not None:
+            if (
+                attempt.inputs != attempt.requests
+                or attempt.outputs != attempt.requests
+            ):
+                continue
+            cached = attempt.cached or 0
+            cached_rate = rate.cached_input_per_1m
+            price += (
                 (attempt.prompt - cached) * input_rate
-                + cached * cached_rate
+                + cached * (input_rate if cached_rate is None else cached_rate)
                 + attempt.completion * output_rate
-            )
-            / 1e6
-            + (rate.request_price or 0) * attempt.requests
-        )
+            ) / 1e6
+        prices.append(price)
     basis = (
-        f"Current model price applied to {len(prices)} of {len(attempts)} recent reviews with complete token counts."
+        f"Current prices for this model applied to {len(prices)} complete "
+        f"attempt{'s' if len(prices) != 1 else ''} from {len(attempts)} recent "
+        f"reviewer run{'s' if len(attempts) != 1 else ''}."
         if prices
-        else "Estimate unavailable. No recent reviews have complete token counts."
-        if attempts
-        else "Estimate unavailable. No recent reviews to compare."
+        else "No complete attempts with this model in recent visible reviewer runs."
     )
     return {
         "per_review": sum(prices) / len(prices) if prices else None,
@@ -580,6 +647,7 @@ def estimate(
         "attempts": len(attempts),
         "basis": basis,
         "currency": quote.currency,
+        "rate": rate.model_dump(exclude_none=True),
         "low": min(prices, default=None),
         "high": max(prices, default=None),
     }

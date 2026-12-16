@@ -1,5 +1,6 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
 import {
@@ -12,7 +13,7 @@ import './tracker-detail-view';
 import { trackerRoute } from '../../console-loading';
 import './tracker-work';
 import '../../components/add-tracker-modal';
-import { callerPath, root, safeSubject } from './tracker-work-data';
+import { callerPath, readDetail, root, safeSubject } from './tracker-work-data';
 import type { AddTrackerModal } from '../../components/add-tracker-modal';
 import type { TrackerWork } from './tracker-work';
 
@@ -76,6 +77,7 @@ describe('Tracker work in the new console', () => {
       });
   });
   afterEach(() => {
+    resetConfirmDialogForTests();
     resetRunPresetDialogForTests();
     setConsoleSession(null);
     localStorage.removeItem('accessToken');
@@ -260,6 +262,7 @@ describe('Tracker work in the new console', () => {
               {
                 ...rows[0],
                 state: 'verified',
+                verified: 1,
                 is_valid: false,
                 last_validation: '2026-01-01',
                 authorization_state: 'reconnect_required',
@@ -273,8 +276,182 @@ describe('Tracker work in the new console', () => {
     );
     await waitUntil(() => !!button(page, 'Reconnect'));
     expect(page.shadowRoot!.textContent).to.contain('Last check failed');
-    expect(page.shadowRoot!.textContent).to.contain('Verified');
+    expect(page.shadowRoot!.textContent).to.contain('Hooks: 1 of 1 verified');
     expect(button(page, 'Sync now')).to.be.undefined;
+  });
+
+  it('removes actions and tabs on unavailable trackers, even after a cached hit', async () => {
+    history.replaceState({}, '', root + '/example?tab=connection');
+    await readDetail(cache, 'example', '').refresh;
+    let refuse!: () => void;
+    request.callsFake(
+      async () =>
+        new Promise((resolve) => {
+          refuse = () => resolve(json({}, 404));
+        })
+    );
+    const page = await fixture<TrackerWork>(
+      html`<tracker-work tracker="example" page="tracker"></tracker-work>`
+    );
+    await waitUntil(() => document.title.includes('Example') && !!refuse);
+    expect(!!page.shadowRoot!.querySelector('nav')).to.be.true;
+    refuse();
+    await waitUntil(() => !!page.shadowRoot!.querySelector('[role=alert]'));
+    expect(!!page.shadowRoot!.querySelector('nav, .primary')).to.be.false;
+    expect(button(page, 'Retry')).to.exist;
+    expect(document.title).to.contain('Tracker unavailable');
+  });
+
+  it('connects scoped hook totals, repository evidence and keyboard tabs', async () => {
+    history.replaceState({}, '', root + '/example');
+    request.callsFake(async (url: string) => {
+      if (url.includes('count=true')) return json({ matched: 2, total: 2 });
+      if (url.includes('projects=true'))
+        return json({
+          items: [
+            {
+              id: 'api',
+              name: 'api',
+              state: 'verified',
+              delivered_at: '2026-01-01',
+            },
+            {
+              id: 'web',
+              name: 'web',
+              state: 'registered',
+              subscription: 'registered',
+            },
+          ],
+        });
+      return json({
+        items: [{ ...rows[0], id: 'example', projects: 2, verified: 1 }],
+      });
+    });
+    const page = await fixture<TrackerWork>(
+      html`<tracker-work tracker="example" page="tracker"></tracker-work>`
+    );
+    const ui = page.shadowRoot!;
+    const lines = () =>
+      ui
+        .querySelector('console-windowed-list')
+        ?.shadowRoot?.querySelectorAll('tracker-work-line');
+    await waitUntil(() => lines()?.length === 2);
+    expect(ui.textContent).to.include('Hooks: 1 of 2 verified');
+    expect(lines()![0].shadowRoot!.textContent).to.include(
+      'Verified: event received'
+    );
+    expect(lines()![1].shadowRoot!.textContent).to.include(
+      'Registered, no event received yet'
+    );
+    expect(document.title).to.contain('Example');
+    const tabs = ui.querySelectorAll<HTMLElement>('[role=tab]');
+    expect(tabs).to.have.length(4);
+    tabs[0].focus();
+    for (const [key, index] of [
+      ['ArrowLeft', 3],
+      ['Home', 0],
+      ['ArrowRight', 1],
+      ['End', 3],
+    ] as const) {
+      ui.activeElement!.dispatchEvent(
+        new KeyboardEvent('keydown', { key, bubbles: true })
+      );
+      expect(ui.activeElement === tabs[index]).to.be.true;
+    }
+    cache.dispose();
+    await page.updateComplete;
+    expect(document.title).not.to.contain('Example');
+    expect(!!ui.querySelector('nav')).to.be.false;
+  });
+
+  it('confirms impact, uses the legacy soft delete, then checks removal', async () => {
+    history.replaceState({}, '', root + '/example?tab=connection');
+    const deleted: string[] = [];
+    const go = sinon.stub(Router, 'go');
+    request.callsFake(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'DELETE') deleted.push(url);
+      if (url.includes('count=true')) return json({ matched: 0, total: 0 });
+      return json({
+        items: [
+          {
+            ...rows[0],
+            id: 'example',
+            flows: [{ id: 'one', name: 'Review changes' }],
+          },
+        ],
+      });
+    });
+    const page = await fixture<TrackerWork>(
+      html`<tracker-work tracker="example" page="tracker"></tracker-work>`
+    );
+    await waitUntil(() => !!button(page, 'Disconnect'));
+    const action = button(page, 'Disconnect')!;
+    expect(action.matches('.plain:last-child')).to.be.true;
+    action.click();
+    const dialog = () => document.querySelector('confirm-dialog')?.shadowRoot;
+    await waitUntil(() => !!dialog()?.querySelector('.detail'));
+    expect(dialog()!.textContent).to.include('Review changes');
+    expect(deleted).to.be.empty;
+    dialog()!
+      .querySelector<HTMLElement>('[data-testid=confirm-dialog-confirm]')!
+      .click();
+    await waitUntil(() => go.called);
+    expect(deleted).to.have.length(1);
+    expect(deleted[0]).to.match(/\/trackers\/example$/);
+    expect(request.lastCall.args[0]).to.include(
+      'tracker_id=example&count=true'
+    );
+  });
+
+  it('does not disconnect after the identity changes during confirmation', async () => {
+    history.replaceState({}, '', root + '/example?tab=connection');
+    request.callsFake(async () =>
+      json({ items: [{ ...rows[0], id: 'example', flows: [] }] })
+    );
+    const page = await fixture<TrackerWork>(
+      html`<tracker-work tracker="example" page="tracker"></tracker-work>`
+    );
+    await waitUntil(() => !!button(page, 'Disconnect'));
+    button(page, 'Disconnect')!.click();
+    const confirm = () =>
+      document
+        .querySelector('confirm-dialog')
+        ?.shadowRoot?.querySelector<HTMLElement>(
+          '[data-testid=confirm-dialog-confirm]'
+        );
+    await waitUntil(() => !!confirm());
+    setConsoleSession(null);
+    await page.updateComplete;
+    expect(!!confirm()).to.be.false;
+    expect(!!button(page, 'Disconnect')).to.be.false;
+    expect(request.getCalls().some((c) => c.args[1]?.method === 'DELETE')).to.be
+      .false;
+  });
+
+  it('keeps the Jira signing secret out of the connection page', async () => {
+    history.replaceState({}, '', root + '/example?tab=connection');
+    request.callsFake(async (url: string) =>
+      url.includes('/work/trackers')
+        ? json({ items: [{ ...rows[0], id: 'example', tracker_type: 'jira' }] })
+        : json({
+            jira_manual_webhook: {
+              url: 'https://example.com/webhook',
+              secret: 'synthetic-value',
+              events: ['update'],
+            },
+          })
+    );
+    const page = await fixture<TrackerWork>(
+      html`<tracker-work tracker="example" page="tracker"></tracker-work>`
+    );
+    await waitUntil(() => !!button(page, 'Show Jira webhook setup'));
+    button(page, 'Show Jira webhook setup')!.click();
+    await waitUntil(() => !!button(page, 'Hide setup'));
+    expect(page.shadowRoot!.textContent).not.to.include('synthetic-value');
+    expect(button(page, 'Copy signing secret')).to.exist;
+    cache.dispose();
+    await page.updateComplete;
+    expect(!!button(page, 'Copy signing secret')).to.be.false;
   });
 
   it('updates reused leaves for tabs and restores Projects on Back', async () => {
@@ -386,17 +563,39 @@ describe('Tracker work in the new console', () => {
     const modal = page.shadowRoot!.querySelector(
       'add-tracker-modal'
     ) as AddTrackerModal;
-    for (const label of [
-      'App hooks',
-      'GitLab',
-      'Maintainer',
-      'Azure DevOps',
-      'Edit subscriptions',
-      'Bitbucket',
-      'Data Center',
-      'Jira',
-    ])
-      expect(modal.shadowRoot!.textContent).to.include(label);
+    const ui = modal.shadowRoot!;
+    const provider = ui.querySelector<HTMLSelectElement>('[name=type]')!;
+    const hint = () => ui.querySelector('.rights')?.textContent;
+    expect(hint()).to.contain('App hooks');
+    expect(hint()).not.to.contain('Maintainer');
+    expect(!!ui.querySelector('[name=url]')).to.be.false;
+    expect(provider.textContent).to.contain('Edit subscriptions');
+    for (const [kind, right] of [
+      ['gitlab', 'Maintainer'],
+      ['azure_devops', 'Edit subscriptions'],
+      ['bitbucket', 'webhook'],
+      ['jira', 'site admin'],
+    ] as const) {
+      provider.value = kind;
+      provider.dispatchEvent(new Event('sl-change'));
+      await modal.updateComplete;
+      expect(hint()).to.include(right);
+      expect(hint()).not.to.include('App hooks');
+      if (kind === 'gitlab') {
+        const toggle =
+          ui.querySelector<HTMLInputElement>('[name=self-hosted]')!;
+        toggle.checked = true;
+        toggle.dispatchEvent(new Event('sl-change'));
+        await modal.updateComplete;
+        expect(
+          ui.querySelector<HTMLInputElement>('[name=url]')!.value
+        ).to.equal('');
+        toggle.checked = false;
+        toggle.dispatchEvent(new Event('sl-change'));
+        await modal.updateComplete;
+        expect(!!ui.querySelector('[name=url]')).to.be.false;
+      }
+    }
     modal.closeModal();
     await waitUntil(() => !page.shadowRoot!.querySelector('add-tracker-modal'));
     expect(connect.matches(':focus')).to.equal(true);
@@ -1003,7 +1202,7 @@ describe('Tracker work in the new console', () => {
       modal.shadowRoot!.textContent!.includes('Use while waiting')
     );
     expect(modal.shadowRoot!.textContent).to.contain(
-      'Waiting for the first event'
+      'Registered, no event received yet'
     );
     expect(modal.shadowRoot!.textContent).not.to.contain('Connection verified');
     expect(addTracker.callCount).to.equal(1);

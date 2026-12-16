@@ -1352,8 +1352,8 @@ actions:
     required: [tracker_id, project_id, ai_model_id, request_id, rights_confirmed, plan_digest]
     additionalProperties: false
   preview:
-    sentence: '{reviewer} will read and comment on new pull requests in {repositories}
-      using {model} at {estimate}.'
+    sentence: '{reviewer} will request the diff and try to post comments on matching
+      pull requests in {repositories} using {model} at {estimate}.'
     what_this_allows: true
   held_for_agent: false
   addable: true

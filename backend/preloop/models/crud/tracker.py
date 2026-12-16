@@ -721,6 +721,11 @@ def tracker_work(
         visible = visible.filter(t.id == tracker_id)
     visible = visible.outerjoin(h, and_(h.project_id == p.id, h.tracker_id == t.id))
     name = func.coalesce(func.nullif(p.slug, ""), p.name)
+    status = case(
+        (h.subscription.in_(["manual", "denied"]), h.subscription),
+        (h.delivered_at.is_not(None), "verified"),
+        else_=func.coalesce(h.subscription, "pending"),
+    )
     if projects:
         issue_count = (
             select(func.count(i.id))
@@ -731,11 +736,6 @@ def tracker_work(
             )
             .correlate(p, t)
             .scalar_subquery()
-        )
-        status = case(
-            (h.subscription.in_(["manual", "denied"]), h.subscription),
-            (h.delivered_at.is_not(None), "verified"),
-            else_=func.coalesce(h.subscription, "pending"),
         )
         total = visible.with_entities(
             p.id,
@@ -788,7 +788,7 @@ def tracker_work(
                 func.max(o.last_polling_update).label("synced"),
                 func.max(h.checked_at).label("checked_at"),
                 func.max(h.delivered_at).label("delivered_at"),
-                func.count(h.delivered_at).label("verified"),
+                func.count(p.id).filter(status == "verified").label("verified"),
                 func.count(h.id)
                 .filter(h.subscription.in_(["manual", "denied"]))
                 .label("manual"),
@@ -840,6 +840,7 @@ def tracker_work(
                 s.checked_at,
                 s.delivered_at,
                 func.coalesce(s.projects, 0).label("projects"),
+                func.coalesce(s.verified, 0).label("verified"),
                 status.label("state"),
             )
             .outerjoin(summary, t.id == s.tracker_id)

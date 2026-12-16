@@ -16,6 +16,8 @@ export interface ConfirmDialogOptions {
   content?: HTMLElement;
   /** Nested shadow DOM hides the actual trigger from document.activeElement. */
   returnFocusOnCancel?: HTMLElement;
+  /** Drop a scoped question when its page or signed-in identity goes away. */
+  signal?: AbortSignal;
   confirmLabel?: string;
   cancelLabel?: string;
   rememberKey?: string;
@@ -88,13 +90,14 @@ export class ConfirmDialog extends LitElement {
 
   /** Opens the dialog and resolves once the operator answers. */
   ask(options: ConfirmDialogOptions): Promise<boolean> {
+    if (options.signal?.aborted) return Promise.resolve(false);
     if (options.rememberKey && this.remembered.has(options.rememberKey))
       return Promise.resolve(true);
     this.remember = false;
     // A second ask while one is pending cancels the first rather than
     // stranding its caller in a promise that never settles.
     this.settle(false);
-    const { returnFocusOnCancel, ...question } = options;
+    const { returnFocusOnCancel, signal, ...question } = options;
     this.returnFocusOnCancel = returnFocusOnCancel;
     this.options = question;
     this.settled = false;
@@ -111,6 +114,16 @@ export class ConfirmDialog extends LitElement {
       void this.updateComplete.then(() => {
         if (this.resolver === resolver && !this.settled) this.isOpen = true;
       });
+    }
+    if (signal) {
+      const abort = () => {
+        if (this.options !== question) return;
+        this.cancel();
+        this.options = null;
+        this.returnFocusOnCancel = undefined;
+      };
+      signal.addEventListener('abort', abort, { once: true });
+      void promise.then(() => signal.removeEventListener('abort', abort));
     }
     return promise;
   }

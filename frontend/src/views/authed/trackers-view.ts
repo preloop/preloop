@@ -5,6 +5,7 @@ import {
   workRequest,
 } from './tracker-work-data';
 import './tracker-work';
+import { pageTitle } from '../../utils/page-title';
 import {
   consoleSessionReady,
   currentConsoleSession,
@@ -502,6 +503,16 @@ export class TrackersView extends LitElement {
     const page = this.shadowRoot?.querySelector('tracker-work');
     page?.dispatchEvent(new Event('connection-closed'));
     page?.shadowRoot?.querySelector<HTMLElement>('#connect')?.focus();
+  }
+  protected updated(): void {
+    if (!this.isConnected || !this.workEnabled) return;
+    document.title = pageTitle(
+      this.shadowRoot?.querySelector('add-tracker-modal')
+        ? this.editingTracker
+          ? 'Reconnect tracker'
+          : 'Connect a tracker'
+        : 'Trackers'
+    );
   }
   private workPage(): unknown {
     const open = this.isAddingTracker || !!this.editingTracker;

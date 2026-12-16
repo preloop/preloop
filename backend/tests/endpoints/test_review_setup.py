@@ -616,6 +616,7 @@ def test_setup_prices_complete_runs_and_binds_the_preview(
         "ai_model_id": str(model.id),
     }
     data = client.get("/api/v1/flows/review-setup/coverage", params=params).json()
+    assert "try to post" in data["preview"]["sentence"]
     assert data["estimate"]["samples"] == 2
     assert data["estimate"]["attempts"] == 3
     assert data["estimate"]["low"] == pytest.approx(0.003)
@@ -789,3 +790,146 @@ def test_first_and_latest_publications_are_separately_verified(
     result = client.get(path, params={"flow_id": flow_id}).json()
     assert result["latest_posted"] is None
     assert result["first_posted"]["pull_request"] == "1"
+
+
+def test_quoted_attempts_require_one_known_model_and_complete_usage(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    model: models.AIModel,
+    preset: models.Flow,
+) -> None:
+    """Mixed, unknown and partial measurements cannot price this model."""
+    tracker = _tracker(db_session, test_user, "github")
+    project = _project(db_session, tracker)
+    flow = _enable(client, tracker, project, model).json()["flow_id"]
+    other = crud_ai_model.create(
+        db_session,
+        obj_in={
+            "name": "Other",
+            "provider_name": "openai",
+            "model_identifier": "other",
+            "account_id": test_user.account_id,
+            "meta_data": {"pricing": {"request_price": 0.0}},
+        },
+    )
+    for ids, source in (
+        ([model.id], "provider"),
+        ([other.id], "provider"),
+        ([None], "provider"),
+        ([other.id, model.id], "provider"),
+        ([model.id], "partial"),
+        ([model.id], "estimated"),
+    ):
+        run = _attempt(db_session, flow)
+        for key in ids:
+            db_session.add(
+                models.ApiUsage(
+                    account_id=test_user.account_id,
+                    ai_model_id=key,
+                    flow_execution_id=run.id,
+                    endpoint="/v1/responses",
+                    method="POST",
+                    status_code=200,
+                    duration=0.1,
+                    action_type="model_gateway",
+                    usage_source=source,
+                    prompt_tokens=1000,
+                    completion_tokens=1000,
+                    estimated_cost=1,
+                )
+            )
+    db_session.flush()
+    path = "/api/v1/flows/review-setup/coverage"
+    params = {"tracker_id": str(tracker.id), "ai_model_id": str(model.id)}
+    current = client.get(path, params=params).json()["estimate"]
+    assert current["samples"] == 1
+    assert current["per_review"] == pytest.approx(0.003)
+    assert "this model" in current["basis"]
+    choices = {
+        "tracker_id": str(tracker.id),
+        "candidate_id": [str(model.id), str(other.id), str(uuid.uuid4())],
+    }
+    options = client.get(path, params=choices).json()["choices"]
+    assert set(options) == {str(model.id), str(other.id)}
+    assert options[str(model.id)] == current
+    assert options[str(other.id)]["per_review"] == 0
+    assert options[str(other.id)]["samples"] == 1
+    with (
+        patch("preloop.services.work_selection.holds_permission", return_value=False),
+        patch.object(review_scope, "comparable_usage") as usage,
+    ):
+        hidden = client.get(path, params=choices).json()["choices"]
+    usage.assert_not_called()
+    assert hidden == {str(model.id): None, str(other.id): None}
+
+
+def test_choices_require_current_complete_prices_without_inventing_a_review(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    model: models.AIModel,
+    preset: models.Flow,
+) -> None:
+    """Offer the actual tariff with units when there is no sample."""
+    tracker = _tracker(db_session, test_user, "github")
+    path = "/api/v1/flows/review-setup/coverage"
+    params = {"tracker_id": str(tracker.id), "candidate_id": str(model.id)}
+    option = client.get(path, params=params).json()["choices"][str(model.id)]
+    assert option["per_review"] is None
+    assert option["samples"] == 0
+    assert option["rate"] == {"input_per_1m": 1.0, "output_per_1m": 2.0}
+    model.meta_data = {"pricing": {"input_price_per_1k": 0.1, "request_price": 0.02}}
+    db_session.flush()
+    assert client.get(path, params=params).json()["choices"] == {}
+    assert (
+        client.get(
+            path, params={"tracker_id": str(tracker.id), "ai_model_id": str(model.id)}
+        ).status_code
+        == 422
+    )
+
+
+def test_candidate_scope_and_protocol(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    test_viewer_user: models.User,
+    model: models.AIModel,
+    preset: models.Flow,
+) -> None:
+    """Check account isolation, protocol requirements and request bounds."""
+    tracker = _tracker(db_session, test_user, "github")
+    other = crud_ai_model.create(
+        db_session,
+        obj_in={
+            "name": "External registration",
+            "provider_name": "openai",
+            "model_identifier": "synthetic-other",
+            "account_id": test_viewer_user.account_id,
+            "meta_data": {"pricing": {"request_price": 0.1}},
+        },
+    )
+    db_session.flush()
+    path = "/api/v1/flows/review-setup/coverage"
+    params = {
+        "tracker_id": str(tracker.id),
+        "candidate_id": [str(model.id), str(other.id)],
+    }
+    assert set(client.get(path, params=params).json()["choices"]) == {str(model.id)}
+    assert (
+        client.get(path, params={**params, "ai_model_id": str(model.id)}).status_code
+        == 422
+    )
+    assert (
+        client.get(
+            path, params={**params, "candidate_id": [str(model.id)] * 51}
+        ).status_code
+        == 422
+    )
+    model.provider_name = "custom"
+    db_session.flush()
+    assert client.get(path, params=params).json()["choices"] == {}
+    model.meta_data = {**model.meta_data, "gateway": {"enabled": True}}
+    db_session.flush()
+    assert set(client.get(path, params=params).json()["choices"]) == {str(model.id)}

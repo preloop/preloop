@@ -5,6 +5,8 @@ import {
   sampleRow,
   type TrackerPreview,
 } from './tracker-preview';
+import { hookLabel } from '../utils/tracker-status';
+import { pageTitle } from '../utils/page-title';
 import { parseUTCDate } from '../utils/date';
 import {
   can,
@@ -32,6 +34,20 @@ import '@shoelace-style/shoelace/dist/components/card/card.js';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import type { Tracker } from './tracker-item.ts';
 import { groupProjectsByGroup } from '../utils/tracker-scope';
+
+const hookHelp: Record<string, string> = {
+  github:
+    'App hooks are managed for you. Tokens need repository webhook access.',
+  gitlab:
+    'Preloop creates project hooks with Maintainer access. Ask an Owner for group hooks.',
+  azure_devops:
+    'Preloop creates service hooks with View and Edit subscriptions. Otherwise ask a project admin.',
+  bitbucket:
+    'Preloop needs webhook access to create hooks. Ask a workspace admin if access is missing.',
+  bitbucket_dc:
+    'A repository admin can grant Preloop permission to create hooks.',
+  jira: 'For issues only. A site admin may need to add the hook.',
+};
 
 const BITBUCKET_WEB_URL = 'https://bitbucket.org';
 
@@ -198,6 +214,8 @@ export class AddTrackerModal extends LitElement {
 
   @state()
   private trackerType = 'github';
+
+  @state() private selfHosted = false;
 
   @state()
   private trackerUrl = 'https://api.github.com';
@@ -473,8 +491,25 @@ export class AddTrackerModal extends LitElement {
         display: grid;
         gap: var(--sl-spacing-x-small);
       }
-      .guide .rights b {
-        color: var(--sl-color-neutral-900);
+      .guide sl-option small {
+        white-space: normal;
+        color: inherit;
+        margin-inline-start: 0;
+        line-height: 1.4;
+      }
+      .guide sl-switch::part(base) {
+        display: flex;
+        align-items: center;
+        min-height: var(--sl-input-height-medium);
+      }
+      .guide sl-option::part(base) {
+        display: grid;
+        grid-template-columns: auto auto minmax(0, 1fr);
+        min-height: var(--sl-input-height-medium);
+      }
+      .guide sl-option::part(suffix) {
+        grid-column: 3;
+        min-width: 0;
       }
       @media (max-width: 767px), (pointer: coarse) {
         .guided {
@@ -554,7 +589,15 @@ export class AddTrackerModal extends LitElement {
     if (this.tracker) {
       this.trackerName = this.tracker.name;
       this.trackerType = this.tracker.tracker_type;
-      this.trackerUrl = this.tracker.url;
+      this.trackerUrl = this.tracker.url || '';
+      if (this.guided && ['github', 'gitlab'].includes(this.trackerType)) {
+        const hosted =
+          this.trackerType === 'github'
+            ? ['https://github.com', 'https://api.github.com']
+            : ['https://gitlab.com'];
+        this.selfHosted = !hosted.includes(this.trackerUrl.replace(/\/+$/, ''));
+        if (this.selfHosted && !this.validHost()) this.trackerUrl = '';
+      }
       this.trackerToken = 'unchanged';
       this.trackerUsername = this.tracker.connection_details?.username;
       if (this.tracker.tracker_type === 'bitbucket') {
@@ -1290,6 +1333,14 @@ export class AddTrackerModal extends LitElement {
   }
   updated(changed: PropertyValues) {
     super.updated?.(changed);
+    if (this.guided && this.opened && this.isConnected && changed.has('step')) {
+      document.title = pageTitle(
+        this.tracker ? 'Reconnect tracker' : 'Connect a tracker'
+      );
+      if (changed.get('step') !== undefined) {
+        this.renderRoot.querySelector<HTMLElement>('.step')?.focus();
+      }
+    }
     if (
       changed.has('orgs') ||
       changed.has('step') ||
@@ -2103,6 +2154,21 @@ export class AddTrackerModal extends LitElement {
     </section>`;
   }
 
+  private validHost(): boolean {
+    try {
+      const url = new URL(this.trackerUrl);
+      return (
+        ['https:', 'http:'].includes(url.protocol) &&
+        !url.username &&
+        !url.password &&
+        !url.search &&
+        !url.hash
+      );
+    } catch {
+      return false;
+    }
+  }
+
   private verified(row: WorkItem): boolean {
     return (
       !!row.delivered_at &&
@@ -2111,13 +2177,12 @@ export class AddTrackerModal extends LitElement {
   }
 
   private hookMessage(row: WorkItem): string {
-    if (this.verified(row)) return 'Verified · Event received.';
-    if (row.subscription === 'registered')
-      return 'Hook registered. Waiting for the first event.';
-    if (row.subscription === 'provider')
-      return 'Provider-managed hook. Waiting for the first event.';
-    if (row.state === 'pending') return 'Checking hook setup.';
+    const label = hookLabel(row);
+    if (!['manual', 'denied'].includes(row.subscription || row.state))
+      return label;
     return (
+      label +
+      '. ' +
       (row.delivered_at ? 'An earlier event arrived. ' : '') +
       'Ask a provider admin to grant webhook access, then check again.'
     );
@@ -2132,10 +2197,15 @@ export class AddTrackerModal extends LitElement {
     const next = async () => {
       if (this.isLoading || !this.opened) return;
       if (this.step === 1) {
+        if (this.selfHosted && !this.validHost()) {
+          this.errorMessage =
+            'Enter a host address without credentials, query or fragment.';
+          return;
+        }
         if (
           this.tracker &&
           !this.isManagedJira &&
-          this.trackerToken === 'unchanged' &&
+          (!this.trackerToken.trim() || this.trackerToken === 'unchanged') &&
           ['gitlab', 'jira', 'github'].includes(this.trackerType) &&
           (this.tracker.url || '').replace(/\/+$/, '') !==
             (this.trackerUrl || '').replace(/\/+$/, '')
@@ -2198,7 +2268,9 @@ export class AddTrackerModal extends LitElement {
         }}
       >
         <div slot="label">
-          <div class="step">Step ${this.binding ? 1 : this.step} of 4</div>
+          <div class="step" tabindex="-1">
+            Step ${this.binding ? 1 : this.step} of 4
+          </div>
           ${this.tracker ? 'Reconnect tracker' : 'Connect a tracker'}
         </div>
         <div class="guide">
@@ -2207,28 +2279,6 @@ export class AddTrackerModal extends LitElement {
               ? html`<strong
                     >Choose which repositories Preloop may read.</strong
                   >
-                  <div class="rights">
-                    <div>
-                      <b>GitHub</b> · App hooks are managed for you. Tokens need
-                      repository webhook access.
-                    </div>
-                    <div>
-                      <b>GitLab</b> · Preloop creates hooks with Maintainer
-                      access, including on private hosts.
-                    </div>
-                    <div>
-                      <b>Azure DevOps</b> · Preloop creates service hooks with
-                      Edit subscriptions. Otherwise ask a project admin.
-                    </div>
-                    <div>
-                      <b>Bitbucket</b> · Cloud and Data Center need webhook or
-                      repository admin rights for automatic setup.
-                    </div>
-                    <div>
-                      <b>Jira</b> · For issue work. A site admin may need to add
-                      the hook.
-                    </div>
-                  </div>
                   ${this.renderStep1()}`
               : this.step === 2
                 ? this.scopeSelector()
@@ -2408,6 +2458,7 @@ export class AddTrackerModal extends LitElement {
               this.trackerName = providers[e.target.value];
             this.trackerToken = '';
             this.authMethod = 'api_token';
+            this.selfHosted = false;
             this.githubInstallationId = null;
             this.projects = {};
             this.selectedOrgs = {};
@@ -2445,22 +2496,35 @@ export class AddTrackerModal extends LitElement {
           }
         }}
       >
-        <sl-option value="github">GitHub</sl-option>
-        <sl-option value="gitlab">GitLab</sl-option>
-        <sl-option value="jira">Jira</sl-option>
-        <sl-option value="bitbucket">Bitbucket Cloud</sl-option>
-        <sl-option value="azure_devops">Azure DevOps</sl-option>
-        ${
-          this.bitbucketDcEnabled ||
+        ${[
+          'github',
+          'gitlab',
+          'jira',
+          'bitbucket',
+          'azure_devops',
+          ...(this.bitbucketDcEnabled ||
           this.tracker?.tracker_type === 'bitbucket_dc'
-            ? html`
-                <sl-option value="bitbucket_dc"
-                  >Bitbucket Data Center</sl-option
-                >
-              `
-            : ''
-        }
+            ? ['bitbucket_dc']
+            : []),
+        ].map(
+          (kind) => html`
+            <sl-option value=${kind}
+              >${providers[kind]}${this.guided ? html`<small slot="suffix">${hookHelp[kind]}</small>` : nothing}</sl-option
+            >
+          `
+        )}
       </sl-select>
+      ${
+        this.guided
+          ? html`<div class="rights" aria-live="polite">
+              ${
+                this.selfHosted && this.trackerType === 'github'
+                  ? 'Preloop creates hooks with repository webhook access. Ask a repository admin if access is missing.'
+                  : hookHelp[this.trackerType]
+              }
+            </div>`
+          : nothing
+      }
       ${
         this.isBitbucketDcEditBlocked
           ? html`
@@ -2486,15 +2550,54 @@ export class AddTrackerModal extends LitElement {
               ? this.renderBitbucketDcFields()
               : this.isAzureDevOps
                 ? this.renderAzureDevOpsFields()
-                : html`
-                    <sl-input
-                      label="URL"
-                      name="url"
-                      .value=${this.trackerUrl}
-                      @sl-input=${(e: any) => (this.trackerUrl = e.target.value)}
-                      placeholder="e.g., https://github.example.com"
-                    ></sl-input>
-                  `
+                : this.guided && ['github', 'gitlab'].includes(this.trackerType)
+                  ? this.authMethod === 'github_app'
+                    ? nothing
+                    : html`
+                        <sl-switch
+                          name="self-hosted"
+                          .checked=${this.selfHosted}
+                          @sl-change=${(event: Event) => {
+                            this.selfHosted = (
+                              event.target as HTMLInputElement
+                            ).checked;
+                            this.trackerUrl = this.selfHosted
+                              ? ''
+                              : this.trackerType === 'github'
+                                ? 'https://github.com'
+                                : 'https://gitlab.com';
+                            this.trackerToken = '';
+                            this.errorMessage = '';
+                          }}
+                          >Self-hosted</sl-switch
+                        >
+                        ${
+                          this.selfHosted
+                            ? html`<sl-input
+                                name="url"
+                                required
+                                label="Server address"
+                                .value=${this.trackerUrl}
+                                placeholder=${'https://' + this.trackerType + '.example.com'}
+                                @sl-input=${(event: Event) => {
+                                  this.trackerUrl = (
+                                    event.target as HTMLInputElement
+                                  ).value;
+                                  this.trackerToken = '';
+                                }}
+                              ></sl-input>`
+                            : nothing
+                        }
+                      `
+                  : html`
+                      <sl-input
+                        label="URL"
+                        name="url"
+                        .value=${this.trackerUrl}
+                        @sl-input=${(e: any) => (this.trackerUrl = e.target.value)}
+                        placeholder="e.g., https://github.example.com"
+                      ></sl-input>
+                    `
       }
       ${
         this.trackerType === 'jira' && !this.offersJiraConnect
@@ -2532,6 +2635,7 @@ export class AddTrackerModal extends LitElement {
                 </sl-alert>
               `
             : this.trackerType === 'github' &&
+                !this.selfHosted &&
                 this.githubAppConfigured &&
                 !this.tracker
               ? html`
@@ -2608,7 +2712,9 @@ export class AddTrackerModal extends LitElement {
                         (this.trackerToken = e.target.value)}
                       help-text=${
                         this.trackerType === 'gitlab'
-                          ? 'Use a personal or group access token with the api scope. Project webhooks require Maintainer; group webhooks require Owner and GitLab Premium or Ultimate. Use Owner for automatic group webhook setup; Maintainer alone may not complete setup. When editing, leave the token unchanged to keep it, or enter a new token to replace it.'
+                          ? this.guided
+                            ? 'Use a personal or group token with the api scope. Group hooks require GitLab Premium or Ultimate.'
+                            : 'Use a personal or group access token with the api scope. Project webhooks require Maintainer; group webhooks require Owner and GitLab Premium or Ultimate. Use Owner for automatic group webhook setup; Maintainer alone may not complete setup. When editing, leave the token unchanged to keep it, or enter a new token to replace it.'
                           : ''
                       }
                       required
@@ -3704,6 +3810,7 @@ export class AddTrackerModal extends LitElement {
     // For GitHub with GitHub App configured but no auth chosen yet, show error
     if (
       this.trackerType === 'github' &&
+      !this.selfHosted &&
       this.githubAppConfigured &&
       !this.tracker &&
       !this.githubInstallationId &&
