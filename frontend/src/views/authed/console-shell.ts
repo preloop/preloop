@@ -53,19 +53,9 @@ import '../../components/permission-denied';
 import '../../components/route-loading';
 import { ConsoleReadCache, sameScope } from '../../console-read-cache';
 import {
-  ActionCatalogueStore,
-  type ActionCatalogue,
-} from '../../services/action-catalogue';
-import { SessionReads } from '../../session-reader-data';
-import {
   beginConsoleSession,
   currentConsoleSession,
-  endConsoleSession,
-  hasCurrentConsoleLogin,
-  inboxTotal,
-  matchesConsoleReader,
   markHistoryTraversal,
-  setConsoleReader,
   setConsoleSession,
   settleConsoleSession,
 } from '../../console-session';
@@ -84,26 +74,18 @@ import {
   type NavAccess,
 } from '../../components/console-navigation';
 import '../../components/console-navigation';
-import { permittedEntries } from '../../components/navigation-growth';
 import {
   actionResults,
   addActionsFor,
-  catalogueActions,
-  clearFindCache,
   pageResults,
   searchAgents,
-  searchSessions,
-  type ObjectSearch,
 } from '../../components/console-launchers';
 import {
   getConsolePreferences,
-  getNavigation,
   isNewConsole,
   loadNavigation,
   setConsoleFramesAvailable,
-  prepareConsoleFrame,
   subscribeConsolePreferences,
-  type PreferenceReset,
 } from '../../utils/console-preferences';
 import { consolePage, type ConsolePage } from '../../components/console-page';
 import { legacyConsolePath } from '../../console-route-aliases';
@@ -240,12 +222,8 @@ export class ConsoleShell extends LitElement {
 
   @state()
   private _isSuperuser = false;
-  /** Opaque membership and permission revision for the open launchers. */
+  /** Person and account of the profile; Find drops matches when it moves. */
   @state() private _scope = '';
-  @state() private _catalogue?: ActionCatalogue;
-  private readonly _actions = new ActionCatalogueStore();
-  private _findSessions?: SessionReads;
-  private _unsubscribeLaunchers?: () => void;
 
   /**
    * The first-login plan choice, as a small state machine.
@@ -302,16 +280,7 @@ export class ConsoleShell extends LitElement {
 
   private _drawerTrigger: HTMLElement | null = null;
   private _unsubscribePreferences?: () => void;
-  private _unsubscribeProfile?: () => void;
   private _profile: UserProfile | null = null;
-  /** The account's name for the new top bar (a single membership). */
-  @state() private _accountName = '';
-  private _memberships?: Membership[] | null;
-  private _identityVersion = 0;
-  private _permissionCheck = 0;
-  private _permissionRetry?: number;
-  private _accessRevision = '';
-  private _membership = '';
   private _cancelOutletMotion?: () => void;
   private _onResize = () => this._publishMainOffset();
 
@@ -435,29 +404,6 @@ export class ConsoleShell extends LitElement {
       }
       .frame-new .main-view .main-content {
         scroll-padding: 18px;
-      }
-      /* Account and scope with a single membership: the name, as text. */
-      .frame-account {
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
-        min-width: 0;
-        max-width: 220px;
-        padding: 0 10px;
-        font-size: var(--console-text-body, 14px);
-        font-weight: 500;
-        color: var(--console-body-color);
-      }
-      .frame-account span {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      @media (max-width: 767px) {
-        .frame-account {
-          max-width: 120px;
-          padding: 0 4px;
-        }
       }
 
       .main-view {
@@ -996,6 +942,7 @@ export class ConsoleShell extends LitElement {
         !!profile && hasFleetPermission(profile, 'view_device_fleet');
       this._permissions = profile?.permissions ?? null;
       this._isSuperuser = profile?.is_superuser === true;
+      this._scope = profile ? `${profile.id}:${profile.account_id}` : '';
       this._startPlanChoiceCheck(profile);
     } catch (error) {
       console.error('Failed to fetch features:', error);
@@ -1197,6 +1144,48 @@ export class ConsoleShell extends LitElement {
   }
 
   /**
+   * Keep one read cache per verified person, account, scope, impersonation
+   * and access revision. Any change disposes the old cache before a new
+   * one is published, so no list can read across a boundary.
+   */
+  private _refreshSession(): void {
+    const profile = this._profile;
+    const preferences = getConsolePreferences();
+    if (!this.isConnected || !profile || !preferences.scope) {
+      setConsoleSession(null);
+      return;
+    }
+    const scope = {
+      person: profile.person_id || profile.id,
+      effectivePerson: profile.id,
+      account: profile.account_id,
+      scope: `${preferences.scope}${preferences.impersonating ? ':as' : ''}`,
+      // The profile's permissions, read for both frames, so entering the new
+      // frame (and its navigation read) never rebuilds a warm cache.
+      accessRevision: [...(this._permissions ?? ['*'])].sort().join(','),
+    };
+    const session = currentConsoleSession();
+    const cache =
+      session && sameScope(session.cache.scope, scope)
+        ? session.cache
+        : new ConsoleReadCache(scope);
+    setConsoleSession({
+      enabled: this._newFrame,
+      permissions: this._permissions ?? null,
+      cache,
+    });
+  }
+
+  /** Entering the new frame or a new scope reads the permitted tree once. */
+  private _loadNavigation(): void {
+    void loadNavigation()
+      .catch(() => null)
+      .then(() => {
+        if (this.isConnected) this._refreshSession();
+      });
+  }
+
+  /**
    * Decide whether this person still owes the product a plan choice.
    *
    * Two gates, in this order, and both have to be open before anything is
@@ -1289,11 +1278,6 @@ export class ConsoleShell extends LitElement {
   private _deniedPermissionForPath(path: string): string | null {
     // A new-navigation path is gated as the page it mounts.
     const normalized = legacyConsolePath(this._normalizePath(path));
-    if (
-      normalized === '/console/settings/access-grants' &&
-      !this.canReadAccessGrants
-    )
-      return 'manage_users';
     // Flag-hidden Policies page: same permission-denied surface as an RBAC
     // block, so a direct URL never renders an empty shell.
     if (
@@ -1360,40 +1344,11 @@ export class ConsoleShell extends LitElement {
    * The frame choice changed (this tab's person menu, or another tab). Only
    * the chrome changes: the routed child, its draft, focus and scroll stay.
    */
-  private _handlePreferencesChanged = (reason?: PreferenceReset) => {
-    if (!this._permissionsLoaded) return;
-    const preferences = getConsolePreferences();
-    // An optional preference failure drops its private cache. Classic still
-    // has its independent profile, feature and permission checks.
-    if (!preferences.scope) {
-      setConsoleSession(null);
-      if (!this._newFrame && reason !== 'revoked') {
-        this._scope = '';
-        return;
-      }
-      this._stopProfileReads();
-      this._applyProfile(null);
-      this._ciSetupAvailable = false;
-      return;
-    }
-    if (!this._scope && this._profile && !this._profileUnavailable)
-      this._applyProfile(this._profile);
-    const revision = getNavigation()?.permission_revision;
-    if (revision && revision !== this._accessRevision) {
-      const recheck = !!this._accessRevision;
-      this._accessRevision = revision;
-      if (recheck) {
-        this._applyProfile(null);
-        setConsoleSession(null);
-        invalidateUserProfileCache();
-        void this._recheckPermissions();
-        return;
-      }
-    }
+  private _handlePreferencesChanged = () => {
     const next = isNewConsole();
     if (next === this._newFrame) {
       // A scope, impersonation or revision change also lands here.
-      this._refreshSession();
+      if (this._permissionsLoaded) this._refreshSession();
       return;
     }
     // Some views update their filters with replaceState.
@@ -1415,9 +1370,10 @@ export class ConsoleShell extends LitElement {
       this._currentSearch = url.search;
     }
     this._newFrame = next;
-    this._applyFrameAccount();
-    this._refreshSession();
-    if (next) this._loadNavigation();
+    if (this._permissionsLoaded) {
+      this._refreshSession();
+      if (next) this._loadNavigation();
+    }
     // Regenerate frame-dependent links without disconnecting the view.
     if (this.firstElementChild instanceof LitElement)
       this.firstElementChild.requestUpdate();
@@ -1459,7 +1415,7 @@ export class ConsoleShell extends LitElement {
    */
   private _warmLink = (href: string) => {
     const session = flowListSession();
-    if (!session?.enabled || !this._canAccess('/console/flows')) return;
+    if (!session?.enabled) return;
     let path: string;
     try {
       path = new URL(href, window.location.origin).pathname;
@@ -1467,13 +1423,9 @@ export class ConsoleShell extends LitElement {
       return;
     }
     if (legacyConsolePath(path) !== '/console/flows') return;
-    void import('./paged-flows')
-      .then(({ warmFlowsList }) => {
-        const current = flowListSession();
-        if (current?.enabled && current.cache === session.cache)
-          return warmFlowsList(session)();
-      })
-      .catch(() => undefined);
+    void import('./paged-flows').then(({ warmFlowsList }) =>
+      warmFlowsList(session)()
+    );
   };
 
   /** What the new frame may show, from the same reads as the old one. */
@@ -1491,7 +1443,7 @@ export class ConsoleShell extends LitElement {
         ),
       fleetAllowed: this._fleetAllowed,
       superuser: this._isSuperuser,
-      ciSetup: this._ciSetupAvailable && !this._profileUnavailable,
+      ciSetup: this._ciSetupAvailable,
     };
   }
 
@@ -1927,13 +1879,11 @@ export class ConsoleShell extends LitElement {
     window.removeEventListener(LOCATION_CHANGED, this._handleLocationChanged);
     window.removeEventListener('popstate', this._handleLocationChanged);
     window.removeEventListener('resize', this._onResize);
-    this._identityVersion++;
-    this._stopProfileReads();
-    window.removeEventListener('auth-change', this._identityChanged);
     this._unsubscribePreferences?.();
     this._cancelOutletMotion?.();
-    endConsoleSession();
+    setConsoleSession(null);
     void setConsoleFramesAvailable(false);
+    settleConsoleSession();
     window.removeEventListener(
       PENDING_APPROVALS_EVENT,
       this._handlePendingApprovals
@@ -2339,12 +2289,6 @@ export class ConsoleShell extends LitElement {
                                     html`<span class="nav-row">Users</span>`
                                   )
                                 : nothing,
-                              this.features.rbac === true
-                                ? this._renderNavLink(
-                                    '/console/settings/roles',
-                                    html`<span class="nav-row">Roles</span>`
-                                  )
-                                : nothing,
                               this.features.team_management
                                 ? this._renderNavLink(
                                     '/console/settings/teams',
@@ -2380,8 +2324,7 @@ export class ConsoleShell extends LitElement {
                               ),
                             ])}
                             ${this._renderNavGroup('Developers', [
-                              this._ciSetupAvailable &&
-                              !this._profileUnavailable
+                              this._ciSetupAvailable
                                 ? this._renderNavLink(
                                     '/console/settings/ci-identities',
                                     html`<span class="nav-row"
@@ -2475,14 +2418,25 @@ export class ConsoleShell extends LitElement {
               : html`<console-header
                     ?overview=${this._isNavActive('/console', true)}
                     ?new-frame=${this._newFrame}
-                    .inboxScope=${this._newFrame && this._canAccess('/console/approvals') ? getConsolePreferences().scope : ''}
-                    .inboxRevision=${this._newFrame ? this._scope : ''}
-                    .inboxAdvisories=${this._newFrame ? currentConsoleSession()?.advisories : undefined}
-                    .inboxDecisions=${this._newFrame ? currentConsoleSession()?.waiting : undefined}
-                    .canViewRuns=${this._canAccess('/console/flows')}
-                    .canDecide=${this._navAccess().can(['decide_approvals'])}
-                    @inbox-count=${this._handleWaiting}
                   >
+                    ${this._newFrame ? this._renderNewTopBarSlots() : nothing}
+                    <button
+                      id="console-nav-toggle"
+                      class="nav-toggle-button"
+                      style=${this._newFrame ? 'display:none' : ''}
+                      slot="nav-toggle"
+                      type="button"
+                      aria-controls="console-nav"
+                      aria-expanded=${this._sidebarOpen ? 'true' : 'false'}
+                      aria-label=${
+                        this._sidebarOpen
+                          ? 'Hide navigation'
+                          : 'Show navigation'
+                      }
+                      @click=${this._handleSidebarToggle}
+                    >
+                      <sl-icon name="list" aria-hidden="true"></sl-icon>
+                    </button>
                     ${
                       this._newFrame
                         ? this._renderNewTopBarSlots()
@@ -2510,15 +2464,9 @@ export class ConsoleShell extends LitElement {
                         ? html`<div
                             class="frame-account"
                             slot="account-switcher"
-                            data-testid="frame-account"
-                            title=${this._accountName}
-                          >
-                            <sl-icon
-                              name="building"
-                              aria-hidden="true"
-                            ></sl-icon>
-                            <span>${this._accountName}</span>
-                          </div>`
+                            name="account-switcher"
+                            .context=${this._accountContext()}
+                          ></capability-extension>`
                         : nothing
                     }
                     ${
@@ -2587,7 +2535,7 @@ export class ConsoleShell extends LitElement {
             this._newFrame && !this._windowMode
               ? html`<console-bottom-bar
                   .owner=${navOwner(this._currentPath, this._currentSearch)}
-                  .waiting=${inboxTotal() ?? 0}
+                  .waiting=${this._pendingApprovalsCount}
                   @console-nav-open=${this._openDrawer}
                   @console-find-open=${this._openFind}
                 ></console-bottom-bar>`
@@ -2614,11 +2562,10 @@ export class ConsoleShell extends LitElement {
       .path=${path}
       .owner=${denied ? null : navOwner(path, this._currentSearch)}
       .canStart=${access.can(['manage_account'])}
-      .waiting=${inboxTotal() ?? 0}
+      .waiting=${this._pendingApprovalsCount}
       ?open=${this._drawerOpen}
       ?loading=${loading}
       .warm=${this._warmLink}
-      account=${this._accountName}
       @console-nav-open=${this._openDrawer}
       @console-nav-close=${this._closeDrawer}
     ></console-navigation>`;
@@ -2631,15 +2578,9 @@ export class ConsoleShell extends LitElement {
   private _accountContext(): Record<string, unknown> {
     if (!this._newFrame) return {};
     const access = this._navAccess();
-    const pages = pageResults(
-      navigationTree(access),
-      navigationFoot(access),
-      access
-    );
+    const pages = pageResults(navigationTree(access), navigationFoot(access));
     return {
       frame: 'new',
-      accountId: this._profile?.account_id,
-      memberships: this._memberships,
       collections: pages.map((page) => page.href).join('\n'),
     };
   }
@@ -2650,13 +2591,9 @@ export class ConsoleShell extends LitElement {
    */
   private _renderNewTopBarSlots(): TemplateResult {
     const access = this._navAccess();
-    const mask = this._scope ? getNavigation() : null;
-    const tree = permittedEntries(navigationTree(access), mask);
-    const foot = permittedEntries(navigationFoot(access), mask);
-    const actions = catalogueActions(
-      addActionsFor(access, tree, foot),
-      this._catalogue
-    );
+    const tree = navigationTree(access);
+    const foot = navigationFoot(access);
+    const actions = addActionsFor(access, tree, foot);
     return html`<button
         class="frame-menu"
         slot="nav-toggle"
@@ -2671,14 +2608,9 @@ export class ConsoleShell extends LitElement {
         slot="find"
         .pages=${pageResults(tree, foot)}
         .actions=${actionResults(actions)}
-        .search=${this._findObjects(access)}
-        @refresh-actions=${this._refreshActions}
+        .search=${access.can(['view_agents']) ? searchAgents : null}
         scope=${this._scope}
       ></console-find-dialog>
-      <console-add-menu
-        slot="add"
-        .actions=${actions}
-        @refresh-actions=${this._refreshActions}
-      ></console-add-menu>`;
+      <console-add-menu slot="add" .actions=${actions}></console-add-menu>`;
   }
 }

@@ -874,9 +874,9 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert codex_managed_scope.down_revision == zero_priced.revision
     set_rules = script.get_revision("20270217_tool_set_rules")
     assert set_rules.down_revision == codex_managed_scope.revision
-    branches = {"20270218_console_preference", "agent_holds", "work_16"}
-    for branch in branches:
-        assert script.get_revision(branch).down_revision == set_rules.revision
-    console_merge = script.get_revision("20270218_console_merge")
-    assert set(console_merge.down_revision) == branches
-    assert script.get_heads() == [console_merge.revision]
+    # protects=per-person console preferences extend the published chain;
+    # fails_when=the new revision forks the graph or has the wrong parent;
+    # no_claim=revision graph only, PostgreSQL DDL is tested separately.
+    console_preference = script.get_revision("20270218_console_preference")
+    assert console_preference.down_revision == set_rules.revision
+    assert script.get_heads() == [console_preference.revision]

@@ -1,4 +1,3 @@
-import { getConsoleAuthIdentity } from '../utils/console-auth-identity';
 import { consoleHref } from '../console-route-aliases';
 import {
   toolSetRequest,
@@ -2111,33 +2110,30 @@ ${snippet}</pre>
       }
       <div class="conn-status">
         ${
-          this.setupUnavailable
-            ? nothing
-            : connected
-              ? html`
-                  <div class="conn-connected" role="status">
-                    <sl-icon name="check-circle"></sl-icon>
-                    ${
-                      this.confirmedCall === 'both'
-                        ? 'Model request and tool call succeeded'
-                        : this.confirmedCall === 'models'
-                          ? 'Model request succeeded'
-                          : 'MCP tool call succeeded'
-                    }
-                  </div>
-                  ${this.canViewSessions && this.confirmedCall !== 'mcp' ? html`<a href=${agentUrl + '?tab=sessions'}>Inspect agent sessions</a>` : nothing}
-                  ${!mcpOnly && this.canManageBudgets ? html`<a href=${agentUrl + '?tab=models'}>Review model budgets</a>` : nothing}
-                `
-              : html`
-                  <div class="conn-waiting" role="status">
-                    ${
-                      this.customPolling
-                        ? html`<sl-spinner></sl-spinner>Waiting for ${waiting}…`
-                        : this.checkFailed
-                          ? 'First use could not be verified. Save the key before leaving.'
-                          : 'Automatic checks stopped. Check your setup and try again.'
-                    }
-                  </div>
+          connected
+            ? html`
+                <div class="conn-connected" role="status">
+                  <sl-icon name="check-circle"></sl-icon>
+                  ${this.customConnRequestCount}
+                  ${this.customConnRequestCount === 1 ? 'request' : 'requests'}
+                  received
+                </div>
+                ${
+                  this.call
+                    ? html`<a href=${consoleHref(this.call.href)}
+                        >Inspect latest call · ${this.call.time} ·
+                        ${this.call.outcome}</a
+                      >`
+                    : !this.canViewSessions
+                      ? nothing
+                      : html`<a href=${agentUrl + '?tab=sessions'}
+                          >Inspect agent sessions</a
+                        >`
+                }
+                ${this.canManageBudgets ? html`<a href=${agentUrl + '?tab=models'}>Review model budgets</a>` : nothing}
+              `
+            : html`
+                <div class="conn-waiting" role="status">
                   ${
                     agentId
                       ? html`
