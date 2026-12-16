@@ -2314,11 +2314,13 @@ def read_flow_executions(
     search: Optional[str] = None,
     started_after: Optional[datetime] = None,
     current_user: models.User | CiAuthorizationContext = Depends(get_current_actor),
+    part: Literal["both", "page", "count"] = "both",
 ):
     """Retrieve lightweight flow execution summaries for the account.
 
     `X-Total-Count` carries how many executions the filters matched, so a
     console page of 25 can say "25 of 1,412 executions" honestly.
+    A console can request just the count or page so neither waits for the other.
     """
     statuses = _normalize_status_filters(status)
     excluded = _normalize_status_filters(exclude_status)
@@ -2350,33 +2352,24 @@ def read_flow_executions(
     limit = max(1, min(limit, 100))
     search_term = search.strip() if isinstance(search, str) else None
     own_only = own_work_user_id(db, current_user)
-    # Use eager_load=True to load flow relationship in single query (avoids N+1)
+    scope: Dict[str, Any] = dict(
+        account_id=current_user.account_id,
+        owner_user_id=own_only,
+        flow_id=flow_id,
+        statuses=statuses,
+        exclude_statuses=excluded,
+        search=search_term or None,
+        started_after=started_after,
+    )
+    if part != "page":
+        total = crud_flow_execution.count(db, **scope)
+        if response is not None and isinstance(total, int):
+            response.headers["X-Total-Count"] = str(total)
+        if part == "count":
+            return []
     executions = crud_flow_execution.get_multi(
-        db,
-        account_id=current_user.account_id,
-        owner_user_id=own_only,
-        skip=skip,
-        limit=limit,
-        flow_id=flow_id,
-        statuses=statuses,
-        exclude_statuses=excluded,
-        search=search_term or None,
-        started_after=started_after,
-        eager_load=True,
-        lightweight=True,
+        db, **scope, skip=skip, limit=limit, eager_load=True, lightweight=True
     )
-    total = crud_flow_execution.count(
-        db,
-        account_id=current_user.account_id,
-        owner_user_id=own_only,
-        flow_id=flow_id,
-        statuses=statuses,
-        exclude_statuses=excluded,
-        search=search_term or None,
-        started_after=started_after,
-    )
-    if response is not None and isinstance(total, int):
-        response.headers["X-Total-Count"] = str(total)
 
     # Flow is already loaded via joinedload - no additional queries needed
     for execution in executions:
@@ -6528,6 +6521,9 @@ def read_flow(
     flow = crud_flow.get(db=db, id=flow_id, account_id=current_user.account_id)
     if not flow or not filter_viewable(db, current_user, VISIBLE_FLOW, [flow]):
         raise HTTPException(status_code=404, detail="Flow not found")
+    from preloop.models.crud import flow_state
+    from preloop.services.ci_health.ledger import LEDGER_KEY
+
     # The same lifetime counts the list carries. The detail page shows ten
     # recent runs and has to be able to say how many there are in total; a
     # link that reads "View all executions" over 95 of them tells the operator
@@ -6556,6 +6552,9 @@ def read_flow(
             ),
             "runs": int(getattr(stat, "lifetime_runs", 0) or 0),
             "failed": int(getattr(stat, "lifetime_failed", 0) or 0),
+            "has_ci_health": flow_state.has_state(
+                db, account_id=current_user.account_id, flow_id=flow.id, key=LEDGER_KEY
+            ),
             "first_execution_id": crud_flow_execution.first_run_id(db, flow_id=flow.id)
             if stat and getattr(stat, "lifetime_runs", 0)
             else None,
@@ -6605,7 +6604,8 @@ def read_flow_review_cost(
         Range, cost, attempts, posted reviews, unpriced requests, completeness,
         ``per_review`` and the first and latest posted receipts in range.
     """
-    from preloop.models.crud import crud_tracker, review_scope
+    from preloop.models.crud import crud_tracker
+    from preloop.services.flow_cost import review_cost
 
     flow = crud_flow.get(db, id=flow_id, account_id=current_user.account_id)
     if not flow or not filter_viewable(db, current_user, VISIBLE_FLOW, [flow]):
@@ -6615,34 +6615,23 @@ def read_flow_review_cost(
         raise HTTPException(404, "Flow not found")
     if not work_selection.holds_permission(db, current_user, "view_cost"):
         raise HTTPException(403, "Cost access required")
-    provider = None
+    tracker = None
     if flow.trigger_event_source and _is_uuid(flow.trigger_event_source):
         tracker = crud_tracker.get(
             db,
             id=uuid.UUID(str(flow.trigger_event_source)),
             account_id=str(current_user.account_id),
         )
-        if tracker is not None:
-            provider = str(getattr(tracker.tracker_type, "value", tracker.tracker_type))
-    since = datetime.utcnow() - timedelta(days=days)
-    summary = review_scope.posted_review_cost(
+    return review_cost(
         db,
         account_id=current_user.account_id,
-        flow_id=flow.id,
-        provider=provider,
-        since=since,
-    )
-    complete = summary["unpriced_requests"] == 0
-    return {
-        "days": days,
-        **summary,
-        "complete": complete,
-        "per_review": (
-            round(summary["cost"] / summary["posted"], 4)
-            if complete and summary["posted"]
-            else None
+        flow_id=flow_id,
+        tracker=tracker,
+        can_view_projects=work_selection.holds_permission(
+            db, current_user, "view_projects"
         ),
-    }
+        days=days,
+    )
 
 
 @router.post(

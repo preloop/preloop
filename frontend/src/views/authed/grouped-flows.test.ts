@@ -660,6 +660,10 @@ describe('Grouped Flows and retirement on the new console', () => {
     groupRoot(view).querySelector<HTMLButtonElement>('button.toggle')!.click();
     await waitUntil(() => groupRoot(view).querySelector('.member'));
     const since = groups(view)!.filters.stats_since;
+    const link =
+      groupRoot(view).querySelector<HTMLAnchorElement>('.member a.name')!;
+    link.addEventListener('click', (event) => event.preventDefault());
+    link.click();
     view.remove();
     const back = await fixture<FlowsView>(
       html`<flows-view
@@ -672,6 +676,9 @@ describe('Grouped Flows and retirement on the new console', () => {
       stats_since: since,
     });
     expect(groups(back)!.filters.status).to.eql(['failing']);
+    await waitUntil(
+      () => groupRoot(back).activeElement?.textContent === link.textContent
+    );
   });
 
   it('leaves selection and changes out for a reader', async () => {

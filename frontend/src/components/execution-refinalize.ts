@@ -4,6 +4,7 @@ import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/details/details.js';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { refinalizeExecution, type RefinalizePreview } from '../api';
+import { currentConsoleSession } from '../console-session';
 import { reasonText } from '../utils/platform-review';
 
 /** An action exists only after the server confirms this person and run qualify. */
@@ -17,6 +18,14 @@ export class ExecutionRefinalize extends LitElement {
       }
       p {
         font-size: var(--console-text-body, 14px);
+      }
+      sl-button {
+        margin-block: var(--sl-spacing-small);
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        sl-button::part(base) {
+          min-height: 44px;
+        }
       }
       .meta {
         color: var(--console-meta-color);
@@ -40,34 +49,71 @@ export class ExecutionRefinalize extends LitElement {
   @state() private busy = false;
   @state() private error = '';
   private generation = 0;
+  private unbind?: () => void;
+  @state() private expired = false;
 
-  protected updated(changed: Map<string, unknown>): void {
-    if (changed.has('executionId')) void this.load();
+  connectedCallback(): void {
+    super.connectedCallback();
+    this.expired = false;
+    this.unbind = currentConsoleSession()?.cache.onDispose(() => {
+      this.reset();
+      this.expired = true;
+    });
+  }
+
+  protected willUpdate(changed: Map<string, unknown>): void {
+    if (changed.has('executionId') || changed.has('mark')) this.reset();
+  }
+
+  disconnectedCallback(): void {
+    this.unbind?.();
+    this.reset();
+    super.disconnectedCallback();
+  }
+
+  private reset(): void {
+    ++this.generation;
+    this.preview = null;
+    this.busy = false;
+    this.error = '';
   }
 
   private async load(): Promise<void> {
+    if (!this.executionId || this.expired || this.mark || this.busy) return;
     const generation = ++this.generation;
-    this.preview = null;
-    if (!this.executionId || this.mark) return;
+    this.busy = true;
+    this.error = '';
     try {
       const preview = await refinalizeExecution(this.executionId);
       if (generation === this.generation) this.preview = preview;
     } catch {
-      // A denied preview or an older server offers no recovery action.
+      if (generation === this.generation)
+        this.error =
+          'Could not check the saved answer. Recovery requires an account owner or administrator.';
+    } finally {
+      if (generation === this.generation) this.busy = false;
     }
   }
 
   private async apply(): Promise<void> {
-    if (!this.preview?.eligible || this.busy) return;
-    const executionId = this.executionId;
+    // A missing digest would turn the API call into another dry run.
+    if (
+      this.expired ||
+      !this.preview?.eligible ||
+      !this.preview.digest ||
+      this.busy ||
+      this.mark
+    )
+      return;
+    const generation = ++this.generation;
     this.busy = true;
     this.error = '';
     try {
       const response = await refinalizeExecution(
-        executionId,
+        this.executionId,
         this.preview.digest
       );
-      if (this.executionId !== executionId) return;
+      if (generation !== this.generation) return;
       this.mark = response.refinalization ?? null;
       this.preview = null;
       this.dispatchEvent(
@@ -77,15 +123,17 @@ export class ExecutionRefinalize extends LitElement {
         })
       );
     } catch (error) {
+      if (generation !== this.generation) return;
+      this.preview = null;
       this.error =
         error instanceof Error ? error.message : 'Re-finalization failed';
-      await this.load();
     } finally {
-      this.busy = false;
+      if (generation === this.generation) this.busy = false;
     }
   }
 
   render() {
+    if (this.expired) return nothing;
     if (this.mark)
       return html`<p class="meta">
         Re-finalized by ${this.mark.user_name} on
@@ -93,8 +141,21 @@ export class ExecutionRefinalize extends LitElement {
           >${new Date(this.mark.at).toLocaleString()}</time
         >.
       </p>`;
-    if (!this.preview?.eligible)
-      return this.error ? html`<p role="alert">${this.error}</p>` : nothing;
+    if (!this.preview)
+      return html`
+        ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
+        <sl-button
+          data-preview
+          size="small"
+          .loading=${this.busy}
+          @click=${this.load}
+          >Check saved answer for recovery</sl-button
+        >
+      `;
+    if (!this.preview.eligible || !this.preview.digest)
+      return html`<p role="status">
+        This saved answer cannot be re-finalized.
+      </p>`;
     const publication = this.preview.publication;
     const labels: Record<string, string> = {
       terminal_outcome: 'Recoverable control plane failure',

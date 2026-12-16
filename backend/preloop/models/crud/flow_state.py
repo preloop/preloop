@@ -98,6 +98,14 @@ def encoded_size(value: Any) -> int:
     return len(encoded.encode("utf-8"))
 
 
+def has_state(db: Session, *, account_id: UUID, flow_id: UUID, key: str) -> bool:
+    """Check for a scoped document without loading its contents."""
+    row = select(models.FlowState.id).filter_by(
+        account_id=account_id, flow_id=flow_id, key=key
+    )
+    return bool(db.scalar(select(row.exists())))
+
+
 def get_state(
     db: Session, *, account_id: UUID, flow_id: UUID, key: str
 ) -> Optional[models.FlowState]:

@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, literal, or_
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Query, Session, load_only
 
 from preloop.models import models
@@ -209,115 +209,143 @@ def published_candidates(
     return query.order_by(receipt.created_at, receipt.id).yield_per(50)
 
 
-def posted_review_cost(
+def attempt_cost(
+    db: Session, *, account_id: UUID, flow_id: UUID, since: datetime, until: datetime
+) -> dict[str, Any]:
+    """Aggregate metered amounts and coverage once per non-skipped execution.
+
+    Args:
+        db: Request session.
+        account_id: Authorized account.
+        flow_id: Visible flow.
+        since: Earliest case start in the range.
+        until: Latest case start in the range.
+
+    Returns:
+        USD subtotal or None, request counts and mutually exclusive counts of
+        fully priced cases, cases missing prices and cases without metering.
+    """
+    from sqlalchemy import and_
+
+    from preloop.models.crud.api_usage import exclude_replay_usage_condition
+
+    execution, usage = models.FlowExecution, models.ApiUsage
+    priced = (
+        (func.upper(func.coalesce(usage.currency, "USD")) == "USD")
+        & usage.estimated_cost.isnot(None)
+        & (usage.cost_source.is_(None) | (usage.cost_source != "unpriced"))
+    )
+    cases = (
+        db.query(
+            execution.id,
+            func.sum(usage.estimated_cost).filter(priced).label("cost"),
+            func.count(usage.id).label("requests"),
+            func.count(usage.id).filter(~priced).label("unpriced"),
+        )
+        .join(models.Flow, models.Flow.id == execution.flow_id)
+        .outerjoin(
+            usage,
+            and_(
+                usage.flow_execution_id == execution.id,
+                usage.account_id == account_id,
+                or_(usage.flow_id.is_(None), usage.flow_id == flow_id),
+                usage.action_type.in_(["model_request", "model_gateway"]),
+                exclude_replay_usage_condition(),
+            ),
+        )
+        .filter(
+            models.Flow.account_id == account_id,
+            execution.flow_id == flow_id,
+            execution.status != "SKIPPED",
+            execution.start_time.between(since, until),
+        )
+        .group_by(execution.id)
+        .subquery()
+    )
+    attempts, cost, gaps, unpriced, unmetered, priced_calls = (
+        db.query(
+            func.count(),
+            func.sum(cases.c.cost),
+            func.sum(cases.c.unpriced),
+            func.count().filter(cases.c.unpriced > 0),
+            func.count().filter(cases.c.requests == 0),
+            func.sum(cases.c.requests - cases.c.unpriced),
+        )
+        .select_from(cases)
+        .one()
+    )
+    return {
+        "attempts": attempts,
+        "cost": float(cost) if cost is not None else None,
+        "unpriced_requests": int(gaps or 0),
+        "priced_requests": int(priced_calls or 0),
+        "unpriced_cases": unpriced,
+        "unmetered_cases": unmetered,
+        "priced_cases": attempts - unpriced - unmetered,
+    }
+
+
+def cost_publications(
     db: Session,
     *,
     account_id: UUID,
     flow_id: UUID,
-    provider: str | None,
+    tracker_id: UUID,
+    provider: str,
     since: datetime,
-) -> dict[str, Any]:
-    """Sum attributable attempt cost over distinct posted reviews.
-
-    The numerator is the metered cost of every attempt of the flow since
-    ``since`` that was not skipped. The denominator counts distinct pull
-    requests with a publication receipt from the reviewer's provider that
-    carries the provider's review id. Requests without a price are counted
-    apart, so an incomplete subtotal is never presented as exact.
+    until: datetime,
+    limit: int,
+) -> Iterable[Any]:
+    """Read bounded publication candidates and their tracker projects in one query.
 
     Args:
-        db: Database session.
-        account_id: Caller's account.
-        flow_id: Reviewer flow.
-        provider: Tracker type the reviewer posts to, None when unknown.
-        since: Start of the range.
+        db: Request session.
+        account_id: Authorized account.
+        flow_id: Visible flow.
+        tracker_id: Account-scoped event source.
+        provider: Expected receipt provider.
+        since: Earliest case start and publication in the range.
+        until: Latest case start and publication in the range.
+        limit: Maximum candidates including the overflow sentinel.
 
     Returns:
-        ``cost``, ``attempts``, ``posted``, ``unpriced_requests``,
-        ``first_posted`` and ``latest_posted``.
+        Matching receipt, trigger event and project rows, oldest first.
     """
-    from preloop.models.crud.api_usage import exclude_replay_usage_condition
+    from sqlalchemy import String, cast
+    from sqlalchemy.orm import Load, contains_eager
 
-    execution = models.FlowExecution
-    usage = models.ApiUsage
-    receipt = models.ReviewPublicationReceipt
-    attempt_ids = (
-        db.query(execution.id)
-        .join(models.Flow, models.Flow.id == execution.flow_id)
+    run, receipt = models.FlowExecution, models.ReviewPublicationReceipt
+    project, org = models.Project, models.Organization
+    event: Any = run.trigger_event_details
+    publication: Any = run.result["review_publication"]
+    query: Query[Any] = (
+        db.query(receipt, event, project)
+        .join(run, run.id == receipt.execution_id)
+        .join(models.Flow, models.Flow.id == run.flow_id)
+        .join(project, cast(project.id, String) == event["project_id"].as_string())
+        .join(org, org.id == project.organization_id)
+        .options(
+            contains_eager(project.organization).load_only(org.name),
+            Load(project).load_only(project.slug, project.meta_data, project.name),
+        )
         .filter(
-            execution.flow_id == flow_id,
             models.Flow.account_id == account_id,
-            execution.status != "SKIPPED",
-            execution.start_time >= literal(since),
+            run.flow_id == flow_id,
+            run.status != "SKIPPED",
+            run.start_time.between(since, until),
+            org.tracker_id == tracker_id,
+            event["tracker_id"].as_string() == str(tracker_id),
+            receipt.account_id == account_id,
+            receipt.created_at.between(since, until),
+            publication["status"].as_string() == "published",
+            publication["receipt_id"].as_string() == cast(receipt.id, String),
+            func.lower(receipt.provider) == provider,
+            func.length(func.trim(receipt.provider_review_id)) > 0,
         )
-        .subquery()
+        .order_by(receipt.created_at, receipt.id)
+        .limit(limit)
     )
-    attempts = db.query(func.count()).select_from(attempt_ids).scalar() or 0
-    priced = usage.estimated_cost.isnot(None) & (
-        usage.cost_source.is_(None) | (usage.cost_source != "unpriced")
-    )
-    cost, unpriced = (
-        db.query(
-            func.coalesce(
-                func.sum(usage.estimated_cost).filter(priced),
-                0.0,
-            ),
-            func.count(usage.id).filter(~priced),
-        )
-        .filter(
-            usage.account_id == account_id,
-            usage.flow_execution_id.in_(db.query(attempt_ids.c.id)),
-            exclude_replay_usage_condition(),
-        )
-        .one()
-    )
-    posted_rows: list[Any] = []
-    posted = 0
-    if provider:
-        matching = (
-            db.query(receipt)
-            .join(execution, execution.id == receipt.execution_id)
-            .filter(
-                receipt.account_id == account_id,
-                execution.id.in_(db.query(attempt_ids.c.id)),
-                func.lower(receipt.provider) == provider.lower(),
-                receipt.provider_review_id.isnot(None),
-                func.trim(receipt.provider_review_id) != "",
-                receipt.created_at >= since,
-            )
-        )
-        posted = (
-            matching.with_entities(
-                func.count(
-                    func.distinct(
-                        func.concat(receipt.repository, "#", receipt.pull_request)
-                    )
-                )
-            ).scalar()
-            or 0
-        )
-        first = matching.order_by(receipt.created_at.asc()).first()
-        latest = matching.order_by(receipt.created_at.desc()).first()
-        posted_rows = [first, latest]
-
-    def serialise(row: Any) -> dict[str, Any] | None:
-        if row is None:
-            return None
-        return {
-            "execution_id": str(row.execution_id),
-            "repository": row.repository,
-            "pull_request": row.pull_request,
-            "created_at": row.created_at.isoformat() if row.created_at else None,
-        }
-
-    return {
-        "cost": float(cost or 0.0),
-        "attempts": int(attempts),
-        "posted": int(posted),
-        "unpriced_requests": int(unpriced or 0),
-        "first_posted": serialise(posted_rows[0]) if posted_rows else None,
-        "latest_posted": serialise(posted_rows[1]) if posted_rows else None,
-    }
+    return query.yield_per(50)
 
 
 def hook(

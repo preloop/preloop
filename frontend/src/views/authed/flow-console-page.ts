@@ -4,7 +4,10 @@
  * read the same rules. `flow-view.ts` renders them behind the per-person
  * switch; with the switch off the page is the one it was.
  */
+import { randomUuid } from '../../utils/random-uuid';
 import { consoleHref } from '../../console-route-aliases';
+import type { ConsoleReadCache } from '../../console-read-cache';
+import type { RunWindow } from './run-window';
 import type { Flow } from '../../types';
 import { flowRuntimeLabel } from '../../utils/flow-runtime';
 
@@ -196,4 +199,55 @@ export function casesRangeText(
 export function flowLoadProblem(error: unknown): 'no-access' | 'error' {
   const status = (error as { status?: number } | null)?.status;
   return status === 403 || status === 404 ? 'no-access' : 'error';
+}
+
+/** The URL uses one-based pages. Bound offsets to a signed database integer. */
+export function caseLocation(search: string): {
+  filter: CaseFilter;
+  page: number;
+} {
+  const params = new URLSearchParams(search);
+  const filter =
+    CASE_FILTERS.find((row) => row.id === params.get('state'))?.id ?? 'all';
+  const raw = params.get('page') ?? '';
+  const page = /^[1-9]\d{0,7}$/.test(raw) ? Number(raw) - 1 : 0;
+  return { filter, page: page * CASES_PAGE_SIZE <= 2147483647 ? page : 0 };
+}
+
+export interface CasePlace {
+  flow: string;
+  filter: CaseFilter;
+  page: number;
+  id: string;
+  scroll: number;
+  top: number;
+  rows: RunWindow;
+}
+
+// History gets an opaque reference only. The same flow can have more than
+// one visit, and the measurements and focus belong to that visit's identity.
+const places = new WeakMap<ConsoleReadCache, Map<string, CasePlace>>();
+
+export function rememberCase(cache: ConsoleReadCache, place: CasePlace): void {
+  const visits = places.get(cache) ?? new Map<string, CasePlace>();
+  const key = randomUuid();
+  history.replaceState({ ...history.state, flowCasePlace: key }, '');
+  visits.set(key, place);
+  if (visits.size > 8) visits.delete(visits.keys().next().value!);
+  places.set(cache, visits);
+}
+
+export function casePlace(
+  cache: ConsoleReadCache | undefined,
+  flow: string,
+  filter: CaseFilter,
+  page: number
+): CasePlace | undefined {
+  const place = cache && places.get(cache)?.get(history.state?.flowCasePlace);
+  return place &&
+    place.flow === flow &&
+    place.filter === filter &&
+    place.page === page
+    ? place
+    : undefined;
 }

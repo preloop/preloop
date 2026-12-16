@@ -368,7 +368,11 @@ export function readReviewReceipts(
 
 export type ReviewCost = {
   days: number;
-  cost: number;
+  cost: number | null;
+  priced_cases?: number;
+  unmetered_cases?: number;
+  unpriced_cases?: number;
+  posts_truncated?: boolean;
   attempts: number;
   posted: number;
   unpriced_requests: number;
@@ -380,8 +384,8 @@ export type ReviewCost = {
 
 type PostedRef = {
   execution_id: string;
-  repository: string;
-  pull_request: string;
+  repository: string | null;
+  pull_request: string | null;
   created_at: string | null;
 };
 

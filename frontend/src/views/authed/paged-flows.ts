@@ -293,6 +293,7 @@ export class PagedFlows {
           this.changed(
             !this.pager.ready && !this.pager.pageFailed && this.allowed
           );
+        this.restoreList();
       }
     );
     previous?.disconnect();
@@ -353,8 +354,28 @@ export class PagedFlows {
       await skeleton.updateComplete;
       if (!this.connected) return;
       const anchor = this.session.back && anchors.get(this.cache)?.anchor;
-      if (anchor && this.list) await this.list.restore(anchor);
-      else skeleton.focusHeading();
+      if (!anchor || !this.list) {
+        skeleton.focusHeading();
+        return;
+      }
+      // A cold return can mount the table before the page is available.
+      this.restoreAnchor = anchor;
+      this.restoreList();
+    });
+  }
+
+  private restoreAnchor?: ListAnchor;
+
+  private restoreList(): void {
+    const anchor = this.restoreAnchor;
+    if (!anchor || !this.connected || !this.pager.ready) return;
+    this.restoreAnchor = undefined;
+    void this.host.updateComplete.then(async () => {
+      if (!this.connected || !this.allowed || !this.list) return;
+      const list = this.list;
+      await list.updateComplete;
+      if (!this.connected || !list.isConnected) return;
+      await list.restore(anchor);
     });
   }
 

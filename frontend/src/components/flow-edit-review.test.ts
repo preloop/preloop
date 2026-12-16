@@ -154,10 +154,40 @@ describe('flow-edit-review', () => {
       .to.exist;
   });
 
+  it('marks only changed description words and labels a real checkout change', async () => {
+    const el = await fixture<FlowEditReviewStep>(
+      html`<flow-edit-review
+        .review=${{
+          ...review,
+          changes: [
+            {
+              field: 'description',
+              before: 'Review all changes before release.',
+              after: 'Review selected changes before release.',
+              kind: 'changed',
+            },
+            {
+              field: 'git_clone_config.ci_project_selection',
+              before: true,
+              after: false,
+              kind: 'changed',
+            },
+          ],
+        }}
+      ></flow-edit-review>`
+    );
+    const root = el.shadowRoot!;
+    expect(root.querySelector('del')?.textContent).to.equal('all');
+    expect(root.querySelector('ins')?.textContent).to.equal('selected');
+    expect(root.textContent).to.include('CI project selection');
+    expect(root.textContent).to.include('Off');
+    expect(root.textContent).not.to.include('ci_project_selection');
+  });
+
   it('labels fields and values in plain words', () => {
     expect(fieldLabel('ai_model_id')).to.equal('Model');
     expect(fieldLabel('agent_config.max_turns')).to.equal(
-      'Agent settings › max_turns'
+      'Agent settings › Max turns'
     );
     expect(valueText(null)).to.equal('None');
     expect(valueText([{ name: 'a' }, { tool_name: 'b' }])).to.equal('a, b');

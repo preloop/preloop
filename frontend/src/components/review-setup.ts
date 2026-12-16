@@ -1,4 +1,6 @@
 import './console-windowed-list';
+import { readStatus } from '../console-read-cache';
+import { formatUsd, formatUsdExact } from '../utils/money';
 import { enterConsolePage, pressConsoleLink } from '../console-transition';
 import './what-this-allows';
 import { currentConsoleSession } from '../console-session';
@@ -1752,10 +1754,14 @@ export class ReviewSetup extends LitElement {
 
 /** Words for the cost of a reviewer, never an invented exact average. */
 export function costSentence(cost: ReviewCost): string {
-  const money = (value: number) => `$${value.toFixed(2)}`;
+  const money = formatUsd;
   if (!cost.attempts && !cost.posted)
     return `No attempts in ${cost.days} days.`;
+  if (cost.cost === null)
+    return 'No priced calls in this range. No exact average.';
   const total = money(cost.cost);
+  if (cost.posts_truncated)
+    return `${total} over ${cost.attempts} attempts. At least ${cost.posted} posted reviews. No exact average.`;
   const basis = `${cost.posted} posted reviews and ${cost.attempts} attempts in ${cost.days} days.`;
   const missing = cost.unpriced_requests
     ? ` ${cost.unpriced_requests} requests unpriced.`
@@ -1781,8 +1787,59 @@ export class ReviewCostCard extends LitElement {
       }
       section {
         display: grid;
-        gap: var(--sl-spacing-x-small);
-        padding: var(--sl-spacing-medium) 0;
+        gap: var(--sl-spacing-medium);
+      }
+      header,
+      .numbers {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--sl-spacing-medium);
+        flex-wrap: wrap;
+      }
+      .numbers {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+        font-variant-numeric: tabular-nums;
+        padding-block: var(--sl-spacing-medium);
+        border-block: 1px solid var(--console-hairline);
+      }
+      .numbers span {
+        display: grid;
+        gap: var(--sl-spacing-2x-small);
+      }
+      .numbers b {
+        font-weight: 600;
+        color: var(--sl-color-neutral-900);
+        font-size: var(--console-text-body);
+      }
+      .receipts {
+        display: flex;
+        flex-wrap: wrap;
+        column-gap: var(--sl-spacing-large);
+        overflow-wrap: anywhere;
+      }
+      .range select {
+        padding: var(--sl-spacing-x-small) var(--sl-spacing-small);
+      }
+      .loading {
+        height: 4em;
+        display: flex;
+        align-items: center;
+      }
+      .loading::after {
+        content: '';
+        display: block;
+        width: 60%;
+        height: 1em;
+        background: var(--console-hairline);
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        a {
+          display: inline-flex;
+          align-items: center;
+          min-height: 44px;
+        }
       }
       h2 {
         margin: 0;
@@ -1820,12 +1877,15 @@ export class ReviewCostCard extends LitElement {
   @property({ type: Boolean }) ranged = false;
   @state() private days = 30;
   @state() private cost: ReviewCost | null = null;
+  private unbind?: () => void;
   @state() private failed = false;
   private controller?: AbortController;
 
-  protected updated(changed: Map<string, unknown>): void {
-    if ((changed.has('flowId') || changed.has('days')) && this.flowId)
-      void this.load();
+  protected willUpdate(changed: Map<string, unknown>): void {
+    if (changed.has('flowId') || changed.has('days')) {
+      this.cost = null;
+      if (this.flowId) void this.load();
+    }
   }
 
   private renderRange() {
@@ -1852,23 +1912,106 @@ export class ReviewCostCard extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.unbind?.();
     this.controller?.abort();
   }
 
   private async load(): Promise<void> {
+    this.unbind?.();
     this.controller?.abort();
     const controller = (this.controller = new AbortController());
+    const session = currentConsoleSession();
+    const flow = this.flowId;
+    const days = this.days;
+    const current = () =>
+      !controller.signal.aborted &&
+      this.isConnected &&
+      this.flowId === flow &&
+      days === this.days &&
+      currentConsoleSession()?.cache === session?.cache;
     this.failed = false;
-    try {
-      const cost = await readReviewCost(
-        this.flowId,
-        this.days,
-        controller.signal
-      );
-      if (!controller.signal.aborted) this.cost = cost;
-    } catch {
-      if (!controller.signal.aborted) this.failed = true;
+    if (session && !hasPermission(session.permissions, 'view_cost')) {
+      this.cost = null;
+      return;
     }
+    this.unbind = session?.cache.onDispose(() => {
+      controller.abort();
+      this.cost = null;
+    });
+    try {
+      const load = (signal: AbortSignal) => readReviewCost(flow, days, signal);
+      const read = session
+        ? session.cache.read(
+            { resource: 'flow.cost', filters: { flow, days } },
+            load,
+            controller.signal
+          )
+        : { hit: undefined, refresh: load(controller.signal) };
+      if (read.hit) this.cost = read.hit.value;
+      const cost = await read.refresh;
+      if (current() && cost.days === days) this.cost = cost;
+    } catch (error) {
+      if (!current()) return;
+      this.failed = true;
+      if ([401, 403, 404].includes(readStatus(error) ?? 0)) {
+        this.cost = null;
+        session?.cache.invalidate('flow.cost');
+      }
+    }
+  }
+
+  private metrics(cost: ReviewCost) {
+    const exact =
+      cost.complete &&
+      !cost.posts_truncated &&
+      cost.posted > 0 &&
+      cost.cost != null &&
+      cost.per_review != null &&
+      !cost.unpriced_requests &&
+      !cost.unpriced_cases &&
+      !cost.unmetered_cases;
+    const fact = (label: string, value: string, title?: string) =>
+      html`<span class="meta"
+        >${label}<b title=${title ?? nothing}>${value}</b></span
+      >`;
+    return html`
+      <div class="numbers">
+        ${fact('Per posted review', exact ? 'Est. ' + formatUsd(cost.per_review!) : '—', exact ? formatUsdExact(cost.per_review!) : undefined)}
+        ${fact(cost.complete ? 'Attempt cost' : 'Priced subtotal', cost.cost == null ? 'Unavailable' : formatUsd(cost.cost), cost.cost == null ? undefined : formatUsdExact(cost.cost))}
+        ${fact('Posted reviews', (cost.posts_truncated ? 'At least ' : '') + cost.posted.toLocaleString())}
+        ${fact('Attempts', cost.attempts.toLocaleString())}
+      </div>
+      ${
+        cost.priced_cases != null
+          ? html`<p class="meta">
+              ${cost.priced_cases.toLocaleString()} fully priced ·
+              ${cost.unpriced_cases?.toLocaleString()} with unpriced calls ·
+              ${cost.unmetered_cases?.toLocaleString()} without metering
+            </p>`
+          : nothing
+      }
+      ${
+        !cost.attempts
+          ? html`<p>No attempts in ${cost.days} days.</p>`
+          : cost.posts_truncated
+            ? html`<p>
+                Some publication records could not be checked. No exact average.
+              </p>`
+            : !cost.posted
+              ? html`<p>
+                  No confirmed reviews in this range. Cost per review is
+                  unavailable.
+                </p>`
+              : !exact
+                ? html`<p>
+                    Incomplete pricing. The subtotal excludes missing prices. No
+                    exact average.
+                  </p>`
+                : html`<p class="meta">
+                    All attempt costs divided by ${cost.posted} posted reviews.
+                  </p>`
+      }
+    `;
   }
 
   render() {
@@ -1876,7 +2019,7 @@ export class ReviewCostCard extends LitElement {
     const link = (label: string, ref: ReviewCost['first_posted']) =>
       ref
         ? html`<a href=${consoleHref(`/console/runs/${ref.execution_id}`)}
-            >${label}: ${ref.repository} #${ref.pull_request}</a
+            >${label}${ref.repository && ref.pull_request ? ` · ${ref.repository} #${ref.pull_request}` : ''}</a
           >`
         : nothing;
     const later =
@@ -1886,31 +2029,35 @@ export class ReviewCostCard extends LitElement {
       aria-labelledby="cost-title"
       aria-busy=${String(!cost && !this.failed)}
     >
-      <h2 id="cost-title">Cost per review</h2>
-      ${this.renderRange()}
+      <header>
+        <h2 id="cost-title">Cost per review</h2>
+        ${this.renderRange()}
+      </header>
       ${
         this.failed
           ? html`<p role="alert">
-              Could not read the cost.
+              ${cost ? 'Could not refresh the saved cost.' : 'Could not read the cost.'}
               <sl-button size="small" @click=${() => void this.load()}
                 >Retry</sl-button
               >
             </p>`
-          : cost
-            ? html`<p>${costSentence(cost)}</p>
-                <p class="meta">
-                  ${link('First posted', cost.first_posted)}
-                  ${
-                    later
-                      ? html` · ${link('Latest posted', cost.latest_posted)}`
-                      : nothing
-                  }
-                </p>
-                <p class="meta">
-                  Only reviews the tracker confirmed count as posted. The setup
-                  estimate is separate.
-                </p>`
-            : html`<p class="meta">Last ${this.days} days</p>`
+          : nothing
+      }
+      ${
+        cost
+          ? html`${this.ranged ? this.metrics(cost) : html`<p>${costSentence(cost)}</p>`}
+              <p class="meta receipts">
+                ${link('First posted', cost.first_posted)}
+                ${later ? link('Latest posted', cost.latest_posted) : nothing}
+              </p>
+              <p class="meta">
+                Counts one confirmed review per pull request. Includes retries
+                and failed attempts, excludes skips. The setup estimate is
+                separate.
+              </p>`
+          : this.failed
+            ? nothing
+            : html`<div class="loading" aria-hidden="true"></div>`
       }
     </section>`;
   }
