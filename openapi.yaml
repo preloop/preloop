@@ -10772,6 +10772,49 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/effective-access/samples:
+    post:
+      tags:
+      - Tool sets
+      summary: Samples
+      description: 'Preview up to five example calls chosen for one subject. Writes
+        nothing.
+
+
+        Examples come from the subject''s calls in the last thirty days, the
+
+        account''s tool rules and its inventory. Only tool names leave the
+
+        service; past argument values never do.'
+      operationId: samples_api_v1_effective_access_samples_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SamplesRequest'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SamplesView'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/effective-access/choices:
     get:
       tags:
@@ -36257,6 +36300,105 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/people:
+    get:
+      tags:
+      - Users
+      summary: List People
+      description: "Members and invitations in one sorted list with separate counts.\n\
+        \nArgs:\n    current_user: Current authenticated user.\n    db: Database session.\n\
+        \    q: Search names and email addresses.\n    state: Any of active, inactive,\
+        \ pending, expired, accepted, cancelled,\n        or ``history`` for accepted\
+        \ and cancelled invitations. Defaults to\n        active, inactive, pending\
+        \ and expired.\n    team_id: Members of, or invitations planned for, this\
+        \ team.\n    tool_set_id: Members assigned, or invitations planned with, this\
+        \ set.\n    role: ``admin``, ``member`` or ``approver``.\n    cursor: ``next_cursor``\
+        \ of the previous page.\n    limit: Page size, at most 200.\n\nReturns:\n\
+        \    PeopleResponse: Rows, the next cursor and independent counts.\n\nRaises:\n\
+        \    HTTPException: 422 for an unknown state, role or a bad cursor."
+      operationId: list_people_api_v1_people_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: q
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Q
+      - name: state
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              type: string
+          - type: 'null'
+          title: State
+      - name: team_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Team Id
+      - name: tool_set_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Set Id
+      - name: role
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Role
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PeopleResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/users/{user_id}:
     get:
       tags:
@@ -37153,7 +37295,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/InvitationEmailDelivery'
+                $ref: '#/components/schemas/InvitationResendResult'
         '422':
           description: Validation Error
           content:
@@ -45697,6 +45839,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -45732,6 +45875,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -45743,6 +45887,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -45825,6 +45970,7 @@ components:
       properties:
         audio:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -45841,6 +45987,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -45851,6 +45998,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -45861,6 +46009,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -45895,6 +46044,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -64198,6 +64348,22 @@ components:
             maxItems: 13
           - type: 'null'
           title: Team Ids
+        tool_set_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Set Id
+        no_tools:
+          type: boolean
+          title: No Tools
+          default: false
+        workflow_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Workflow Id
       type: object
       required:
       - email
@@ -64256,6 +64422,41 @@ components:
           type: string
           format: date-time
           title: Expires At
+        accepted_by:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Accepted By
+        tool_set_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Set Id
+        tool_set_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Set Name
+        workflow_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Workflow Id
+        workflow_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Workflow Name
+        team_names:
+          items:
+            type: string
+          type: array
+          title: Team Names
+        scope_digest:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Scope Digest
       type: object
       required:
       - id
@@ -64365,6 +64566,26 @@ components:
       - is_valid
       title: InvitationPublicInfo
       description: Public information about an invitation (for accept page).
+    InvitationResendResult:
+      properties:
+        email_sent:
+          type: boolean
+          title: Email Sent
+          default: true
+        email_error:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Email Error
+        id:
+          type: string
+          format: uuid
+          title: Id
+      type: object
+      required:
+      - id
+      title: InvitationResendResult
+      description: The resent invitation, unchanged, and the outcome of its email.
     InvitationResponse:
       properties:
         id:
@@ -64409,6 +64630,41 @@ components:
           type: string
           format: date-time
           title: Expires At
+        accepted_by:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Accepted By
+        tool_set_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Set Id
+        tool_set_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Set Name
+        workflow_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Workflow Id
+        workflow_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Workflow Name
+        team_names:
+          items:
+            type: string
+          type: array
+          title: Team Names
+        scope_digest:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Scope Digest
       type: object
       required:
       - id
@@ -64434,6 +64690,28 @@ components:
       - token
       title: InvitationSsoAccept
       description: Redeem an invitation without adding a password before SSO sign-in.
+    InviteeInput:
+      properties:
+        tool_set_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Set Id
+        no_tools:
+          type: boolean
+          title: No Tools
+          default: false
+        team_ids:
+          items:
+            type: string
+            format: uuid
+          type: array
+          maxItems: 50
+          title: Team Ids
+      type: object
+      title: InviteeInput
+      description: Planned access of an unsaved, account-scoped member.
     IssueCostExecutionRow:
       properties:
         execution_id:
@@ -69879,7 +70157,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -69896,7 +70173,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -70139,6 +70415,31 @@ components:
       - pathPattern
       title: PathSource
       description: Local path matcher, never a registrable marketplace.
+    PeopleResponse:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/PersonRow'
+          type: array
+          title: Items
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+        counts:
+          additionalProperties:
+            type: integer
+          type: object
+          title: Counts
+      type: object
+      required:
+      - items
+      - next_cursor
+      - counts
+      title: PeopleResponse
+      description: A page of people, the next cursor and counts independent of the
+        page.
     PerSubjectBudget:
       properties:
         period:
@@ -70173,6 +70474,97 @@ components:
       type: object
       title: PerSubjectBudget
       description: Default budget per gateway subject on a trusted upstream key.
+    PersonRow:
+      properties:
+        key:
+          type: string
+          title: Key
+        kind:
+          type: string
+          title: Kind
+        id:
+          type: string
+          title: Id
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+        email:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Email
+        state:
+          type: string
+          title: State
+        role:
+          additionalProperties: true
+          type: object
+          title: Role
+        teams:
+          items:
+            additionalProperties:
+              type: string
+            type: object
+          type: array
+          title: Teams
+        tool_set_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Set Id
+        tool_set_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Set Name
+        last_activity:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Activity
+        expires_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Expires At
+        invited_by:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Invited By
+        accepted_user_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Accepted User Id
+        workflow_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Workflow Name
+      type: object
+      required:
+      - key
+      - kind
+      - id
+      - name
+      - email
+      - state
+      - role
+      - teams
+      title: PersonRow
+      description: 'One member or invitation on the People page.
+
+
+        ``key`` is ``m:<member id>`` or ``i:<invitation id>`` and stays stable
+
+        when an invitation is accepted (the accepted member gets its own key).
+
+        An invitation carries planned access, never a live grant.'
     PickupReconciliationRequest:
       properties:
         issue_revision:
@@ -71601,6 +71993,10 @@ components:
           type: boolean
           title: Assign
           default: false
+        invitee:
+          anyOf:
+          - $ref: '#/components/schemas/InviteeInput'
+          - type: 'null'
       type: object
       required:
       - subject
@@ -71660,6 +72056,22 @@ components:
             type: string
           type: array
           title: Unknowns
+        signin:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Signin
+        if_signed_in:
+          anyOf:
+          - type: string
+            enum:
+            - allowed
+            - approval_required
+            - blocked
+            - indeterminate
+          - type: 'null'
+          title: If Signed In
       type: object
       required:
       - outcome
@@ -78222,6 +78634,81 @@ components:
       - turn
       title: RuntimeTurnUpdate
       description: Execution-bound snapshot, safe to retry without duplicating text.
+    SampleView:
+      properties:
+        tool_id:
+          type: string
+          title: Tool Id
+        tool_name:
+          type: string
+          title: Tool Name
+        server_name:
+          type: string
+          title: Server Name
+        reason:
+          type: string
+          enum:
+          - recent
+          - rule
+          - read
+          - write
+          - outside
+          title: Reason
+        read_only:
+          type: boolean
+          title: Read Only
+        preview:
+          $ref: '#/components/schemas/PreviewView'
+      type: object
+      required:
+      - tool_id
+      - tool_name
+      - server_name
+      - reason
+      - read_only
+      - preview
+      title: SampleView
+      description: One example call; the tool and why it was chosen, never its inputs.
+    SamplesRequest:
+      properties:
+        subject:
+          $ref: '#/components/schemas/Subject'
+        tool_set_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Set Id
+        proposed:
+          anyOf:
+          - $ref: '#/components/schemas/SetInput'
+          - type: 'null'
+        assign:
+          type: boolean
+          title: Assign
+          default: false
+        invitee:
+          anyOf:
+          - $ref: '#/components/schemas/InviteeInput'
+          - type: 'null'
+      type: object
+      required:
+      - subject
+      title: SamplesRequest
+      description: One subject and the same optional proposal as a preview.
+    SamplesView:
+      properties:
+        samples:
+          items:
+            $ref: '#/components/schemas/SampleView'
+          type: array
+          maxItems: 5
+          title: Samples
+      type: object
+      required:
+      - samples
+      title: SamplesView
+      description: At most five example calls in the shared order.
     SaveSuggestedRulesRequest:
       properties:
         rules:
@@ -82133,6 +82620,7 @@ components:
           - member
           - agent
           - client
+          - invitee
           title: Kind
         id:
           type: string
@@ -82144,7 +82632,12 @@ components:
       - kind
       - id
       title: Subject
-      description: A member id, an agent id, or ``<member id>:<client id>``.
+      description: 'A member id, an agent id, ``<member id>:<client id>``, or ``invitee``.
+
+
+        An invitee is a person who is not a member yet; their planned access is
+
+        sent in ``invitee`` and nothing about them is stored.'
     SubjectGovernanceConfig:
       properties:
         allowed_models:
@@ -85593,7 +86086,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

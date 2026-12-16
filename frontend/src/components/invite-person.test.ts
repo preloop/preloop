@@ -1,0 +1,320 @@
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+import { InvitePerson, NO_TOOLS, invitationBody } from './invite-person';
+import './invite-person';
+import type { Role } from '../types';
+
+const roles: Role[] = [
+  {
+    id: 'r-admin',
+    name: 'admin',
+    description: null,
+    is_system_role: true,
+    permissions: [],
+  },
+  {
+    id: 'r-exec',
+    name: 'executor',
+    description: null,
+    is_system_role: true,
+    permissions: ['view_tools'],
+  },
+];
+
+const sets = [
+  {
+    id: 'set-support',
+    name: 'Support tools',
+    slug: 'support-tools',
+    description: 'Refunds and replies',
+    enabled: true,
+    include_builtins: false,
+    members: [{ mcp_server_id: 'srv-1', tool_name: 'refund' }],
+    rules: [
+      {
+        mcp_server_id: 'srv-1',
+        tool_name: 'refund',
+        decision: 'require_approval',
+      },
+    ],
+    bound_callers: [],
+  },
+];
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status });
+}
+
+/** Route the dialog's reads; record writes. */
+function stubApi(
+  options: { rbac?: boolean; sendStatus?: number; emailSent?: boolean } = {}
+) {
+  const writes: { url: string; body: unknown }[] = [];
+  sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+    const url = String(input);
+    if (init?.method === 'POST' && url.endsWith('/invitations')) {
+      writes.push({ url, body: JSON.parse(init.body as string) });
+      return options.sendStatus && options.sendStatus >= 400
+        ? json(
+            { detail: 'A pending invitation already exists for this email' },
+            options.sendStatus
+          )
+        : json(
+            {
+              id: 'inv-1',
+              email: 'jane@example.com',
+              status: 'pending',
+              email_sent: options.emailSent ?? true,
+              email_error: options.emailSent === false ? 'SMTP refused' : null,
+            },
+            201
+          );
+    }
+    if (url.includes('/resend')) {
+      writes.push({ url, body: null });
+      return json({ email_sent: true });
+    }
+    if (url.includes('/effective-access/samples')) return json({ samples: [] });
+    if (url.includes('/effective-access/choices'))
+      return json({
+        subjects: [],
+        tools: [{ id: 'srv-1/refund', name: 'refund', detail: 'Payments' }],
+      });
+    if (url.includes('/features'))
+      return json({ features: { rbac: options.rbac ?? true } });
+    if (url.includes('/roles')) return json({ roles, total: 2 });
+    if (url.includes('/teams'))
+      return json({ teams: [{ id: 't-1', name: 'Support' }], total: 1 });
+    if (url.includes('/tool-sets')) return json(sets);
+    if (url.includes('/approval-workflows'))
+      return json([{ id: 'wf-1', name: 'Support review' }]);
+    return json({});
+  });
+  return writes;
+}
+
+async function openDialog(): Promise<InvitePerson> {
+  const el = await fixture<InvitePerson>(
+    html`<invite-person open></invite-person>`
+  );
+  await waitUntil(() => el.shadowRoot!.querySelector('input[type="email"]'));
+  // Choices arrive together; teams render under More options.
+  await waitUntil(() => el.shadowRoot!.textContent!.includes('More options'));
+  return el;
+}
+
+function root(el: InvitePerson): ShadowRoot {
+  return el.shadowRoot!;
+}
+
+function primary(el: InvitePerson): HTMLElement {
+  return root(el).querySelector('sl-button[variant="primary"]')!;
+}
+
+async function fillPerson(el: InvitePerson, role = 'Member'): Promise<void> {
+  const email = root(el).querySelector<HTMLInputElement>(
+    'input[type="email"]'
+  )!;
+  email.value = 'jane@example.com';
+  email.dispatchEvent(new Event('input'));
+  const radio = [...root(el).querySelectorAll<HTMLLabelElement>('label.choice')]
+    .find((l) => l.textContent!.trim().startsWith(role))!
+    .querySelector('input')!;
+  radio.click();
+  await el.updateComplete;
+}
+
+describe('invite-person', () => {
+  afterEach(() => {
+    sinon.restore();
+    localStorage.removeItem('accessToken');
+  });
+
+  it('builds the exact invitation body from labels', () => {
+    expect(
+      invitationBody({
+        email: ' jane@example.com ',
+        role: 'approver',
+        roles,
+        rolesEnforced: true,
+        toolSet: 'set-support',
+        workflowId: 'wf-1',
+        teamIds: ['t-1'],
+      })
+    ).to.deep.equal({
+      email: 'jane@example.com',
+      team_ids: ['t-1'],
+      role_ids: ['r-exec'],
+      tool_set_id: 'set-support',
+      workflow_id: 'wf-1',
+    });
+    const none = invitationBody({
+      email: 'a@example.com',
+      role: 'admin',
+      roles,
+      rolesEnforced: true,
+      toolSet: NO_TOOLS,
+      workflowId: 'wf-1',
+      teamIds: [],
+    });
+    expect(none).to.include({ no_tools: true });
+    expect(none).to.deep.include({ role_ids: ['r-admin'] });
+    // A workflow only travels with the Approver label.
+    expect(none).to.not.have.property('workflow_id');
+    // Without role controls no role is promised.
+    expect(
+      invitationBody({
+        email: 'a@example.com',
+        role: 'member',
+        roles,
+        rolesEnforced: false,
+        toolSet: 'set-support',
+        workflowId: '',
+        teamIds: [],
+      })
+    ).to.not.have.property('role_ids');
+  });
+
+  it('walks Person, Tools, Review and Verify with one primary each', async () => {
+    localStorage.setItem('accessToken', 'test');
+    const writes = stubApi();
+    const el = await openDialog();
+    expect(root(el).textContent).to.contain('Step 1 of 4');
+    expect(
+      root(el).querySelectorAll('sl-button[variant="primary"]').length
+    ).to.equal(1);
+    // Every label states what it means.
+    expect(root(el).textContent).to.contain('Billing depends on owner rights.');
+    expect(root(el).textContent).to.contain('Cannot change rules.');
+    expect(root(el).textContent).to.contain(
+      'decides on held calls routed to them'
+    );
+
+    primary(el).click();
+    await el.updateComplete;
+    expect(root(el).querySelector('[role="alert"]')!.textContent).to.contain(
+      'Enter a valid address.'
+    );
+
+    await fillPerson(el);
+    primary(el).click();
+    await el.updateComplete;
+    expect(root(el).textContent).to.contain('Step 2 of 4');
+    primary(el).click();
+    await el.updateComplete;
+    expect(root(el).textContent).to.contain('Choose a tool set or No tools.');
+
+    root(el).querySelector<HTMLInputElement>('input[name="set"]')!.click();
+    await el.updateComplete;
+    expect(root(el).textContent).to.contain('refund on Payments');
+    primary(el).click();
+    await el.updateComplete;
+    expect(root(el).textContent).to.contain('Step 3 of 4');
+    expect(primary(el).textContent!.trim()).to.equal('Send invite');
+    await waitUntil(() => !primary(el).hasAttribute('disabled'));
+
+    primary(el).click();
+    await waitUntil(() => root(el).textContent!.includes('Step 4 of 4'));
+    expect(writes[0]!.body).to.deep.equal({
+      email: 'jane@example.com',
+      team_ids: [],
+      role_ids: ['r-exec'],
+      tool_set_id: 'set-support',
+    });
+    expect(root(el).textContent).to.contain('Awaiting acceptance');
+    // Delivery is never reported as verified access.
+    expect(root(el).textContent).to.contain('Delivery is not access');
+  });
+
+  it('requires a workflow for Approver', async () => {
+    localStorage.setItem('accessToken', 'test');
+    stubApi();
+    const el = await openDialog();
+    await fillPerson(el, 'Approver');
+    expect(root(el).querySelector('select')).to.not.equal(null);
+    primary(el).click();
+    await el.updateComplete;
+    expect(root(el).textContent).to.contain(
+      'Choose the workflow this approver decides for.'
+    );
+  });
+
+  it('retries delivery against the same invitation', async () => {
+    localStorage.setItem('accessToken', 'test');
+    const writes = stubApi({ emailSent: false });
+    const el = await openDialog();
+    await fillPerson(el);
+    primary(el).click();
+    await el.updateComplete;
+    root(el).querySelector<HTMLInputElement>('input[name="set"]')!.click();
+    await el.updateComplete;
+    primary(el).click();
+    await waitUntil(
+      () =>
+        primary(el).textContent!.trim() === 'Send invite' &&
+        !primary(el).hasAttribute('disabled')
+    );
+    primary(el).click();
+    await waitUntil(() => root(el).textContent!.includes('SMTP refused'));
+    const retry = [...root(el).querySelectorAll('sl-button')].find((b) =>
+      b.textContent!.includes('Retry delivery')
+    )!;
+    retry.click();
+    await waitUntil(() =>
+      writes.some((w) => w.url.endsWith('/invitations/inv-1/resend'))
+    );
+    expect(
+      writes.filter((w) => w.url.endsWith('/invitations')).length
+    ).to.equal(1);
+  });
+
+  it('keeps the draft and reports a rejected send', async () => {
+    localStorage.setItem('accessToken', 'test');
+    stubApi({ sendStatus: 400 });
+    const el = await openDialog();
+    await fillPerson(el);
+    primary(el).click();
+    await el.updateComplete;
+    root(el).querySelector<HTMLInputElement>('input[name="set"]')!.click();
+    await el.updateComplete;
+    primary(el).click();
+    await waitUntil(
+      () =>
+        primary(el).textContent!.trim() === 'Send invite' &&
+        !primary(el).hasAttribute('disabled')
+    );
+    primary(el).click();
+    await waitUntil(() =>
+      root(el).textContent!.includes('A pending invitation already exists')
+    );
+    expect(root(el).textContent).to.contain('Step 3 of 4');
+  });
+
+  it('explains missing role controls instead of promising a limited role', async () => {
+    localStorage.setItem('accessToken', 'test');
+    stubApi({ rbac: false });
+    const el = await openDialog();
+    expect(root(el).textContent).to.contain(
+      'This account has no role controls'
+    );
+  });
+
+  it('shows the error state with a retry when choices fail to load', async () => {
+    localStorage.setItem('accessToken', 'test');
+    sinon
+      .stub(window, 'fetch')
+      .callsFake(async (input) =>
+        String(input).includes('/tool-sets')
+          ? json({ detail: 'x' }, 500)
+          : json({})
+      );
+    const el = await fixture<InvitePerson>(
+      html`<invite-person open></invite-person>`
+    );
+    await waitUntil(() =>
+      root(el).textContent!.includes(
+        'Could not load available roles and tool sets.'
+      )
+    );
+  });
+});

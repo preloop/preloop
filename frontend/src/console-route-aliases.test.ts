@@ -118,6 +118,8 @@ describe('console route aliases', () => {
       const params = new URLSearchParams(
         leafRoute.component === 'runtime-sessions-view' ? 'view=all' : ''
       );
+      // A variant for the other frame is reached when that frame is on.
+      if (leafRoute.matchesSearch && !leafRoute.matchesSearch(params)) continue;
       const first = compiled.find(
         (entry) =>
           entry.pattern.test(probe) &&
