@@ -236,9 +236,6 @@ export class InboxNeedsYou extends LitElement {
         .reserved article.discovery span.act {
           margin-top: 0;
         }
-        .reserved article.discovery span.line + span.line {
-          margin-top: 0;
-        }
       }
       @media (max-width: 767px), (pointer: coarse) {
         a {
@@ -311,6 +308,11 @@ export class InboxNeedsYou extends LitElement {
       }
       .reserved span.line + span.line {
         margin-top: 2px;
+      }
+      /* A discovery's facts are one wrapping paragraph: no space between
+         its lines, so none between the bars that stand for them. */
+      .reserved article.discovery span.line + span.line {
+        margin-top: 0;
       }
       /* Below the wide row a discovery's facts wrap onto a third line. */
       @container (min-width: 52rem) {
