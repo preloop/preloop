@@ -312,6 +312,10 @@ describe('ViewHeader', () => {
       'Connections',
     ]);
     expect(tabs[1]!.getAttribute('aria-current')).to.equal('page');
+    tabs[0]!.dispatchEvent(new PointerEvent('pointerdown'));
+    expect(tabs[0]!.classList.contains('pending')).to.equal(true);
+    tabs[0]!.dispatchEvent(new PointerEvent('pointercancel'));
+    expect(tabs[0]!.classList.contains('pending')).to.equal(false);
   });
 
   it('prints a tab count beside its label', async () => {

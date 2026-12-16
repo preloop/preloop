@@ -38,6 +38,7 @@ import {
 } from '../extension-content-api';
 import { EXTENSION_MODE_HREF } from '../compliance-settings';
 import { extensionsRoute } from '../views/authed/agent-routes';
+import { pressConsoleLink } from '../console-transition';
 import './view-header';
 import './extension-enforcement';
 import './extension-bulk-review';
@@ -306,6 +307,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
           .filter(Boolean)
           .join(' ')}</span
       ><a
+        @pointerdown=${pressConsoleLink}
         href=${this.first ? inventory + route(this.first) + '?review=1' : '/console/devices'}
         >Review</a
       >
