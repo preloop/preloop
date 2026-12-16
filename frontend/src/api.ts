@@ -6275,7 +6275,9 @@ export async function getFlow(flowId: string): Promise<any> {
     profileScoped: true,
   });
   if (!response.ok) {
-    throw new Error('Failed to fetch flow');
+    // The status lets the flow page tell "outside your access" (403, 404)
+    // from "could not read" without changing the words older pages show.
+    throw new ApiError('Failed to fetch flow', response.status);
   }
   return withSafeIcon(await response.json());
 }

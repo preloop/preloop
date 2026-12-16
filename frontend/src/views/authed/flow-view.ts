@@ -47,6 +47,7 @@ import {
   getAccountAgents,
   getAllFlowSummaries,
   previewFlowSchedule,
+  getFlowExecutionsPage,
 } from '../../api';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import {
@@ -102,6 +103,29 @@ import type { Flow } from '../../types';
 import { consoleDialogStyles } from '../../styles/console-dialog';
 import '../../components/capability-extension';
 import '../../components/view-header';
+import '../../components/flow-edit-review';
+import '../../components/console-route-skeleton';
+import {
+  flowStepsStyles,
+  renderFlowSteps,
+} from '../../components/flow-edit-review';
+import { previewFlowEdit, type FlowEditReview } from '../../flow-edit-api';
+import { currentConsoleSession } from '../../console-session';
+import {
+  CASE_FILTERS,
+  CASES_PAGE_SIZE,
+  FLOW_TABS,
+  casesRangeText,
+  flowHeaderSentence,
+  flowLoadProblem,
+  flowNeighbours,
+  flowState,
+  flowStateVariant,
+  flowTabFromSearch,
+  flowTabHref,
+  type CaseFilter,
+  type FlowTab,
+} from './flow-console-page';
 
 /**
  * Runtime ids as the product spells them.
@@ -224,9 +248,15 @@ export class FlowView extends LitElement {
     const nextSearch = location.search || '';
     const nextIsEditing =
       new URLSearchParams(nextSearch).get('edit') === 'true';
+    // The page's tab is part of the address but not of what is read.
+    const withoutTab = (search: string) => {
+      const params = new URLSearchParams(search);
+      params.delete('tab');
+      return params.toString();
+    };
     const changed =
       this.flowId !== nextFlowId ||
-      this._routeSearch !== nextSearch ||
+      withoutTab(this._routeSearch) !== withoutTab(nextSearch) ||
       this.isEditing !== nextIsEditing;
 
     this.flowId = nextFlowId;
@@ -235,6 +265,8 @@ export class FlowView extends LitElement {
 
     if (this.initialized && changed) {
       void this.loadFlowData();
+    } else {
+      this.requestUpdate();
     }
   }
 
@@ -432,7 +464,310 @@ export class FlowView extends LitElement {
         div[slot='header'] > sl-icon {
           margin-bottom: -2px;
         }
+
+        /* ── New console flow page (per-person switch) ───────────────── */
+        .flow-page {
+          display: grid;
+          gap: var(--sl-spacing-large);
+        }
+        .flow-crumb {
+          display: flex;
+          align-items: center;
+          gap: var(--sl-spacing-x-small);
+          color: var(--console-meta-color);
+          font-size: var(--console-text-meta);
+          margin-bottom: var(--sl-spacing-small);
+        }
+        .flow-crumb a {
+          color: var(--console-link-color);
+          text-decoration: none;
+        }
+        .flow-head {
+          display: flex;
+          gap: var(--sl-spacing-medium);
+          align-items: flex-start;
+          justify-content: space-between;
+        }
+        .flow-title {
+          min-width: 0;
+        }
+        .flow-head h1 {
+          margin: 0;
+          font-size: var(--console-text-h1);
+          font-weight: 600;
+          overflow-wrap: anywhere;
+        }
+        .flow-head h1:focus {
+          outline: none;
+        }
+        .flow-sentence {
+          margin: var(--sl-spacing-x-small) 0 0;
+          color: var(--console-meta-color);
+          font-size: var(--console-text-body);
+          overflow-wrap: anywhere;
+        }
+        .flow-actions {
+          display: flex;
+          flex-wrap: nowrap;
+          flex: none;
+          gap: var(--sl-spacing-small);
+          align-items: center;
+          justify-content: flex-end;
+        }
+        .flow-tabs {
+          display: flex;
+          gap: var(--sl-spacing-x-small);
+          border-bottom: 1px solid var(--console-hairline);
+          overflow-x: auto;
+          margin-top: calc(-1 * var(--sl-spacing-small));
+        }
+        .flow-tabs button {
+          background: none;
+          border: 0;
+          border-bottom: 2px solid transparent;
+          color: var(--console-meta-color);
+          font: inherit;
+          font-size: var(--console-text-body);
+          padding: var(--sl-spacing-small) var(--sl-spacing-medium);
+          cursor: pointer;
+          white-space: nowrap;
+        }
+        .flow-tabs button[aria-selected='true'] {
+          color: var(--sl-color-neutral-900);
+          border-bottom-color: var(--sl-color-primary-600);
+        }
+        .flow-tabs button:focus-visible {
+          outline: var(--sl-focus-ring);
+        }
+        .flow-grid {
+          display: grid;
+          grid-template-columns: minmax(0, 1fr) minmax(16rem, 20rem);
+          gap: var(--sl-spacing-large);
+          align-items: start;
+        }
+        .flow-main {
+          display: grid;
+          gap: var(--sl-spacing-medium);
+          min-width: 0;
+        }
+        .flow-card,
+        .flow-facts,
+        .flow-related {
+          background: var(--console-surface, var(--sl-color-neutral-50));
+          border-radius: var(--sl-border-radius-large);
+          padding: var(--sl-spacing-medium) var(--sl-spacing-large);
+        }
+        .flow-card h2,
+        .flow-related h2,
+        .cases-head h2 {
+          margin: 0 0 var(--sl-spacing-small);
+          font-size: var(--console-text-card-title);
+          font-weight: 600;
+        }
+        .flow-facts {
+          display: grid;
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+          gap: var(--sl-spacing-medium);
+        }
+        .flow-facts > div {
+          display: grid;
+          gap: var(--sl-spacing-2x-small);
+          min-width: 0;
+          overflow-wrap: anywhere;
+        }
+        .fact-label {
+          color: var(--console-meta-color);
+          font-size: var(--console-text-meta);
+        }
+        .fact-link,
+        .flow-card a,
+        .case-note a {
+          color: var(--console-link-color);
+        }
+        .flow-related {
+          display: grid;
+          gap: var(--sl-spacing-2x-small);
+        }
+        .related-row {
+          display: flex;
+          align-items: center;
+          gap: var(--sl-spacing-small);
+          min-height: 2rem;
+          color: var(--sl-color-neutral-700);
+          text-decoration: none;
+          font-size: var(--console-text-meta);
+          overflow-wrap: anywhere;
+        }
+        .related-row:hover,
+        .related-row:focus-visible {
+          color: var(--sl-color-primary-600);
+        }
+        .related-row .grow {
+          flex: 1;
+          min-width: 0;
+        }
+        .cases {
+          padding-inline: 0;
+          padding-bottom: 0;
+        }
+        .cases-head,
+        .cases-foot,
+        .case-note {
+          padding-inline: var(--sl-spacing-large);
+        }
+        .cases-head {
+          display: flex;
+          flex-wrap: wrap;
+          gap: var(--sl-spacing-small);
+          align-items: baseline;
+          justify-content: space-between;
+        }
+        .case-filters {
+          display: flex;
+          flex-wrap: wrap;
+          gap: var(--sl-spacing-2x-small);
+        }
+        .case-filters button {
+          font: inherit;
+          font-size: var(--console-text-meta);
+          background: none;
+          color: var(--console-meta-color);
+          border: 1px solid var(--console-hairline);
+          border-radius: var(--sl-border-radius-pill);
+          padding: var(--sl-spacing-3x-small) var(--sl-spacing-small);
+          cursor: pointer;
+        }
+        .case-filters button[aria-pressed='true'] {
+          color: var(--sl-color-neutral-900);
+          border-color: var(--sl-color-primary-600);
+        }
+        .case-list {
+          list-style: none;
+          margin: 0;
+          padding: 0;
+        }
+        .case-row {
+          display: grid;
+          grid-template-columns: minmax(0, 1fr) auto 6rem;
+          gap: var(--sl-spacing-medium);
+          align-items: center;
+          padding: var(--sl-spacing-small) var(--sl-spacing-large);
+          border-top: 1px solid var(--console-hairline);
+        }
+        .case-subject {
+          min-width: 0;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        .case-link {
+          color: var(--console-link-color);
+          font-weight: 600;
+          text-decoration: none;
+        }
+        .case-time {
+          color: var(--console-meta-color);
+          font-size: var(--console-text-meta);
+          text-align: right;
+        }
+        .cases-foot {
+          display: flex;
+          flex-wrap: wrap;
+          gap: var(--sl-spacing-small);
+          align-items: center;
+          justify-content: space-between;
+          border-top: 1px solid var(--console-hairline);
+          padding-block: var(--sl-spacing-small);
+          color: var(--console-meta-color);
+          font-size: var(--console-text-meta);
+          font-variant-numeric: tabular-nums;
+        }
+        .case-note {
+          color: var(--console-help-color, var(--console-meta-color));
+        }
+        .flow-revision,
+        .flow-card .meta {
+          color: var(--console-meta-color);
+          font-size: var(--console-text-meta);
+          margin: 0;
+        }
+        .tool-list {
+          display: flex;
+          flex-wrap: wrap;
+          gap: var(--sl-spacing-x-small);
+          list-style: none;
+          margin: var(--sl-spacing-small) 0;
+          padding: 0;
+        }
+        .edit-foot {
+          display: flex;
+          gap: var(--sl-spacing-small);
+          justify-content: flex-end;
+          margin-top: var(--sl-spacing-large);
+        }
+        .edit-step-title:focus {
+          outline: none;
+        }
+        .stroke {
+          display: inline-block;
+          width: 12em;
+          max-width: 100%;
+          height: 0.8em;
+          border-radius: var(--sl-border-radius-small);
+          background: var(--console-hover-tint, var(--sl-color-neutral-200));
+          vertical-align: middle;
+        }
+        h1 .stroke {
+          width: min(14em, 60vw);
+          height: 1em;
+        }
+        @media (max-width: 1099px) {
+          .flow-grid {
+            grid-template-columns: minmax(0, 1fr);
+          }
+        }
+        @media (max-width: 767px) {
+          .flow-head {
+            flex-direction: column;
+          }
+          .flow-actions {
+            justify-content: flex-start;
+          }
+          .flow-facts {
+            grid-template-columns: minmax(0, 1fr);
+          }
+          .case-row {
+            grid-template-columns: minmax(0, 1fr) auto;
+          }
+          .case-time {
+            grid-column: 1 / -1;
+            text-align: left;
+          }
+          .edit-foot {
+            flex-direction: column-reverse;
+          }
+        }
+        @media (max-width: 767px), (pointer: coarse) {
+          .flow-tabs button,
+          .related-row,
+          .case-filters button,
+          .flow-crumb a {
+            min-height: 44px;
+          }
+          .flow-crumb a,
+          .case-filters button {
+            display: inline-flex;
+            align-items: center;
+          }
+          .flow-actions sl-button::part(base),
+          .edit-foot sl-button::part(base),
+          .pager sl-button::part(base) {
+            min-height: 44px;
+            align-items: center;
+          }
+        }
       `,
+      flowStepsStyles,
     ],
   ];
 
@@ -466,6 +801,9 @@ export class FlowView extends LitElement {
   /** Whether the viewer may edit flows; gates the posting card's controls. */
   @state()
   private canEditFlows = false;
+
+  /** The caller's rights are read; until then the primary keeps its place. */
+  @state() private permissionsKnown = false;
 
   @state()
   private newWebhookSecret: string | null = null;
@@ -545,6 +883,27 @@ export class FlowView extends LitElement {
   @state()
   private testRunPlaceholders: Record<string, string> = {};
 
+  // New console only (the per-person switch): the tabbed flow page, its
+  // paged Recent cases and the three-step Edit flow.
+  @state() private loadProblem: 'no-access' | 'error' | null = null;
+  @state() private casesFilter: CaseFilter = 'all';
+  @state() private casesPage = 0;
+  @state() private cases: any[] | null = null;
+  @state() private casesTotal: number | null = null;
+  @state() private casesFailed = false;
+  private casesRead?: AbortController;
+  private casesFlowId?: string;
+  @state() private editStep: 1 | 2 | 3 = 1;
+  @state() private editReview: FlowEditReview | null = null;
+  @state() private editBusy = false;
+  @state() private editError = '';
+  @state() private editStale = false;
+  @state() private editSaving = false;
+  @state() private savedRevision: number | null = null;
+  private editDraft: Record<string, unknown> | null = null;
+  private editMarkSaved?: () => void;
+  private editRead?: AbortController;
+
   private unsubscribe?: () => void;
   private stopSummaryAccess?: () => void;
   private summaryLogin = getConsoleReaderIdentity();
@@ -621,6 +980,8 @@ export class FlowView extends LitElement {
       } catch (error) {
         console.error('Failed to get current user:', error);
         this.isAdmin = false;
+      } finally {
+        this.permissionsKnown = true;
       }
     })();
 
@@ -689,8 +1050,22 @@ export class FlowView extends LitElement {
           ? undefined
           : this.summaryRevision;
       let flow: Flow;
+      this.loadProblem = null;
+      this.resetEdit();
+      // Cases need only the flow id: read them beside the flow, not after.
+      if (this.consolePage && !this.isEditing) {
+        if (this.casesFlowId !== this.flowId) {
+          // Another flow: start from its newest cases, all results.
+          this.casesFlowId = this.flowId;
+          this.casesFilter = 'all';
+          this.casesPage = 0;
+        }
+        this.cases = null;
+        this.casesTotal = null;
+        void this.loadCases(generation);
+      }
       try {
-        flow = await getFlow(this.flowId);
+        flow = await this.readFlow(this.flowId, generation);
       } catch (error) {
         if (generation !== this.flowLoadGeneration) return;
         // A deleted flow, a stale link, no access or a server error: say so
@@ -699,6 +1074,7 @@ export class FlowView extends LitElement {
           error instanceof Error && error.message
             ? error.message
             : 'The flow could not be loaded.';
+        this.loadProblem = flowLoadProblem(error);
         this.flowReady = true;
         return;
       }
@@ -717,23 +1093,21 @@ export class FlowView extends LitElement {
 
       if (!this.isEditing) {
         void this.loadScheduleNextRuns();
-        if (!this.historyUnavailable) {
-          void getFlowExecutions({ flowId: this.flowId, limit: 10 })
-            .then((executions) => {
-              if (generation !== this.flowLoadGeneration) return;
-              this.recentExecutions = executions
-                .sort(
-                  (a: any, b: any) =>
-                    parseUTCDate(b.start_time).getTime() -
-                    parseUTCDate(a.start_time).getTime()
-                )
-                .slice(0, 10);
-            })
-            .catch((error) =>
-              console.error('Failed to load recent flow executions:', error)
-            );
-          void this.loadExecutionConversations(generation);
-        }
+        void getFlowExecutions({ flowId: this.flowId, limit: 10 })
+          .then((executions) => {
+            if (generation !== this.flowLoadGeneration) return;
+            this.recentExecutions = executions
+              .sort(
+                (a: any, b: any) =>
+                  parseUTCDate(b.start_time).getTime() -
+                  parseUTCDate(a.start_time).getTime()
+              )
+              .slice(0, 10);
+          })
+          .catch((error) =>
+            console.error('Failed to load recent flow executions:', error)
+          );
+        void this.loadExecutionConversations(generation);
 
         this._loadingReferenceData = true;
         try {
@@ -800,6 +1174,93 @@ export class FlowView extends LitElement {
     }
   }
 
+  /** The new console paints the flow page; the old one keeps its own. */
+  private get consolePage(): boolean {
+    return isNewConsole() && Boolean(this.flowId) && !this.reviewSetup;
+  }
+
+  /**
+   * Read the flow. On the new console's flow page a saved read paints at
+   * once and the refresh replaces it; the editor always waits for a fresh
+   * read, so a draft never starts from an old revision.
+   */
+  private async readFlow(flowId: string, generation: number): Promise<Flow> {
+    const cache = this.consolePage ? currentConsoleSession()?.cache : null;
+    if (!cache) return getFlow(flowId);
+    const { hit, refresh } = cache.read<Flow>(
+      { resource: 'flow', filters: { id: flowId } },
+      () => getFlow(flowId)
+    );
+    if (hit && !this.isEditing && generation === this.flowLoadGeneration) {
+      this.flow = hit.value;
+      this.flowReady = true;
+    }
+    return refresh;
+  }
+
+  /** One page of this flow's cases, filtered by result on the server. */
+  private async loadCases(generation = this.flowLoadGeneration): Promise<void> {
+    const flowId = this.flowId;
+    if (!flowId) return;
+    this.casesRead?.abort();
+    const controller = (this.casesRead = new AbortController());
+    this.casesFailed = false;
+    const filter = CASE_FILTERS.find((f) => f.id === this.casesFilter)!;
+    const load = (signal: AbortSignal) =>
+      getFlowExecutionsPage({
+        flowId,
+        limit: CASES_PAGE_SIZE,
+        skip: this.casesPage * CASES_PAGE_SIZE,
+        status: filter.statuses.length ? [...filter.statuses] : undefined,
+        signal,
+      });
+    const stale = () =>
+      controller.signal.aborted || generation !== this.flowLoadGeneration;
+    try {
+      // Recent cases are warm: a saved page paints at once and the server
+      // read replaces it, so a return visit never waits on the count.
+      const cache = currentConsoleSession()?.cache;
+      let page: Awaited<ReturnType<typeof load>>;
+      if (cache) {
+        const { hit, refresh } = cache.read(
+          {
+            resource: 'flow-cases',
+            filters: { flow: flowId, result: filter.id },
+            cursor: String(this.casesPage),
+          },
+          load,
+          controller.signal
+        );
+        if (hit && !stale()) {
+          this.cases = hit.value.rows;
+          this.casesTotal = hit.value.total;
+        }
+        page = await refresh;
+      } else {
+        page = await load(controller.signal);
+      }
+      if (stale()) return;
+      this.cases = page.rows;
+      this.casesTotal = page.total;
+    } catch {
+      if (stale()) return;
+      if (this.cases === null) this.casesFailed = true;
+    }
+  }
+
+  private setCasesFilter(filter: CaseFilter): void {
+    if (filter === this.casesFilter) return;
+    this.casesFilter = filter;
+    this.casesPage = 0;
+    this.cases = null;
+    void this.loadCases();
+  }
+
+  private setCasesPage(page: number): void {
+    this.casesPage = Math.max(0, page);
+    void this.loadCases();
+  }
+
   private connectToFlowUpdates() {
     // Connect to WebSocket for real-time flow execution updates
     this.unsubscribe = unifiedWebSocketManager.subscribe(
@@ -824,12 +1285,23 @@ export class FlowView extends LitElement {
             newExecution,
             ...this.recentExecutions,
           ].slice(0, 10);
+          if (this.consolePage && this.casesPage === 0) void this.loadCases();
           // A conversation's execution is created after its start returns.
           void this.loadExecutionConversations(this.flowLoadGeneration);
         }
 
         // If this is a status update for an execution we're showing, update it
         if (message.type === 'status_update' && message.execution_id) {
+          if (this.cases?.some((exec: any) => exec.id === message.execution_id))
+            this.cases = this.cases.map((exec: any) =>
+              exec.id === message.execution_id
+                ? {
+                    ...exec,
+                    status: message.payload.status,
+                    end_time: message.payload.end_time,
+                  }
+                : exec
+            );
           const executionIndex = this.recentExecutions.findIndex(
             (exec: any) => exec.id === message.execution_id
           );
@@ -1170,6 +1642,10 @@ export class FlowView extends LitElement {
 
   render() {
     if (this.reviewSetup) return html`<review-setup></review-setup>`;
+    if (this.consolePage)
+      return this.isEditing
+        ? this.renderConsoleEdit()
+        : this.renderConsolePage();
     if (!this.flowReady) {
       return html`
         <div
@@ -1478,7 +1954,838 @@ export class FlowView extends LitElement {
     return Boolean(trigger?.employee_events && agentConfig?.target_agent_id);
   }
 
-  renderFlowDetails() {
+  // ── New console: the tabbed flow page ────────────────────────────────
+
+  private get consoleTab(): FlowTab {
+    return flowTabFromSearch(this._routeSearch);
+  }
+
+  private selectTab(tab: FlowTab, focus = false): void {
+    if (tab === this.consoleTab) return;
+    // The tab is part of the address, so a shared link and a reload keep it.
+    // Replace, as the agent page does: a tab switch is not a page in history,
+    // and nothing is read again.
+    const href = flowTabHref(window.location.pathname, this._routeSearch, tab);
+    window.history.replaceState(
+      window.history.state,
+      '',
+      `${href}${window.location.hash}`
+    );
+    this._routeSearch = new URL(href, window.location.origin).search;
+    this.requestUpdate();
+    if (focus)
+      void this.updateComplete.then(() =>
+        this.shadowRoot
+          ?.querySelector<HTMLElement>(`[data-flow-tab="${tab}"]`)
+          ?.focus()
+      );
+  }
+
+  private onTabKey(event: KeyboardEvent): void {
+    const keys = ['ArrowLeft', 'ArrowRight', 'Home', 'End'];
+    if (!keys.includes(event.key)) return;
+    event.preventDefault();
+    const ids = FLOW_TABS.map((t) => t.id);
+    const index = ids.indexOf(this.consoleTab);
+    const last = ids.length - 1;
+    const next =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? last
+          : event.key === 'ArrowLeft'
+            ? index <= 0
+              ? last
+              : index - 1
+            : index >= last
+              ? 0
+              : index + 1;
+    this.selectTab(ids[next]!, true);
+  }
+
+  private get isReviewer(): boolean {
+    return Boolean(
+      (
+        this.flow.git_clone_config as
+          { review_publication?: { required?: boolean } } | undefined
+      )?.review_publication?.required
+    );
+  }
+
+  private get isInteractive(): boolean {
+    return Boolean(
+      (this.flow.agent_config?.interactive as { enabled?: boolean } | undefined)
+        ?.enabled
+    );
+  }
+
+  private renderCrumb(current: string) {
+    return html`<nav class="flow-crumb" aria-label="Breadcrumb">
+      <a href=${consoleHref('/console/flows')}>Flows</a>
+      <sl-icon name="chevron-right" aria-hidden="true"></sl-icon>
+      ${
+        current === 'Flow'
+          ? html`<span aria-current="page">Flow</span>`
+          : html`<a
+                href=${`/console/flows/${encodeURIComponent(this.flowId || '')}`}
+                >${this.flow.name || 'Flow'}</a
+              >
+              <sl-icon name="chevron-right" aria-hidden="true"></sl-icon>
+              <span aria-current="page">${current}</span>`
+      }
+    </nav>`;
+  }
+
+  /**
+   * Header: name, state chip and one sentence naming trigger and runner.
+   * The primary action is Edit flow, or Open runs for a reader; Run, Pause,
+   * Retire and Delete stay in More.
+   */
+  private renderConsoleHeader(loading: boolean) {
+    const state = flowState(this.flow);
+    const stroke = html`<span class="stroke" aria-hidden="true"></span>`;
+    const canEdit =
+      (this.canEditFlows || !this.permissionsKnown) && !this.flow.retired_at;
+    const runsHref = consoleHref(
+      `/console/flows/executions?flow_id=${encodeURIComponent(this.flowId || '')}`
+    );
+    return html`<header class="flow-head">
+      <div class="flow-title">
+        ${this.renderCrumb('Flow')}
+        <h1 tabindex="-1" data-testid="flow-title">
+          ${loading ? stroke : this.flow.name}
+        </h1>
+        <p class="flow-sentence" data-testid="flow-sentence">
+          ${
+            loading
+              ? stroke
+              : html`<sl-badge
+                    class="chip"
+                    pill
+                    variant=${flowStateVariant(state)}
+                    data-testid="flow-state"
+                    >${state}</sl-badge
+                  >
+                  ·
+                  ${flowHeaderSentence(this.flow, this.getTriggerSummary().label)}`
+          }
+        </p>
+      </div>
+      <div class="flow-actions">
+        <capability-extension
+          name="resource-access"
+          style="display: contents;"
+          .context=${{ kind: 'flow', resourceId: this.flowId ?? '' }}
+        ></capability-extension>
+        ${
+          this.isInteractive && !loading
+            ? html`<sl-button
+                @click=${() => {
+                  this.showConversationStart = true;
+                }}
+                >Start conversation</sl-button
+              >`
+            : nothing
+        }
+        ${
+          canEdit
+            ? html`<sl-button
+                variant="primary"
+                data-testid="flow-primary"
+                ?disabled=${loading || !this.permissionsKnown}
+                href=${`/console/flows/${encodeURIComponent(this.flowId || '')}?edit=true`}
+                >Edit flow</sl-button
+              >`
+            : html`<sl-button
+                variant="primary"
+                data-testid="flow-primary"
+                href=${runsHref}
+                >Open runs</sl-button
+              >`
+        }
+        ${
+          loading
+            ? nothing
+            : html`<resource-actions
+                menu-only
+                data-testid="flow-more"
+                .actions=${this.getFlowActions().filter(
+                  (action) => action.id !== 'edit'
+                )}
+              ></resource-actions>`
+        }
+      </div>
+    </header>`;
+  }
+
+  private renderConsoleTabs() {
+    const current = this.consoleTab;
+    return html`<nav
+      class="flow-tabs"
+      role="tablist"
+      aria-label="Flow views"
+      @keydown=${this.onTabKey}
+    >
+      ${FLOW_TABS.map(
+        (tab) =>
+          html`<button
+            role="tab"
+            id=${`flow-tab-${tab.id}`}
+            data-flow-tab=${tab.id}
+            aria-controls="flow-tabpanel"
+            aria-selected=${tab.id === current ? 'true' : 'false'}
+            tabindex=${tab.id === current ? 0 : -1}
+            @click=${() => this.selectTab(tab.id)}
+          >
+            ${tab.label}
+          </button>`
+      )}
+    </nav>`;
+  }
+
+  private renderNeighbours(loading: boolean) {
+    const tracker = this.trackers.find(
+      (t: any) => t.id === this.flow.trigger_event_source
+    );
+    const agent = this.longRunningAgents.find(
+      (a: any) =>
+        a.id ===
+        (this.flow.agent_config as Record<string, unknown> | undefined)
+          ?.target_agent_id
+    );
+    const rows = loading
+      ? []
+      : flowNeighbours(this.flow, {
+          tracker: tracker?.name,
+          agent: agent?.display_name || agent?.name,
+          model: this.flow.ai_model_name || undefined,
+        });
+    return html`<aside class="flow-related" aria-label="Related">
+      <h2>Related</h2>
+      ${
+        loading
+          ? [1, 2, 3, 4].map(
+              () =>
+                html`<span class="related-row" data-skeleton-row
+                  ><span class="stroke" aria-hidden="true"></span
+                ></span>`
+            )
+          : rows.map(
+              (row) =>
+                html`<a
+                  class="related-row"
+                  href=${row.href}
+                  data-neighbour=${row.kind}
+                  ><sl-icon name=${row.icon} aria-hidden="true"></sl-icon
+                  ><span class="grow">${row.label}</span
+                  ><sl-icon name="chevron-right" aria-hidden="true"></sl-icon
+                ></a>`
+            )
+      }
+      ${
+        this.isInteractive && !loading
+          ? html`<a
+              class="related-row"
+              href="#flow-conversations"
+              data-neighbour="conversations"
+              ><sl-icon name="chat-left-text" aria-hidden="true"></sl-icon
+              ><span class="grow">Conversations</span
+              ><sl-icon name="chevron-right" aria-hidden="true"></sl-icon
+            ></a>`
+          : nothing
+      }
+    </aside>`;
+  }
+
+  /** Trigger, model and cost per review in one row of facts. */
+  private renderFacts(loading: boolean) {
+    const stroke = html`<span class="stroke" aria-hidden="true"></span>`;
+    const stats = this.flow.execution_stats;
+    const total = Number(stats?.total_execs || 0);
+    const cost = Number(stats?.estimated_cost || 0);
+    return html`<section class="flow-facts" data-testid="flow-facts">
+      <div>
+        <span class="fact-label">Trigger</span>
+        <strong title=${loading ? nothing : this.getTriggerSummary().title}
+          >${loading ? stroke : this.getTriggerSummary().label}</strong
+        >
+      </div>
+      <div>
+        <span class="fact-label">Model</span>
+        <strong
+          >${
+            loading
+              ? stroke
+              : this.flow.ai_model_id
+                ? this.flow.ai_model_name ||
+                  this.getModelName(this.flow.ai_model_id)
+                : 'Runner default'
+          }</strong
+        >
+      </div>
+      <div>
+        <span class="fact-label"
+          >${this.isReviewer ? 'Cost per review' : 'Cost so far'}</span
+        >
+        ${
+          loading
+            ? html`<strong>${stroke}</strong>`
+            : this.isReviewer
+              ? html`<a
+                  class="fact-link"
+                  href=${flowTabHref(window.location.pathname, this._routeSearch, 'cost')}
+                  @click=${(event: MouseEvent) => {
+                    event.preventDefault();
+                    this.selectTab('cost');
+                  }}
+                  >See Cost</a
+                >`
+              : html`<strong
+                  title=${`${formatUsdExact(cost)} over ${formatCountExact(total)} runs`}
+                  >${formatUsd(cost)} est.</strong
+                >`
+        }
+      </div>
+    </section>`;
+  }
+
+  private renderCases() {
+    const rows = this.cases;
+    const filter = CASE_FILTERS.find((f) => f.id === this.casesFilter)!;
+    const total = this.casesTotal;
+    const hasNext =
+      rows !== null &&
+      (total === null
+        ? rows.length === CASES_PAGE_SIZE
+        : (this.casesPage + 1) * CASES_PAGE_SIZE < total);
+    return html`<section
+      class="flow-card cases"
+      aria-labelledby="cases-title"
+      aria-busy=${rows === null && !this.casesFailed ? 'true' : 'false'}
+      data-testid="recent-cases"
+    >
+      <div class="cases-head">
+        <h2 id="cases-title">Recent cases</h2>
+        <div class="case-filters" role="group" aria-label="Filter by result">
+          ${CASE_FILTERS.map(
+            (f) =>
+              html`<button
+                type="button"
+                data-case-filter=${f.id}
+                aria-pressed=${f.id === this.casesFilter ? 'true' : 'false'}
+                @click=${() => this.setCasesFilter(f.id)}
+              >
+                ${f.label}
+              </button>`
+          )}
+        </div>
+      </div>
+      ${
+        this.casesFailed
+          ? html`<p class="case-note" role="alert">
+              Could not read the cases.
+              <sl-button size="small" @click=${() => void this.loadCases()}
+                >Retry</sl-button
+              >
+            </p>`
+          : rows === null
+            ? [1, 2, 3].map(
+                () =>
+                  html`<div class="case-row" data-skeleton-row>
+                    <span class="stroke" aria-hidden="true"></span>
+                  </div>`
+              )
+            : rows.length === 0
+              ? html`<p class="case-note" data-testid="cases-empty">
+                  ${
+                    filter.id === 'all'
+                      ? html`This flow is waiting for its first matching event.
+                          <a
+                            href=${flowTabHref(window.location.pathname, this._routeSearch, 'setup')}
+                            @click=${(event: MouseEvent) => {
+                              event.preventDefault();
+                              this.selectTab('setup');
+                            }}
+                            >Check trigger</a
+                          >`
+                      : `No ${filter.label.toLowerCase()} cases.`
+                  }
+                </p>`
+              : html`<ul class="case-list">
+                  ${repeat(
+                    rows,
+                    (exec: any) => exec.id,
+                    (exec: any) =>
+                      html`<li class="case-row">
+                        <div class="case-subject">
+                          <a
+                            class="case-link"
+                            href=${consoleHref(`/console/flows/executions/${exec.id}`)}
+                            >${renderExecutionSubject(exec)}</a
+                          >
+                          ${renderPrecheckSkipLine(exec)}
+                        </div>
+                        <sl-badge
+                          class="chip"
+                          pill
+                          variant=${this.getStatusVariant(exec.status)}
+                          >${executionStatusLabel(exec.status)}</sl-badge
+                        >
+                        <span
+                          class="case-time"
+                          title=${formatLocalDateTime(exec.start_time)}
+                          >${formatRelativeTime(exec.start_time)}</span
+                        >
+                      </li>`
+                  )}
+                </ul>`
+      }
+      <footer class="cases-foot">
+        <span class="case-count" data-testid="cases-count"
+          >${rows === null ? '' : casesRangeText(this.casesPage, rows.length, total)}</span
+        >
+        <span class="pager">
+          <sl-button
+            size="small"
+            ?disabled=${this.casesPage === 0 || rows === null}
+            @click=${() => this.setCasesPage(this.casesPage - 1)}
+            >Previous</sl-button
+          >
+          <sl-button
+            size="small"
+            ?disabled=${!hasNext}
+            @click=${() => this.setCasesPage(this.casesPage + 1)}
+            >Next</sl-button
+          >
+        </span>
+      </footer>
+    </section>`;
+  }
+
+  private renderActivityTab() {
+    return html`
+      ${this.renderFacts(false)}
+      ${
+        this.isInteractive
+          ? html`<flow-conversation-list
+              id="flow-conversations"
+              .flowId=${this.flowId || ''}
+            ></flow-conversation-list>`
+          : nothing
+      }
+      ${this.renderFailingSince()} ${this.renderCases()}
+      ${this.renderSkippedTriggers()}
+      <flow-ci-health-card .flowId=${this.flowId || ''}></flow-ci-health-card>
+    `;
+  }
+
+  private renderSetupTab() {
+    return html`
+      <p class="flow-revision" data-testid="flow-revision">
+        ${
+          typeof this.flow.revision === 'number'
+            ? `Revision ${this.flow.revision}.`
+            : nothing
+        }
+        Future runs use these settings. Existing runs keep their original
+        inputs.
+      </p>
+      ${this.renderDetailsCard()} ${this.renderPromptCards()}
+      ${this.renderScheduleCard()}
+      ${
+        this.flow.trigger_event_source === 'webhook'
+          ? html`<sl-card>
+              <div slot="header">Webhook</div>
+              ${this.renderWebhookSecretControls()}
+            </sl-card>`
+          : nothing
+      }
+      ${this.renderPublicationPolicy()} ${this.renderPlatformReviewCard()}
+      ${this.renderCheckoutCards()}
+    `;
+  }
+
+  private renderAccessTab() {
+    const tools = (this.flow.allowed_mcp_tools ?? []) as Array<
+      Record<string, string> | string
+    >;
+    const names = tools.map((tool) =>
+      typeof tool === 'string' ? tool : tool.tool_name || tool.name || ''
+    );
+    return html`
+      <section class="flow-card" data-testid="flow-tools">
+        <h2>Tools</h2>
+        ${
+          names.length
+            ? html`<p class="meta">
+                  A run may call ${names.length}
+                  tool${names.length === 1 ? '' : 's'}; the gateway refuses any
+                  other. Rules still hold or refuse each call.
+                </p>
+                <ul class="tool-list">
+                  ${names.map((name) => html`<li><code>${name}</code></li>`)}
+                </ul>`
+            : html`<p class="meta">
+                This flow lists no tools, so a run reaches only the built-in
+                defaults.
+              </p>`
+        }
+        ${
+          this.flow.allowed_mcp_servers?.length
+            ? html`<p class="meta">
+                Servers: ${this.flow.allowed_mcp_servers.join(', ')}
+              </p>`
+            : nothing
+        }
+      </section>
+      <section class="flow-card" data-testid="flow-runner">
+        <h2>Runner</h2>
+        <p>
+          ${flowHeaderSentence(this.flow, '')}
+          <a href=${consoleHref('/console/runners')}>Open Runners</a>
+        </p>
+      </section>
+      ${this.renderGovernanceDisclosure()}
+    `;
+  }
+
+  private renderCostTab() {
+    const stats = this.flow.execution_stats;
+    const total = Number(stats?.total_execs || 0);
+    const cost = Number(stats?.estimated_cost || 0);
+    return html`
+      ${
+        this.isReviewer
+          ? html`<review-cost
+              ranged
+              .flowId=${this.flowId || ''}
+            ></review-cost>`
+          : nothing
+      }
+      <section class="flow-card" data-testid="flow-run-cost">
+        <h2>All runs</h2>
+        <p>
+          ${formatUsd(cost)} est. over ${formatCount(total)}
+          run${total === 1 ? '' : 's'}.
+        </p>
+        <p class="meta">
+          Estimated from metered model calls. Calls without a price are not
+          counted.
+          <a
+            href=${consoleHref(
+              `/console/spend?flow_id=${encodeURIComponent(this.flowId || '')}`
+            )}
+            >Open Spend</a
+          >
+        </p>
+      </section>
+    `;
+  }
+
+  private renderConsoleProblem() {
+    const noAccess = this.loadProblem === 'no-access';
+    return html`<div class="flow-page">
+      <header class="flow-head">
+        <div class="flow-title">
+          ${this.renderCrumb('Flow')}
+          <h1 tabindex="-1">Flow</h1>
+        </div>
+      </header>
+      <section class="flow-card" role="alert" data-flow-load-error>
+        ${
+          noAccess
+            ? html`<p>This flow is outside your access.</p>
+                <p class="meta">Ask an admin for access.</p>`
+            : html`<p>Could not read the flow.</p>
+                <sl-button size="small" @click=${this.retryLoad}
+                  >Try again</sl-button
+                >`
+        }
+      </section>
+    </div>`;
+  }
+
+  /**
+   * The flow page in the new console. Title, tabs, neighbour slots and the
+   * receipt slots paint at once; content fills in place.
+   */
+  private renderConsolePage() {
+    if (this.loadError) return this.renderConsoleProblem();
+    const loading = !this.flowReady;
+    const tab = this.consoleTab;
+    return html`
+      ${this.renderFlowDialogs()}
+      <div class="flow-page" aria-busy=${loading ? 'true' : 'false'}>
+        ${this.renderConsoleHeader(loading)} ${this.renderConsoleTabs()}
+        <div class="flow-grid">
+          <div
+            class="flow-main"
+            id="flow-tabpanel"
+            role="tabpanel"
+            aria-labelledby=${`flow-tab-${tab}`}
+          >
+            ${
+              this.flow.retired_at && !loading
+                ? html`<sl-alert variant="neutral" open data-retired>
+                    <sl-icon slot="icon" name="archive"></sl-icon>
+                    This flow is retired. Nothing starts it, manual runs
+                    included, and its history stays. Restore returns it paused.
+                  </sl-alert>`
+                : nothing
+            }
+            ${
+              loading
+                ? nothing
+                : html`${this.renderReferenceDataWarning()}
+                  ${this.renderConfigWarnings()}
+                  ${
+                    this.flow?.agent_config?.native_result === true &&
+                    (!this.flow.result_schema ||
+                      this.flow.validate_result === false)
+                      ? html`<sl-alert
+                          variant="danger"
+                          open
+                          data-native-result-error
+                        >
+                          Native results require a result schema with validation
+                          enabled. Edit this flow to enable schema validation or
+                          disable native results.
+                        </sl-alert>`
+                      : nothing
+                  }`
+            }
+            ${
+              loading
+                ? html`${this.renderFacts(true)}
+                    <section class="flow-card cases" aria-busy="true">
+                      <h2>Recent cases</h2>
+                      ${[1, 2, 3].map(
+                        () =>
+                          html`<div class="case-row" data-skeleton-row>
+                            <span class="stroke" aria-hidden="true"></span>
+                          </div>`
+                      )}
+                    </section>`
+                : tab === 'setup'
+                  ? this.renderSetupTab()
+                  : tab === 'access'
+                    ? this.renderAccessTab()
+                    : tab === 'cost'
+                      ? this.renderCostTab()
+                      : this.renderActivityTab()
+            }
+          </div>
+          ${this.renderNeighbours(loading)}
+        </div>
+      </div>
+    `;
+  }
+
+  // ── New console: Edit flow in three steps ─────────────────────────────
+
+  private resetEdit(): void {
+    this.editRead?.abort();
+    this.editStep = 1;
+    this.editReview = null;
+    this.editBusy = false;
+    this.editError = '';
+    this.editStale = false;
+    this.editSaving = false;
+    this.savedRevision = null;
+    this.editDraft = null;
+    this.editMarkSaved = undefined;
+    this.editBaseRevision = undefined;
+  }
+
+  /** The revision the draft is compared with; moves only on Compare again. */
+  private editBaseRevision?: number | null;
+
+  /** Step 1 → 2: keep the draft and ask the server what it changes. */
+  private reviewEdit(event: CustomEvent): void {
+    this.editDraft = event.detail.flow;
+    this.editMarkSaved = event.detail.markSaved;
+    if (this.editBaseRevision === undefined)
+      this.editBaseRevision = this.flow?.revision ?? null;
+    this.editStep = 2;
+    void this.runEditPreview();
+    void this.updateComplete.then(() =>
+      this.shadowRoot?.querySelector<HTMLElement>('.edit-step-title')?.focus()
+    );
+  }
+
+  private async runEditPreview(): Promise<void> {
+    const flowId = this.flowId;
+    if (!flowId || !this.editDraft) return;
+    this.editRead?.abort();
+    const controller = (this.editRead = new AbortController());
+    this.editBusy = true;
+    this.editError = '';
+    this.editStale = false;
+    try {
+      const review = await previewFlowEdit(
+        flowId,
+        this.editDraft,
+        this.editBaseRevision,
+        controller.signal
+      );
+      if (controller.signal.aborted) return;
+      this.editReview = review;
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (error instanceof FlowRevisionConflictError) {
+        this.editStale = true;
+      } else {
+        this.editReview = null;
+        this.editError =
+          error instanceof Error && error.message
+            ? error.message
+            : 'Could not review the change. Try again.';
+      }
+    } finally {
+      if (!controller.signal.aborted) this.editBusy = false;
+    }
+  }
+
+  /**
+   * Flow changed under the draft: read the latest revision and compare the
+   * same draft with it. Someone else's change then shows in What changes,
+   * so nothing is overwritten unseen.
+   */
+  private async compareEdit(): Promise<void> {
+    const flowId = this.flowId;
+    if (!flowId) return;
+    if (this.editStale) {
+      try {
+        const fresh = await getFlow(flowId);
+        if (flowId !== this.flowId) return;
+        this.editBaseRevision = fresh?.revision ?? null;
+      } catch {
+        this.editError = 'Could not read the flow. Try again.';
+        return;
+      }
+    }
+    await this.runEditPreview();
+  }
+
+  private get canSaveEdit(): boolean {
+    return Boolean(
+      this.editReview &&
+      this.editReview.changes.length &&
+      !this.editBusy &&
+      !this.editStale &&
+      !this.editError &&
+      !this.editSaving
+    );
+  }
+
+  /** Step 2 → 3: the conditional save, then read the revision back. */
+  private async saveEdit(): Promise<void> {
+    const flowId = this.flowId;
+    if (!flowId || !this.editDraft || !this.canSaveEdit) return;
+    this.editSaving = true;
+    try {
+      const saved = await updateFlow(flowId, this.editDraft as any, {
+        revision: this.editBaseRevision ?? undefined,
+      });
+      this.editMarkSaved?.();
+      currentConsoleSession()?.cache.invalidate('flow', 'flows');
+      const fresh = await getFlow(flowId).catch(() => saved);
+      if (flowId !== this.flowId) return;
+      this.savedRevision =
+        typeof fresh?.revision === 'number' ? fresh.revision : null;
+      this.editStep = 3;
+      void this.updateComplete.then(() =>
+        this.shadowRoot?.querySelector<HTMLElement>('.edit-step-title')?.focus()
+      );
+    } catch (error) {
+      if (error instanceof FlowRevisionConflictError) this.editStale = true;
+      else
+        this.editError =
+          error instanceof Error && error.message
+            ? error.message
+            : 'Could not save. Your changes are still here.';
+    } finally {
+      this.editSaving = false;
+    }
+  }
+
+  private renderConsoleEdit() {
+    const step = this.editStep;
+    const flowHref = `/console/flows/${encodeURIComponent(this.flowId || '')}`;
+    return html`<div class="flow-page flow-edit">
+      <header class="flow-head">
+        <div class="flow-title">
+          ${this.renderCrumb('Edit')}
+          <h1 tabindex="-1">Edit flow</h1>
+        </div>
+      </header>
+      ${renderFlowSteps(['Change', 'Review', 'Saved'], step)}
+      ${
+        this.loadError
+          ? this.renderConsoleProblem()
+          : html`<div ?hidden=${step !== 1} data-edit-step="1">
+              ${this.renderConfigWarnings()} ${this.renderForm()}
+              ${this.renderGovernanceCard()}
+            </div>`
+      }
+      ${
+        step === 2
+          ? html`<section class="flow-card" data-edit-step="2">
+              <h2 class="edit-step-title" tabindex="-1">Review the change</h2>
+              <flow-edit-review
+                .review=${this.editReview}
+                ?busy=${this.editBusy}
+                ?stale=${this.editStale}
+                error=${this.editError}
+                flowName=${this.flow.name || 'This flow'}
+                @flow-compare-again=${() => void this.compareEdit()}
+              ></flow-edit-review>
+              <footer class="edit-foot">
+                <sl-button
+                  @click=${() => {
+                    this.editStep = 1;
+                  }}
+                  >Back</sl-button
+                >
+                <sl-button
+                  variant="primary"
+                  data-testid="edit-save"
+                  ?disabled=${!this.canSaveEdit}
+                  ?loading=${this.editSaving}
+                  @click=${() => void this.saveEdit()}
+                  >Save changes</sl-button
+                >
+              </footer>
+            </section>`
+          : nothing
+      }
+      ${
+        step === 3
+          ? html`<section class="flow-card" data-edit-step="3">
+              <h2 class="edit-step-title" tabindex="-1">
+                ${
+                  this.savedRevision !== null
+                    ? `Saved as revision ${this.savedRevision}.`
+                    : 'Saved.'
+                }
+              </h2>
+              <p data-testid="edit-waiting">
+                No matching event yet. The next one runs with these settings;
+                runs already started keep their original inputs.
+              </p>
+              <footer class="edit-foot">
+                <sl-button variant="primary" href=${flowHref}
+                  >Open flow</sl-button
+                >
+              </footer>
+            </section>`
+          : nothing
+      }
+    </div>`;
+  }
+
+  /** The Run now values dialog and the Start conversation dialog. */
+  private renderFlowDialogs() {
     return html`
       <!-- The dialog behind Run now: the prompt needs trigger values before
            anything can start. It used to be labelled a test, which it never
@@ -1541,6 +2848,430 @@ export class FlowView extends LitElement {
           >Start conversation</sl-button
         >
       </sl-dialog>
+    `;
+  }
+
+  /** Recent executions, the ten newest runs (old console). */
+  private renderRecentExecutionsCard() {
+    return html`
+      <sl-card data-recent-executions>
+        <div slot="header">
+          <sl-icon name="clock-history"></sl-icon>
+          Recent executions
+        </div>
+        ${
+          this.recentExecutions.length === 0
+            ? html`<p>
+                No executions yet.
+                ${
+                  this.flow.retired_at
+                    ? 'Restore it, then Resume, before starting a run.'
+                    : !this.flow.is_enabled
+                      ? 'Choose Resume before starting a run.'
+                      : this.isCiOnlyReview
+                        ? 'Runs start from this flow’s CI identity.'
+                        : 'Run now starts one.'
+                }
+              </p>`
+            : html`
+                <div class="table-scroll">
+                  <table class="styled-table executions-table">
+                    <thead>
+                      <tr>
+                        <th>Subject</th>
+                        <th class="col-status">Status</th>
+                        <th class="col-started">Started</th>
+                        <th class="col-duration">Duration</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${this.recentExecutions.map(
+                        (exec) => html`
+                          <!-- The Started cell is the anchor to the run and
+                                 the whole row is a convenience on top of it,
+                                 as on the executions list, so the keyboard
+                                 and cmd-click keep a route the View column
+                                 used to provide. -->
+                          <tr
+                            class="execution-row"
+                            @click=${(event: MouseEvent) =>
+                              this.openExecution(event, exec.id)}
+                          >
+                            <!-- Every row on this page is the same flow, so
+                                   the subject is the only column that says
+                                   which run is which; it keeps its link to
+                                   the pull request or issue it came from. -->
+                            <td class="subject-cell">
+                              ${renderExecutionSubject(exec)}
+                              ${renderPrecheckSkipLine(exec)}
+                            </td>
+                            ${
+                              this.liveConversation(exec)
+                                ? html`<td>
+                                    <sl-badge
+                                      class="chip"
+                                      pill
+                                      variant="neutral"
+                                      data-testid="conversation-chip"
+                                      >${`Conversation · ${conversationLabel(this.liveConversation(exec)!)}`}</sl-badge
+                                    >
+                                  </td>`
+                                : html`<td>
+                                    <sl-badge
+                                      class="chip ${
+                                        this.getStatusVariant(exec.status) ===
+                                        'danger'
+                                          ? 'solid'
+                                          : ''
+                                      }"
+                                      pill
+                                      variant=${this.getStatusVariant(exec.status)}
+                                    >
+                                      ${executionStatusLabel(exec.status)}
+                                    </sl-badge>
+                                  </td>`
+                            }
+                            <!-- Relative, absolute in the title, as every
+                                   other list in the console states a time. -->
+                            <td title=${formatLocalDateTime(exec.start_time)}>
+                              <a
+                                class="row-link"
+                                href=${consoleHref(`/console/flows/executions/${exec.id}`)}
+                                >${formatRelativeTime(exec.start_time)}</a
+                              >
+                            </td>
+                            <td>
+                              ${
+                                this.liveConversation(exec)
+                                  ? html`<a
+                                      href=${`/console/flow-conversations/${this.liveConversation(exec)!.id}/talk`}
+                                      >Open Talk</a
+                                    >`
+                                  : executionDurationText(exec) || 'n/a'
+                              }
+                            </td>
+                          </tr>
+                        `
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                ${this.renderAllExecutionsLink()}
+              `
+        }
+      </sl-card>
+    `;
+  }
+
+  /** Commit triggers skipped because a run already exists. */
+  private renderSkippedTriggers() {
+    return html`
+      ${
+        this.flow.recent_commit_trigger_skips?.length
+          ? html`<sl-card>
+              <div slot="header">Skipped triggers</div>
+              <ul>
+                ${this.flow.recent_commit_trigger_skips.map(
+                  (skip) => html`
+                    <li title=${formatLocalDateTime(skip.timestamp)}>
+                      A run already exists for commit
+                      <code>${skip.commit_sha.slice(0, 8)}</code>.
+                      <a
+                        href=${consoleHref(`/console/flows/executions/${encodeURIComponent(skip.existing_execution_id)}`)}
+                        >Open existing run</a
+                      >
+                    </li>
+                  `
+                )}
+              </ul>
+            </sl-card>`
+          : nothing
+      }
+    `;
+  }
+
+  /** Flow details: agent, model, trigger, scope, limits and state. */
+  private renderDetailsCard() {
+    return html`
+      <sl-card data-flow-details>
+        <div slot="header">
+          <sl-icon name="info-circle"></sl-icon>
+          Flow details
+        </div>
+        <div class="detail-grid">
+          <span class="detail-label">Name</span>
+          <span>${this.flow.name}</span>
+
+          ${
+            this.flow.description
+              ? html`
+                  <span class="detail-label">Description</span>
+                  <span>${this.flow.description}</span>
+                `
+              : ''
+          }
+
+          <span class="detail-label">Agent type</span>
+          <span
+            ><sl-badge class="chip" pill variant="neutral"
+              >${flowRuntimeLabel(this.flow.agent_type)}</sl-badge
+            ></span
+          >
+
+          ${
+            this.flow.ai_model_id
+              ? html`
+                  <span class="detail-label">AI model</span>
+                  <span>${this.getModelName(this.flow.ai_model_id)}</span>
+                `
+              : ''
+          }
+
+          <span class="detail-label">Trigger</span>
+          <span title=${this.getTriggerSummary().title}
+            >${this.getTriggerSummary().label}</span
+          >
+
+          ${
+            this.flow.trigger_organization_id
+              ? html`
+                  <span class="detail-label">Organization</span>
+                  <span
+                    >${this.getOrganizationName(
+                      this.flow.trigger_organization_id
+                    )}</span
+                  >
+                `
+              : ''
+          }
+          ${
+            this.flow.trigger_project_ids?.length
+              ? html`
+                  <span class="detail-label">Projects</span>
+                  <span
+                    >${this.flow.trigger_project_ids
+                      .map((id) => this.getProjectName(id))
+                      .join(', ')}</span
+                  >
+                `
+              : ''
+          }
+          ${this.renderRunLimits()}
+
+          <span class="detail-label">Status</span>
+          <span
+            ><sl-badge
+              class="chip"
+              pill
+              variant=${this.flow.is_enabled ? 'success' : 'neutral'}
+              >${this.flow.retired_at ? 'Retired' : this.flow.is_enabled ? 'Enabled' : 'Paused'}</sl-badge
+            ></span
+          >
+
+          ${
+            this.flow.git_clone_config?.enabled
+              ? html`
+                  <span class="detail-label">Git clone</span>
+                  <span>Enabled</span>
+                  <span class="detail-label">Flow source branch</span>
+                  <span
+                    >${
+                      this.flow.git_clone_config.source_branch ||
+                      'From trigger or repository default'
+                    }</span
+                  >
+                `
+              : ''
+          }
+          ${
+            this.flow.custom_commands?.enabled && this.isAdmin
+              ? html`
+                  <span class="detail-label">Custom commands</span>
+                  <span
+                    ><sl-badge class="chip" pill variant="warning"
+                      >Enabled</sl-badge
+                    ></span
+                  >
+                `
+              : ''
+          }
+        </div>
+      </sl-card>
+    `;
+  }
+
+  /** The prompt template and the review instructions. */
+  private renderPromptCards() {
+    return html`
+      ${
+        this.flow.prompt_template
+          ? html`
+              <sl-card>
+                <div slot="header">
+                  <sl-icon name="chat-left-text"></sl-icon>
+                  Prompt Template
+                </div>
+                <pre
+                  class="prompt-template ${this.promptExpanded ? '' : 'collapsed'}"
+                  data-prompt-template
+                >
+${this.flow.prompt_template}</pre>
+                ${
+                  this.flow.prompt_template.split('\n').length > 10 ||
+                  this.flow.prompt_template.length > 1200
+                    ? html`<sl-button
+                        class="prompt-toggle"
+                        size="small"
+                        variant="text"
+                        data-prompt-toggle
+                        aria-expanded=${this.promptExpanded ? 'true' : 'false'}
+                        @click=${() => {
+                          this.promptExpanded = !this.promptExpanded;
+                        }}
+                        >${
+                          this.promptExpanded ? 'Show less' : 'Show full prompt'
+                        }</sl-button
+                      >`
+                    : ''
+                }
+              </sl-card>
+            `
+          : ''
+      }
+      ${
+        typeof this.flow.review_instructions === 'string' &&
+        this.flow.review_instructions.trim()
+          ? html`
+              <sl-card data-review-instructions>
+                <div slot="header">
+                  <sl-icon name="shield-check"></sl-icon>
+                  Review instructions
+                </div>
+                <pre
+                  style="white-space: pre-wrap; word-wrap: break-word; font-family: var(--sl-font-mono); font-size: var(--sl-font-size-small); background: var(--sl-color-neutral-50); padding: var(--sl-spacing-medium); border-radius: var(--sl-border-radius-medium); margin: 0; max-height: 300px; overflow-y: auto;"
+                >
+${this.flow.review_instructions}</pre>
+              </sl-card>
+            `
+          : ''
+      }
+    `;
+  }
+
+  /** Checkout repositories and, for admins, custom commands. */
+  private renderCheckoutCards() {
+    return html`
+      ${
+        this.flow.git_clone_config?.enabled &&
+        (this.flow.git_clone_config.repositories?.length || 0) > 0
+          ? html`
+              <sl-card>
+                <div slot="header">
+                  <sl-icon name="git"></sl-icon>
+                  Git Clone Configuration
+                </div>
+                ${(this.flow.git_clone_config.repositories || []).map(
+                  (repo, index) => html`
+                    <div
+                      style="border-bottom: ${
+                        index <
+                        (this.flow.git_clone_config?.repositories?.length ||
+                          0) -
+                          1
+                          ? '1px solid var(--sl-color-neutral-200)'
+                          : 'none'
+                      }; padding-bottom: ${
+                        index <
+                        (this.flow.git_clone_config?.repositories?.length ||
+                          0) -
+                          1
+                          ? '12px'
+                          : '0'
+                      }; margin-bottom: ${
+                        index <
+                        (this.flow.git_clone_config?.repositories?.length ||
+                          0) -
+                          1
+                          ? '12px'
+                          : '0'
+                      };"
+                    >
+                      <strong style="display: block; margin-bottom: 8px;">
+                        Repository ${index + 1}
+                      </strong>
+                      <div
+                        style="display: grid; grid-template-columns: 150px 1fr; gap: var(--sl-spacing-small); padding-left: var(--sl-spacing-medium);"
+                      >
+                        <strong>Tracker:</strong>
+                        <span
+                          >${
+                            this.trackers.find((t) => t.id === repo.tracker_id)
+                              ?.name || repo.tracker_id
+                          }</span
+                        >
+
+                        <strong>Repository:</strong>
+                        <span
+                          >${
+                            repo.repository_url ||
+                            (repo.project_id
+                              ? this.getProjectName(repo.project_id)
+                              : 'Auto-detect from trigger')
+                          }</span
+                        >
+
+                        <strong>Clone Path:</strong>
+                        <span>${repo.clone_path}</span>
+
+                        ${
+                          repo.branch
+                            ? html`
+                                <strong>Branch:</strong>
+                                <span>${repo.branch}</span>
+                              `
+                            : ''
+                        }
+                      </div>
+                    </div>
+                  `
+                )}
+              </sl-card>
+            `
+          : ''
+      }
+      ${
+        this.flow.custom_commands?.enabled && this.isAdmin
+          ? html`
+              <sl-card>
+                <div slot="header">
+                  <sl-icon name="terminal"></sl-icon>
+                  Custom Commands
+                  <sl-badge
+                    variant="warning"
+                    size="small"
+                    style="margin-left: 8px;"
+                    >Admin Only</sl-badge
+                  >
+                </div>
+                <div>
+                  <strong style="display: block; margin-bottom: 8px;"
+                    >Commands:</strong
+                  >
+                  <pre
+                    style="background: var(--sl-color-neutral-50); padding: 12px; border-radius: 4px; overflow-x: auto;"
+                  >
+${(this.flow.custom_commands.commands || []).join('\n')}</pre>
+                </div>
+              </sl-card>
+            `
+          : ''
+      }
+    `;
+  }
+
+  renderFlowDetails() {
+    return html`
+      ${this.renderFlowDialogs()}
       <view-header headerText="${this.flow.name}" width="wide">
         <div slot="top" style="margin-bottom: var(--sl-spacing-small);">
           <sl-button
@@ -1619,300 +3350,10 @@ export class FlowView extends LitElement {
           ></flow-ci-health-card>
           <!-- Recent executions come before the prompt (#1692): the runs are
                why the page is opened, the prompt is reference. -->
-          <sl-card data-recent-executions>
-            <div slot="header">
-              <sl-icon name="clock-history"></sl-icon>
-              Recent executions
-            </div>
-            ${
-              this.recentExecutions.length === 0
-                ? html`<p>
-                    No executions yet.
-                    ${
-                      this.flow.retired_at
-                        ? 'Restore it, then Resume, before starting a run.'
-                        : !this.flow.is_enabled
-                          ? 'Choose Resume before starting a run.'
-                          : this.isCiOnlyReview
-                            ? 'Runs start from this flow’s CI identity.'
-                            : 'Run now starts one.'
-                    }
-                  </p>`
-                : html`
-                    <div class="table-scroll">
-                      <table class="styled-table executions-table">
-                        <thead>
-                          <tr>
-                            <th>Subject</th>
-                            <th class="col-status">Status</th>
-                            <th class="col-started">Started</th>
-                            <th class="col-duration">Duration</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          ${this.recentExecutions.map(
-                            (exec) => html`
-                              <!-- The Started cell is the anchor to the run and
-                                 the whole row is a convenience on top of it,
-                                 as on the executions list, so the keyboard
-                                 and cmd-click keep a route the View column
-                                 used to provide. -->
-                              <tr
-                                class="execution-row"
-                                @click=${(event: MouseEvent) =>
-                                  this.openExecution(event, exec.id)}
-                              >
-                                <!-- Every row on this page is the same flow, so
-                                   the subject is the only column that says
-                                   which run is which; it keeps its link to
-                                   the pull request or issue it came from. -->
-                                <td class="subject-cell">
-                                  ${renderExecutionSubject(exec)}
-                                  ${renderPrecheckSkipLine(exec)}
-                                </td>
-                                ${
-                                  this.liveConversation(exec)
-                                    ? html`<td>
-                                        <sl-badge
-                                          class="chip"
-                                          pill
-                                          variant="neutral"
-                                          data-testid="conversation-chip"
-                                          >${`Conversation · ${conversationLabel(this.liveConversation(exec)!)}`}</sl-badge
-                                        >
-                                      </td>`
-                                    : html`<td>
-                                        <sl-badge
-                                          class="chip ${
-                                            this.getStatusVariant(
-                                              exec.status
-                                            ) === 'danger'
-                                              ? 'solid'
-                                              : ''
-                                          }"
-                                          pill
-                                          variant=${this.getStatusVariant(exec.status)}
-                                        >
-                                          ${executionStatusLabel(exec.status)}
-                                        </sl-badge>
-                                      </td>`
-                                }
-                                <!-- Relative, absolute in the title, as every
-                                   other list in the console states a time. -->
-                                <td
-                                  title=${formatLocalDateTime(exec.start_time)}
-                                >
-                                  <a
-                                    class="row-link"
-                                    href=${consoleHref(`/console/flows/executions/${exec.id}`)}
-                                    >${formatRelativeTime(exec.start_time)}</a
-                                  >
-                                </td>
-                                <td>
-                                  ${
-                                    this.liveConversation(exec)
-                                      ? html`<a
-                                          href=${`/console/flow-conversations/${this.liveConversation(exec)!.id}/talk`}
-                                          >Open Talk</a
-                                        >`
-                                      : executionDurationText(exec) || 'n/a'
-                                  }
-                                </td>
-                              </tr>
-                            `
-                          )}
-                        </tbody>
-                      </table>
-                    </div>
-                    ${this.renderAllExecutionsLink()}
-                  `
-            }
-          </sl-card>
-
-          ${
-            !this.historyUnavailable &&
-            this.flow.recent_commit_trigger_skips?.length
-              ? html`<sl-card>
-                  <div slot="header">Skipped triggers</div>
-                  <ul>
-                    ${this.flow.recent_commit_trigger_skips.map(
-                      (skip) => html`
-                        <li title=${formatLocalDateTime(skip.timestamp)}>
-                          A run already exists for commit
-                          <code>${skip.commit_sha.slice(0, 8)}</code>.
-                          <a
-                            href=${consoleHref(`/console/flows/executions/${encodeURIComponent(skip.existing_execution_id)}`)}
-                            >Open existing run</a
-                          >
-                        </li>
-                      `
-                    )}
-                  </ul>
-                </sl-card>`
-              : nothing
-          }
-
+          ${this.renderRecentExecutionsCard()} ${this.renderSkippedTriggers()}
           <!-- #1692: the definition follows the runs. -->
           <!-- Flow Info Card -->
-          <sl-card data-flow-details>
-            <div slot="header">
-              <sl-icon name="info-circle"></sl-icon>
-              Flow details
-            </div>
-            <div class="detail-grid">
-              <span class="detail-label">Name</span>
-              <span>${this.flow.name}</span>
-
-              ${
-                this.flow.description
-                  ? html`
-                      <span class="detail-label">Description</span>
-                      <span>${this.flow.description}</span>
-                    `
-                  : ''
-              }
-
-              <span class="detail-label">Agent type</span>
-              <span
-                ><sl-badge class="chip" pill variant="neutral"
-                  >${flowRuntimeLabel(this.flow.agent_type)}</sl-badge
-                ></span
-              >
-
-              ${
-                this.flow.ai_model_id
-                  ? html`
-                      <span class="detail-label">AI model</span>
-                      <span>${this.getModelName(this.flow.ai_model_id)}</span>
-                    `
-                  : ''
-              }
-
-              <span class="detail-label">Trigger</span>
-              <span title=${this.getTriggerSummary().title}
-                >${this.getTriggerSummary().label}</span
-              >
-
-              ${
-                this.flow.trigger_organization_id
-                  ? html`
-                      <span class="detail-label">Organization</span>
-                      <span
-                        >${this.getOrganizationName(
-                          this.flow.trigger_organization_id
-                        )}</span
-                      >
-                    `
-                  : ''
-              }
-              ${
-                this.flow.trigger_project_ids?.length
-                  ? html`
-                      <span class="detail-label">Projects</span>
-                      <span
-                        >${this.flow.trigger_project_ids
-                          .map((id) => this.getProjectName(id))
-                          .join(', ')}</span
-                      >
-                    `
-                  : ''
-              }
-              ${this.renderRunLimits()}
-
-              <span class="detail-label">Status</span>
-              <span
-                ><sl-badge
-                  class="chip"
-                  pill
-                  variant=${this.flow.is_enabled ? 'success' : 'neutral'}
-                  >${this.flow.retired_at ? 'Retired' : this.flow.is_enabled ? 'Enabled' : 'Paused'}</sl-badge
-                ></span
-              >
-
-              ${
-                this.flow.git_clone_config?.enabled
-                  ? html`
-                      <span class="detail-label">Git clone</span>
-                      <span>Enabled</span>
-                      <span class="detail-label">Flow source branch</span>
-                      <span
-                        >${
-                          this.flow.git_clone_config.source_branch ||
-                          'From trigger or repository default'
-                        }</span
-                      >
-                    `
-                  : ''
-              }
-              ${
-                this.flow.custom_commands?.enabled && this.isAdmin
-                  ? html`
-                      <span class="detail-label">Custom commands</span>
-                      <span
-                        ><sl-badge class="chip" pill variant="warning"
-                          >Enabled</sl-badge
-                        ></span
-                      >
-                    `
-                  : ''
-              }
-            </div>
-          </sl-card>
-
-          ${
-            this.flow.prompt_template
-              ? html`
-                  <sl-card>
-                    <div slot="header">
-                      <sl-icon name="chat-left-text"></sl-icon>
-                      Prompt Template
-                    </div>
-                    <pre
-                      class="prompt-template ${this.promptExpanded ? '' : 'collapsed'}"
-                      data-prompt-template
-                    >
-${this.flow.prompt_template}</pre>
-                    ${
-                      this.flow.prompt_template.split('\n').length > 10 ||
-                      this.flow.prompt_template.length > 1200
-                        ? html`<sl-button
-                            class="prompt-toggle"
-                            size="small"
-                            variant="text"
-                            data-prompt-toggle
-                            aria-expanded=${this.promptExpanded ? 'true' : 'false'}
-                            @click=${() => {
-                              this.promptExpanded = !this.promptExpanded;
-                            }}
-                            >${
-                              this.promptExpanded
-                                ? 'Show less'
-                                : 'Show full prompt'
-                            }</sl-button
-                          >`
-                        : ''
-                    }
-                  </sl-card>
-                `
-              : ''
-          }
-          ${
-            typeof this.flow.review_instructions === 'string' &&
-            this.flow.review_instructions.trim()
-              ? html`
-                  <sl-card data-review-instructions>
-                    <div slot="header">
-                      <sl-icon name="shield-check"></sl-icon>
-                      Review instructions
-                    </div>
-                    <pre
-                      style="white-space: pre-wrap; word-wrap: break-word; font-family: var(--sl-font-mono); font-size: var(--sl-font-size-small); background: var(--sl-color-neutral-50); padding: var(--sl-spacing-medium); border-radius: var(--sl-border-radius-medium); margin: 0; max-height: 300px; overflow-y: auto;"
-                    >
-${this.flow.review_instructions}</pre>
-                  </sl-card>
-                `
-              : ''
-          }
+          ${this.renderDetailsCard()} ${this.renderPromptCards()}
           ${this.renderScheduleCard()}
           ${
             this.flow.trigger_event_source === 'webhook'
@@ -1923,113 +3364,7 @@ ${this.flow.review_instructions}</pre>
               : nothing
           }
           ${this.renderPublicationPolicy()} ${this.renderPlatformReviewCard()}
-          ${this.renderGovernanceDisclosure()}
-          ${
-            this.flow.git_clone_config?.enabled &&
-            (this.flow.git_clone_config.repositories?.length || 0) > 0
-              ? html`
-                  <sl-card>
-                    <div slot="header">
-                      <sl-icon name="git"></sl-icon>
-                      Git Clone Configuration
-                    </div>
-                    ${(this.flow.git_clone_config.repositories || []).map(
-                      (repo, index) => html`
-                        <div
-                          style="border-bottom: ${
-                            index <
-                            (this.flow.git_clone_config?.repositories?.length ||
-                              0) -
-                              1
-                              ? '1px solid var(--sl-color-neutral-200)'
-                              : 'none'
-                          }; padding-bottom: ${
-                            index <
-                            (this.flow.git_clone_config?.repositories?.length ||
-                              0) -
-                              1
-                              ? '12px'
-                              : '0'
-                          }; margin-bottom: ${
-                            index <
-                            (this.flow.git_clone_config?.repositories?.length ||
-                              0) -
-                              1
-                              ? '12px'
-                              : '0'
-                          };"
-                        >
-                          <strong style="display: block; margin-bottom: 8px;">
-                            Repository ${index + 1}
-                          </strong>
-                          <div
-                            style="display: grid; grid-template-columns: 150px 1fr; gap: var(--sl-spacing-small); padding-left: var(--sl-spacing-medium);"
-                          >
-                            <strong>Tracker:</strong>
-                            <span
-                              >${
-                                this.trackers.find(
-                                  (t) => t.id === repo.tracker_id
-                                )?.name || repo.tracker_id
-                              }</span
-                            >
-
-                            <strong>Repository:</strong>
-                            <span
-                              >${
-                                repo.repository_url ||
-                                (repo.project_id
-                                  ? this.getProjectName(repo.project_id)
-                                  : 'Auto-detect from trigger')
-                              }</span
-                            >
-
-                            <strong>Clone Path:</strong>
-                            <span>${repo.clone_path}</span>
-
-                            ${
-                              repo.branch
-                                ? html`
-                                    <strong>Branch:</strong>
-                                    <span>${repo.branch}</span>
-                                  `
-                                : ''
-                            }
-                          </div>
-                        </div>
-                      `
-                    )}
-                  </sl-card>
-                `
-              : ''
-          }
-          ${
-            this.flow.custom_commands?.enabled && this.isAdmin
-              ? html`
-                  <sl-card>
-                    <div slot="header">
-                      <sl-icon name="terminal"></sl-icon>
-                      Custom Commands
-                      <sl-badge
-                        variant="warning"
-                        size="small"
-                        style="margin-left: 8px;"
-                        >Admin Only</sl-badge
-                      >
-                    </div>
-                    <div>
-                      <strong style="display: block; margin-bottom: 8px;"
-                        >Commands:</strong
-                      >
-                      <pre
-                        style="background: var(--sl-color-neutral-50); padding: 12px; border-radius: 4px; overflow-x: auto;"
-                      >
-${(this.flow.custom_commands.commands || []).join('\n')}</pre>
-                    </div>
-                  </sl-card>
-                `
-              : ''
-          }
+          ${this.renderGovernanceDisclosure()} ${this.renderCheckoutCards()}
         </div>
       </div>
     `;
@@ -2705,7 +4040,8 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
       (instanceId) => instanceId,
       () => html`
         <preloop-flow-form
-          .flow=${guard([this.flow], () => this.flow)}
+          .flow=${this.flow}
+          submitLabel=${this.consolePage && !this.isNew ? 'Continue' : ''}
           .loadFlows=${this.loadEditorFlows}
           .prefetchedAgents=${this.agentsLoaded ? this.longRunningAgents : null}
           @flow-submit=${(e: CustomEvent) => {
@@ -2725,6 +4061,13 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
   }
 
   private async saveFlowFromForm(e: CustomEvent): Promise<void> {
+    if (this.consolePage && !this.isNew) {
+      // New console: fields, then a review of what the save changes, then
+      // the save itself (renderConsoleEdit). The form stays mounted, so
+      // Back returns to the same draft.
+      this.reviewEdit(e);
+      return;
+    }
     const payload = e.detail.flow;
     // Read the form now: once dispatch ends, a target inside this view's
     // shadow root is cleared, so a later server error had nowhere to go.

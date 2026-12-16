@@ -121,14 +121,26 @@ class Preview:
 
 
 @dataclass(frozen=True)
-class FlowSubject:
-    """Server-resolved execution scope, before a runtime key or run exists."""
+class FlowScope:
+    """A flow run as the caller: its id and the tool names it may call.
 
-    owner: models.User
-    flow_id: UUID | None
-    name: str
-    tools: list[str]
-    agent_id: UUID | None = None
+    ``tools`` holds the names of the flow's allow-list (saved or draft);
+    ``proposed`` marks a draft so the preview reads Proposed.
+    """
+
+    flow_id: str
+    tools: frozenset[str]
+    proposed: bool = False
+
+
+def _flow_tools_stage(flow: FlowScope, exposed: str, upstream: str) -> Stage:
+    """Apply a run's allow-list the way the gateway does, aliases included."""
+    from preloop.services.dynamic_fastmcp import flow_allowed_tool_names
+
+    allowed = flow_allowed_tool_names(sorted(flow.tools))
+    if exposed in allowed or upstream in allowed:
+        return Stage("flow_tools", "Flow tools", "pass", "In this flow's tools")
+    return Stage("flow_tools", "Flow tools", "block", "Not in this flow's tools")
 
 
 @dataclass
@@ -432,7 +444,7 @@ def preview_access(
     assign_proposal: bool = False,
     private_copy: bool = False,
     invitee: Invitee | None = None,
-    flow: FlowSubject | None = None,
+    flow: FlowScope | None = None,
 ) -> Preview:
     """Explain the decision a live call would get, without side effects.
 
@@ -451,6 +463,9 @@ def preview_access(
         private_copy: Evaluate a server-created copy without modifying a shared set.
         invitee: Planned access of a person who is not a member yet; used when
             ``subject_kind`` is ``invitee``. Nothing about them is stored.
+        flow: A run of this flow (saved or draft) makes the call: its tool
+            list is checked as the gateway checks a run's allow-list, and
+            rules that name the flow match.
 
     Returns:
         The combined outcome and every check that contributed to it.
@@ -544,6 +559,8 @@ def preview_access(
             )
         else:
             stages.append(Stage("tool", "Tool", "pass", f"Discovered on {server.name}"))
+    if flow is not None:
+        stages.append(_flow_tools_stage(flow, exposed, tool_name))
 
     sources = (
         invitee_sources
@@ -625,33 +642,11 @@ def preview_access(
         flow_id=caller.flow_id,
         allowed_flow_tools=caller.allowed_flow_tools,
     )
-    if subject_kind == "flow":
-        from preloop.services.dynamic_fastmcp import flow_allowed_tool_names
-
-        if tool_name not in flow_allowed_tool_names(
-            caller.allowed_flow_tools, user_context
-        ):
-            stages.append(
-                Stage("flow_tools", "Flow tools", "block", "Outside this flow’s tools")
-            )
-    if subject_kind == "flow" and not scoped:
-        # Unscoped flow executions opt into their explicit built-ins. The
-        # gateway still intersects subject overrides with the flow list.
-        from preloop.models.crud import crud_account
-        from preloop.services.subject_governance import is_tool_enabled_for_subject
-
-        account = crud_account.get(db, id=account_id)
-        enabled = bool(
-            account
-            and is_tool_enabled_for_subject(
-                account.meta_data,
-                tool_name=tool_name,
-                subject_context={
-                    "flow_id": caller.flow_id,
-                    "managed_agent_id": caller.managed_agent_id,
-                },
-            )
-        )
+    if server is None and flow is not None and not scoped:
+        # The gateway exempts a flow run's explicit allow-list from the
+        # account's built-in enable switches (no tool set applies); the
+        # Flow tools stage above already decides whether it is listed.
+        enabled = True
     elif server is None:
         enabled = builtin_enabled_for_replay(
             db, caller.account_id, tool_name, user_context, scoped=scoped
@@ -681,6 +676,8 @@ def preview_access(
             "consent": "Your sign-in through the requesting app",
             "invitee": "Their own sign-in after joining",
         }[subject_kind]
+        if flow is None
+        else "The run's own key for this flow"
     }
     draft = draft_scope is not None or subject_kind == "consent"
     if draft_scope == "key" or issued_key:
@@ -732,7 +729,7 @@ def preview_access(
 
     subject_context = {
         "api_key_id": None,
-        "flow_id": caller.flow_id,
+        "flow_id": flow.flow_id if flow is not None else None,
         "managed_agent_id": caller.managed_agent_id,
         "runtime_session_id": None,
         "runtime_principal_type": caller.runtime_principal_type,
@@ -845,7 +842,13 @@ def preview_access(
         route = _workflow_route(db, account_id, workflow_id)
     return Preview(
         outcome=outcome,
-        scope="proposed" if applied or subject_kind == "flow" else "saved",
+        scope=(
+            "proposed"
+            if applied
+            or invitee_sources is not None
+            or (flow is not None and flow.proposed)
+            else "saved"
+        ),
         controlling=controlling,
         stages=stages,
         assignments=assignments,

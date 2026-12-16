@@ -1130,6 +1130,19 @@ export class ReviewCostCard extends LitElement {
         color: var(--console-meta-color);
         font-size: var(--console-text-meta);
       }
+      .range select {
+        margin-inline-start: var(--sl-spacing-x-small);
+        font: inherit;
+        color: inherit;
+        background: transparent;
+        border: 1px solid var(--console-hairline);
+        border-radius: var(--sl-border-radius-medium);
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        .range select {
+          min-height: 44px;
+        }
+      }
       a {
         color: var(--console-link-color, var(--sl-color-primary-600));
       }
@@ -1137,12 +1150,38 @@ export class ReviewCostCard extends LitElement {
   ];
 
   @property() flowId = '';
+  /** Offer a range (7, 30 or 90 days) instead of the fixed 30. */
+  @property({ type: Boolean }) ranged = false;
+  @state() private days = 30;
   @state() private cost: ReviewCost | null = null;
   @state() private failed = false;
   private controller?: AbortController;
 
   protected updated(changed: Map<string, unknown>): void {
-    if (changed.has('flowId') && this.flowId) void this.load();
+    if ((changed.has('flowId') || changed.has('days')) && this.flowId)
+      void this.load();
+  }
+
+  private renderRange() {
+    if (!this.ranged) return nothing;
+    return html`<label class="meta range"
+      >Range
+      <select
+        data-testid="cost-range"
+        .value=${String(this.days)}
+        @change=${(event: Event) => {
+          this.cost = null;
+          this.days = Number((event.target as HTMLSelectElement).value);
+        }}
+      >
+        ${[7, 30, 90].map(
+          (days) =>
+            html`<option value=${days} ?selected=${days === this.days}>
+              Last ${days} days
+            </option>`
+        )}
+      </select></label
+    >`;
   }
 
   disconnectedCallback(): void {
@@ -1155,7 +1194,11 @@ export class ReviewCostCard extends LitElement {
     const controller = (this.controller = new AbortController());
     this.failed = false;
     try {
-      const cost = await readReviewCost(this.flowId, 30, controller.signal);
+      const cost = await readReviewCost(
+        this.flowId,
+        this.days,
+        controller.signal
+      );
       if (!controller.signal.aborted) this.cost = cost;
     } catch {
       if (!controller.signal.aborted) this.failed = true;
@@ -1178,6 +1221,7 @@ export class ReviewCostCard extends LitElement {
       aria-busy=${String(!cost && !this.failed)}
     >
       <h2 id="cost-title">Cost per review</h2>
+      ${this.renderRange()}
       ${
         this.failed
           ? html`<p role="alert">
@@ -1200,7 +1244,7 @@ export class ReviewCostCard extends LitElement {
                   Only reviews the tracker confirmed count as posted. The setup
                   estimate is separate.
                 </p>`
-            : html`<p class="meta">Last 30 days</p>`
+            : html`<p class="meta">Last ${this.days} days</p>`
       }
     </section>`;
   }

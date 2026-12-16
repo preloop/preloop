@@ -6845,6 +6845,98 @@ def prepare_flow_update(
     )
 
 
+class FlowEditPreviewRequest(BaseModel):
+    """An unsaved edit, exactly as ``PUT /flows/{id}`` would receive it."""
+
+    changes: schemas.FlowUpdate
+
+
+@router.post(
+    "/flows/{flow_id}/edit-preview",
+    responses=CONDITIONAL_RESPONSES,
+)
+@require_permission("edit_flows")
+def preview_flow_edit(
+    *,
+    db: Session = Depends(get_db),
+    flow_id: uuid.UUID,
+    body: FlowEditPreviewRequest,
+    current_user: User = Depends(get_current_active_user),
+    if_match: Optional[str] = Header(
+        default=None, alias="If-Match", description=IF_MATCH_DESCRIPTION
+    ),
+) -> Dict[str, Any]:
+    """Review an unsaved edit before it is saved. Writes nothing.
+
+    The draft passes the same validation as a save. The response lists the
+    changed settings (secret values hidden, nested keys a save would drop
+    shown as removed), the repositories the flow reaches before and after,
+    and, when its tools change, up to five sample calls decided as a run of
+    the draft would make them.
+
+    Args:
+        db: Database session; nothing is written.
+        flow_id: Flow to edit.
+        body: The draft fields.
+        current_user: Caller; needs ``edit_flows``.
+        if_match: The revision the draft started from. 412 when the flow has
+            moved on, so the person compares again before saving.
+
+    Returns:
+        ``revision``, ``changes``, ``repositories``, ``repository_total``,
+        ``access_changed``, ``samples`` and ``unknowns``.
+    """
+    from preloop.api.endpoints.effective_access import SampleView, _view
+    from preloop.services.flow_edit_preview import review_edit
+
+    ensure_permission_in_oss(db, current_user, "edit_flows")
+    condition = if_match_condition(if_match)
+    flow = crud_flow.get(db=db, id=flow_id, account_id=current_user.account_id)
+    if not flow or not filter_viewable(db, current_user, VISIBLE_FLOW, [flow]):
+        raise HTTPException(status_code=404, detail="Flow not found")
+    require_flow_revision(condition, flow)
+    draft = body.changes.model_copy(deep=True)
+    # Validation only normalizes the copied input; the stored row is untouched.
+    prepare_flow_update(db=db, flow=flow, flow_in=draft, current_user=current_user)
+    # Compare what the person sent, with the values a save would store. A
+    # field the normalization adds on its own (a webhook secret generated
+    # for a flow that has none) is not their change.
+    normalized = jsonable_encoder(draft.model_dump(mode="json", exclude_unset=True))
+    sent = {
+        k: v
+        for k, v in normalized.items()
+        if k in body.changes.model_fields_set
+        or k in {"trigger_event_types", "schedule_config"}
+    }
+    review = review_edit(db, account_id=current_user.account_id, flow=flow, sent=sent)
+    samples = [
+        SampleView(
+            tool_id=s.tool_id,
+            tool_name=s.tool_name,
+            server_name=s.server_name,
+            reason=s.reason,
+            read_only=s.read_only,
+            preview=_view(db, current_user, s.preview),
+        ).model_dump(mode="json")
+        for s in review.samples
+    ]
+    return {
+        "revision": review.revision,
+        "changes": [
+            {"field": c.field, "before": c.before, "after": c.after, "kind": c.kind}
+            for c in review.changes
+        ],
+        "repositories": [
+            {"id": r.id, "name": r.name, "change": r.change}
+            for r in review.repositories
+        ],
+        "repository_total": review.repository_total,
+        "access_changed": review.access_changed,
+        "samples": samples,
+        "unknowns": review.unknowns,
+    }
+
+
 @router.put(
     "/flows/{flow_id}",
     response_model=schemas.FlowResponse,
