@@ -61,6 +61,26 @@ describe('lazy route modules', () => {
     expect(outlet.querySelector('report-test-login')).to.exist;
   });
 
+  it('keeps Inbox kind filters on the Inbox and report links on reports', async () => {
+    customElements.get('report-test-inbox') ??
+      customElements.define('report-test-inbox', class extends HTMLElement {});
+    await router.setRoutes(
+      withWeeklyReportRoutes([
+        { path: '/console/inbox', component: 'attention-view' },
+        { path: '/console/attention', component: 'attention-view' },
+      ]),
+      true
+    );
+    await router.render('/console/inbox?kind=failures');
+    expect(outlet.querySelector('weekly-report-list')).to.equal(null);
+    await router.render(
+      '/console/inbox?kind=failures&account_id=a&start_date=2026-01-01'
+    );
+    expect(outlet.querySelector('weekly-report-list')).to.exist;
+    await router.render('/console/attention?kind=failures');
+    expect(outlet.querySelector('weekly-report-list')).to.exist;
+  });
+
   it('loads only matching routes and waits for registration before rendering', async () => {
     let release!: () => void;
     const pending = new Promise<void>((resolve) => {

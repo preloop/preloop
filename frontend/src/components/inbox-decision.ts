@@ -106,6 +106,15 @@ function inWords(deadline: string | null): string {
   return left.endsWith(' left') ? left.replace(/ left$/, '') : '';
 }
 
+/** Short scalar arguments read best on one line, as `key: value`. */
+export function inlineArguments(args: Record<string, unknown>): string | null {
+  const entries = Object.entries(args ?? {});
+  if (!entries.length || entries.length > 8) return null;
+  if (entries.some(([, v]) => v !== null && typeof v === 'object')) return null;
+  const line = entries.map(([k, v]) => `${k}: ${String(v)}`).join(' · ');
+  return line.length <= 240 ? line : null;
+}
+
 /** One line of arguments for the closed summary. The full set shows below. */
 export function argumentLine(args: Record<string, unknown>): string {
   return Object.values(args ?? {})
@@ -167,6 +176,23 @@ export class InboxDecision extends LitElement {
     unsafeCSS(consoleStyles),
     reducedMotionStyles,
     css`
+      /* The one decision action reads as a tint, like the mock, not a paint. */
+      sl-button[variant='success']::part(base) {
+        background: color-mix(
+          in srgb,
+          var(--sl-color-success-500) 16%,
+          transparent
+        );
+        border-color: transparent;
+        color: var(--sl-color-success-800);
+      }
+      sl-button[variant='success']::part(base):hover {
+        background: color-mix(
+          in srgb,
+          var(--sl-color-success-500) 24%,
+          transparent
+        );
+      }
       :host {
         display: block;
         min-width: 0;
@@ -246,8 +272,8 @@ export class InboxDecision extends LitElement {
         font-size: var(--console-text-body);
       }
       @media (max-width: 767px) {
-        sl-button::part(base) {
-          min-height: 44px;
+        sl-button {
+          --sl-input-height-small: 44px;
         }
         .actions {
           gap: var(--sl-spacing-small);
@@ -322,7 +348,10 @@ export class InboxDecision extends LitElement {
 
   private consequence(evidence: ApprovalEvidence): string {
     const what = argumentLine(evidence.arguments);
-    const approving = `Approving lets ${evidence.agent} run ${evidence.tool}${what ? ` with ${what}` : ''} once.`;
+    const who = /^an agent$/i.test(evidence.agent)
+      ? 'an agent'
+      : evidence.agent;
+    const approving = `Approving lets ${who} run ${evidence.tool}${what ? ` with ${what}` : ''} once.`;
     const denying = 'Denying prevents this call.';
     const left = inWords(this.row?.deadline ?? null);
     const fallback = left
@@ -380,9 +409,12 @@ export class InboxDecision extends LitElement {
       <div class="fact">
         <dt>Arguments</dt>
         <dd>
-          <approval-request-content
-            .args=${evidence.arguments}
-          ></approval-request-content>
+          ${
+            inlineArguments(evidence.arguments) ??
+            html`<approval-request-content
+              .args=${evidence.arguments}
+            ></approval-request-content>`
+          }
         </dd>
       </div>
       ${
@@ -407,20 +439,24 @@ export class InboxDecision extends LitElement {
     </dl>`;
   }
 
+  /** The quiet link that opens an optional reason, beside the actions. */
+  private renderReasonLink(evidence: ApprovalEvidence): unknown {
+    if (this.reasonOpen || evidence.require_reason) return nothing;
+    return html`<button
+      type="button"
+      class="link-button"
+      @click=${async () => {
+        this.reasonOpen = true;
+        await this.updateComplete;
+        this.renderRoot.querySelector('textarea')?.focus();
+      }}
+    >
+      Add a reason
+    </button>`;
+  }
+
   private renderReason(evidence: ApprovalEvidence): unknown {
-    if (!this.reasonOpen && !evidence.require_reason) {
-      return html`<button
-        type="button"
-        class="link-button"
-        @click=${async () => {
-          this.reasonOpen = true;
-          await this.updateComplete;
-          this.renderRoot.querySelector('textarea')?.focus();
-        }}
-      >
-        Add a reason
-      </button>`;
-    }
+    if (!this.reasonOpen && !evidence.require_reason) return nothing;
     return html`<label for="reason"
         >Reason${evidence.require_reason ? ' (required)' : ''}</label
       >
@@ -560,6 +596,7 @@ export class InboxDecision extends LitElement {
                         href=${`/console/approvals/${encodeURIComponent(evidence.request_id)}`}
                         >Open case</a
                       >
+                      ${this.renderReasonLink(evidence)}
                     </div>`
       }
       ${this.message ? html`<div role="alert">${this.message}</div>` : nothing}

@@ -7,6 +7,13 @@ const reportViews = new Set([
   'governance-view',
 ]);
 
+/** A weekly report link names its account and window. */
+export function isReportLink(params: URLSearchParams): boolean {
+  return ['account_id', 'start_date', 'end_date'].some((key) =>
+    params.has(key)
+  );
+}
+
 /** Mount report lists before ordinary page construction or data subscriptions. */
 export function withWeeklyReportRoutes(routes: readonly Route[]): Route[] {
   return routes.map((route) => {
@@ -18,7 +25,13 @@ export function withWeeklyReportRoutes(routes: readonly Route[]): Route[] {
     ) {
       const result = await previousAction?.call(this, context, commands);
       if (result != null) return result;
-      if (new URLSearchParams(context.search).has('kind')) {
+      const params = new URLSearchParams(context.search);
+      // The unified Inbox filters by `kind` on its own addresses. A report
+      // link always names its window, so only those stay report lists there.
+      const inbox = /^\/console\/inbox(\/approvals)?\/?$/.test(
+        context.pathname
+      );
+      if (params.has('kind') && (!inbox || isReportLink(params))) {
         await import('./components/weekly-report-list');
         return commands.component('weekly-report-list');
       }

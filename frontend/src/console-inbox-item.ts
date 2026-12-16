@@ -2,6 +2,11 @@ import { fetchWithAuth } from './api';
 import { REST_API_PREFIX } from './api-path';
 import type { Route } from './router';
 import { isNewConsole } from './utils/console-preferences';
+import { isReportLink } from './weekly-report-routes';
+import {
+  consoleSessionReady,
+  consoleSessionResolving,
+} from './console-session';
 import type { ConsoleScope } from './console-read-cache';
 import { sameScope } from './console-read-cache';
 import type { CursorSource } from './console-paging';
@@ -301,6 +306,34 @@ export function inboxRoutes(): Route[] {
     component: 'inbox-view',
     // `classic=1` keeps the full lists of today reachable from the new frame.
     matchesSearch: (params: URLSearchParams) =>
-      isNewConsole() && params.get('classic') !== '1',
+      isNewConsole() && params.get('classic') !== '1' && !isReportLink(params),
   }));
+}
+
+/**
+ * Whether a legacy Inbox leaf should hand over to the unified Inbox.
+ *
+ * On a cold load the router attaches attention-view or approvals-view before
+ * the shell knows the person's frame. Those leaves call this, like the Flows
+ * list does: `undefined` means the answer is already known to be "keep the
+ * legacy page" (no shell is resolving and the old frame is on), so the old
+ * frame starts exactly as before, without waiting a tick.
+ */
+export function unifiedInboxKnownOff(search = window.location.search): boolean {
+  return (
+    new URLSearchParams(search).get('classic') === '1' ||
+    (!consoleSessionResolving() && !isNewConsole())
+  );
+}
+
+/** Wait for the frame, then say whether the unified Inbox replaces the page. */
+export async function unifiedInboxChosen(
+  search = window.location.search
+): Promise<boolean> {
+  if (unifiedInboxKnownOff(search)) return false;
+  const session = await consoleSessionReady();
+  return (
+    Boolean(session?.enabled) &&
+    new URLSearchParams(search).get('classic') !== '1'
+  );
 }

@@ -55,8 +55,10 @@ PRIORITY = {
     "mine": 9,
 }
 FAR_FUTURE = datetime(9999, 12, 31, tzinfo=UTC)
-# Grouped sources are bounded; the grouping keeps each to a handful of rows.
-GROUP_LIMIT = 200
+# Grouped sources are one aggregate row per decision identity, flow and
+# cause, or budget, so counts stay exact well past large accounts; the bound
+# only guards a runaway account.
+GROUP_LIMIT = 5000
 FAILURE_WINDOW = timedelta(days=7)
 DECIDED_STATES = ("approved", "declined", "expired", "cancelled")
 URGENCY_PRIORITY = {"now": 0, "today": 0, "whenever": 1}
