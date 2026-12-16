@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from preloop.api.loop_safety import run_db_off_loop
+from preloop.models import models
 from preloop.models.db.session import (
     SyncApprovalSession,
     end_read_transaction,
@@ -673,7 +674,7 @@ class ApprovalService:
         extra_data: Optional[Dict[str, Any]] = None,
         *,
         webhook: bool = True,
-    ):
+    ) -> None:
         """Broadcast approval request update via NATS/WebSocket.
 
         Args:
@@ -683,6 +684,37 @@ class ApprovalService:
             webhook: Also enqueue the outbound webhook. False only when the
                 webhook for this event was already enqueued separately.
         """
+        from preloop.models.crud.owner_consent import get_by_approval_async
+
+        try:
+            consent = await get_by_approval_async(self.db, approval_request.id)
+        except Exception as exc:
+            # Delivery is best effort. Never fall back to publishing the payload.
+            logger.warning("Approval audience lookup failed: %s", type(exc).__name__)
+            return
+        if consent is not None or approval_request.tool_name == "owner_consent":
+            if consent is None or consent.account_id != approval_request.account_id:
+                await self._end_read_transaction()
+                return
+            # Account integrations get a decision receipt. Only the owner gets
+            # the live event and can fetch the snapshot through the scoped API.
+            extra_data = {"consent_owner_id": str(consent.owner_user_id)}
+            approval_request = models.ApprovalRequest(
+                id=approval_request.id,
+                account_id=approval_request.account_id,
+                approval_workflow_id=approval_request.approval_workflow_id,
+                tool_name="owner_consent",
+                status=approval_request.status,
+                requested_at=approval_request.requested_at,
+                expires_at=approval_request.expires_at,
+                resolved_at=approval_request.resolved_at,
+                responses=[
+                    {"user_id": vote.get("user_id")}
+                    for vote in approval_request.responses or ()
+                    if isinstance(vote, dict)
+                ],
+            )
+
         # Outbound webhooks ride the same chokepoint as the websocket
         # broadcast: every creation and every resolution already passes
         # through here, so subscribers cannot silently miss a path. Enqueued

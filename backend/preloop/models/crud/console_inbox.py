@@ -21,7 +21,7 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Query, Session
 
 from preloop.models import models
-from preloop.models.crud import budget_notice, spend_groups
+from preloop.models.crud import budget_notice, owner_consent, spend_groups
 from preloop.models.crud.approval_request import crud_approval_request
 from preloop.models.crud.attention_dismissal import crud_attention_dismissal
 from preloop.models.crud.console_inbox_notices import (
@@ -269,12 +269,7 @@ def _approval_access(
 ) -> tuple[Any, Any, Any]:
     """Build the same visibility, decision and requester flags for page and count."""
     row = models.ApprovalRequest
-    consent = models.OwnerConsent
-    bound = select(consent.id).where(consent.approval_request_id == row.id)
-    owner = bound.where(
-        consent.owner_user_id == user.id, consent.account_id == user.account_id
-    ).exists()
-    private = or_(row.tool_name == "owner_consent", bound.exists())
+    private, owner = owner_consent.approval_scope(user.id)
     visible = case(
         (
             private,
@@ -376,16 +371,16 @@ def _approvals_query(
     model = models.ApprovalRequest
     status = "pending" if state == WAITING else None
     cutoff = crud_approval_request.stale_pending_cutoff(db, account_id=user.account_id)
+    visible, routed, requester = _approval_access(db, user, access)
     query = crud_approval_request._account_query(
         db,
+        visibility=visible,
         account_id=str(user.account_id),
         status=status,
         search=search,
         now=None,
         halt_cutoff=cutoff if status else None,
     )
-    visible, routed, requester = _approval_access(db, user, access)
-    query = query.filter(visible)
     mine = and_(requester, ~routed)
     if state == WAITING:
         query = query.filter(
