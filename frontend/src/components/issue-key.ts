@@ -26,10 +26,21 @@ import '@shoelace-style/shoelace/dist/components/option/option.js';
 import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
 
 /** The secret exists only in this dialog, for one successful redemption. */
+/** The focused element, looking through open shadow roots. */
+function deepActiveElement(): HTMLElement | undefined {
+  let active: Element | null = document.activeElement;
+  while (active?.shadowRoot?.activeElement)
+    active = active.shadowRoot.activeElement;
+  return active instanceof HTMLElement && active !== document.body
+    ? active
+    : undefined;
+}
+
 @customElement('issue-key')
 export class IssueKey extends LitElement {
   @property({ attribute: false }) sets: ToolSet[] | null = null;
   @state() private open = false;
+  private returnTo?: HTMLElement;
   @state() private busy = false;
   @state() private name = '';
   @state() private agent = '';
@@ -113,8 +124,21 @@ export class IssueKey extends LitElement {
     const session = currentConsoleSession();
     if (!session?.enabled) return;
     this.release = session.cache.onDispose(this.close);
+    this.returnTo = deepActiveElement();
     this.open = true;
   }
+
+  /**
+   * The dialog itself only knows the outermost shadow host, so closing it
+   * (Escape included) would drop focus to the page body. Put it back on
+   * the control that opened the dialog.
+   */
+  private restoreFocus = (event: Event): void => {
+    if (event.target !== event.currentTarget) return;
+    const target = this.returnTo;
+    this.returnTo = undefined;
+    if (target?.isConnected) target.focus();
+  };
 
   private close = (): void => {
     ++this.generation;
@@ -431,6 +455,7 @@ export class IssueKey extends LitElement {
       @sl-hide=${(e: Event) => {
         if (e.target === e.currentTarget) this.close();
       }}
+      @sl-after-hide=${this.restoreFocus}
     >
       <div class="fields">
         ${

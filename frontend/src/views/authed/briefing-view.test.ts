@@ -389,6 +389,20 @@ describe('Home in the new frame', () => {
     expect(view.shadowRoot!.querySelector('plan-card')).to.exist;
   });
 
+  it('says so when the address names no outcome of the plan', async () => {
+    const view = await mount();
+    view.onAfterEnter({
+      searchParams: new URLSearchParams('outcome=not-a-plan'),
+    });
+    await view.updateComplete;
+    const note = view.shadowRoot!.querySelector('.unknown-outcome')!;
+    expect(note.getAttribute('role')).to.equal('status');
+    expect(note.textContent).to.contain('“not-a-plan” is not an outcome');
+    view.onAfterEnter({ searchParams: new URLSearchParams('outcome=approve') });
+    await view.updateComplete;
+    expect(view.shadowRoot!.querySelector('.unknown-outcome')).to.equal(null);
+  });
+
   it('gives an invited member the personal Home', async () => {
     read = outcomes({ landing: 'member', can_edit: false });
     plan = {

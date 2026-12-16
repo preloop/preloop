@@ -189,6 +189,11 @@ describe('Rollout plan', () => {
     expect(agents.querySelector('.evidence')).to.equal(null);
   });
 
+  it('titles the browser tab after the page', async () => {
+    await mount();
+    expect(document.title.startsWith('Rollout plan')).to.be.true;
+  });
+
   it('shows exactly one primary action', async () => {
     const view = await mount();
     expect(

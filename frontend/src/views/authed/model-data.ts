@@ -20,6 +20,8 @@ export type ModelRow = {
   health: string;
   price: string;
   quote: boolean;
+  /** How the connection is reached, never its address. */
+  route?: string;
   configured: number;
   credentials: string;
   models: number;
@@ -51,6 +53,7 @@ export const priceLabels: Record<string, string> = {
   catalog: 'Provider catalog',
   none: 'No price',
   shared: 'Shared price',
+  mixed: 'Mixed sources',
 };
 
 export const modelsPath = REST_API_PREFIX + '/ai-models';

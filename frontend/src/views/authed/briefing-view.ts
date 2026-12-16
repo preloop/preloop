@@ -245,6 +245,15 @@ export class BriefingView extends LitElement {
         font: inherit;
         cursor: pointer;
       }
+      .unknown-outcome {
+        margin: 0 0 var(--sl-spacing-small);
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+        overflow-wrap: anywhere;
+      }
+      .unknown-outcome a {
+        color: var(--console-link-color);
+      }
       a.start {
         color: var(--console-link-color);
         font-size: var(--console-text-body);
@@ -508,13 +517,27 @@ export class BriefingView extends LitElement {
         <button @click=${() => void this.readPlan()}>Retry</button>
       </div>`;
     const plan = this.plan;
-    if (!plan)
-      return this.planLoading &&
-        (!this.outcomes || this.outcomes.choices?.length || this.outcomes.plan)
-        ? html`<div class="plan-placeholder" aria-hidden="true">
-            <span class="slot"></span>
-          </div>`
-        : nothing;
+    if (!plan) return nothing;
+    return html`${this.renderUnknownOutcome(plan)}${this.renderRails(plan)}`;
+  }
+
+  /** An address naming no outcome of this plan says so instead of ignoring it. */
+  private renderUnknownOutcome(plan: ConsolePlan): unknown {
+    const asked = this.activeOutcome;
+    if (
+      !asked ||
+      asked === 'team' ||
+      plan.rails.some((r) => r.outcome === asked)
+    )
+      return nothing;
+    const shown = asked.length > 40 ? `${asked.slice(0, 40)}…` : asked;
+    return html`<p class="unknown-outcome" role="status">
+      “${shown}” is not an outcome in your plan, so your whole plan is shown.
+      ${plan.can_edit ? html`<a href="/console/start">Choose outcomes</a>` : nothing}
+    </p>`;
+  }
+
+  private renderRails(plan: ConsolePlan): unknown {
     if (plan.kind === 'team' && plan.team) {
       const rail = plan.rails.find((r) => r.outcome === this.activeOutcome);
       if (rail)

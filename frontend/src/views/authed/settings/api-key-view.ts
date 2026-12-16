@@ -138,6 +138,25 @@ export class ApiKeyView extends LitElement {
         display: flex;
         flex-direction: column;
         gap: var(--sl-spacing-large);
+        min-width: 0;
+      }
+
+      /* Rule rows wrap or scroll inside their card, never past its edge. */
+      .sidebar > sl-card,
+      .main-column > sl-card {
+        min-width: 0;
+        max-width: 100%;
+      }
+      .sidebar tools-editor-component {
+        display: block;
+        max-width: 100%;
+        overflow-x: auto;
+      }
+
+      .quiet-panel {
+        margin: 0;
+        color: var(--console-meta-color, var(--sl-color-neutral-600));
+        font-size: var(--console-text-meta, var(--sl-font-size-small));
       }
 
       .details-card {
@@ -278,14 +297,20 @@ export class ApiKeyView extends LitElement {
   private renderSample() {
     const session = currentConsoleSession();
     const key = this.apiKey;
-    if (
-      !session?.enabled ||
-      !hasPermission(session.permissions, 'manage_account') ||
-      this.isRetired() ||
-      !key?.scopes?.includes('mcp:write') ||
-      key.id !== this.keyId
-    )
-      return nothing;
+    if (!session?.enabled || !key || key.id !== this.keyId) return nothing;
+    // Say why there are no examples rather than leave a silent gap.
+    const why = this.isRetired()
+      ? 'No example calls: this key is revoked or expired and cannot call tools.'
+      : !key.scopes?.includes('mcp:write')
+        ? 'No example calls: this key has no tool access, so it cannot call any tool.'
+        : !hasPermission(session.permissions, 'manage_account')
+          ? 'Example calls are shown to account admins. An account admin can preview what this key may call.'
+          : '';
+    if (why)
+      return html`<div class="settings-body" data-no-examples>
+        <h3 class="section-header">Example calls</h3>
+        <p class="settings-meta">${why}</p>
+      </div>`;
     if (!this.governance) return html`<sl-skeleton></sl-skeleton>`;
     return keyed(
       this.governance,
@@ -1047,22 +1072,35 @@ export class ApiKeyView extends LitElement {
                     .principalId=${this.keyId || ''}
                   ></upstream-connections>`
             }
-            <sl-card>
-              <h2 class="section-header">Session observer</h2>
-              <preloop-session-observer
-                scope="api_key"
-                .scopeId=${this.keyId || ''}
-                .sessions=${this.usageSummary?.usage_by_session || []}
-                layout="embedded"
-                defaultReplayMode="timeline"
-                .features=${{
-                  summaries: true,
-                  optimization: this.featureFlags.session_optimization === true,
-                  auditLinks: true,
-                  liveFollow: true,
-                }}
-              ></preloop-session-observer>
-            </sl-card>
+            ${
+              isNewConsole() &&
+              this.usageSummary &&
+              !this.usageSummary.usage_by_session?.length
+                ? html`<sl-card data-observer-empty>
+                    <h2 class="section-header">Session observer</h2>
+                    <p class="quiet-panel">
+                      No sessions used this key in the selected range. Sessions
+                      appear here once a call is made with it.
+                    </p>
+                  </sl-card>`
+                : html`<sl-card>
+                    <h2 class="section-header">Session observer</h2>
+                    <preloop-session-observer
+                      scope="api_key"
+                      .scopeId=${this.keyId || ''}
+                      .sessions=${this.usageSummary?.usage_by_session || []}
+                      layout="embedded"
+                      defaultReplayMode="timeline"
+                      .features=${{
+                        summaries: true,
+                        optimization:
+                          this.featureFlags.session_optimization === true,
+                        auditLinks: true,
+                        liveFollow: true,
+                      }}
+                    ></preloop-session-observer>
+                  </sl-card>`
+            }
           </div>
 
           <div

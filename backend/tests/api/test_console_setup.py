@@ -554,6 +554,31 @@ def test_unselected_inventory_requires_a_real_choice(
     assert first()["href"] is None
 
 
+def test_single_inventory_names_its_target_without_asking(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With one candidate the rail names it and offers no picker; two ask."""
+    from preloop.plugins import account_hooks
+
+    monkeypatch.setattr(account_hooks, "get_authorizer", lambda: object())
+    client.put(OUTCOMES, json={"choices": ["automate"]})
+
+    def target() -> dict[str, Any]:
+        return client.get(PLAN).json()["rails"][0]["target"]
+
+    assert "name" not in target()
+    one = review_flow(db_session, test_user)
+    assert target()["name"] == one.name
+    assert target()["id"] == str(one.id)
+    assert target()["only"] is True
+    review_flow(db_session, test_user)
+    assert "name" not in target()
+    assert "only" not in target()
+
+
 @pytest.mark.parametrize(
     ("repository", "number", "expected"),
     [

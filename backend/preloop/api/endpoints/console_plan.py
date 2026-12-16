@@ -308,13 +308,16 @@ def read(db: Session, user: models.User, provider_offset: int = 0) -> dict[str, 
                 refs = next(row.targets for row in chosen if row.choice == choice)
                 allowed = can_target(db, user, choice)
                 key, label, _ = targets.TARGETS[choice]
-                target = (
+                target: dict[str, Any] | None = (
                     dict(key=key, label=label, revision=revision) if allowed else None
                 )
                 resource = None
                 needs_choice = False
                 if allowed and not refs:
                     resource, needs_choice = targets.initial_resource(db, user, choice)
+                    if resource is not None and target is not None:
+                        # The only readable candidate: name it, offer no picker.
+                        target.update(targets.describe(resource), only=True)
                 if refs and target is not None:
                     resource = targets.lookup(db, user, choice, refs)
                     if resource is not None:

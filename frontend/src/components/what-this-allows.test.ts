@@ -211,7 +211,7 @@ describe('what-this-allows', () => {
     );
     const root = el.shadowRoot!;
     await waitUntil(() => root.querySelector('li[data-tool]') !== null);
-    expect(root.textContent).to.contain('Saved');
+    expect(root.textContent).to.contain('Uses the saved settings');
     await el.refresh();
     await el.updateComplete;
     expect(root.querySelector('[role="alert"]')!.textContent).to.contain(
@@ -350,7 +350,7 @@ describe('what-this-allows', () => {
     );
     await waitUntil(() =>
       el.shadowRoot!.textContent!.includes(
-        'Choose a tool to try a sample call.'
+        'No example calls: this account has no discovered tools yet.'
       )
     );
     expect(
