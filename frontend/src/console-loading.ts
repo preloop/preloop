@@ -14,6 +14,11 @@ import { legacyConsolePath } from './console-route-aliases';
 import { currentConsoleSession } from './console-session';
 import { Router, type LoadingRenderer, type LoadingSlot } from './router';
 import { sessionsShape, sessionsPath } from './views/authed/sessions-route';
+import {
+  agentsRoute,
+  connectionsRoute,
+  ciRoute,
+} from './views/authed/agent-routes';
 import { flowsRoute } from './views/authed/flows-route';
 
 export function trackerRoute(path: string): ConsoleRouteShape | undefined {
@@ -59,6 +64,19 @@ function opted(slot: LoadingSlot): LoadingRenderer | null {
   const path = slot.pathname;
   if (!session?.enabled || !path || slot.atOutlet) return null;
   const legacy = legacyConsolePath(path);
+  const directory =
+    path === '/console/agents'
+      ? agentsRoute
+      : path === '/console/agents/connections'
+        ? connectionsRoute
+        : legacy === '/console/settings/ci-identities'
+          ? ciRoute
+          : undefined;
+  if (directory)
+    return consoleLoadingRenderer(
+      () => directory,
+      () => Router.go(path + location.search + location.hash)
+    );
   if (path === '/console' || path === '/console/') {
     return consoleLoadingRenderer(
       () => ({ heading: 'Home', chain: ['Needs you', 'Usage', 'Activity'] }),

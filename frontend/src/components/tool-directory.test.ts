@@ -8,6 +8,7 @@ import {
   resetConsolePreferencesForTest,
 } from '../utils/console-preferences';
 import '../views/authed/tools-view';
+import type { ConnectionsView } from '../views/authed/connections-view';
 import type { ToolsView } from '../views/authed/tools-view';
 import type { ToolDirectoryList } from './tool-directory';
 import './tool-set-directory';
@@ -639,19 +640,21 @@ describe('Console server inventory', () => {
     try {
       history.replaceState(null, '', '/console/agents/connections');
       view = await fixture<ToolsView>(html`<tools-view></tools-view>`);
-      expect(view.shadowRoot!.querySelector('connected-mcp-clients')).to.exist;
-      expect(
-        view
-          .shadowRoot!.querySelector('view-header')
-          ?.getAttribute('headerText')
-      ).to.equal('Connections');
-      const header = view.shadowRoot!.querySelector('view-header')!;
+      const connections =
+        view.shadowRoot!.querySelector<ConnectionsView>('connections-view')!;
+      expect(connections).to.exist;
+      expect(view.shadowRoot!.querySelector('connected-mcp-clients')).to.equal(
+        null
+      );
+      await connections.updateComplete;
+      const header = connections.shadowRoot!.querySelector('view-header')!;
+      expect(header.getAttribute('headerText')).to.equal('Connections');
       expect(header.getAttribute('description')).to.include('provider sign-in');
       expect(
         header.querySelector('[variant="primary"]')?.textContent?.trim()
       ).to.equal('Connect an agent');
       expect(
-        Array.from(header.querySelectorAll('sl-menu-item'), (item) =>
+        Array.from(connections.querySelectorAll('sl-menu-item'), (item) =>
           item.getAttribute('value')
         )
       ).to.deep.equal(['setup', 'connect', 'import', 'export']);

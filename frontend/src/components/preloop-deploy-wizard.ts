@@ -1,3 +1,4 @@
+import { currentConsoleSession } from '../console-session';
 import { consoleHref } from '../console-route-aliases';
 import {
   toolSetRequest,
@@ -949,7 +950,10 @@ export class PreloopDeployWizard extends LitElement {
       case 'cli':
         return { index: base + 2, total: base + 2 };
       case 'custom': {
-        const first = base + 2;
+        const first =
+          this.initialPath === 'custom' && currentConsoleSession()?.enabled
+            ? 1
+            : base + 2;
         const offset =
           this.customSubStep === 'name'
             ? 0
@@ -1448,6 +1452,20 @@ export class PreloopDeployWizard extends LitElement {
               `
         }
         ${this.renderCustomSummary(enabledModels)}
+        ${
+          currentConsoleSession()?.enabled
+            ? html`<section class="notice info">
+                <strong>What this allows</strong>
+                <span
+                  >${this.customDisplayName} will receive its own key under
+                  ${this.customSets.find((s) => s.id === this.customSet)?.name || 'the current account rules'}.
+                  The key is shown once. Cannot tell yet which calls will pass
+                  until this agent exists. Review its access before using the
+                  key.</span
+                >
+              </section>`
+            : nothing
+        }
       </div>
 
       ${this.renderActions(

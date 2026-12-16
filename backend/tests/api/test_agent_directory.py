@@ -1,0 +1,265 @@
+"""Scope, grouping and stable identity checks for the console directory."""
+
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from preloop.models import models
+from preloop.models.crud.base import CRUDBase
+from preloop.models.crud.console_inventory import insert_batch
+
+
+def inventory(db: Session, user: models.User, size: int = 38) -> None:
+    """Seed tied names with linked, ambiguous and unassigned observations."""
+    now = datetime.now(UTC).replace(tzinfo=None)
+    ids = [uuid4() for _ in range(size)]
+    insert_batch(
+        db,
+        CRUDBase(models.ManagedAgent),
+        [
+            dict(
+                id=identity,
+                account_id=user.account_id,
+                owner_user_id=user.id,
+                agent_kind=("custom" if i % 2 else "codex"),
+                display_name=f"Review worker {i // 2:02d}",
+                session_source_type="custom",
+                session_source_id=str(identity),
+                enrolled_via="cli",
+                tags={"team": "build"},
+                last_seen_at=now - timedelta(minutes=i),
+                lifecycle_updated_at=now,
+                enrollment_hostname=f"Machine {i + 1}",
+            )
+            for i, identity in enumerate(ids)
+        ],
+    )
+    insert_batch(
+        db,
+        CRUDBase(models.DiscoveredAgentCandidate),
+        [
+            dict(
+                account_id=user.account_id,
+                workstation_fingerprint=f"{i:064x}",
+                agent_kind="custom",
+                config_path_hash="a" * 64,
+                hostname=f"Machine {i + 1}",
+                display_name="Review worker 00",
+                first_seen_at=now,
+                last_seen_at=now,
+                managed_agent_id=ids[1] if i < 2 else None,
+            )
+            for i in range(4)
+        ],
+    )
+    insert_batch(
+        db,
+        CRUDBase(models.ApiKey),
+        [
+            dict(
+                account_id=user.account_id,
+                user_id=user.id,
+                name=f"Build access {i:02d}",
+                context_data={"managed_agent_id": str(identity)} if i else None,
+                expires_at=now - timedelta(days=1) if i == 2 else None,
+                last_used_at=now - timedelta(hours=i) if i % 3 else None,
+            )
+            for i, identity in enumerate(ids)
+        ],
+    )
+    db.commit()
+
+
+def test_grouped_and_flat_union(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Grouping retains all distinct agents, even across a tied cursor."""
+    inventory(db_session, test_user)
+    path = "/api/v1/agents/directory"
+    assert client.get(path + "?count=true").json()["total"] == 40
+    assert (
+        client.get(path + "?count=true&source=cli&query=tags:team=build").json()[
+            "matched"
+        ]
+        == 38
+    )
+    assert client.get(path + "?count=true&coverage=missing").json()["matched"] == 40
+    counts = client.get(path + "?count=true&group=true").json()
+    assert sum(counts["groups"].values()) == 40
+    rows = client.get(path + "?sort=name").json()["items"]
+    grouped = []
+    cursor = None
+    while True:
+        params = {"sort": "name", "group": "true", "limit": "13"}
+        if cursor:
+            params["cursor"] = cursor
+        page = client.get(path, params=params).json()
+        grouped.extend(page["items"])
+        cursor = page["nextCursor"]
+        if not cursor:
+            break
+    assert len(grouped) == len(rows) == len({r["id"] for r in grouped}) == 40
+    assert {r["id"] for r in grouped} == {r["id"] for r in rows}
+    assert [r["reports"] for r in rows if r["agent_id"] and r["candidate_id"]] == [2]
+    assert len([r for r in rows if not r["agent_id"]]) == 2
+    assert sum(len(r["connections"]) for r in rows) == 37
+    keys = client.get("/api/v1/agents/connections?kind=key&state=expired").json()
+    assert len(keys["items"]) == 1
+    assert "key_hash" not in str(keys) and "key_prefix" not in str(keys)
+    assert client.get("/api/v1/agents/discovery-summary").json()["types"] == ["custom"]
+
+
+def test_tools_only_setup(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Setup follows the selected member and excludes unbound or expired keys."""
+    from preloop.models.crud.oauth_mcp_token import crud_oauth_mcp_access_token
+
+    inventory(db_session, test_user, 4)
+    personal, shared = uuid4(), uuid4()
+    insert_batch(
+        db_session,
+        CRUDBase(models.MCPServer),
+        [
+            dict(
+                id=sid,
+                name=mode,
+                connection_mode=mode,
+                auth_type="oauth",
+                account_id=test_user.account_id,
+                url="https://example.com",
+            )
+            for sid, mode in ((personal, "per_member"), (shared, "shared"))
+        ],
+    )
+    insert_batch(
+        db_session,
+        CRUDBase(models.MCPTool),
+        [
+            dict(
+                mcp_server_id=sid,
+                name=f"read_{i}",
+                input_schema={},
+                discovered_at="2026-01-01",
+            )
+            for i, sid in enumerate((personal, shared))
+        ],
+    )
+    db_session.commit()
+    crud_oauth_mcp_access_token.create(
+        db_session,
+        token=str(uuid4()),
+        client_id="example",
+        user_id=test_user.id,
+        account_id=test_user.account_id,
+        scopes=[],
+    )
+    path = "/api/v1/agents/connections"
+
+    def setup(connection: str) -> int:
+        return client.get(
+            path + "/setup", params={"connection": connection}
+        ).status_code
+
+    app = f"app:{test_user.id}:example"
+    result = client.get(path + "/setup", params={"connection": app})
+    assert result.status_code == 200
+    assert result.headers["cache-control"] == "no-store"
+    assert result.json()["member"] == str(test_user.id)
+    servers = {s["mode"]: s for s in result.json()["servers"]}
+    assert servers["per_member"]["state"] == "disconnected"
+    assert "state" not in servers["shared"]
+    assert not any(
+        field in result.text for field in ("token", "model", "auth_config", "secret")
+    )
+    assert setup(f"app:{uuid4()}:example") == 404
+    assert (
+        client.get(path + "/setup", params={"selection": str(uuid4())}).status_code
+        == 404
+    )
+    keys = client.get(path + "?kind=key").json()["items"]
+    for row in keys:
+        available = row["agent_id"] and row["state"] == "active"
+        assert setup(row["id"]) == (200 if available else 404)
+    assert (
+        client.delete(
+            f"/api/v1/connected-mcp-clients/{test_user.id}/example"
+        ).status_code
+        == 204
+    )
+    assert setup(app) == 404
+
+
+def test_key_ceiling_and_owner_recheck(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Losing an agent removes its keys from personal setup immediately."""
+    from uuid import UUID
+
+    from preloop.models import crud
+
+    inventory(db_session, test_user, 4)
+    access = CRUDBase(models.ToolSet).create(
+        db_session,
+        obj_in=dict(
+            account_id=test_user.account_id, slug="review", name="Review tools"
+        ),
+    )
+    team = CRUDBase(models.Team).create(
+        db_session,
+        obj_in=dict(
+            account_id=test_user.account_id, name="Reviews", tool_set_id=access.id
+        ),
+    )
+    CRUDBase(models.TeamMembership).create(
+        db_session, obj_in=dict(team_id=team.id, user_id=test_user.id)
+    )
+    path = "/api/v1/agents/connections"
+    rows = client.get(path + "?kind=key&state=active&own=true").json()["items"]
+    assert len(rows) == 2
+    key = rows[0]
+    assert key["inherited"] == [
+        dict(source="team", label="Reviews", name="Review tools")
+    ]
+    selected = client.get(
+        path + "/setup", params={"connection": key["id"], "selection": str(access.id)}
+    )
+    assert selected.json()["slug"] == "review"
+    principal = CRUDBase(models.ManagedAgent)
+    agent = principal.get(db_session, id=UUID(key["agent_id"]))
+    assert agent is not None
+    other = crud.crud_user.create(
+        db_session,
+        obj_in=dict(
+            account_id=test_user.account_id,
+            email="review@example.com",
+            username="second-member",
+            full_name="Second member",
+            is_active=True,
+            email_verified=True,
+            hashed_password="fixture",
+        ),
+    )
+    principal.update(db_session, db_obj=agent, obj_in={"owner_user_id": other.id})
+    assert (
+        client.get(path + "/setup", params={"connection": key["id"]}).status_code == 404
+    )
+    assert (
+        client.get(path + "?kind=key&state=active&own=true&count=true").json()[
+            "matched"
+        ]
+        == 1
+    )
+    keys = CRUDBase(models.ApiKey)
+    remaining = keys.get(db_session, id=UUID(rows[1]["id"][4:]))
+    assert remaining is not None
+    keys.update(db_session, db_obj=remaining, obj_in={"is_active": False})
+    assert (
+        client.get(path + "/setup", params={"connection": rows[1]["id"]}).status_code
+        == 404
+    )
+    assert (
+        client.get(path + "?kind=key&state=revoked&count=true").json()["matched"] == 1
+    )

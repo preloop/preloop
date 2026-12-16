@@ -2852,6 +2852,171 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/agents/connections:
+    get:
+      tags:
+      - Agent discovery
+      summary: List Agent Connections
+      description: Read connections or independent filtered totals within current
+        authority.
+      operationId: list_agent_connections_api_v1_agents_connections_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: count
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 8192
+          - type: 'null'
+          title: Cursor
+      - name: query
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 256
+          default: ''
+          title: Query
+      - name: kind
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Kind
+      - name: state
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: State
+      - name: sort
+        in: query
+        required: false
+        schema:
+          type: string
+          default: -seen
+          title: Sort
+      - name: seen
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Seen
+      - name: identify
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Identify
+      - name: agent
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Agent
+      - name: own
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Own
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response List Agent Connections Api V1 Agents Connections Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agents/connections/setup:
+    get:
+      tags:
+      - Agent discovery
+      summary: Connection Setup
+      description: Check a member's currently usable tools-only setup without changing
+        it.
+      operationId: connection_setup_api_v1_agents_connections_setup_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: selection
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Selection
+      - name: connection
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 512
+          default: ''
+          title: Connection
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Connection Setup Api V1 Agents Connections Setup Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/agents/discovery-salt:
     get:
       tags:
@@ -4029,6 +4194,32 @@ paths:
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agents/discovery-summary:
+    get:
+      tags:
+      - Agent discovery
+      summary: Discovery Summary
+      description: Report only decisions and machine gaps the caller can review.
+      operationId: discovery_summary_api_v1_agents_discovery_summary_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Discovery Summary Api V1 Agents Discovery Summary
+                  Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/agents/discovery-devices:
     get:
@@ -7228,6 +7419,135 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AccountRateLimitReportResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agents/directory:
+    get:
+      tags:
+      - Account
+      summary: Agent Directory Page
+      description: List visible agents and isolated discovery reports, or count that
+        scope.
+      operationId: agent_directory_page_api_v1_agents_directory_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: count
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 8192
+          - type: 'null'
+          title: Cursor
+      - name: query
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 256
+          default: ''
+          title: Query
+      - name: kind
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Kind
+      - name: source
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Source
+      - name: state
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: State
+      - name: owner
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Owner
+      - name: coverage
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Coverage
+      - name: seen
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Seen
+      - name: sort
+        in: query
+        required: false
+        schema:
+          type: string
+          default: -seen
+          title: Sort
+      - name: group
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Group
+      - name: identify
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Identify
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Agent Directory Page Api V1 Agents Directory Get
         '422':
           description: Validation Error
           content:
@@ -16760,6 +17080,140 @@ paths:
           description: 'If-Match named another revision; nothing was changed. The
             body names current_revision and the ETag header carries it: re-read the
             flow and reconsider the change.'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/ci-identities/directory:
+    post:
+      tags:
+      - Restricted CI administration
+      summary: Create Ci Binding
+      description: Create a restricted CI identity without issuing an initial credential.
+      operationId: create_ci_binding_api_v1_ci_identities_directory_post
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CiAdminCreate'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CiAdminIdentityRead'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    get:
+      tags:
+      - Restricted CI administration
+      summary: List Ci Directory
+      description: Read key and binding metadata without materializing issued credentials.
+      operationId: list_ci_directory_api_v1_ci_identities_directory_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: count
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 8192
+          - type: 'null'
+          title: Cursor
+      - name: query
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 256
+          default: ''
+          title: Query
+      - name: state
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: State
+      - name: sort
+        in: query
+        required: false
+        schema:
+          type: string
+          default: name
+          title: Sort
+      - name: action
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Action
+      - name: expiry
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Expiry
+      - name: identify
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Identify
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response List Ci Directory Api V1 Ci Identities Directory Get
         '422':
           description: Validation Error
           content:
@@ -48392,7 +48846,6 @@ components:
           - type: number
             exclusiveMinimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,19}0*$)\d{0,10}\.\d{0,8}0*$)
           - type: 'null'
           title: Daily Usd
         tools:
@@ -53070,6 +53523,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -53105,6 +53559,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -53116,6 +53571,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -53208,6 +53664,7 @@ components:
       properties:
         audio:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -53224,6 +53681,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -53234,6 +53692,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -53244,6 +53703,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -53278,6 +53738,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -58926,11 +59387,9 @@ components:
       properties:
         measured:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           title: Measured
         reserved:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           title: Reserved
         requests:
           type: integer
@@ -62887,20 +63346,24 @@ components:
           title: End
         q:
           type: string
+          maxLength: 500
           title: Q
           default: ''
         group_id:
           anyOf:
           - type: string
+            maxLength: 500
             minLength: 1
           - type: 'null'
           title: Group Id
         actor:
           type: string
+          maxLength: 500
           title: Actor
           default: ''
         agent:
           type: string
+          maxLength: 500
           title: Agent
           default: ''
         user_id:
@@ -62939,25 +63402,30 @@ components:
           default: false
         decision:
           type: string
+          maxLength: 500
           title: Decision
           default: ''
         decider:
           type: string
+          maxLength: 500
           title: Decider
           default: ''
         tool_name:
           type: string
+          maxLength: 500
           title: Tool Name
           default: ''
         tool:
           items:
             type: string
+            maxLength: 500
           type: array
           maxItems: 100
           title: Tool
         outcome:
           items:
             type: string
+            maxLength: 500
           type: array
           maxItems: 20
           title: Outcome
@@ -62971,6 +63439,7 @@ components:
         event_type:
           items:
             type: string
+            maxLength: 500
           type: array
           maxItems: 50
           title: Event Type
@@ -78826,7 +79295,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -78843,7 +79311,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -97060,7 +97527,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

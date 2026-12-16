@@ -131,7 +131,7 @@ const TREE: readonly EntrySpec[] = [
         allowed: perm('view_agents'),
       },
       {
-        label: 'CI connections',
+        label: 'CI identities',
         href: '/console/agents/connections/ci',
         allowed: (a) => a.ciSetup && a.can(['view_agents']),
       },

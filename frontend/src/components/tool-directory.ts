@@ -120,8 +120,14 @@ export class Directory<R extends { id: string }> {
     host: LitElement,
     session: ConsoleSession,
     readonly path: string,
-    readonly filters: Filters = {}
+    readonly filters: Filters = {},
+    onDenied?: () => void
   ) {
+    const failed = (error: unknown): never => {
+      if (error instanceof DirectoryError && [401, 403].includes(error.status))
+        onDenied?.();
+      throw error;
+    };
     this.pager = new ConsolePager<R>(
       session.cache,
       { resource: path, filters },
@@ -134,11 +140,11 @@ export class Directory<R extends { id: string }> {
               cursor: cursor ?? '',
             }),
             { signal }
-          ),
+          ).catch(failed),
         count: (signal) =>
           request<Totals>(pathFor(path, { ...filters, count: 'true' }), {
             signal,
-          }),
+          }).catch(failed),
       },
       () => host.requestUpdate()
     );

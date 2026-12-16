@@ -2058,6 +2058,66 @@ def get_account_rate_limit_report(
     )
 
 
+@router.get("/agents/directory")
+@require_permission("view_agents")
+def agent_directory_page(
+    account: Annotated[Account, Depends(get_account_for_user)],
+    current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+    count: bool = False,
+    limit: int = Query(50, ge=1, le=50),
+    cursor: str | None = Query(None, max_length=8192),
+    query: str = Query("", max_length=256),
+    kind: str = "",
+    source: str = "",
+    state: str = "",
+    owner: str = "",
+    coverage: str = "",
+    seen: str = "",
+    sort: str = "-seen",
+    group: bool = False,
+    identify: str = "",
+) -> dict[str, Any]:
+    """List visible agents and isolated discovery reports, or count that scope."""
+    from preloop.models.crud import agent_directory
+    from preloop.services.harness_inventory import viewer_is_account_admin
+    from preloop.utils.permissions import ensure_permission_in_oss
+
+    ensure_permission_in_oss(db, current_user, "view_agents")
+    try:
+        page = agent_directory.agents(
+            db,
+            current_user,
+            count=count,
+            limit=limit,
+            cursor=cursor,
+            query=query,
+            kind=kind,
+            source=source,
+            state=state,
+            owner=owner,
+            coverage=coverage,
+            seen=seen,
+            sort=sort,
+            group=group,
+            identify=identify,
+            manage_all=can_manage_any_agent(db, current_user),
+            admin=viewer_is_account_admin(db, current_user),
+        )
+    except ValueError as exc:
+        raise HTTPException(400, "Invalid agent filter or cursor") from exc
+    selected = {row["id"]: row for row in page.get("items", []) if row["agent_id"]}
+    if selected:
+        result = crud_managed_agent.list_for_account(
+            db, account_id=str(account.id), page_ids=list(selected), limit=limit
+        )
+        for summary in _enrich_managed_agent_summaries(
+            db, account_id=str(account.id), summaries=result["items"]
+        ):
+            selected[str(summary["id"])]["agent"] = ManagedAgentSummary(**summary)
+    return page
+
+
 @router.get("/agents", response_model=AccountManagedAgentListResponse)
 @require_permission("view_agents")
 def list_account_managed_agents(

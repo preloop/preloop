@@ -55,6 +55,7 @@ export interface CiCapabilities {
   supported_actions: CiAction[];
 }
 export interface CiPreview {
+  flow_name?: string | null;
   grant: CiGrant;
   repository_identifier: string;
   repository_slug: string;
@@ -81,12 +82,18 @@ const id = encodeURIComponent;
 async function request<T>(
   path: string,
   method = 'GET',
-  body?: unknown
+  body?: unknown,
+  revision?: number
 ): Promise<T> {
   const response = await fetchWithAuth(BASE + path, {
     method,
     cache: 'no-store',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(revision === undefined
+        ? {}
+        : { 'If-Match': JSON.stringify(String(revision)) }),
+    },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   // Never include a server error body, which might contain credential material.
@@ -113,7 +120,58 @@ function readCapabilities(): Promise<CiCapabilities> {
   }
   return capabilitiesInFlight;
 }
+export interface SharedBinding {
+  flow_id: string;
+  name: string;
+  read_only: boolean;
+  projects: {
+    project_id: string;
+    name: string | null;
+    repository_slug: string | null;
+    identities: number;
+  }[];
+  revision: number;
+}
+
 export const ciAdministration = {
+  bind: (name: string, grant: CiGrant): Promise<CiIdentity> =>
+    request('/directory', 'POST', { name, grant }),
+  shared: (flow: string): Promise<SharedBinding> =>
+    request('/shared-flows/' + id(flow)),
+  share: (
+    flow: string,
+    project_ids: string[],
+    revision: number
+  ): Promise<SharedBinding> =>
+    request('/shared-flows/' + id(flow), 'PUT', { project_ids }, revision),
+  dispatch: (
+    principal: string,
+    key_id: string,
+    event_type: string,
+    token: string,
+    description: string
+  ): Promise<CiSubscriptionIssued> =>
+    request('/' + id(principal) + '/github-dispatch-subscriptions', 'POST', {
+      key_id,
+      event_type,
+      token,
+      description,
+    }),
+  replace: (
+    principal: string,
+    endpoint: string,
+    token: string
+  ): Promise<void> =>
+    request(
+      '/' +
+        id(principal) +
+        '/github-dispatch-subscriptions/' +
+        id(endpoint) +
+        '/token',
+      'PUT',
+      { token }
+    ),
+
   capabilities: (): Promise<CiCapabilities> => readCapabilities(),
   list: (): Promise<CiIdentity[]> => request(''),
   get: (principal: string): Promise<CiIdentity> => request(`/${id(principal)}`),
