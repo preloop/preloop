@@ -255,11 +255,13 @@ def test_paged_presets(
     client: TestClient, db_session: Session, test_user: models.User
 ) -> None:
     """Page and count independently without exposing prompt or connection data."""
+    # The shipped global presets are visible to every account, and one of them
+    # mentions "sampled", so search for a token no shipped preset contains.
     for i in range(53):
         crud_flow.create(
             db=db_session,
             flow_in=FlowCreate(
-                name=f"Sample {i:02}",
+                name=f"Pagefixture {i:02}",
                 trigger_event_source=None,
                 trigger_event_types=["issue_opened"],
                 prompt_template="Review",
@@ -270,7 +272,7 @@ def test_paged_presets(
             commit=False,
         )
     db_session.flush()
-    url = "/api/v1/flows/new/choices?kind=preset&search=sample"
+    url = "/api/v1/flows/new/choices?kind=preset&search=pagefixture"
     assert client.get(url + "&count_only=true").json() == {"matched": 53}
     first = client.get(url).json()["items"]
     last = client.get(url + "&offset=50").json()["items"]
