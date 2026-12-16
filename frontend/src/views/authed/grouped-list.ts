@@ -416,13 +416,13 @@ export function rowMenu(
             aria-label=${label}
             @keydown=${(event: KeyboardEvent) => {
               const entries = [
-                ...(event.currentTarget as HTMLElement).querySelectorAll<HTMLElement>(
-                  '[role=menuitem]'
-                ),
+                ...(
+                  event.currentTarget as HTMLElement
+                ).querySelectorAll<HTMLElement>('[role=menuitem]'),
               ];
-              const current = (event.target as HTMLElement).closest<HTMLElement>(
-                '[role=menuitem]'
-              );
+              const current = (
+                event.target as HTMLElement
+              ).closest<HTMLElement>('[role=menuitem]');
               const at = current ? entries.indexOf(current) : -1;
               if (event.key === 'Escape') {
                 event.preventDefault();

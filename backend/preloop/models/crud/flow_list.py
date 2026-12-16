@@ -18,14 +18,10 @@ from sqlalchemy import (
     select,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Query, Session
+from sqlalchemy.orm import Query
 
 from preloop.models import models
-from preloop.models.crud.api_usage import (
-    exclude_replay_usage_condition,
-    flow_price_columns,
-)
-from preloop.models.crud.flow_visibility import ordinary_flow
+from preloop.models.crud.api_usage import exclude_replay_usage_condition
 from preloop.services.flow_failure_category import FAILURE_STATUSES
 
 
@@ -41,46 +37,15 @@ class FlowListQuery:
     sort: list[str]
     triggers: dict[UUID, str]
     presets: dict[UUID, str]
-    owner_user_id: UUID | None = None
 
-    def uses_history(self, *, count: bool = False) -> bool:
-        """Whether the requested filters or sort depend on executions."""
-        return bool(self.search or self.statuses) or (
-            not count
-            and any(key.lstrip("-") not in {"flow", "trigger"} for key in self.sort)
-        )
-
-    def order_visible(self, db: Session, rows: list[Any]) -> list[Any]:
-        """Filter and order already authorized definitions without reloading them."""
-        if not rows:
-            return []
-        by_id = {row.id: row for row in rows}
-        query = self.apply(db.query(models.Flow.id), visible_ids=list(by_id))
-        return [by_id[key] for (key,) in query]
-
-    def apply(
-        self,
-        query: Query,
-        *,
-        count: bool = False,
-        visible_ids: list[UUID] | None = None,
-    ) -> Query:
+    def apply(self, query: Query, *, count: bool = False) -> Query:
         """Filter a scoped flow query and optionally order it by display values."""
         flow, run, usage = models.Flow, models.FlowExecution, models.ApiUsage
         keys = set() if count else {key.lstrip("-") for key in self.sort}
-        owned: ColumnElement[bool] = and_(
-            flow.account_id == self.account_id, ordinary_flow()
-        )
-        # Scope both aggregates before filtering, ordering or paging. The
-        # outer query still includes definitions with private executions.
-        if self.owner_user_id is not None:
-            owned = and_(owned, flow.created_by_user_id == self.owner_user_id)
-        if visible_ids is not None:
-            visible = flow.id.in_(visible_ids)
-            query = query.filter(visible)
-            owned = and_(owned, visible)
+        owned: ColumnElement[bool] = flow.account_id == self.account_id
         started = literal(self.since) <= run.start_time
         window = and_(started, run.status != "SKIPPED")
+        needs_state = self.search or self.statuses or "status" in keys
         fields: dict[str, Any] = {"flow": func.lower(flow.name)}
         if self.types:
             ids = [UUID(t) for t in self.types if t != "custom"]
@@ -93,7 +58,7 @@ class FlowListQuery:
                 )
             )
 
-        if self.uses_history(count=count):
+        if needs_state or keys & {"runs", "failed", "last_run", "cost", "tokens"}:
             # Only aggregate this account's executions. Shared flows expose no
             # execution data, including indirectly through rank or count.
             stats = (
@@ -116,6 +81,7 @@ class FlowListQuery:
                 failed=func.coalesce(stats.c.failed, 0),
                 last_run=stats.c.last_run,
                 status=case(
+                    (flow.retired_at.isnot(None), "retired"),
                     (flow.is_enabled.is_(False), "paused"),
                     (
                         and_(
@@ -168,11 +134,10 @@ class FlowListQuery:
             )
             fields["trigger"] = func.lower(labels[cast(flow.id, String)].astext)
         if keys & {"tokens", "cost"}:
-            cost, _ = flow_price_columns()
             spend = (
                 select(
                     run.flow_id,
-                    cost.label("cost"),
+                    func.sum(usage.estimated_cost).label("cost"),
                     func.sum(usage.total_tokens).label("tokens"),
                     func.sum(usage.prompt_tokens).label("inputs"),
                     func.sum(usage.completion_tokens).label("outputs"),
@@ -194,18 +159,13 @@ class FlowListQuery:
                 else_=func.coalesce(spend.c.inputs, 0)
                 + func.coalesce(spend.c.outputs, 0),
             )
-            fields["cost"] = case((fields["runs"] > 0, spend.c.cost))
+            fields["cost"] = case(
+                (fields["runs"] > 0, func.coalesce(spend.c.cost, 0)), else_=0
+            )
             fields["tokens"] = case((fields["runs"] > 0, tokens), else_=0)
         for key in self.sort:
             value = fields.get(key.removeprefix("-"))
-            if value is None:
-                continue
-            if key in {"cost", "-cost"}:
-                # Missing prices follow numbers in either direction. A private
-                # history must not compete with even an idle visible history.
-                amount = value.desc() if key.startswith("-") else value.asc()
-                query = query.order_by(case((owned, 0), else_=1), amount.nulls_last())
-            else:
+            if value is not None:
                 query = query.order_by(
                     value.desc().nulls_last()
                     if key.startswith("-")

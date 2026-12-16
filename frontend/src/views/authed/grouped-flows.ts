@@ -1,0 +1,935 @@
+/**
+ * Flows, grouped by preset, tracker, runner pool or state, for people on the
+ * new console. Mounted by the Flows list when a grouping is chosen; the
+ * ungrouped table with every column and tool stays the list's other body.
+ *
+ * Groups start closed and show how many flows match, how many are paused (or
+ * retired) and the latest result. A group opens in place with its own
+ * cursor. People pick rows, a whole group or every matching flow (with
+ * exclusions); a bulk change goes through the selection dialog, which
+ * freezes the exact list on the server before anything is applied.
+ */
+import { css, html, LitElement, nothing, type PropertyValues } from 'lit';
+import { customElement, property, state } from 'lit/decorators.js';
+import '@shoelace-style/shoelace/dist/components/badge/badge.js';
+import { ApiError, triggerFlowExecution, updateFlow } from '../../api';
+import { consoleRouteLoaders } from '../../components/console-route-loaders';
+import {
+  renderSelectionBar,
+  WorkSelection,
+  type BarAction,
+  type ScopeChoice,
+  type WorkDialogOptions,
+  type WorkSelectionDialog,
+} from '../../components/work-selection';
+import '../../components/work-selection';
+import { hasPermission } from '../../permissions';
+import { Router } from '../../router';
+import {
+  flowCount,
+  flowGroups,
+  groupFlows,
+  restoreFlow,
+  retireFlow,
+  type FlowFilters,
+  type FlowGroup,
+  type FlowGroupBy,
+  type FlowItem,
+  type WorkAction,
+  type WorkSelectionRequest,
+} from '../../run-groups-api';
+import { formatLocalDateTime, formatRelativeTime } from '../../utils/date';
+import type { FlowListSession } from './flows-route';
+import {
+  chevron,
+  cleanFilters,
+  CursorChain,
+  focusedAnchor,
+  formatCount,
+  groupedStyles,
+  MenuState,
+  placeholderGroups,
+  plural,
+  PlaceMemory,
+  readCount,
+  rowMenu,
+  type MenuItem,
+} from './grouped-list';
+
+export const FLOW_GROUPINGS: ReadonlyArray<[FlowGroupBy, string]> = [
+  ['preset', 'Preset'],
+  ['tracker', 'Tracker and repository'],
+  ['pool', 'Runner pool'],
+  ['state', 'State'],
+];
+
+/** Read keys of this page; a change anywhere on Flows drops them all. */
+export const FLOW_GROUP_RESOURCES = [
+  'flows.groups',
+  'flows.groups.count',
+  'flows.group.flows',
+];
+
+const RUN_WORDS: Record<string, string> = {
+  PENDING: 'Waiting',
+  QUEUED: 'Waiting',
+  INITIALIZING: 'Running',
+  RUNNING: 'Running',
+  SUCCEEDED: 'Succeeded',
+  COMPLETED: 'Succeeded',
+  FAILED: 'Failed',
+  ERROR: 'Failed',
+  TIMEOUT: 'Failed',
+  CANCELLED: 'Cancelled',
+  STOPPED: 'Stopped',
+  SKIPPED: 'Skipped',
+};
+
+/** A run status in the console's words; unknown ones pass through. */
+export function runWord(status: string | null | undefined): string {
+  if (!status) return '';
+  const upper = status.toUpperCase();
+  return RUN_WORDS[upper] ?? upper.charAt(0) + upper.slice(1).toLowerCase();
+}
+
+function runVariant(status: string): string {
+  const word = runWord(status);
+  if (word === 'Failed') return 'danger';
+  if (word === 'Succeeded') return 'success';
+  return 'neutral';
+}
+
+type FlowState = 'Enabled' | 'Paused' | 'Retired';
+
+function stateOf(flow: FlowItem): FlowState {
+  if (flow.retired_at) return 'Retired';
+  return flow.is_enabled ? 'Enabled' : 'Paused';
+}
+
+const SENTENCES: Record<Exclude<WorkAction, 'stop'>, string> = {
+  pause: 'Pause these flows. Runs already in progress will finish.',
+  resume: 'Resume these flows. Each starts again on its next event.',
+  retire:
+    'Retire these flows. Nothing starts them, manual runs and retries included. Their history stays, and Restore returns them paused.',
+  restore:
+    'Restore these flows. They return paused and start again only after Resume.',
+};
+
+const VERBS: Record<Exclude<WorkAction, 'stop'>, string> = {
+  pause: 'Pause',
+  resume: 'Resume',
+  retire: 'Retire',
+  restore: 'Restore',
+};
+
+const RECEIPTS = {
+  pause: 'Paused',
+  resume: 'Resumed',
+  retire: 'Retired',
+  restore: 'Restored, paused',
+} as const;
+
+interface Place {
+  key: string;
+}
+
+const memory = new PlaceMemory<Place>();
+
+@customElement('console-flow-groups')
+export class ConsoleFlowGroups extends LitElement {
+  static styles = [
+    ...groupedStyles,
+    css`
+      .group .select-group {
+        flex: none;
+      }
+      /* Rows skip off-screen paint, which contains (clips) their paint; the
+         row with an open menu paints normally, above its neighbours. */
+      .member:has(.menu-list) {
+        content-visibility: visible;
+        position: relative;
+        z-index: 3;
+      }
+      /* Row menus open below their row; the card must not clip them. */
+      .card {
+        overflow: visible;
+      }
+      .block:first-child .group {
+        border-radius: var(--console-card-radius, var(--sl-border-radius-large))
+          var(--console-card-radius, var(--sl-border-radius-large)) 0 0;
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        /* Touch targets: the name and the last run are links in their own
+           right, so each gets the full hit height. */
+        .member a.name,
+        .member a.last-run {
+          display: inline-flex;
+          align-items: center;
+          min-height: var(--hit);
+        }
+      }
+      @media (max-width: 767px) {
+        /* Only what can be done now; the count and actions stay in reach
+           above the bottom bar while something is selected. */
+        .bulk-bar .btn[disabled] {
+          display: none;
+        }
+        .dock.active {
+          position: sticky;
+          bottom: 0;
+          z-index: 4;
+          padding-block: var(--sl-spacing-x-small);
+          background: var(--console-page);
+          border-top: 1px solid var(--console-hairline);
+        }
+        .dock .bulk-bar {
+          margin-bottom: 0;
+          flex-wrap: nowrap;
+          overflow-x: auto;
+        }
+      }
+    `,
+  ];
+
+  /** Set by the Flows list before connection. */
+  @property({ attribute: false }) session?: FlowListSession;
+  @property({ attribute: false }) by: FlowGroupBy = 'preset';
+  @property({ attribute: false }) filters: FlowFilters = {};
+  /** Words for a trigger, from the Flows list (one source for both bodies). */
+  @property({ attribute: false }) triggerLabel: (flow: FlowItem) => string = (
+    flow
+  ) => flow.trigger_event_source ?? 'Manual';
+
+  @state() private open: string | null = null;
+  @state() private matched?: number;
+  @state() private total?: number;
+  @state() private notice = '';
+  @state() private countFailed = false;
+  @state() private pending = new Map<string, string>();
+
+  private groups?: CursorChain<FlowGroup>;
+  private members?: CursorChain<FlowItem>;
+  private readonly selection = new WorkSelection();
+  private readonly menu = new MenuState(this);
+  private countAbort?: AbortController;
+  private key = '';
+
+  private get cache() {
+    return this.session!.cache;
+  }
+
+  private can(permission: string): boolean {
+    return hasPermission(this.session?.permissions ?? null, permission);
+  }
+
+  private get filterSet() {
+    return cleanFilters(this.filters);
+  }
+
+  /** The scope of every read and selection: grouping and filters. */
+  private get scopeKey(): string {
+    return JSON.stringify([this.by, this.filterSet]);
+  }
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    this.menu.connect();
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.menu.disconnect();
+    if (this.session && !this.cache.disposed)
+      memory.set(this.cache, {
+        state: { key: this.key },
+        open: this.open,
+        pages: this.members?.pages ?? 1,
+        focus: focusedAnchor(this.shadowRoot),
+        scroll: 0,
+      });
+    this.groups?.dispose();
+    this.members?.dispose();
+    this.countAbort?.abort();
+    this.groups = this.members = undefined;
+    this.key = '';
+  }
+
+  protected willUpdate(changed: PropertyValues<this>): void {
+    if (!this.session || this.cache.disposed) return;
+    if (
+      (changed.has('by') || changed.has('filters') || changed.has('session')) &&
+      this.scopeKey !== this.key
+    )
+      this.reload();
+  }
+
+  /** Read groups and counts for the current grouping and filters. */
+  private reload(): void {
+    const first = !this.key;
+    const previous = this.key;
+    this.key = this.scopeKey;
+    this.groups?.dispose();
+    this.members?.dispose();
+    this.members = undefined;
+    const back = first ? memory.get(this.cache) : undefined;
+    const restoring = back && back.state.key === this.key ? back : undefined;
+    this.open = restoring?.open ?? null;
+    if (!this.selection.empty && previous && previous !== this.key) {
+      // A frozen selection never follows a filter change.
+      this.selection.clear();
+      this.notice = 'Filters changed. Select again.';
+    }
+    const by = this.by;
+    const filters = this.filters;
+    this.groups = new CursorChain<FlowGroup>(
+      this.cache,
+      'flows.groups',
+      { ...this.filterSet, by },
+      (cursor, limit, signal) => flowGroups(by, filters, cursor, limit, signal),
+      () => this.requestUpdate()
+    );
+    void this.groups.load();
+    this.readCount();
+    if (this.open) this.openMembers(this.open, restoring?.pages ?? 1);
+    if (restoring?.focus)
+      void this.groups
+        .load()
+        .then(() =>
+          this.updateComplete.then(() =>
+            this.renderRoot
+              .querySelector<HTMLElement>(
+                `[data-anchor="${CSS.escape(restoring.focus!)}"] a, [data-anchor="${CSS.escape(restoring.focus!)}"] button, a[data-anchor="${CSS.escape(restoring.focus!)}"], button[data-anchor="${CSS.escape(restoring.focus!)}"]`
+              )
+              ?.focus({ preventScroll: false })
+          )
+        );
+  }
+
+  private readCount(): void {
+    this.countAbort?.abort();
+    const abort = (this.countAbort = new AbortController());
+    const filters = this.filters;
+    const read = readCount(
+      this.cache,
+      'flows.groups.count',
+      this.filterSet,
+      (signal) => flowCount(filters, signal),
+      abort.signal
+    );
+    if (read.hit) {
+      this.matched = read.hit.matched;
+      this.total = read.hit.total;
+    } else this.matched = this.total = undefined;
+    this.countFailed = false;
+    read.refresh.then(
+      (count) => {
+        if (abort.signal.aborted) return;
+        this.matched = count.matched;
+        this.total = count.total;
+      },
+      () => {
+        if (!abort.signal.aborted) this.countFailed = true;
+      }
+    );
+  }
+
+  private openMembers(key: string, pages = 1): void {
+    this.members?.dispose();
+    const by = this.by;
+    const filters = this.filters;
+    this.members = new CursorChain<FlowItem>(
+      this.cache,
+      'flows.group.flows',
+      { ...this.filterSet, by, key },
+      (cursor, limit, signal) =>
+        groupFlows(by, key, filters, cursor, limit, signal),
+      () => this.requestUpdate()
+    );
+    void this.members.load(pages);
+  }
+
+  private expand(key: string): void {
+    if (this.open === key) {
+      this.open = null;
+      this.members?.dispose();
+      this.members = undefined;
+      return;
+    }
+    this.open = key;
+    this.openMembers(key);
+  }
+
+  /** After any change: drop every Flows read and tell the list. */
+  private changed(): void {
+    this.cache.invalidate(...FLOW_GROUP_RESOURCES);
+    this.dispatchEvent(
+      new CustomEvent('flows-changed', { bubbles: true, composed: true })
+    );
+    void this.groups?.load(this.groups.pages);
+    void this.members?.load(this.members.pages);
+    this.readCount();
+  }
+
+  // -- Selection -------------------------------------------------------
+
+  private get retiredScope(): boolean {
+    return this.filters.state === 'retired';
+  }
+
+  private request(
+    action: WorkAction,
+    scope: 'ids' | 'group' | 'all'
+  ): WorkSelectionRequest {
+    const selection = this.selection;
+    const exclude = [...selection.excluded.keys()];
+    if (scope === 'ids')
+      return {
+        kind: 'flow',
+        action,
+        scope: { type: 'ids', ids: [...selection.ids.keys()] },
+        exclude_ids: [],
+      };
+    return {
+      kind: 'flow',
+      action,
+      scope: {
+        type: 'query',
+        filters: { ...this.filterSet },
+        group:
+          scope === 'group' && selection.group
+            ? { by: selection.group.by, key: selection.group.key }
+            : null,
+      },
+      exclude_ids: exclude,
+    };
+  }
+
+  private openDialog(
+    action: Exclude<WorkAction, 'stop'>,
+    trigger: HTMLElement
+  ): void {
+    const dialog = this.renderRoot.querySelector<WorkSelectionDialog>(
+      'work-selection-dialog'
+    );
+    if (!dialog || this.selection.empty) return;
+    const selection = this.selection;
+    const scope: ScopeChoice = {
+      id: selection.mode,
+      label: selection.describe({ one: 'flow', many: 'flows' }),
+      count: selection.size,
+      names:
+        selection.mode === 'ids'
+          ? [...selection.ids.values()]
+          : [...selection.excluded.values()],
+      request: () => this.request(action, selection.mode),
+    };
+    const options: WorkDialogOptions = {
+      kind: 'flow',
+      action,
+      title: `${VERBS[action]} flows`,
+      verb: VERBS[action],
+      noun: { one: 'flow', many: 'flows' },
+      sentence: SENTENCES[action],
+      scopes: [scope],
+      stale: selection.filtersKey !== '' && selection.filtersKey !== this.key,
+      excluded: [...selection.excluded.values()],
+      receipts: {
+        eligible: 'Will change',
+        applied: RECEIPTS[action],
+        already: 'Already in this state',
+        blocked: 'Blocked',
+        changed: 'Changed since the review',
+        failed: 'Failed',
+        rejected: 'Rejected',
+      },
+      retry: (ids) => ({
+        kind: 'flow',
+        action,
+        scope: { type: 'ids', ids },
+        exclude_ids: [],
+      }),
+      done: (progress) => {
+        if (progress.counts.applied) {
+          this.selection.clear();
+          this.changed();
+        }
+      },
+    };
+    dialog.open(options, trigger);
+  }
+
+  private barActions(): BarAction[] {
+    if (!this.can('edit_flows')) return [];
+    const some = !this.selection.empty;
+    const act = (action: Exclude<WorkAction, 'stop'>): BarAction => ({
+      label: VERBS[action],
+      enabled: some,
+      run: (trigger) => this.openDialog(action, trigger),
+    });
+    return this.retiredScope
+      ? [act('restore')]
+      : [act('pause'), act('resume'), act('retire')];
+  }
+
+  private toggleGroup(group: FlowGroup): void {
+    if (
+      this.selection.mode === 'group' &&
+      this.selection.group?.key === group.key
+    )
+      this.selection.clear();
+    else
+      this.selection.selectGroup(
+        { by: this.by, key: group.key, label: group.label, count: group.flows },
+        this.key
+      );
+    this.notice = '';
+    this.requestUpdate();
+  }
+
+  // -- Row actions -----------------------------------------------------
+
+  private async rowChange(
+    flow: FlowItem,
+    action: 'pause' | 'resume' | 'retire' | 'restore'
+  ): Promise<void> {
+    if (this.pending.has(flow.id)) return;
+    const words = {
+      pause: 'Pausing…',
+      resume: 'Resuming…',
+      retire: 'Retiring…',
+      restore: 'Restoring…',
+    };
+    this.pending = new Map(this.pending).set(flow.id, words[action]);
+    this.notice = '';
+    try {
+      if (action === 'retire') await retireFlow(flow.id, flow.config_revision);
+      else if (action === 'restore')
+        await restoreFlow(flow.id, flow.config_revision);
+      else await updateFlow(flow.id, { is_enabled: action === 'resume' });
+      this.changed();
+    } catch (error) {
+      this.notice =
+        error instanceof ApiError && error.status === 412
+          ? 'This flow changed. Check its current state.'
+          : error instanceof Error && error.message
+            ? error.message
+            : 'Could not change this flow.';
+    } finally {
+      const next = new Map(this.pending);
+      next.delete(flow.id);
+      this.pending = next;
+    }
+  }
+
+  private async run(flow: FlowItem): Promise<void> {
+    try {
+      const execution = await triggerFlowExecution(flow.id);
+      Router.go(
+        '/console/flows/executions/' + encodeURIComponent(execution.id)
+      );
+    } catch (error) {
+      this.notice =
+        error instanceof Error && error.message
+          ? error.message
+          : 'Could not start the flow. Try again.';
+    }
+  }
+
+  private flowMenu(flow: FlowItem): MenuItem[] {
+    const href = '/console/flows/' + encodeURIComponent(flow.id);
+    const items: MenuItem[] = [{ label: 'Open flow', href }];
+    const state = stateOf(flow);
+    const busy = this.pending.has(flow.id);
+    if (state !== 'Retired' && this.can('execute_flows'))
+      items.push({
+        label: 'Run now',
+        disabled: busy || state === 'Paused',
+        run: () => void this.run(flow),
+      });
+    if (this.can('edit_flows')) {
+      if (state === 'Enabled')
+        items.push({
+          label: 'Pause',
+          disabled: busy,
+          run: () => void this.rowChange(flow, 'pause'),
+        });
+      if (state === 'Paused')
+        items.push({
+          label: 'Resume',
+          disabled: busy,
+          run: () => void this.rowChange(flow, 'resume'),
+        });
+      if (state === 'Retired')
+        items.push({
+          label: 'Restore',
+          disabled: busy,
+          run: () => void this.rowChange(flow, 'restore'),
+        });
+      else
+        items.push({
+          label: 'Retire',
+          separated: true,
+          disabled: busy,
+          run: () => this.openRetire(flow),
+        });
+    }
+    return items;
+  }
+
+  /** One flow's retirement still goes through the review, like a group. */
+  private openRetire(flow: FlowItem): void {
+    // Focus returns to the row's menu button once the dialog closes.
+    const trigger = this.renderRoot.querySelector<HTMLElement>(
+      `[data-anchor="${CSS.escape('menu:flow:' + flow.id)}"] > button`
+    );
+    const dialog = this.renderRoot.querySelector<WorkSelectionDialog>(
+      'work-selection-dialog'
+    );
+    if (!dialog) return;
+    const request = (): WorkSelectionRequest => ({
+      kind: 'flow',
+      action: 'retire',
+      scope: { type: 'ids', ids: [flow.id] },
+      exclude_ids: [],
+    });
+    dialog.open(
+      {
+        kind: 'flow',
+        action: 'retire',
+        title: 'Retire flow',
+        verb: 'Retire',
+        noun: { one: 'flow', many: 'flows' },
+        sentence: SENTENCES.retire,
+        scopes: [
+          {
+            id: 'ids',
+            label: flow.name,
+            count: 1,
+            names: [flow.name],
+            request,
+          },
+        ],
+        receipts: { applied: RECEIPTS.retire, blocked: 'Blocked' },
+        retry: () => request(),
+        done: (progress) => {
+          if (progress.counts.applied) this.changed();
+        },
+      },
+      trigger
+    );
+  }
+
+  // -- Rendering -------------------------------------------------------
+
+  private renderFlow(flow: FlowItem, groupKey: string): unknown {
+    const href = '/console/flows/' + encodeURIComponent(flow.id);
+    const state = stateOf(flow);
+    const pending = this.pending.get(flow.id);
+    const checked = this.selection.has(flow.id, groupKey);
+    const run = flow.last_run;
+    const canSelect =
+      this.can('edit_flows') && this.selection.canToggle(groupKey);
+    return html`<div
+      class="member"
+      role="listitem"
+      data-anchor=${'flow:' + flow.id}
+    >
+      ${
+        this.can('edit_flows')
+          ? html`<label class="check">
+              <input
+                type="checkbox"
+                .checked=${checked}
+                ?disabled=${!canSelect}
+                aria-label=${'Select ' + flow.name}
+                @change=${() => {
+                  this.selection.toggle(flow.id, flow.name, groupKey, this.key);
+                  this.notice = '';
+                  this.requestUpdate();
+                }}
+              />
+            </label>`
+          : nothing
+      }
+      <span class="grow">
+        <a
+          class="name"
+          href=${href}
+          @pointerenter=${() =>
+            void consoleRouteLoaders['flow-view']().catch(() => undefined)}
+          >${flow.name}</a
+        >
+        <span class="meta">${this.triggerLabel(flow)}</span>
+      </span>
+      <span class="facts">
+        <sl-badge
+          class="chip"
+          pill
+          variant=${state === 'Enabled' && !pending ? 'success' : 'neutral'}
+          >${pending ?? state}</sl-badge
+        >
+        ${
+          run
+            ? html`<a
+                class="last-run"
+                href=${'/console/flows/executions/' + encodeURIComponent(run.id)}
+                title=${run.start_time ? formatLocalDateTime(run.start_time) : ''}
+                ><sl-badge class="chip" pill variant=${runVariant(run.status)}
+                  >${runWord(run.status)}</sl-badge
+                >
+                ${run.start_time ? formatRelativeTime(run.start_time) : ''}</a
+              >`
+            : html`<span>Never run</span>`
+        }
+        <span class="medium-up">${plural(flow.total_runs ?? 0, 'run')}</span>
+      </span>
+      ${rowMenu(
+        'flow:' + flow.id,
+        flow.name,
+        this.flowMenu(flow),
+        this.menu.open === 'flow:' + flow.id,
+        this.menu.toggle
+      )}
+    </div>`;
+  }
+
+  private groupDetail(group: FlowGroup): string {
+    const parts = [group.detail ?? ''];
+    if (group.latest_status)
+      parts.push('Last run ' + runWord(group.latest_status).toLowerCase());
+    else parts.push('Never run');
+    return parts.filter(Boolean).join(' · ');
+  }
+
+  private renderGroup(group: FlowGroup): unknown {
+    const open = this.open === group.key;
+    const members = open ? this.members : undefined;
+    const selected =
+      this.selection.mode === 'group' &&
+      this.selection.group?.key === group.key;
+    const second = this.retiredScope
+      ? `${formatCount(group.retired)} retired`
+      : `${formatCount(group.paused)} paused`;
+    return html`<div class="block" data-group=${group.key}>
+      <div class="group" data-anchor=${'group:' + group.key}>
+        <button
+          type="button"
+          class="toggle"
+          aria-expanded=${open}
+          @click=${() => this.expand(group.key)}
+        >
+          ${chevron(open)}
+          <span class="grow">
+            <span class="name">${group.label}</span>
+            <span class="meta">${this.groupDetail(group)}</span>
+          </span>
+          <span class="right">
+            ${plural(group.flows, 'flow')}
+            <span class="meta">${second}</span>
+          </span>
+        </button>
+        ${
+          this.can('edit_flows')
+            ? html`<button
+                type="button"
+                class="btn select-group"
+                aria-pressed=${selected}
+                ?disabled=${this.selection.mode === 'all'}
+                @click=${() => this.toggleGroup(group)}
+              >
+                ${selected ? 'Selected' : `Select ${formatCount(group.flows)}`}
+              </button>`
+            : nothing
+        }
+      </div>
+      ${
+        members
+          ? html`<div class="members">
+              <div class="group-tools">
+                <span class="grow"
+                  >By name ·
+                  ${formatCount(Math.min(members.rows.length, group.flows))} of
+                  ${plural(group.flows, 'flow')}</span
+                >
+              </div>
+              ${
+                members.failed
+                  ? html`<div class="notice member-notice" role="alert">
+                      Could not load the flows of this group.
+                      <button
+                        type="button"
+                        class="btn"
+                        @click=${() => void members.retry()}
+                      >
+                        Retry
+                      </button>
+                    </div>`
+                  : nothing
+              }
+              <div role="list" aria-label=${'Flows in ' + group.label}>
+                ${
+                  !members.ready && members.loading
+                    ? html`<div class="member placeholder" aria-hidden="true">
+                        <span class="stroke wide"></span>
+                      </div>`
+                    : members.rows.map((flow) =>
+                        this.renderFlow(flow, group.key)
+                      )
+                }
+              </div>
+              ${
+                members.hasMore
+                  ? html`<div class="more-row">
+                      <button
+                        type="button"
+                        class="btn"
+                        ?disabled=${members.loading}
+                        @click=${() => void members.more()}
+                      >
+                        Show more
+                      </button>
+                    </div>`
+                  : nothing
+              }
+            </div>`
+          : nothing
+      }
+    </div>`;
+  }
+
+  private get filtered(): boolean {
+    return Object.keys(this.filterSet).length > 0;
+  }
+
+  private renderBody(): unknown {
+    const groups = this.groups;
+    if (!groups) return nothing;
+    if (!groups.ready && !groups.failed) return placeholderGroups(5);
+    if (groups.ready && !groups.rows.length)
+      return html`<div class="card">
+        <div class="empty">
+          ${
+            this.filtered
+              ? html`No matching flows.
+                  <button
+                    type="button"
+                    class="btn"
+                    @click=${() =>
+                      this.dispatchEvent(
+                        new CustomEvent('clear-filters', {
+                          bubbles: true,
+                          composed: true,
+                        })
+                      )}
+                  >
+                    Clear filters
+                  </button>`
+              : html`Flows run agents when an event happens.
+                ${
+                  this.can('create_flows')
+                    ? html`<a class="btn primary" href="/console/flows/new"
+                        >New flow</a
+                      >`
+                    : nothing
+                }`
+          }
+        </div>
+      </div>`;
+    return html`<div class="card" role="list" aria-label="Flow groups">
+        ${groups.rows.map(
+          (group) => html`<div role="listitem">${this.renderGroup(group)}</div>`
+        )}
+      </div>
+      ${
+        groups.hasMore
+          ? html`<div class="more-row bare">
+              <button
+                type="button"
+                class="btn"
+                ?disabled=${groups.loading}
+                @click=${() => void groups.more()}
+              >
+                Show more groups
+              </button>
+            </div>`
+          : nothing
+      }`;
+  }
+
+  render(): unknown {
+    if (!this.session) return nothing;
+    const groups = this.groups;
+    return html`
+      ${
+        this.can('edit_flows')
+          ? html`<div class=${this.selection.empty ? 'dock' : 'dock active'}>
+              ${renderSelectionBar({
+                selection: this.selection,
+                matched: this.matched,
+                noun: { one: 'flow', many: 'flows' },
+                actions: this.barActions(),
+                selectAll: () => {
+                  if (this.matched === undefined) return;
+                  this.selection.selectAll(this.matched, this.key);
+                  this.notice = '';
+                  this.requestUpdate();
+                },
+                clear: () => {
+                  this.selection.clear();
+                  this.requestUpdate();
+                },
+              })}
+            </div>`
+          : nothing
+      }
+      ${
+        groups?.failed || this.countFailed || this.notice
+          ? html`<div class="notice" role="alert">
+              ${
+                this.notice ||
+                (groups?.failed
+                  ? 'Could not refresh flows.'
+                  : 'Could not count flows.')
+              }
+              ${
+                groups?.failed || this.countFailed
+                  ? html`<button
+                      type="button"
+                      class="btn"
+                      @click=${() => {
+                        if (groups?.failed) void groups.retry();
+                        if (this.countFailed) this.readCount();
+                      }}
+                    >
+                      Retry
+                    </button>`
+                  : nothing
+              }
+            </div>`
+          : nothing
+      }
+      ${this.renderBody()}
+      <work-selection-dialog></work-selection-dialog>
+    `;
+  }
+
+  protected updated(): void {
+    const count =
+      this.matched === undefined || this.total === undefined
+        ? undefined
+        : { matched: this.matched, total: this.total };
+    const key = JSON.stringify(count ?? null);
+    if (key === this.reported) return;
+    this.reported = key;
+    // The list prints the count in its own toolbar, as for the flat table.
+    this.dispatchEvent(new CustomEvent('flow-count', { detail: count }));
+  }
+
+  private reported = '';
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'console-flow-groups': ConsoleFlowGroups;
+  }
+}

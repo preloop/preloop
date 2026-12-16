@@ -12,6 +12,7 @@ import { writeFile } from 'node:fs/promises';
 import { arch, cpus, totalmem } from 'node:os';
 import {
   assess,
+  readSize,
   observe,
   presentation,
   type Destination,
@@ -309,8 +310,15 @@ async function localOnly(context: Awaited<ReturnType<Browser['newContext']>>) {
 async function control(page: Page, journey: Journey): Promise<Locator> {
   let links = page.locator(journey.link);
   if (
-    journey.link.startsWith('console-runs-page ') &&
-    !(await links.filter({ visible: true }).count())
+    !journey.source &&
+    !(await links
+      .first()
+      .evaluate(
+        (el) => el.getClientRects().length > 0 && !el.closest('[inert]'),
+        undefined,
+        { timeout: 1000 }
+      )
+      .catch(() => false))
   ) {
     const group = page
       .locator('console-runs-page .group button.toggle')
@@ -435,10 +443,7 @@ async function measure(
     )
       reads.push({
         at,
-        size:
-          url.searchParams.get('limit') ??
-          url.searchParams.get('page_size') ??
-          'unbounded',
+        size: readSize(resource, url, response.headers()['x-total-count']),
       });
     if (
       journey.api.test(resource.replace(/\/counts?$/, '')) &&

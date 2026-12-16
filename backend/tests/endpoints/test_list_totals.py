@@ -352,52 +352,74 @@ def test_summary_range_sort_status_and_type(
         assert not count.json()
 
 
-def test_find_flow_by_name(
-    client: TestClient, account_flows: list[models.Flow]
-) -> None:
-    """Apply name search before the page limit and treat patterns literally."""
-    path = "/api/v1/flows/summary"
-    page = client.get(path, params={"q": "SHOWN-flow-4", "limit": 1})
-    assert page.headers["X-Total-Count"] == "1"
-    assert [row["id"] for row in page.json()] == [str(account_flows[4].id)]
-    assert client.get(path, params={"q": "%"}).json() == []
-
-
-def test_find_flow_respects_authorizer(
-    client: TestClient, account_flows: list[models.Flow], hide_odd_flows: None
-) -> None:
-    """Hidden names cannot be enumerated through results or their totals."""
-    page = client.get("/api/v1/flows/summary", params={"q": "hidden"})
-    assert page.headers["X-Total-Count"] == "0"
-    assert page.json() == []
-
-
-@pytest.mark.parametrize("restricted", [False, True])
-def test_summary_name_and_catalogue_share_page_and_count(
+@pytest.mark.parametrize("hidden", [False, True])
+def test_summary_catalogue_filters_leave_retired_flows_out(
     client: TestClient,
+    db_session: Session,
     account_flows: list[models.Flow],
-    restricted: bool,
-    request: pytest.FixtureRequest,
+    hidden: bool,
 ) -> None:
-    """Intersect name, catalogue and visibility before counting and paging."""
-    if restricted:
-        request.getfixturevalue("hide_odd_flows")
+    """Search, sort and status keep retired flows out unless asked for.
+
+    The retirement predicate and the catalogue filters both apply, in the SQL
+    path and in the authorizer path, and the count agrees with the rows.
+    """
+    retired = account_flows[0]
+    crud.crud_flow.set_lifecycle(db_session, flow=retired, retired=True)
+    authorizer = account_hooks.get_authorizer()
+    if hidden:
+        account_hooks.register_authorizer(
+            lambda ctx, action, resource: None  # visible, but per-row path
+        )
+    try:
+        path = "/api/v1/flows/summary"
+        params: dict[str, Any] = {"search": "flow", "sort": "flow", "limit": 50}
+        default = client.get(path, params=params)
+        assert default.status_code == 200, default.text
+        names = [row["name"] for row in default.json()]
+        assert retired.name not in names
+        assert default.headers["X-Total-Count"] == "5" == str(len(names))
+        assert names == sorted(names)
+
+        count = client.get(path, params={**params, "limit": 0})
+        assert count.headers["X-Total-Count"] == "5"
+
+        paused = client.get(path, params={**params, "status": "paused"})
+        assert [row["name"] for row in paused.json()] == []
+        assert paused.headers["X-Total-Count"] == "0"
+
+        everything = client.get(path, params={**params, "include_retired": "true"})
+        rows = {row["name"]: row for row in everything.json()}
+        assert everything.headers["X-Total-Count"] == "6"
+        assert rows[retired.name]["retired_at"] is not None
+        # A retired flow is also paused, but its state reads Retired.
+        retired_paused = client.get(
+            path, params={**params, "include_retired": "true", "status": "paused"}
+        )
+        assert [row["name"] for row in retired_paused.json()] == []
+        retired_only = client.get(path, params={**params, "status": "retired"})
+        assert [row["name"] for row in retired_only.json()] == [retired.name]
+    finally:
+        account_hooks.register_authorizer(authorizer)
+
+
+def test_summary_retired_status_lists_only_retired_flows(
+    client: TestClient, db_session: Session, account_flows: list[models.Flow]
+) -> None:
+    """The retired status is the "Retired" scope: those flows and their count."""
+    retired = account_flows[:2]
+    for flow in retired:
+        crud.crud_flow.set_lifecycle(db_session, flow=flow, retired=True)
     path = "/api/v1/flows/summary"
-    params = {"q": " SHOWN ", "search": "push", "type": "custom", "sort": "-flow"}
-    for query, expected in [
-        (params, ["shown-flow-4", "shown-flow-2", "shown-flow-0"]),
-        ({**params, "search": "flow-2"}, ["shown-flow-2"]),
-        (
-            {**params, "q": "hidden"},
-            [] if restricted else ["hidden-flow-5", "hidden-flow-3", "hidden-flow-1"],
-        ),
-        ({**params, "q": "%"}, []),
-    ]:
-        count = client.get(path, params={**query, "limit": 0})
-        assert count.status_code == 200
-        assert count.json() == []
-        assert count.headers["X-Total-Count"] == str(len(expected))
-        for skip in range(len(expected) + 1):
-            page = client.get(path, params={**query, "skip": skip, "limit": 1})
-            assert page.headers["X-Total-Count"] == str(len(expected))
-            assert [row["name"] for row in page.json()] == expected[skip : skip + 1]
+    page = client.get(path, params={"status": "retired", "sort": "flow"})
+    assert page.status_code == 200, page.text
+    assert sorted(row["name"] for row in page.json()) == sorted(
+        flow.name for flow in retired
+    )
+    assert page.headers["X-Total-Count"] == "2"
+    count = client.get(path, params={"status": "retired", "limit": 0})
+    assert count.headers["X-Total-Count"] == "2"
+    paused = client.get(path, params={"status": "paused"})
+    assert paused.headers["X-Total-Count"] == "0"
+    mixed = client.get(path, params={"status": ["retired", "enabled"]})
+    assert mixed.headers["X-Total-Count"] == "6"

@@ -14,8 +14,6 @@ from sqlalchemy.orm import Query, Session, joinedload, load_only
 from preloop.models import models, schemas
 from .base import CRUDBase
 from .flow_list import FlowListQuery
-from .flow_visibility import ordinary_flow
-from .name_search import NameSearch
 
 
 @dataclass(frozen=True)
@@ -510,8 +508,8 @@ class CRUDFlow(CRUDBase[models.Flow]):
         account_id: Optional[str] = None,
         include_shared: bool = False,
         lightweight: bool = False,
-        lookup: Literal["ci", "chat"] | None = None,
-        include_retired: bool = True,
+        lookup: Literal["ci", "chat", "trigger"] | None = None,
+        catalogue: FlowListQuery | None = None,
         **filters: Any,
     ) -> List[models.Flow]:
         """List flows with ``ai_model`` joined so ``ai_model_name`` is not N+1.
@@ -524,7 +522,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
         filter visibility before paging.
         """
         if lookup == "trigger":
-            query = self._ordinary(db).options(
+            query = db.query(self.model).options(
                 load_only(
                     self.model.id,
                     self.model.trigger_event_source,
@@ -643,7 +641,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
         *,
         account_id: str,
         include_shared: bool = False,
-        include_retired: bool = True,
+        catalogue: FlowListQuery | None = None,
     ) -> int:
         """How many rows ``get_multi`` pages over for the same account scope.
 
@@ -652,14 +650,11 @@ class CRUDFlow(CRUDBase[models.Flow]):
             account_id: Account whose flows are counted.
             include_shared: Also count flows shared with the account.
             catalogue: Apply the same predicates as the interactive page.
-            name_query: Literal substring of the display name.
 
         Returns:
             The number of matching flows before authorizer filtering.
         """
-        query = db.query(func.count(self.model.id)).filter(
-            self.model.builtin_agent.is_(False)
-        )
+        query: Query = db.query(func.count(self.model.id))
         shared_ids: list[Any] = []
         if include_shared:
             from preloop.plugins.account_hooks import (
@@ -677,8 +672,8 @@ class CRUDFlow(CRUDBase[models.Flow]):
             )
         else:
             query = query.filter(self.model.account_id == account_id)
-        if not include_retired:
-            query = query.filter(self.model.retired_at.is_(None))
+        if catalogue:
+            query = catalogue.apply(query, count=True)
         return int(query.scalar() or 0)
 
     # -- Grouping, retirement and dependencies (console work-02) ------------

@@ -158,7 +158,9 @@ def run_seed(db_session: Session, test_user: models.User) -> dict[str, Any]:
     # can still hold NULL. Simulate those legacy rows (rolled back with the
     # test transaction).
     db_session.execute(
-        text("ALTER TABLE flow_execution DISABLE TRIGGER flow_failure_category_required")
+        text(
+            "ALTER TABLE flow_execution DISABLE TRIGGER flow_failure_category_required"
+        )
     )
     _runs(db_session, b, 2, status="FAILED")
     db_session.execute(
@@ -200,9 +202,12 @@ def test_run_partitions_sum_to_the_total(
     count = client.get("/api/v1/runs/count").json()
     # The foreign account's seven failures are never counted.
     assert count["matched"] == 18 and count["total"] == 18
-    assert client.get("/api/v1/runs/count", params={"include_skipped": "false"}).json()[
-        "matched"
-    ] == 14
+    assert (
+        client.get("/api/v1/runs/count", params={"include_skipped": "false"}).json()[
+            "matched"
+        ]
+        == 14
+    )
     causes = {g["key"]: g for g in _groups(client, "cause")["items"]}
     assert causes["unknown"]["label"] == "Cause unknown"
     assert causes["unknown"]["runs"] == 2
@@ -257,7 +262,7 @@ def test_page_fifty_of_a_large_group(
     flow = _flow(db_session, test_user.account_id, "Nightly")
     ids = _runs(db_session, flow, 254, status="FAILED", category="tool_error")
     db_session.commit()
-    url = f"/api/v1/runs/groups/cause/tool_error/runs"
+    url = "/api/v1/runs/groups/cause/tool_error/runs"
     seen: list[str] = []
     cursor = None
     pages = 0
@@ -424,9 +429,7 @@ def test_revision_change_permission_drop_replay_and_expiry(
     assert _apply(client, preview["id"], "key-a").json() == first
     assert _apply(client, preview["id"], "key-b").status_code == 409
 
-    resume = _preview(
-        client, {**body, "action": "resume"}
-    )
+    resume = _preview(client, {**body, "action": "resume"})
     monkeypatch.setattr(
         "preloop.services.work_selection.holds_permission",
         lambda db, user, permission: False,
@@ -546,6 +549,9 @@ def test_flow_groups_one_membership_and_never_run(
         ]
     }
     assert tracker["multiple"]["flows"] == 1 and tracker["unassigned"]["flows"] == 2
+    # Largest group first, so the groups worth acting on lead the page.
+    ordered = client.get("/api/v1/flows/groups", params={"by": "tracker"}).json()
+    assert [g["key"] for g in ordered["items"]] == ["unassigned", "multiple"]
     never = client.get("/api/v1/flows/count", params={"never_run": "true"}).json()
     assert never == {"matched": 2, "total": 3}
     members = client.get("/api/v1/flows/groups/state/enabled/flows").json()["items"]
@@ -575,7 +581,10 @@ def test_runner_retire_owner_last_eligible_lease_and_reconnect(
         {
             "kind": "runner",
             "action": "retire",
-            "scope": {"type": "ids", "ids": [str(mine.id), str(spare.id), str(theirs.id)]},
+            "scope": {
+                "type": "ids",
+                "ids": [str(mine.id), str(spare.id), str(theirs.id)],
+            },
         },
     )
     reasons = {i["target_id"]: i["reason"] for i in preview["items_preview"]}
@@ -587,8 +596,9 @@ def test_runner_retire_owner_last_eligible_lease_and_reconnect(
     assert impact["flows"][0]["other_eligible_runners"] == 1
 
     # Mine holds work; retiring it keeps the assignment.
-    execution = _runs(db_session, _flow(db_session, test_user.account_id, "x"), 1,
-                      status="RUNNING")[0]
+    execution = _runs(
+        db_session, _flow(db_session, test_user.account_id, "x"), 1, status="RUNNING"
+    )[0]
     db_session.add(
         models.FlowRunnerAssignment(runner_id=mine.id, execution_id=execution)
     )

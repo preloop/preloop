@@ -61,8 +61,8 @@ const UNVERIFIED_ALLOWANCE = {
   'components/tool-card.ts': 1,
   // OAuth connection state is limited to success, warning, and neutral.
   'components/tools-editor-component.ts': 1,
-  // The case frame maps its tone (ok, warn, bad, info) onto soft chip variants.
-  'components/work-case.ts': 1,
+  // Selection receipt outcome: danger, warning, success or neutral.
+  'components/work-selection.ts': 1,
   'utils/agent-display.ts': 1,
   'utils/tracker-status.ts': 2,
   'views/authed/agent-detail-view.ts': 2,
@@ -84,6 +84,11 @@ const UNVERIFIED_ALLOWANCE = {
   'views/authed/flow-view.ts': 3,
   'views/authed/flows-view.ts': 3,
   'views/authed/governance-view.ts': 3,
+  // Flow state (success or neutral) and last run outcome (danger, success
+  // or neutral) on grouped Flows rows.
+  'views/authed/grouped-flows.ts': 2,
+  // Run outcome: danger, success or neutral.
+  'views/authed/grouped-runs.ts': 1,
   'views/authed/issues-compliance-view.ts': 3,
   'views/authed/issues-dependencies-view.ts': 1,
   'views/authed/issues-view.ts': 2,
