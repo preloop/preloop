@@ -16,6 +16,7 @@ import { statusBadge } from '../utils/status-badge';
 
 export interface AgentChange {
   audit_id: string;
+  plan_id?: string | null;
   change_id: string | null;
   kind: 'change' | 'undo';
   sentence: string;

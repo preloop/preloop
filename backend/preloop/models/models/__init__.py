@@ -9,6 +9,7 @@ from .compliance_check import ComplianceCheck, DeliverySchedule, DeliveryReceipt
 from .account_halt import AccountHalt, HALT_SCOPES
 from .flow_governor_policy import FlowGovernorPolicy
 from .agent_control_command import AgentControlCommand
+from .action_plan import ActionPlan
 from .agent_hold import AgentHold
 from .agent_settings import AgentSettings
 from .agent_reservation import AgentReservation
@@ -358,6 +359,7 @@ __all__ = [
     "HALT_SCOPES",
     "AgentControlCommand",
     "AgentHold",
+    "ActionPlan",
     "AgentSettings",
     "AgentReservation",
     "Tracker",
