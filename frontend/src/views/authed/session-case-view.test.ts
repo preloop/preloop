@@ -11,6 +11,7 @@ import type { SessionRow } from '../../session-reader-api';
 import { resetSessionWindowsForTests } from '../../utils/session-window';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import {
+  caseDuration,
   controllerLabel,
   EMPTY_SESSION,
   hostedReadOnlyReason,
@@ -23,6 +24,7 @@ import {
   type SessionCaseView,
 } from './session-case-view';
 import './session-case-view';
+import { retentionText } from '../../work-case-api';
 import { NEW_SESSION_WAITING } from '../../components/session-new-dialog';
 
 const ID = '10420000-0000-4000-8000-000000000001';
@@ -589,6 +591,22 @@ describe('session-case-view', () => {
     expect(controllerLabel(row())).to.equal('Local session');
   });
 
+  it('reads long durations in days and leaves out an unknown controller', () => {
+    const facts = sessionFacts(
+      row({
+        duration_seconds: 4729 * 3600 + 15 * 60,
+        control: { ...row().control, controller: 'unknown' },
+      })
+    );
+    expect(facts.join(' · ')).not.to.contain('4729h');
+    expect(facts).to.include('197 days');
+    expect(facts.join(' · ')).not.to.contain('Control unknown');
+    expect(caseDuration(26 * 3600 + 120)).to.equal('1d 2h');
+    expect(caseDuration(3700)).to.equal('1h 1m');
+    expect(retentionText(undefined)).not.to.equal('Retention unavailable');
+    expect(retentionText(undefined, true)).to.contain('did not load');
+  });
+
   it('hands the address to the old reader when the switch is off', async () => {
     const render = sinon.stub(router, 'render').resolves();
     history.replaceState(null, '', `/console/sessions/${ID}?mode=live#x`);
@@ -980,6 +998,121 @@ describe('session-case-view', () => {
       shadow(el, '[role=alert] button')!.click();
       await waitUntil(() => shadow(el, 'article'));
       expect(button(el, 'Verify savings')).to.exist;
+      expect(calls).not.to.include('generate');
+    });
+
+    it('names the field at fault and keeps Generate off until it is fixed', async () => {
+      scope = () => json({ ...data, result: null, result_id: null });
+      const el = await mount('?mode=optimize', null, true);
+      const generate = (): HTMLElement =>
+        shadow(el, '[data-testid=case-generate]')!;
+      await waitUntil(() => shadow(el, '.fields input'));
+      const problem = (): string =>
+        shadow(el, '[data-problem]')?.textContent?.trim() ?? '';
+      const at = (): string =>
+        shadow(el, '[data-problem]')?.getAttribute('data-problem') ?? '';
+      const [from, through] = Array.from(
+        el.shadowRoot!.querySelectorAll<HTMLInputElement>('.fields input')
+      );
+      const type = async (input: HTMLInputElement, value: string) => {
+        input.value = value;
+        input.dispatchEvent(new Event('input'));
+        await el.updateComplete;
+      };
+      await type(through, '200');
+      expect(at()).to.equal('through');
+      expect(problem()).to.contain('This session has 155 turns');
+      expect(problem()).to.contain('1 to 155');
+      expect(through.getAttribute('aria-invalid')).to.equal('true');
+      expect(through.getAttribute('aria-describedby')).to.equal(
+        'analysis-problem'
+      );
+      expect(generate().hasAttribute('disabled')).to.equal(true);
+      await type(through, '5');
+      await type(from, '10');
+      expect(at()).to.equal('first');
+      expect(problem()).to.equal('From must not be after Through.');
+      expect(from.getAttribute('aria-invalid')).to.equal('true');
+      await type(from, '1');
+      for (const box of Array.from(
+        el.shadowRoot!.querySelectorAll<HTMLInputElement>(
+          '[aria-label=Sources] input'
+        )
+      )) {
+        box.click();
+        await el.updateComplete;
+      }
+      expect(at()).to.equal('sources');
+      expect(problem()).to.equal('Tick at least one source.');
+      expect(generate().hasAttribute('disabled')).to.equal(true);
+      expect(calls).not.to.include('generate');
+    });
+
+    it('states the size limit and offers a range that fits', async () => {
+      scope = () =>
+        json({
+          ...data,
+          result: null,
+          result_id: null,
+          too_large: true,
+          fits_through: 40,
+        });
+      const el = await mount('?mode=optimize', null, true);
+      await waitUntil(() => shadow(el, '[data-problem]'));
+      const text = shadow(el, '[data-problem]')!.textContent!;
+      expect(text).to.contain('Up to about 40 turns');
+      expect(text).to.contain('try 1 to 40');
+      expect(
+        shadow(el, '[data-testid=case-generate]')!.hasAttribute('disabled')
+      ).to.equal(true);
+      scope = () =>
+        json({
+          ...data,
+          selection: { ...selection, through: 40 },
+          result: null,
+          result_id: null,
+        });
+      (shadow(el, '[data-fit]') as HTMLElement).click();
+      await waitUntil(() =>
+        shadow(el, '.analysis [role=status]')?.textContent?.includes(
+          'Turns 1 to 40'
+        )
+      );
+      await waitUntil(() => !shadow(el, '[data-problem]'));
+    });
+
+    it('tells a turn too large alone, no captured requests and a lost connection apart', async () => {
+      scope = () =>
+        json({
+          ...data,
+          selection: { ...selection, first: 9 },
+          result: null,
+          result_id: null,
+          too_large: true,
+          fits_through: 8,
+        });
+      const el = await mount('?mode=optimize', null, true);
+      await waitUntil(() => shadow(el, '[data-problem]'));
+      expect(shadow(el, '[data-problem]')!.textContent).to.contain(
+        'Turn 9 alone'
+      );
+      scope = () =>
+        json({ ...data, requests: 0, result: null, result_id: null });
+      window.dispatchEvent(new Event('online'));
+      await waitUntil(() =>
+        shadow(el, '[data-problem]')?.textContent?.includes('No captured')
+      );
+      expect(shadow(el, '[data-problem]')!.textContent).to.contain(
+        'turns 1 to 155'
+      );
+      scope = () => {
+        throw new TypeError('Failed to fetch');
+      };
+      window.dispatchEvent(new Event('online'));
+      await waitUntil(() => shadow(el, '.analysis [role=alert]'));
+      const alert = shadow(el, '.analysis [role=alert]')!.textContent!;
+      expect(alert).not.to.contain('Failed to fetch');
+      expect(alert).to.contain('Couldn’t reach Preloop');
       expect(calls).not.to.include('generate');
     });
 

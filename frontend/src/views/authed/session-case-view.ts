@@ -215,13 +215,27 @@ export function readOnlyReason(
   return '';
 }
 
-/** The header facts, most useful first. Missing values are named. */
+/**
+ * How long a session has run, at a readable grain: "45s", "12m 3s",
+ * "5h 20m", "1d 2h", then whole days from a week on.
+ */
+export function caseDuration(seconds: number): string {
+  if (seconds == null || seconds < 86400) return duration(seconds);
+  const days = Math.floor(seconds / 86400);
+  if (days >= 7) return days.toLocaleString() + ' days';
+  return days + 'd ' + Math.floor((seconds % 86400) / 3600) + 'h';
+}
+
+/**
+ * The header facts, most useful first. Missing values are named; an unknown
+ * controller is left out, since no one can hold such a session.
+ */
 export function sessionFacts(row: SessionRow): string[] {
   const facts: string[] = [];
   if (row.agent_name) facts.push(row.agent_name);
   facts.push(row.model || 'Model not reported');
   facts.push('Started ' + formatRelativeTime(row.started_at));
-  facts.push(duration(row.duration_seconds));
+  facts.push(caseDuration(row.duration_seconds));
   facts.push(
     row.turn_count === 1 ? '1 turn' : row.turn_count.toLocaleString() + ' turns'
   );
@@ -230,7 +244,7 @@ export function sessionFacts(row: SessionRow): string[] {
       ? 'Cost not metered'
       : 'Est. $' + row.estimated_cost.toFixed(row.estimated_cost < 1 ? 4 : 2)
   );
-  facts.push(controllerLabel(row));
+  if (row.control.controller !== 'unknown') facts.push(controllerLabel(row));
   return facts;
 }
 
@@ -441,6 +455,7 @@ export class SessionCaseView extends LitElement {
         a.window-link,
         .actions sl-button::part(base) {
           min-height: 44px;
+          align-items: center;
         }
       }
       [hidden] {
@@ -1345,6 +1360,7 @@ export class SessionCaseView extends LitElement {
         }
         .links=${row ? sessionLinks(row) : []}
         .record=${this.caseData?.record}
+        ?recordFailed=${this.caseFailed}
         .tabs=${sessionTabs(this.optimize, this.hosted)}
         .tab=${this.query.mode}
         .loading=${this.loading}
