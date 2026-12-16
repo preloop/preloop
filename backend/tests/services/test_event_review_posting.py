@@ -2386,6 +2386,69 @@ def _fail_as(
 
 
 @pytest.mark.asyncio
+async def test_operator_recovers_validated_error(
+    client: TestClient,
+    db_session: Session,
+    test_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    quiet_dispatch: None,
+) -> None:
+    """An explicit error allows a fresh operator review, never automatic replay."""
+    from preloop.services.event_review import (
+        EventReviewDeniedError,
+        ensure_event_review_admission,
+    )
+    from preloop.services.native_review_recovery import recover_native_review
+
+    world = world_for(db_session, test_user)
+    arm(monkeypatch, world)
+    original = (await deliver(world, _event(world, world.projects[0])))[0]
+    dispatched = _stub_recovery_dispatch(monkeypatch)
+    route = f"/api/v1/flows/executions/{original.id}"
+    result = {
+        "verdict": "error",
+        "success": False,
+        "head_sha": original.ci_review_binding["head_sha"],
+        "base_sha": original.ci_review_binding["base_sha"],
+    }
+    for changes in (
+        {"verdict": "request_changes"},
+        {"head_sha": "f" * 40},
+        {"success": True},
+    ):
+        _fail_as(
+            world,
+            original,
+            "agent_reported_failure",
+            result=result | changes,
+            result_schema_validation={"valid": True},
+        )
+        assert client.get(route).json()["native_review_recoverable"] is False
+    _fail_as(
+        world,
+        original,
+        "agent_reported_failure",
+        result=result,
+        result_schema_validation={"valid": True},
+    )
+    assert client.get(route).json()["native_review_recoverable"] is True
+    with pytest.raises(EventReviewDeniedError):
+        await recover_native_review(world.db, original=original, operator=None)
+    assert dispatched == []
+    recovery = client.post(route + "/recover-native-review")
+    assert recovery.status_code == 200, recovery.text
+    assert (
+        client.post(route + "/recover-native-review").json()["id"]
+        == recovery.json()["id"]
+    )
+    assert dispatched == [recovery.json()["id"]]
+    row = crud.crud_flow_execution.get(
+        db_session, id=recovery.json()["id"], account_id=str(world.account.id)
+    )
+    await ensure_event_review_admission(db_session, execution=row)
+
+
+@pytest.mark.asyncio
 async def test_a_review_whose_container_died_is_recoverable(
     client: TestClient,
     db_session: Session,

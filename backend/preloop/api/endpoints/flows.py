@@ -2160,7 +2160,8 @@ def read_flow_execution(
     execution.native_review_recoverable = (
         execution.flow is not None
         and execution.flow.runner_pool == "server"
-        and native_review_recovery_source(execution) is not None
+        and native_review_recovery_source(execution, operator_requested=True)
+        is not None
     )
     from preloop.services.execution_refinalize import refinalization_mark
 
@@ -4896,7 +4897,7 @@ def recover_native_review_execution(
     execution_id: uuid.UUID,
     current_user: User = Depends(get_current_active_user),
 ) -> Dict[str, Any]:
-    """Recover a failed, resultless GitHub App review on its original candidate."""
+    """Recover an eligible failed GitHub App review on its original candidate."""
     from preloop.services.event_review import (
         EventReviewDeniedError,
         EventReviewUnavailableError,
