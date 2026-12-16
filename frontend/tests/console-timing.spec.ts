@@ -13,6 +13,7 @@ import { writeFile } from 'node:fs/promises';
 import { arch, cpus, totalmem } from 'node:os';
 import {
   assess,
+  readSize,
   observe,
   presentation,
   type Destination,
@@ -268,43 +269,25 @@ async function localOnly(context: Awaited<ReturnType<Browser['newContext']>>) {
   });
 }
 
-async function control(
-  page: Page,
-  journey: Journey,
-  frame: Frame
-): Promise<Locator> {
-  let links = page.locator(journey.link);
-  if (!journey.source && frame === 'new') {
-    // The old sidebar can exist briefly while the personal choice loads.
-    // Wait for the scoped tree, including when CSS hides it on phones.
-    const tree = page.locator('console-navigation');
-    const sidebar = tree.locator('.static');
-    await sidebar.locator('[data-entry="home"]').waitFor({ state: 'attached' });
-    const quick = page.locator('console-bottom-bar').locator(journey.link);
-    if (await quick.isVisible()) return quick;
-    const approvals = journey.name === 'Approvals';
-    const group = 'button[aria-label="More Inbox pages"]';
-    let nav = sidebar;
-    const phone = !(await sidebar.isVisible());
-    if (phone || (approvals && !(await sidebar.locator(group).isVisible()))) {
-      // The rail has no group buttons. Its Menu opens the labelled tree.
-      const trigger = phone ? page.locator('console-bottom-bar') : sidebar;
-      await trigger.getByRole('button', { name: 'Menu', exact: true }).click();
-      nav = tree.locator('[data-console-panel]');
-      await nav.waitFor();
-    }
-    if (approvals) {
-      const expand = nav.locator(group);
-      if ((await expand.getAttribute('aria-expanded')) !== 'true')
-        await expand.click();
-    }
-    links = nav.locator('nav').locator(journey.link);
-  } else if (!journey.source) {
-    const nav = page.locator('#console-nav');
-    await nav.waitFor({ state: 'attached' });
-    if ((await nav.getAttribute('inert')) !== null)
-      await page.getByRole('button', { name: 'Show navigation' }).click();
-    links = nav.locator('.nav-list').locator(journey.link);
+async function control(page: Page, journey: Journey): Promise<Locator> {
+  const links = page.locator(journey.link);
+  if (
+    !journey.source &&
+    !(await links
+      .first()
+      .evaluate(
+        (el) => el.getClientRects().length > 0 && !el.closest('[inert]'),
+        undefined,
+        { timeout: 1000 }
+      )
+      .catch(() => false))
+  ) {
+    await page
+      .getByRole('button', {
+        name: /^(Menu|Show navigation|Open navigation)$/i,
+      })
+      .first()
+      .click();
   }
   await links.first().waitFor({ state: 'attached' });
   const summary = links
@@ -413,9 +396,22 @@ async function measure(
   page.on('response', (response) => {
     const at = response.request().timing().startTime;
     if (at < started) return;
-    if (!journey.api) return;
-    const size = listRead(journey.api, response);
-    if (size !== undefined) reads.push({ at, size });
+    const url = new URL(response.url());
+    const resource = url.pathname
+      .replace(/^\/api\/v1\//, '')
+      .replace(/\/$/, '');
+    if (!journey.api || !response.ok() || response.request().method() !== 'GET')
+      return;
+    if (journey.api.test(resource))
+      reads.push({
+        at,
+        size: readSize(resource, url, response.headers()['x-total-count']),
+      });
+    if (
+      journey.api.test(resource.replace(/\/counts?$/, '')) &&
+      /\/counts?$/.test(resource)
+    )
+      reads.push({ at, size: 'count' });
   });
   if (mode !== 'cold') await prime(page, journey, frame);
   const link = await control(page, journey, frame);
