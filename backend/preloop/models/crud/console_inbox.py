@@ -1197,7 +1197,10 @@ def _grouped(
     if kind in (None, "failures"):
         entries.extend(agent_entries(db, user, access, now, coverage))
     if kind in (None, "assignments"):
+        from preloop.services.contribution_status import inbox_entries
+
         entries.extend(_report_entries(db, user, access, now))
+        entries.extend(inbox_entries(db, user, access, coverage))
     if kind in (None, "limits"):
         entries.extend(_governor_entries(db, user, access, now, coverage))
     if kind in (None, "failures", "limits"):

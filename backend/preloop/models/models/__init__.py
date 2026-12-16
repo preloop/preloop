@@ -10,6 +10,8 @@ from .account_halt import AccountHalt, HALT_SCOPES
 from .flow_governor_policy import FlowGovernorPolicy
 from .agent_control_command import AgentControlCommand
 from .action_plan import ActionPlan
+from .contribution import Contribution
+from .contribution_quota import ContributionQuota
 from .agent_hold import AgentHold
 from .agent_settings import AgentSettings
 from .agent_reservation import AgentReservation
@@ -360,6 +362,8 @@ __all__ = [
     "AgentControlCommand",
     "AgentHold",
     "ActionPlan",
+    "Contribution",
+    "ContributionQuota",
     "AgentSettings",
     "AgentReservation",
     "Tracker",

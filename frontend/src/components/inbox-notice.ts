@@ -8,7 +8,7 @@ import '@shoelace-style/shoelace/dist/components/menu/menu.js';
 import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
 import { isCliOnboardableAgentKind } from '../utils/agent-kinds';
 import { shellQuote } from '../utils/shell';
-import { sessionHref } from '../utils/session-window';
+import { sessionCaseHref, sessionHref } from '../utils/session-window';
 import { removeAccountAgent } from '../api';
 import { REMOVE_AGENT_CONSEQUENCE } from '../utils/agent-display';
 import { confirmDialog } from './confirm-dialog';
@@ -838,6 +838,28 @@ export class InboxNotice extends LitElement {
     if (this.finding) return this.renderMcp();
     if (!this.row) return nothing;
     switch (noticeSource(this.row)) {
+      case 'contribution': {
+        const { conversation_id, contribution_id, release } = this.row.evidence;
+        const href =
+          sessionCaseHref('thread-' + String(conversation_id)) +
+          (contribution_id
+            ? '&contribution=' + encodeURIComponent(String(contribution_id))
+            : '');
+        return html`<p>${this.row.detail}</p>
+          <div class="actions">
+            <a href=${href}>Open conversation</a>
+            ${
+              release
+                ? html`<a
+                    href=${'https://github.com/preloop/preloop/releases/tag/' + encodeURIComponent(String(release))}
+                    rel="noreferrer"
+                    >View release</a
+                  >`
+                : nothing
+            }
+            ${this.renderDismiss()}
+          </div>`;
+      }
       case 'assignments': {
         const report = this.row.evidence.report_id;
         if (typeof report === 'string' && report)

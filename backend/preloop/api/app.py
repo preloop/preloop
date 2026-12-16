@@ -1594,6 +1594,8 @@ def _register_control_plane_routes(
     from preloop.api.endpoints import (
         action_plans,
         agent_panel,
+        contribution,
+        contribution_status,
         agent_settings,
         flow_conversations,
     )
@@ -1601,6 +1603,8 @@ def _register_control_plane_routes(
     # Before agent_settings: its /conversations/{id}/{section} would shadow events.
     app.include_router(action_plans.router, prefix="/api/v1")
     app.include_router(agent_panel.router, prefix="/api/v1")
+    app.include_router(contribution.router, prefix="/api/v1")
+    app.include_router(contribution_status.router, prefix="/api/v1")
     app.include_router(agent_settings.router, prefix="/api/v1")
 
     app.include_router(

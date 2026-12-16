@@ -459,6 +459,7 @@ async def test_release_injection_and_pause(
             term in path
             for term in (
                 "/agent/",
+                "/contribution/",
                 "/approve",
                 "/decide",
                 "/kill-switch",
@@ -904,6 +905,9 @@ async def test_runtime_cannot_use_decision_or_governance_routes(
         f"agent/holds/{uuid4()}",
         f"agent/holds/{uuid4()}/preview",
         "agent/access-request",
+        "contribution/drafts",
+        f"contribution/drafts/{uuid4()}/confirm",
+        "contribution/receipts",
         "kill-switch/resume",
     ):
         with pytest.raises(HTTPException) as error:
@@ -1038,3 +1042,53 @@ def test_conversation_spend_excludes_other_attempts_and_unknown_usage(
     assert Decimal(response.json()["reserved"]) == Decimal("0.10")
     monkeypatch.delenv("PRELOOP_AGENT")
     assert rig.client.get(path).status_code == 404
+
+
+def test_publication_requires_explicit_person_and_exact_bytes(rig: Fixture) -> None:
+    """A tool or an edited public request cannot reuse a person's review."""
+    from preloop.api.endpoints import contribution
+    from preloop.services.contribution_run import Resources
+
+    row = rig.start()
+    rig.app.include_router(contribution.router, prefix="/api/v1")
+    rig.app.state.contribution_funding = lambda *_: Resources()
+    path = "/api/v1/contribution/drafts"
+    words = dict(title="Add a weekly report", description="Include a short summary.")
+    for private in (
+        CANARY,
+        INJECTION,
+        "https://example.com",
+        rig.user.full_name,
+        "@member",
+    ):
+        assert (
+            rig.client.post(
+                path, json=dict(words, conversation_id=str(row.id), description=private)
+            ).status_code
+            == 422
+        )
+    draft = rig.client.post(path, json=dict(words, conversation_id=str(row.id))).json()
+    assert draft["credit"] is None and not draft["url"]
+    path += "/" + draft["id"]
+    step = {"revision": draft["revision"]}
+    edited = rig.client.put(
+        path, json=dict(words, **step, description=words["description"] + "!")
+    )
+    assert edited.status_code == 200 and edited.json()["revision"] != step["revision"]
+    assert rig.client.post(path + "/confirm", json=step).status_code == 409
+    assert (
+        rig.client.post(path + "/confirm", json=dict(step, credit=True)).status_code
+        == 422
+    )
+    assert (
+        rig.client.post(
+            path + "/cancel", json={"revision": edited.json()["revision"]}
+        ).status_code
+        == 200
+    )
+    assert (
+        rig.client.post(
+            path + "/confirm", json={"revision": edited.json()["revision"]}
+        ).status_code
+        == 409
+    )
