@@ -54,7 +54,8 @@ export function flowTriggerSummary(
     const label = types.length ? `Webhook · ${types.join(', ')}` : 'Webhook';
     return { label, title: label };
   }
-  if (!source) {
+  if (source === 'chat') return { label: 'Chat', title: 'A question in chat.' };
+  if (!source || source === 'manual') {
     return {
       label: 'Manual',
       title: 'No trigger configured. This flow runs when someone starts it.',

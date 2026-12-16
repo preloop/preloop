@@ -956,7 +956,7 @@ actions:
     properties:
       name: {type: string, minLength: 1}
       preset: {type: string, format: uuid}
-      trigger: {type: string, enum: [manual, schedule, tracker, webhook]}
+      trigger: {type: string, enum: [manual, schedule, tracker, webhook, flow_execution, chat]}
       source: {type: string, format: uuid}
       repositories:
         type: array
@@ -978,7 +978,7 @@ actions:
       notifications:
         type: array
         items: {type: string, format: uuid}
-    required: [name, trigger, agent, prompt, model, tools, enabled]
+    required: [name, trigger, agent, prompt, tools, enabled]
     additionalProperties: false
   preview:
     sentence: Create {name} with {trigger} on {runner} in state {state}.
@@ -989,6 +989,26 @@ actions:
   status: existing
   operation_id: create_flow_api_v1_flows_post
   body_fields: [name, prompt_template, agent_config, is_enabled, trigger_event_source]
+  related:
+  - apply: GET /api/v1/flows/new/choices
+    status: existing
+    operation_id: flow_creation_choices_api_v1_flows_new_choices_get
+    requires: [create_flows]
+    query_fields: [kind, offset, search, count_only]
+  - apply: POST /api/v1/flows/creation/preview
+    status: existing
+    operation_id: preview_flow_creation_api_v1_flows_creation_preview_post
+    requires: [create_flows]
+    body_fields: [name, prompt_template, agent_config, is_enabled, trigger_event_source]
+  - apply: POST /api/v1/flows/creation
+    status: existing
+    operation_id: confirm_flow_creation_api_v1_flows_creation_post
+    requires: [create_flows]
+    body_fields: [request_id, plan_digest, flow]
+  - apply: GET /api/v1/flows/creation/{request_id}
+    status: existing
+    operation_id: read_flow_creation_api_v1_flows_creation__request_id__get
+    requires: [view_flows]
   undo:
   - target: flow.pause
     seconds: 600
@@ -1139,12 +1159,54 @@ actions:
   operation_id: restore_flow_api_v1_flows__flow_id__restore_post
   body_fields: [config_revision]
 
+- id: preset.open
+  title: Choose preset
+  phrases: [choose preset]
+  permission: view_flows
+  requires: [view_flows]
+  sources: [new-flow]
+  inputs:
+    type: object
+    properties:
+      preset_id: {type: string, format: uuid}
+    required: [preset_id]
+    additionalProperties: false
+  preview:
+    sentence: Start a draft from {preset}.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: GET /api/v1/flows/presets/{preset_id}
+  status: existing
+  operation_id: read_preset_api_v1_flows_presets__preset_id__get
+
+- id: run.open
+  title: Open case
+  phrases: [open run case]
+  permission: view_flows
+  requires: [view_flows]
+  sources: [new-flow, flow, runs]
+  inputs:
+    type: object
+    properties:
+      execution_id: {type: string, format: uuid}
+    required: [execution_id]
+    additionalProperties: false
+  preview:
+    sentence: Open the case for {run}.
+    what_this_allows: false
+  held_for_agent: false
+  addable: false
+  apply: GET /api/v1/flows/executions/{execution_id}
+  status: existing
+  operation_id: read_flow_execution_api_v1_flows_executions__execution_id__get
+
 - id: flow.open
   title: Open flow
   phrases: [open flow]
   permission: view_flows
   requires: [view_flows]
-  sources: [flows, proposals, flow-settings]
+  sources: [flows, proposals, flow-settings, new-flow]
   inputs:
     type: object
     properties:

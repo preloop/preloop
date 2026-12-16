@@ -590,6 +590,47 @@ def _create_flow(
     Returns:
         The created flow with its configuration warnings.
     """
+    _prepare_flow_create(db, flow_in, current_user)
+    from preloop.services.flow_result_schema import ResultSchemaError
+
+    try:
+        flow = crud_flow.create(
+            db=db,
+            flow_in=flow_in,
+            account_id=current_user.account_id,
+            created_by_user_id=getattr(current_user, "id", None),
+            **({} if before_commit is None else {"commit": False}),
+        )
+    except ResultSchemaError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if before_commit is not None:
+        try:
+            before_commit(flow)
+        except BaseException:
+            db.rollback()
+            raise
+        db.commit()
+        db.refresh(flow)
+
+    log_config_change(
+        db,
+        user=current_user,
+        config_type="flow",
+        action="created",
+        new_value={"id": str(flow.id), "name": flow.name},
+    )
+
+    return _with_config_warnings(db, flow, account_id=current_user.account_id)
+
+
+def _prepare_flow_create(
+    db: Session,
+    flow_in: schemas.FlowCreate,
+    current_user: User,
+    *,
+    preview: bool = False,
+) -> None:
+    """Run the same validation and normalization for preview and creation."""
     ensure_permission_in_oss(db, current_user, "create_flows")
     _reject_invalid_tracker_trigger_source(
         db, flow_in.trigger_event_source, current_user.account_id
@@ -654,7 +695,7 @@ def _create_flow(
         not flow_in.trigger_event_source and not flow_in.trigger_event_types
     ):
         # Generate a secure 32-byte URL-safe token
-        webhook_secret = secrets.token_urlsafe(32)
+        webhook_secret = None if preview else secrets.token_urlsafe(32)
         # Keep the other settings the caller sent (dedupe_path,
         # supersede_on_update); only the secret is server-generated.
         flow_in.webhook_config = (
@@ -786,36 +827,211 @@ def _create_flow(
         git_clone_config=flow_in.git_clone_config,
     )
 
-    from preloop.services.flow_result_schema import ResultSchemaError
 
-    try:
-        flow = crud_flow.create(
-            db=db,
-            flow_in=flow_in,
-            account_id=current_user.account_id,
-            created_by_user_id=getattr(current_user, "id", None),
-            **({} if before_commit is None else {"commit": False}),
-        )
-    except ResultSchemaError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    if before_commit is not None:
-        try:
-            before_commit(flow)
-        except BaseException:
-            db.rollback()
-            raise
-        db.commit()
-        db.refresh(flow)
+class ConfirmFlowCreation(BaseModel):
+    """The exact reviewed request, safe to resubmit after a network failure."""
 
-    log_config_change(
-        db,
-        user=current_user,
-        config_type="flow",
-        action="created",
-        new_value={"id": str(flow.id), "name": flow.name},
+    request_id: uuid.UUID
+    plan_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    flow: schemas.FlowCreate
+
+
+def _draft_digest(flow: schemas.FlowCreate) -> str:
+    """Bind the fields sent, including omission versus explicit clearing."""
+    fields = flow.model_dump(mode="json", exclude_unset=True)
+    for key in ("max_iterations", "max_budget"):
+        if key in flow.model_fields_set:
+            fields[key] = getattr(flow, key)
+    return review_checks.digest(fields)
+
+
+def _creation_plan(db: Session, user: User, flow: schemas.FlowCreate) -> dict[str, Any]:
+    """Normalize a copy. Neither the actual draft nor a stored row is edited."""
+    from preloop.services import flow_creation
+
+    draft = flow.model_copy(deep=True)
+    flow_creation.prerequisites(db, user, draft)
+    if "webhook_config" not in draft.model_fields_set:
+        # A preset's dormant webhook options cannot turn into hidden settings.
+        draft.webhook_config = None
+    _prepare_flow_create(db, draft, user, preview=True)
+    return flow_creation.plan(db, user, draft, _draft_digest(flow))
+
+
+@router.post("/flows/creation/preview")
+@require_permission("create_flows")
+def preview_flow_creation(
+    flow: schemas.FlowCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> dict[str, Any]:
+    """Check a draft without saving, launching or contacting any provider."""
+    return _creation_plan(db, current_user, flow)
+
+
+def _creation_result(
+    db: Session, user: User, row: models.FlowCreation
+) -> dict[str, Any]:
+    """Return only the caller's current view of the flow and its first case."""
+    if not row.flow_id:
+        raise HTTPException(410, "The flow was deleted.")
+    if not work_selection.holds_permission(db, user, "view_flows"):
+        return {"saved": True}
+    flow = crud_flow.get(db=db, id=row.flow_id, account_id=user.account_id)
+    if not flow or not filter_viewable(db, user, VISIBLE_FLOW, [flow]):
+        raise HTTPException(403, "This flow is outside your access.")
+    owner = own_work_user_id(db, user)
+    can_see = owner is None or flow.created_by_user_id == owner
+    return dict(
+        saved=True,
+        flow_id=str(flow.id),
+        name=flow.name,
+        enabled=flow.is_enabled,
+        source=flow.trigger_event_source,
+        can_view_runs=can_see,
+        first_execution_id=crud_flow_execution.first_run_id(db, flow_id=flow.id)
+        if can_see
+        else None,
     )
 
-    return _with_config_warnings(db, flow, account_id=current_user.account_id)
+
+@router.post("/flows/creation")
+@require_permission("create_flows")
+def confirm_flow_creation(
+    body: ConfirmFlowCreation,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> dict[str, Any]:
+    """Create exactly once, rechecking live scope and the reviewed consequences."""
+    from preloop.models.crud import flow_creation
+    from preloop.services.flow_creation import require
+
+    require(db, current_user, "create_flows")
+    fingerprint = _draft_digest(body.flow)
+    try:
+        row, claimed = flow_creation.reserve(
+            db, current_user, body.request_id, fingerprint
+        )
+        if not claimed:
+            if row.digest != fingerprint:
+                raise HTTPException(409, "This request belongs to a different draft.")
+            return _creation_result(db, current_user, row)
+        plan = _creation_plan(db, current_user, body.flow)
+        if plan["plan_digest"] != body.plan_digest:
+            raise HTTPException(
+                409, "The draft or its access changed. Review it again."
+            )
+        if plan["blockers"]:
+            raise HTTPException(422, plan["blockers"][0])
+
+        def attach(flow: models.Flow) -> None:
+            row.flow_id = flow.id
+
+        if "webhook_config" not in body.flow.model_fields_set:
+            body.flow.webhook_config = None
+        _create_flow(db, body.flow, current_user, before_commit=attach)
+    except BaseException:
+        db.rollback()
+        raise
+    return _creation_result(db, current_user, row)
+
+
+@router.get("/flows/creation/{request_id}")
+@require_permission("view_flows")
+def read_flow_creation(
+    request_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> dict[str, Any]:
+    """Reconcile a lost response and wait for a genuine non-skipped run."""
+    from preloop.models.crud import flow_creation
+    from preloop.services.flow_creation import require
+
+    require(db, current_user, "view_flows")
+    row = flow_creation.receipt(db, current_user, request_id)
+    if not row:
+        raise HTTPException(404, "No saved flow found for this request.")
+    return _creation_result(db, current_user, row)
+
+
+@router.get("/flows/new/choices")
+@require_permission("create_flows")
+def flow_creation_choices(
+    kind: Literal["preset", "project", "model"],
+    search: str = Query("", max_length=256),
+    offset: int = Query(0, ge=0),
+    count_only: bool = False,
+    tracker_id: uuid.UUID | None = None,
+    organization_id: uuid.UUID | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> dict[str, Any]:
+    """Search one authorized picker, or count its matches independently."""
+    from preloop.models.crud import flow_creation as choices
+    from preloop.services import flow_creation
+
+    flow_creation.require(db, current_user, "create_flows")
+    search = search.strip()
+    if kind == "model":
+        result = flow_creation.model_page(db, current_user, search, offset, count_only)
+        return {"matched": result} if isinstance(result, int) else {"items": result}
+    if kind == "project":
+        flow_creation.require(db, current_user, *flow_creation.TRACKER_RIGHTS)
+        if tracker_id is None:
+            raise HTTPException(422, "Choose a tracker.")
+        projects = choices.projects(
+            db,
+            current_user,
+            tracker_id,
+            organization_id,
+            search=search,
+            offset=offset,
+            count_only=count_only,
+        )
+        if isinstance(projects, int):
+            return {"matched": projects}
+        return {
+            "items": [
+                dict(
+                    id=str(p.id),
+                    name=p.slug or p.name,
+                    organization_id=str(p.organization_id),
+                )
+                for p in projects
+            ]
+        }
+    flow_creation.require(db, current_user, "view_flows")
+    presets = choices.presets(db, current_user, search, offset, count_only)
+    if isinstance(presets, int):
+        return {"matched": presets}
+    requirements = flow_creation.preset_requirements(db, current_user, presets)
+    sources = choices.originals(db, current_user, presets)
+    _annotate_presets([*presets, *sources.values()])
+    return {
+        "items": [
+            dict(
+                id=str(p.id),
+                name=p.name,
+                description=p.description,
+                prerequisite=requirements.get(p.id),
+                origin=sources[p.source_preset_id].name
+                if p.source_preset_id in sources
+                else None,
+                reads_artifacts="search_artifacts"
+                in flow_creation.tool_names(p.allowed_mcp_tools),
+                slug=getattr(p, "slug", None),
+                account_id=str(p.account_id) if p.account_id else None,
+                agent_type=p.agent_type,
+                supports_persistent=p.supports_persistent,
+                trigger_event_source=p.trigger_event_source,
+                trigger_event_types=p.trigger_event_types,
+                tool_count=len(p.allowed_mcp_tools or []),
+                clones=bool((p.git_clone_config or {}).get("enabled")),
+                publishes=bool((p.git_clone_config or {}).get("create_pull_request")),
+            )
+            for p in presets
+        ]
+    }
 
 
 def _reject_invalid_precheck(
@@ -2123,6 +2339,7 @@ def read_preset(
     if (
         not preset
         or not preset.is_preset
+        or not filter_viewable(db, current_user, VISIBLE_FLOW, [preset])
         or (
             preset.account_id is not None
             and str(preset.account_id) != str(current_user.account_id)

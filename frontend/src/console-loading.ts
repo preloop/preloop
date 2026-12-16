@@ -5,6 +5,7 @@
  * public page keeps today's route-loading.
  */
 import { toolsRoute } from './components/tools-route';
+import { flowCreationRoute } from './views/authed/flow-creation-route';
 import { flowDetailRoute } from './views/authed/flow-detail-route';
 import { CHAIN_LABELS } from './case-labels';
 import { routeLoadingRenderer } from './components/route-loading';
@@ -209,17 +210,18 @@ function opted(slot: LoadingSlot): LoadingRenderer | null {
   }
   const search = slot.search ?? '';
   const shape =
-    legacy === '/console/tools'
-      ? toolsRoute(
-          path,
-          new URLSearchParams(search),
-          session.permissions,
-          slot.hash
-        )
-      : /^\/console\/flows\/[^/]+$/.test(legacy) &&
-          legacy !== '/console/flows/new'
-        ? flowDetailRoute(path, search, session.permissions)
-        : undefined;
+    legacy === '/console/flows/new'
+      ? flowCreationRoute(search, session.permissions)
+      : legacy === '/console/tools'
+        ? toolsRoute(
+            path,
+            new URLSearchParams(search),
+            session.permissions,
+            slot.hash
+          )
+        : /^\/console\/flows\/[^/]+$/.test(legacy)
+          ? flowDetailRoute(path, search, session.permissions)
+          : undefined;
   if (shape) {
     const renderer = consoleLoadingRenderer(
       () => shape,
