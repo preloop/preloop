@@ -389,6 +389,24 @@ def spend_bucket_for_policy(
     return (policy.subject_type, policy.subject_id, policy.model_alias)
 
 
+def budget_crossing(
+    policy: Any, spent: float, start: Optional[datetime]
+) -> tuple[str, float] | None:
+    """Identify one current Inbox event from the atomic spend rollup.
+
+    A stop supersedes a warning. A dismissal lasts until the period or the
+    actual threshold changes. Two writers cannot create two events for the
+    same rollup because the event is projected from the unique bucket.
+    """
+    for level, amount in (
+        ("hard", policy.hard_limit_usd),
+        ("soft", policy.soft_limit_usd),
+    ):
+        if amount is not None and spent >= amount:
+            return f"{level}:{start}:{float(amount)}", float(amount)
+    return None
+
+
 def get_period_start(ts: datetime, period: BudgetPeriod) -> Optional[datetime]:
     """Return the inclusive start of the budget period containing ``ts``.
 

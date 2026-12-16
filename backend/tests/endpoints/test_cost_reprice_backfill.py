@@ -271,3 +271,77 @@ def test_ledger_csv_apply_invalidates_cached_summary(
     assert after["estimated_cost"] == pytest.approx(0.30)
     assert after["unpriced_requests"] == 0
     assert after["unpriced_models"] == []
+
+
+def test_reviewed_correction_is_atomic(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Pin UTC dates, eligible usage and rates without contacting a provider."""
+    model = _create_model(db_session, test_user, pricing={"input_price_per_1k": 0.01})
+    first = _log_unpriced_row(db_session, test_user, model, tokens=1000)
+    from preloop.models.crud.budget import crud_budget_spend
+
+    bucket = (
+        test_user.account_id,
+        "account",
+        None,
+        None,
+        models.BudgetPeriod.all_time,
+        None,
+    )
+    crud_budget_spend.upsert_spend(db_session, *bucket, spend_increment_usd=7)
+    body = {
+        "start_date": "2026-08-01T00:00:00Z",
+        "end_date": "2026-11-01T00:00:00Z",
+        "reviewed": True,
+        "only_unpriced": False,
+    }
+    assert client.post(REPRICE, json=body).status_code == 422
+    assert (
+        client.post(
+            REPRICE, json={**body, "dry_run": True, "end_date": "2026-11-02T00:00:00Z"}
+        ).status_code
+        == 422
+    )
+    preview = client.post(REPRICE, json={**body, "dry_run": True}).json()
+    assert preview["rows_updated"] == 1
+    other = _log_unpriced_row(db_session, test_user, model, tokens=500)
+    crud_api_usage.update_cost_fields(
+        db_session, api_usage_id=other.id, estimated_cost=3.0, cost_source="provider"
+    )
+    assert (
+        client.post(
+            REPRICE, json={**body, "preview_token": preview["preview_token"]}
+        ).status_code
+        == 409
+    )
+    assert crud_api_usage.get(db_session, id=first.id).cost_source == "unpriced"
+    preview = client.post(REPRICE, json={**body, "dry_run": True}).json()
+    receipt = client.post(
+        REPRICE, json={**body, "preview_token": preview["preview_token"]}
+    )
+    assert receipt.status_code == 200, receipt.text
+    result = receipt.json()
+    assert (
+        result["rows_examined"],
+        result["rows_updated"],
+        result["rows_skipped"],
+    ) == (2, 1, 1)
+    assert result["cost_after"] == pytest.approx(3.01)
+    assert crud_api_usage.get(db_session, id=other.id).cost_source == "provider"
+    assert crud_budget_spend.get_spend(db_session, *bucket) == 7
+    fresh = client.post(REPRICE, json={**body, "dry_run": True}).json()
+    crud_ai_model.update(
+        db_session,
+        db_obj=model,
+        obj_in={
+            "meta_data": {**model.meta_data, "pricing": {"input_price_per_1k": 0.02}}
+        },
+    )
+    assert (
+        client.post(
+            REPRICE, json={**body, "preview_token": fresh["preview_token"]}
+        ).status_code
+        == 409
+    )
+    assert crud_budget_spend.get_spend(db_session, *bucket) == 7

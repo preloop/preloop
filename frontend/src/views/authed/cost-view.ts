@@ -1877,6 +1877,16 @@ export class CostView extends AuthedElement {
   private async handleReprice() {
     if (!this.editPermissions.allows('manage_budgets')) return;
     if (this.repricing || this.repricePending) return;
+    if (isNewConsole()) {
+      const dates = this.getDateParams();
+      this.renderRoot
+        .querySelector('spend-console')
+        ?.openReprice(
+          dates.startDate.slice(0, 10),
+          new Date(Date.parse(dates.endDate) - 1).toISOString().slice(0, 10)
+        );
+      return;
+    }
     this.repricing = true;
     this.repriceNotice = null;
     this.repriceJobId = null;
@@ -2666,7 +2676,7 @@ export class CostView extends AuthedElement {
                   .loading=${this.repricing}
                   ?disabled=${!this.editPermissions.allows('manage_budgets') || this.repricePending}
                   @click=${() => void this.handleReprice()}
-                  >Reprice now</sl-button
+                  >${isNewConsole() ? 'Apply to past usage' : 'Reprice now'}</sl-button
                 ></sl-tooltip
               >`
             : nothing
@@ -5085,10 +5095,19 @@ export class CostView extends AuthedElement {
         id &&
         ['managed_agent', 'ai_model', 'team', 'user', 'api_key'].includes(type);
       return html`<div class="page">
-        <view-header headerText="Budgets"></view-header>
+        <view-header
+          headerText="Budgets"
+          description=${isNewConsole() ? 'Warnings apply to each period. New priced calls must fit every limit.' : ''}
+        >
+          ${isNewConsole() && this.editPermissions.allows('manage_budgets') ? html`<sl-button slot="main-column" variant="primary" @click=${() => this.renderRoot.querySelector('budget-policy-editor')?.openEditor()}>Set a budget</sl-button>` : nothing}
+        </view-header>
         ${keyed(
-          scoped ? type + '/' + id : 'all',
+          (scoped ? type + '/' + id : 'all') +
+            (params.get('dialog') || '') +
+            (params.get('policy') || ''),
           html`<budget-policy-editor
+            .page=${true}
+            .builtin=${this.featureFlags.preloop_agent === true}
             .subjectType=${scoped ? type : undefined}
             .subjectId=${scoped ? id : undefined}
             .readOnly=${!this.editPermissions.allows('manage_budgets')}
@@ -5282,7 +5301,7 @@ export class CostView extends AuthedElement {
           <sl-button
             slot="main-column"
             variant="primary"
-            href=${consoleHref('/console/spend/budgets')}
+            href=${consoleHref('/console/spend/budgets?dialog=set')}
             ?disabled=${!canBudget}
             title=${canBudget ? '' : 'Requires manage_budgets'}
             >Set a budget</sl-button
@@ -5301,6 +5320,7 @@ export class CostView extends AuthedElement {
           <summary>
             More: breakdowns, pricing, imports and reconciliation
           </summary>
+          ${canBudget ? html`<sl-button size="small" @click=${() => this.renderRoot.querySelector('spend-console')?.openReprice()}>Apply to past usage</sl-button>` : nothing}
           ${body}
         </details>
         ${this.breakdownsStarted ? this.renderDialogs() : nothing}
