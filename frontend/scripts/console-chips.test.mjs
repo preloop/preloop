@@ -61,6 +61,8 @@ const UNVERIFIED_ALLOWANCE = {
   'components/tool-card.ts': 1,
   // OAuth connection state is limited to success, warning, and neutral.
   'components/tools-editor-component.ts': 1,
+  // The case frame maps its tone (ok, warn, bad, info) onto soft chip variants.
+  'components/work-case.ts': 1,
   'utils/agent-display.ts': 1,
   'utils/tracker-status.ts': 2,
   'views/authed/agent-detail-view.ts': 2,

@@ -1,0 +1,353 @@
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+
+import './flow-execution-view';
+import type { FlowExecutionView } from './flow-execution-view';
+import type { WorkCase } from '../../components/work-case';
+import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
+import { executionCaseSentence } from '../../utils/execution-subject';
+import type { RunCase } from '../../work-case-api';
+
+function json(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function execution(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'exec-1',
+    flow_id: 'flow-1',
+    flow_name: 'PR reviewer',
+    status: 'FAILED',
+    start_time: new Date(Date.now() - 120_000).toISOString(),
+    end_time: new Date(Date.now() - 12_000).toISOString(),
+    error_message: 'The tracker sign-in expired.',
+    trigger_subject: '#482 Add idempotency keys',
+    trigger_subject_url: 'https://example.com/example/api/pull/482',
+    tool_calls_count: 4,
+    estimated_cost: 0.04,
+    total_tokens: 40100,
+    mcp_usage_logs: [],
+    logs: [],
+    ...overrides,
+  };
+}
+
+function runCase(overrides: Partial<RunCase> = {}): RunCase {
+  return {
+    kind: 'run',
+    id: 'exec-1',
+    status: 'FAILED',
+    flow_id: 'flow-1',
+    flow_name: 'PR reviewer',
+    owner: 'Jane Doe',
+    owner_hidden: false,
+    started_at: null,
+    ended_at: null,
+    failure_category: null,
+    attempts: [
+      {
+        id: 'exec-1',
+        status: 'FAILED',
+        started_at: null,
+        ended_at: null,
+        estimated_cost: 0.04,
+        relation: 'this',
+        href: '/console/runs/exec-1',
+      },
+    ],
+    cost: {
+      estimated_cost: 0.04,
+      total_tokens: 40100,
+      input_tokens: 38200,
+      output_tokens: 1900,
+      api_requests: 3,
+      tool_calls: 4,
+      partial: false,
+      unpriced_requests: 0,
+      metered: true,
+      spend_href: '/console/spend?flow_execution_id=exec-1',
+    },
+    publications: [],
+    publication_verified: false,
+    can_retry: true,
+    can_stop: false,
+    links: [
+      {
+        kind: 'flow',
+        id: 'flow-1',
+        label: 'PR reviewer',
+        href: '/console/flows/flow-1',
+      },
+    ],
+    record: {
+      retention_days: 365,
+      retention_class: 'evidence',
+      can_open: true,
+      events: [],
+      more: false,
+      missing: false,
+      href: '/console/audit?flow_execution_id=exec-1',
+    },
+    ...overrides,
+  };
+}
+
+describe('executionCaseSentence', () => {
+  it('says posted only with a receipt', () => {
+    const run = { status: 'SUCCEEDED', trigger_subject: '#482' };
+    expect(executionCaseSentence(run, 'PR reviewer')).to.equal(
+      'PR reviewer finished on #482'
+    );
+    expect(
+      executionCaseSentence(run, 'PR reviewer', { verified: true })
+    ).to.equal('PR reviewer posted a review on #482');
+    expect(executionCaseSentence({ status: 'FAILED' }, 'PR reviewer')).to.equal(
+      'PR reviewer could not finish'
+    );
+    expect(executionCaseSentence({ status: 'RUNNING' }, '')).to.equal(
+      'This run is running'
+    );
+  });
+});
+
+describe('FlowExecutionView in the new console', () => {
+  let fetchStub: sinon.SinonStub;
+  let stubs: sinon.SinonStub[] = [];
+  let retries = 0;
+
+  function stubFetch(exec: Record<string, unknown>, data: RunCase | number) {
+    retries = 0;
+    fetchStub = sinon
+      .stub(window, 'fetch')
+      .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const method = (init?.method || 'GET').toUpperCase();
+        if (url.endsWith('/api/v1/cases/run/exec-1'))
+          return typeof data === 'number'
+            ? json({ detail: 'x' }, data)
+            : json(data);
+        if (url.endsWith('/api/v1/flows/executions/exec-1') && method === 'GET')
+          return json(exec);
+        if (url.endsWith('/retry') && method === 'POST') {
+          retries++;
+          return json({ id: 'exec-2' });
+        }
+        if (url.includes('/logs') || url.includes('/gateway-events'))
+          return json({ logs: [], events: [], source: 'database' });
+        if (url.endsWith('/metrics'))
+          return json({
+            tool_calls: 4,
+            api_requests: 3,
+            token_usage: {},
+            estimated_cost: 0.04,
+          });
+        if (url.includes('/auth/users/me')) return json({ permissions: null });
+        return json({ detail: 'not stubbed' }, 404);
+      });
+  }
+
+  async function mount(): Promise<{
+    view: FlowExecutionView;
+    frame: WorkCase;
+  }> {
+    const view = await fixture<FlowExecutionView>(
+      html`<flow-execution-view executionId="exec-1"></flow-execution-view>`
+    );
+    await waitUntil(() => view.shadowRoot!.querySelector('work-case')?.heading);
+    const frame = view.shadowRoot!.querySelector('work-case')!;
+    await waitUntil(
+      () => !frame.loading || frame.error,
+      'run case did not load'
+    );
+    await frame.updateComplete;
+    return { view, frame };
+  }
+
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'test-access-token');
+    localStorage.setItem('refreshToken', 'test-refresh-token');
+    stubs = [
+      sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {}),
+      sinon.stub(unifiedWebSocketManager, 'onStateChange').returns(() => {}),
+    ];
+    setNewConsoleForTest(true);
+  });
+
+  afterEach(() => {
+    fetchStub?.restore();
+    stubs.forEach((stub) => stub.restore());
+    resetConsolePreferencesForTest();
+    localStorage.clear();
+    history.replaceState(null, '', '/');
+  });
+
+  it('reads a failed run with one chip, the run chain and Fix and run again', async () => {
+    stubFetch(execution(), runCase());
+    const { view, frame } = await mount();
+    expect(frame.heading).to.equal(
+      'PR reviewer could not finish on #482 Add idempotency keys'
+    );
+    expect(frame.chip).to.not.equal('');
+    expect(frame.chipTone).to.equal('bad');
+    expect(frame.steps.map((step) => step.label)).to.deep.equal([
+      'Triggered by',
+      'Flow',
+      'Rules evaluated',
+      'Calls',
+      'Result',
+      'Cost',
+    ]);
+    expect(frame.facts.join(' ')).to.include('est. $0.04');
+    const actions = view.shadowRoot!.querySelectorAll(
+      'work-case > [slot="actions"]'
+    );
+    expect(actions).to.have.length(1);
+    expect(actions[0]!.textContent!.trim()).to.equal('Fix and run again');
+    expect(
+      frame.shadowRoot!.querySelector('[data-step="cost"]')!.textContent
+    ).to.include('for this attempt');
+    expect(frame.tabs.map((tab) => tab.label)).to.include.members([
+      'Timeline',
+      'Output',
+      'Transcript',
+      'Logs',
+      'Input',
+    ]);
+  });
+
+  it('opens the repair sheet and runs again only on confirmation', async () => {
+    stubFetch(execution(), runCase());
+    const { view } = await mount();
+    view
+      .shadowRoot!.querySelector<HTMLElement>('work-case > [slot="actions"]')!
+      .click();
+    await waitUntil(() => view.shadowRoot!.querySelector('sl-dialog[open]'));
+    const dialog = view.shadowRoot!.querySelector('sl-dialog')!;
+    expect(dialog.textContent).to.include('The tracker sign-in expired.');
+    expect(dialog.textContent).to.include(
+      'Running again uses the original event'
+    );
+    expect(retries).to.equal(0);
+  });
+
+  it('marks a partial price and never says posted without a receipt', async () => {
+    stubFetch(
+      execution({ status: 'SUCCEEDED', error_message: null }),
+      runCase({
+        status: 'SUCCEEDED',
+        cost: { ...runCase().cost, partial: true, unpriced_requests: 2 },
+      })
+    );
+    const { frame } = await mount();
+    expect(frame.heading).to.equal(
+      'PR reviewer finished on #482 Add idempotency keys'
+    );
+    expect(frame.facts.join(' ')).to.include('(partial)');
+    expect(frame.shadowRoot!.textContent).to.include('2 requests unpriced');
+    expect(frame.shadowRoot!.textContent).to.include(
+      'Review delivery unconfirmed.'
+    );
+  });
+
+  it('links retry attempts both ways', async () => {
+    stubFetch(
+      execution(),
+      runCase({
+        attempts: [
+          ...runCase().attempts,
+          {
+            id: 'exec-0',
+            status: 'FAILED',
+            started_at: null,
+            ended_at: null,
+            estimated_cost: 0.03,
+            relation: 'retried',
+            href: '/console/runs/exec-0',
+          },
+          {
+            id: 'exec-2',
+            status: 'SUCCEEDED',
+            started_at: null,
+            ended_at: null,
+            estimated_cost: 0.05,
+            relation: 'retry',
+            href: '/console/runs/exec-2',
+          },
+        ],
+      })
+    );
+    const { view } = await mount();
+    const attempts = view.shadowRoot!.querySelector(
+      '[data-testid="case-attempts"]'
+    )!;
+    const hrefs = [...attempts.querySelectorAll('a')].map((a) =>
+      a.getAttribute('href')
+    );
+    expect(hrefs).to.deep.equal([
+      '/console/runs/exec-1',
+      '/console/runs/exec-0',
+      '/console/runs/exec-2',
+    ]);
+  });
+
+  it('opens the tab named in the link and keeps the choice in the address', async () => {
+    history.replaceState(null, '', '/console/runs/exec-1?tab=logs');
+    stubFetch(execution(), runCase());
+    const { view, frame } = await mount();
+    expect(frame.tab).to.equal('logs');
+    expect(frame.shadowRoot!.querySelector('.chain')).not.to.exist;
+    frame.dispatchEvent(
+      new CustomEvent('case-tab', {
+        detail: { tab: 'transcript' },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await view.updateComplete;
+    expect(new URL(location.href).searchParams.get('tab')).to.equal(
+      'transcript'
+    );
+  });
+
+  it('Inspect model reply opens the transcript', async () => {
+    history.replaceState(null, '', '/console/runs/exec-1?tab=timeline');
+    stubFetch(execution(), runCase());
+    const { view, frame } = await mount();
+    frame
+      .shadowRoot!.querySelector<HTMLElement>(
+        '[data-step="calls"] sl-button.inspect'
+      )!
+      .click();
+    await view.updateComplete;
+    expect(new URL(location.href).searchParams.get('tab')).to.equal(
+      'transcript'
+    );
+  });
+
+  it('offers Stop while running and says when nothing has reported yet', async () => {
+    stubFetch(
+      execution({ status: 'RUNNING', end_time: null, error_message: null }),
+      runCase({ status: 'RUNNING', can_stop: true, can_retry: false })
+    );
+    const { view, frame } = await mount();
+    const primary = view.shadowRoot!.querySelector(
+      'work-case > [slot="actions"]'
+    )!;
+    expect(primary.textContent!.trim()).to.equal('Stop');
+    expect(frame.heading).to.include('is running');
+  });
+
+  it('keeps the run when the case read fails', async () => {
+    stubFetch(execution(), 500);
+    const { frame } = await mount();
+    expect(frame.error).to.equal('Could not load run evidence.');
+    expect(frame.heading).to.include('PR reviewer');
+  });
+});
