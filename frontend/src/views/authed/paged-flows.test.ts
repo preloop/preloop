@@ -413,6 +413,39 @@ describe('Flows shared list behind the personal switch', () => {
     );
   });
 
+  it('restores the outer phone scroll as well as the table on Back', async () => {
+    await setViewport({ width: 390, height: 844 });
+    history.replaceState(null, '', '/console/flows');
+    const mountPage = () =>
+      fixture<HTMLElement>(html`
+        <main style="height: 450px; overflow-y: auto">
+          <flows-view
+            .consoleSession=${{ enabled: true, cache, permissions: null, transitioned: true }}
+          ></flows-view>
+        </main>
+      `);
+    const main = await mountPage();
+    const first = main.querySelector<FlowsView>('flows-view')!;
+    await waitUntil(() => !!list(first)?.rows.length);
+    const link = list(first)!.shadowRoot!.querySelector<HTMLAnchorElement>(
+      '[data-id="flow-2"] .name a'
+    )!;
+    link.addEventListener('click', (event) => event.preventDefault());
+    main.scrollTop = 191;
+    expect(main.scrollTop).to.equal(191);
+    link.click();
+    main.remove();
+    const back = await mountPage();
+    const restored = back.querySelector<FlowsView>('flows-view')!;
+    await waitUntil(() =>
+      list(restored)?.shadowRoot?.activeElement?.textContent?.includes(
+        'Review 2'
+      )
+    );
+    await nextFrame();
+    expect(back.scrollTop).to.equal(191);
+  });
+
   it('restores a scrolled and focused row after the old leaf disconnects', async () => {
     await setViewport({ width: 390, height: 800 });
     const first = await mount(cache);

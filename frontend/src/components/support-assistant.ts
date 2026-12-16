@@ -540,6 +540,11 @@ export class SupportAssistant extends LitElement {
       align-items: flex-end;
       gap: 0.5rem;
     }
+    /* Help and Find open this drawer in the new console. A second launcher
+       floats over the sticky form actions and the last visible table row. */
+    :host([above-navigation]) .launcher {
+      display: none;
+    }
     aside {
       max-width: 22rem;
       background: var(--sl-panel-background-color);

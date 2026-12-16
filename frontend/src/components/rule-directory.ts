@@ -1,3 +1,4 @@
+import './policy-proposals';
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
@@ -1065,6 +1066,19 @@ export class RuleDirectory extends LitElement {
         </div>
       </header>
       ${this.navigation()}
+      ${
+        this.kind === 'rules' && this.can('manage_policies')
+          ? keyed(
+              this.session.cache,
+              keyed(
+                new URL(this.address).searchParams.get('proposal'),
+                html`<policy-proposals
+                  @policy-applied=${this.changed}
+                ></policy-proposals>`
+              )
+            )
+          : nothing
+      }
       ${
         this.native && this.can('view_policies')
           ? html`<details @toggle=${this.toggleExceptions}>

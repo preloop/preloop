@@ -768,7 +768,14 @@ def _evaluate_rule_candidates(
                     user_id=user_id,
                     execution_id=execution_id,
                     correlation_id=correlation_id,
-                    extra_details=extra_details,
+                    extra_details={
+                        **(extra_details or {}),
+                        "rule_id": str(
+                            rule.get("id")
+                            if isinstance(rule, dict)
+                            else getattr(rule, "id", "")
+                        ),
+                    },
                 )
             rule_context = None
             if action == "require_approval":
@@ -975,7 +982,10 @@ def _evaluate_loaded_access_rules(
                         user_id=user_id,
                         execution_id=execution_id,
                         correlation_id=correlation_id,
-                        extra_details=extra_details,
+                        extra_details={
+                            **(extra_details or {}),
+                            "rule_id": str(rule.id),
+                        },
                     )
 
                 rule_context = _matched_rule_context(

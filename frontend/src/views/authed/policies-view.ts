@@ -68,6 +68,7 @@ import type {
   SensitiveDataPanel,
 } from '../../components/sensitive-data-panel';
 import '../../components/view-header';
+import '../../components/policy-proposals';
 import '../../components/permission-denied';
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
@@ -3842,6 +3843,7 @@ defaults:
 
       <div class="column-layout extra-wide">
         <div class="main-column">
+          ${this._canManagePolicies ? html`<policy-proposals @policy-applied=${() => this.loadData()}></policy-proposals>` : nothing}
           ${
             this._error
               ? html`

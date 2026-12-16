@@ -254,6 +254,39 @@ describe('Inbox, the routed queue', () => {
     expect(body.textContent).to.contain('Snooze 7 days');
   });
 
+  it('keeps policy reviews separate from approval counts and selection', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'current',
+      account: 'team',
+      person: 'member',
+      effectivePerson: 'member',
+      accessRevision: '1',
+    });
+    setConsoleSession({
+      enabled: true,
+      cache,
+      permissions: ['view_approvals', 'manage_policies'],
+    });
+    try {
+      const view = await mount('/console/inbox/approvals');
+      await ready(view);
+      const proposals = () => root(view).querySelector('policy-proposals');
+      expect(proposals()).to.exist;
+      expect(
+        requests.filter((u) => u.pathname.endsWith('/policies/proposals'))
+      ).to.have.length(1);
+      expect(view['counts']?.waiting).to.equal(3);
+      const history = await mount('/console/inbox', '?state=decided');
+      await ready(history);
+      expect(root(history).querySelector('policy-proposals')).to.equal(null);
+      cache.dispose();
+      await view.updateComplete;
+      expect(proposals()).to.equal(null);
+    } finally {
+      setConsoleSession(null);
+    }
+  });
+
   it('never publishes a search or Decided count over the current scoped badge', async () => {
     const cache = new ConsoleReadCache({
       scope: 'current',

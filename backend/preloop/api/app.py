@@ -1646,7 +1646,9 @@ def _register_control_plane_routes(
         tags=["Policies"],
         dependencies=[Depends(get_current_active_user)],
     )
-    from preloop.api.endpoints import policy_classifiers
+    from preloop.api.endpoints import policy_classifiers, policy_proposals
+
+    app.include_router(policy_proposals.router, prefix="/api/v1", tags=["Policies"])
 
     app.include_router(
         policy_classifiers.router,

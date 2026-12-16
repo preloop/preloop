@@ -105,6 +105,10 @@ class TestListAllTools:
         }
         assert default_disabled == {
             "search_audit_log",
+            "propose_policy_change",
+            "simulate_policy",
+            "get_policy_proposal",
+            "list_policy_proposals",
             "export_policy",
             "estimate_compliance",
             "improve_compliance",

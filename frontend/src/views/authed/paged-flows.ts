@@ -40,7 +40,12 @@ import { unifiedWebSocketManager } from '../../services/unified-websocket-manage
 import { formatRelativeTime } from '../../utils/date';
 
 import type { ExecutionSubjectSource } from '../../utils/execution-subject';
-import { flowListVisit, type FlowListSession } from './flows-route';
+import { scrollerOf } from './grouped-list';
+import {
+  flowListVisit,
+  rememberFlow,
+  type FlowListSession,
+} from './flows-route';
 
 const flows = REST_API_PREFIX + '/flows';
 const affected = ['flows', 'flows.count', 'flow.summary', 'home'];
@@ -50,9 +55,11 @@ export interface FlowQuery {
   sort: string[];
 }
 
+type FlowAnchor = ListAnchor & { pageScroll?: number };
+
 const anchors = new WeakMap<
   ConsoleReadCache,
-  { anchor?: ListAnchor; query: FlowQuery; since?: string; visit?: string }
+  { anchor?: FlowAnchor; query: FlowQuery; since?: string; visit?: string }
 >();
 const initial: FlowQuery = {
   filters: { query: '', presets: [], statuses: [] },
@@ -375,7 +382,14 @@ export class PagedFlows {
     });
   }
 
-  private restoreAnchor?: ListAnchor;
+  private restoreAnchor?: FlowAnchor;
+  private pageScroll?: number;
+
+  rememberRow(id: string, event: MouseEvent | KeyboardEvent): void {
+    // The shell scrolls independently of the table and detaches before disconnect.
+    this.pageScroll = scrollerOf(this.host).scrollTop;
+    rememberFlow(this.cache, id, event);
+  }
 
   private restoreList(): void {
     const anchor = this.restoreAnchor;
@@ -387,6 +401,14 @@ export class PagedFlows {
       await list.updateComplete;
       if (!this.connected || !list.isConnected) return;
       await list.restore(anchor);
+      if (
+        anchor.pageScroll !== undefined &&
+        this.connected &&
+        this.allowed &&
+        this.list === list &&
+        list.isConnected
+      )
+        scrollerOf(this.host).scrollTop = anchor.pageScroll;
     });
   }
 
@@ -396,7 +418,7 @@ export class PagedFlows {
     const anchor = this.list?.anchor();
     if ((anchor || this.grouped) && this.allowed)
       anchors.set(this.cache, {
-        anchor,
+        anchor: anchor && { ...anchor, pageScroll: this.pageScroll },
         query: this.query,
         since: this.groupSince,
         visit: this.visit,

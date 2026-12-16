@@ -1,3 +1,4 @@
+import '../../components/policy-proposals';
 import '../../components/access-request-dialog';
 import type { AccessLaunch } from '../../components/access-request-dialog';
 import {
@@ -1995,6 +1996,14 @@ export class InboxView extends LitElement {
               ?native-warning=${native}
             ></inbox-summary>`
           : html`<inbox-summary mode="decided"></inbox-summary>`
+      }
+      ${
+        waiting &&
+        this.filters.kind === 'approvals' &&
+        this.permissions !== undefined &&
+        hasPermission(this.permissions, 'manage_policies')
+          ? html`<policy-proposals></policy-proposals>`
+          : nothing
       }
       ${this.renderFinding()} ${this.renderFilters()}
       ${

@@ -506,6 +506,8 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
         resource_type: Optional[str] = None,
         resource_id: Optional[str] = None,
         decision: str | None = None,
+        matched_rule: str | None = None,
+        tool: str | None = None,
         caller: str | None = None,
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
@@ -539,6 +541,27 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
         account_id_str = str(account_id) if isinstance(account_id, UUID) else account_id
         query = db.query(AuditLog).filter(AuditLog.account_id == account_id_str)
 
+        if tool:
+            query = query.filter(
+                AuditLog.resource_id == tool,
+                AuditLog.resource_type.in_(("tool", "policy")),
+            )
+        if matched_rule:
+            query = query.filter(
+                or_(
+                    *(
+                        AuditLog.details[key].astext == matched_rule
+                        for key in (
+                            "rule_matched",
+                            "rule_description",
+                            "rule_id",
+                            "matched_rule_id",
+                            "tool_set_rule",
+                            "condition_matched",
+                        )
+                    )
+                )
+            )
         if decision:
             query = query.filter(
                 or_(

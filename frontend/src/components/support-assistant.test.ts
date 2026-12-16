@@ -115,9 +115,18 @@ describe('Cloud support widget', () => {
       setNewConsoleForTest(true);
       const el = await view();
       expect(el.hasAttribute('above-navigation')).to.equal(true);
+      const launcher = el.shadowRoot!.querySelector('.launcher')!;
+      expect(launcher.getClientRects().length).to.equal(0);
+      window.dispatchEvent(new Event('preloop-open-support'));
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('sl-drawer')!.open).to.equal(true);
+      expect(
+        stub.getCalls().some((call) => call.args[1]?.method === 'POST')
+      ).to.equal(false);
       setNewConsoleForTest(false);
       await el.updateComplete;
       expect(el.hasAttribute('above-navigation')).to.equal(false);
+      expect(launcher.getClientRects().length).to.equal(1);
     } finally {
       history.replaceState(null, '', original);
       resetConsolePreferencesForTest();
