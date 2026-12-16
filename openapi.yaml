@@ -11702,6 +11702,62 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/work/trackers/{tracker_id}/hooks:
+    post:
+      tags:
+      - Trackers
+      summary: Check Missing Hooks
+      description: 'Check up to ten visible repositories that have no registration
+        on record.
+
+
+        Verified, registered, provider-managed, manual and refused hooks are left
+
+        alone. The caller pages with ``after`` so each repository is checked at
+
+        most once per pass. A provider failure stops the batch and reports what
+
+        was checked; nothing claims delivery.'
+      operationId: check_missing_hooks_api_v1_work_trackers__tracker_id__hooks_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: tracker_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Tracker Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MissingHookCheck'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Check Missing Hooks Api V1 Work Trackers  Tracker
+                  Id  Hooks Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/work/installations/{installation_id}/projects:
     get:
       tags:
@@ -86425,6 +86481,17 @@ components:
       - recovery_codes_remaining
       title: MfaStatus
       description: Non-sensitive factor state.
+    MissingHookCheck:
+      properties:
+        after:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: After
+      type: object
+      title: MissingHookCheck
+      description: Continue a check of missing hooks after the last handled repository.
     MobileDeviceRegistration:
       properties:
         platform:
