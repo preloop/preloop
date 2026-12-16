@@ -56,9 +56,9 @@ def test_complete_inventory(openapi: dict[str, Any]) -> None:
     assert catalogue.version == 2
     assert len({a.id for a in catalogue.actions}) == 60
     assert Counter(a.status for a in catalogue.actions) == {
-        "existing": 55,
+        "existing": 56,
         "plugin-client": 3,
-        "new": 2,
+        "new": 1,
     }
     for action in catalogue.actions:
         assert action.phrases and action.sources and action.preview.sentence
@@ -91,13 +91,12 @@ def test_endpoint_is_filtered_and_private(
     assert data["visibility_revision"]
     assert data["version"] == 2
     ids = {action["id"] for action in data["actions"]}
-    assert {"flow.pause", "budget.set", "tracker.connect"} <= ids
+    assert {"access.request", "flow.pause", "budget.set", "tracker.connect"} <= ids
     assert not ids.intersection(
         {
             "role.assign",
             "price.edit",
             "subaccount.create",
-            "access.request",
             "report.schedule",
             "flow.retire",
             "flow.restore",
@@ -231,7 +230,6 @@ def installed(binding: ActionBinding, fields: list[str], key: str) -> dict[str, 
             ],
         ),
         ("subaccount.create", "account_hierarchy", ["name"]),
-        ("access.request", None, ["target", "reason"]),
         (
             "report.schedule",
             None,

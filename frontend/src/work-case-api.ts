@@ -85,6 +85,7 @@ export interface ApprovalCase {
     summary: string | null;
   };
   own_refusal: boolean;
+  access_request_state?: string | null;
   rule_draft: {
     tool_name: string;
     server_name: string | null;

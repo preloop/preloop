@@ -19,14 +19,14 @@ const access: InboxRow = {
   decided_at: null,
   revision: 'r1',
   eligible: true,
-  title: 'Jane Doe asks to use Cloudflare',
+  title: 'Member asks to use Lookup',
   detail: 'Support tools · Member',
   evidence: {
     request_id: 'req-7',
-    person: 'Jane Doe',
+    person: 'Member',
     role: 'Member',
     tool_set: 'Support tools',
-    requested: 'Cloudflare',
+    requested: 'Lookup',
     reason: 'Customer asked for a cache purge',
     refused_case_id: 'case-3',
   },
@@ -42,14 +42,26 @@ function json(data: unknown): Response {
 }
 
 describe('inbox-access', () => {
+  it('opens the exact decided request without exposing its contents or offering a decision', async () => {
+    const row = { ...access, eligible: false, state: 'decided' as const };
+    const el = await fixture<InboxAccess>(
+      html`<inbox-access .row=${row}></inbox-access>`
+    );
+    expect(el.shadowRoot!.querySelector('a')?.getAttribute('href')).to.equal(
+      '/console/people/access?status=req-7'
+    );
+    expect(el.shadowRoot!.querySelector('sl-button')).not.to.exist;
+    expect(el.shadowRoot!.textContent).not.to.include('Lookup');
+  });
+
   it('names the person, the change and its consequence, then hands off', async () => {
     const el = await fixture<InboxAccess>(
       html`<inbox-access .row=${access}></inbox-access>`
     );
     const text = el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
-    expect(text).to.contain('Jane Doe · Member · Support tools');
+    expect(text).to.contain('Member · Member · Support tools');
     expect(text).to.contain(
-      'Jane Doe will be able to use Cloudflare with their own sign-in under the shared rules.'
+      'Review whether Member can use Lookup under the shared rules.'
     );
     expect(el.shadowRoot!.querySelector('a')!.getAttribute('href')).to.equal(
       '/console/approvals/case-3'

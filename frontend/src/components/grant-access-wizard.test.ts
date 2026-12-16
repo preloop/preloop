@@ -1,6 +1,10 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import {
+  setNewConsoleForTest,
+  resetConsolePreferencesForTest,
+} from '../utils/console-preferences';
+import {
   applyGrant,
   emptyDraft,
   planSteps,
@@ -103,6 +107,14 @@ function stubApi(fail: Record<string, number> = {}): Call[] {
         assignments: [],
         unknowns: [],
       });
+    if (path === '/access-bindings/preview')
+      return json({
+        revision: 'checked',
+        current: 'Original',
+        current_id: 'old',
+        proposed: 'Support',
+      });
+    if (path === '/effective-access/samples') return json({ samples: [] });
     if (path === '/tool-sets/callers')
       return json([
         {
@@ -416,6 +428,8 @@ describe('Grant access wizard', () => {
     localStorage.removeItem('accessToken');
   });
 
+  afterEach(() => resetConsolePreferencesForTest());
+
   const mount = () =>
     fixture<GrantAccessWizard>(
       html`<grant-access-wizard
@@ -454,6 +468,63 @@ describe('Grant access wizard', () => {
     button(el, label)!.click();
     await el.updateComplete;
   };
+
+  it('requires a new comparison on stale assignments before adding a role', async () => {
+    setNewConsoleForTest(true);
+    const calls = stubApi({ 'PUT /tool-sets/principals/users/u-1': 409 });
+    const el = await mount();
+    await loaded(el);
+    await go(el, 'Next');
+    await go(el, 'Next');
+    await choose(el, 'Member', 'u-1');
+    await choose(el, 'Role', 'r-dev');
+    await go(el, 'Next');
+    await waitUntil(
+      () =>
+        el.shadowRoot!.querySelector('what-this-allows') &&
+        !(button(el, 'Apply') as HTMLButtonElement)?.disabled
+    );
+    await go(el, 'Apply');
+    await waitUntil(() => !!button(el, 'Review again'));
+    expect(calls.find((c) => c.method === 'PUT')?.body).to.deep.equal({
+      tool_set_id: 'set-1',
+      revision: 'checked',
+    });
+    expect(calls.some((c) => c.path.endsWith('/u-1/roles'))).to.be.false;
+    expect(el.shadowRoot!.querySelector('what-this-allows')).not.to.exist;
+    await go(el, 'Review again');
+    await waitUntil(() => !!el.shadowRoot!.querySelector('what-this-allows'));
+    expect(calls.filter((c) => c.path.endsWith('/preview'))).to.have.length(2);
+    expect(calls.filter((c) => c.method === 'PUT')).to.have.length(1);
+  });
+
+  it('sends the exact invitation scope shown in the shared preview', async () => {
+    setNewConsoleForTest(true);
+    const calls = stubApi();
+    const el = await mount();
+    await loaded(el);
+    await go(el, 'Next');
+    await go(el, 'Next');
+    await choose(el, 'Invite email', 'invite@example.com');
+    await choose(el, 'Role', 'r-dev');
+    await go(el, 'Next');
+    await waitUntil(
+      () =>
+        el.shadowRoot!.querySelector('what-this-allows') &&
+        !(button(el, 'Apply') as HTMLButtonElement)?.disabled
+    );
+    expect(
+      calls.find((c) => c.path.endsWith('/samples'))?.body?.invitee
+    ).to.deep.equal({ tool_set_id: 'set-1', team_ids: [] });
+    await go(el, 'Apply');
+    await waitUntil(() =>
+      el.shadowRoot!.textContent!.includes('apply on acceptance')
+    );
+    expect(calls.find((c) => c.path === '/invitations')?.body).to.deep.include({
+      tool_set_id: 'set-1',
+    });
+    expect(calls.some((c) => c.method === 'PUT')).to.be.false;
+  });
 
   it('walks the agent journey, shows the secret once with a copyable endpoint', async () => {
     const calls = stubApi();
@@ -570,9 +641,14 @@ describe('Grant access wizard', () => {
       await choose(el, 'Member', 'u-1');
       await choose(el, 'Role', 'r-dev');
       await go(el, 'Next');
-      const blocks = el.shadowRoot!.querySelectorAll(
-        'effective-access-preview'
+      await waitUntil(() =>
+        el
+          .shadowRoot!.querySelector('what-this-allows')
+          ?.shadowRoot?.querySelector('effective-access-preview')
       );
+      const blocks = el
+        .shadowRoot!.querySelector('what-this-allows')!
+        .shadowRoot!.querySelectorAll('effective-access-preview');
       expect(blocks.length).to.equal(1);
       const root = blocks[0].shadowRoot!;
       root.querySelector('sl-button')!.click();
@@ -587,7 +663,14 @@ describe('Grant access wizard', () => {
       item.dispatchEvent(new Event('input'));
       root.querySelector('form')!.requestSubmit();
       await waitUntil(() => root.querySelector('.result'));
-      const checks = calls.filter((c) => c.method === 'POST');
+      const posts = calls.filter((c) => c.method === 'POST');
+      expect(posts.map((c) => c.path)).to.deep.equal([
+        '/access-bindings/preview',
+        '/effective-access/samples',
+        '/effective-access/preview',
+        '/effective-access/preview',
+      ]);
+      const checks = posts.slice(2);
       expect(checks.length).to.equal(2);
       for (const check of checks) {
         expect(check.path).to.equal('/effective-access/preview');

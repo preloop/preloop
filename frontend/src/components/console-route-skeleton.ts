@@ -1,4 +1,4 @@
-import { navigateConsoleOutlet } from '../console-transition';
+import { navigateConsoleOutlet, pressConsoleLink } from '../console-transition';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import type { LoadingRenderer } from '../router';
@@ -78,7 +78,7 @@ export class ConsoleRouteSkeleton extends LitElement {
       ${
         tabs?.length
           ? html`<nav aria-label=${heading}>
-              ${tabs.map((tab) => html`<a href=${tab.href} aria-current=${tab.label === current ? 'page' : 'false'}>${tab.label}</a>`)}
+              ${tabs.map((tab) => html`<a href=${tab.href} @pointerdown=${pressConsoleLink} aria-current=${tab.label === current ? 'page' : 'false'}>${tab.label}</a>`)}
             </nav>`
           : nothing
       }
@@ -238,6 +238,9 @@ export class ConsoleRouteSkeleton extends LitElement {
         color: var(--console-meta-color);
         min-width: var(--hit);
         border-bottom: 2px solid transparent;
+      }
+      nav a.pending {
+        background: var(--console-hover-tint);
       }
       nav a[aria-current='page'] {
         color: var(--console-body-color);

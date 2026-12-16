@@ -80,6 +80,13 @@ describe('ConsoleRouteSkeleton', () => {
       const root = pending.shadowRoot!;
       expect(root.querySelector('h1')!.textContent).to.equal('Runs');
       expect(root.querySelector('nav')!.textContent).to.include('Runs');
+      const link = root.querySelector('nav a')!;
+      link.dispatchEvent(
+        new PointerEvent('pointerdown', { pointerType: 'touch' })
+      );
+      expect(link.classList.contains('pending')).to.be.true;
+      link.dispatchEvent(new PointerEvent('pointercancel'));
+      expect(link.classList.contains('pending')).to.be.false;
       expect(root.querySelector('.count')!.textContent?.trim()).to.equal('');
       expect(root.querySelector('section')!.getAttribute('aria-busy')).to.equal(
         'true'

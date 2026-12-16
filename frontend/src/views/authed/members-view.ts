@@ -484,17 +484,18 @@ export class MembersView extends LitElement {
     if (row.kind !== 'member' || !this.session) return undefined;
     return warmOnIntent({
       cache: this.session.cache,
-      allowed: () => this.allowed,
+      allowed: () =>
+        this.allowed &&
+        hasPermission(this.session?.permissions, 'manage_account'),
       load: consoleRouteLoaders['user-detail-view'],
-      query: { resource: 'person.summary', filters: { id: row.personId } },
+      query: { resource: 'person-access', filters: { id: row.personId } },
       summary: async (signal) => {
         const response = await fetchWithAuth(
-          `${REST_API_PREFIX}/users/${row.personId}`,
+          `${REST_API_PREFIX}/person-access/${row.personId}`,
           { signal, passive: true }
         );
         if (!response.ok) throw new ApiError('', response.status);
-        const user = await response.json();
-        return { id: user.id, name: user.full_name ?? user.username };
+        return response.json();
       },
     });
   }
