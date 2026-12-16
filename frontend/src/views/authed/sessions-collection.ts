@@ -55,6 +55,7 @@ import '../../components/session-views';
 import '../../components/new-runner-session-dialog';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { sessionControls } from '../../styles/session-controls';
+import { pageTitle } from '../../utils/page-title';
 
 const all: Criteria = { query: '', filters: { version: 2 } };
 interface Visit {
@@ -217,6 +218,13 @@ export class SessionsCollection extends LitElement {
     event.preventDefault();
     this.renderRoot.querySelector('input')?.focus();
   };
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    // This page draws its own heading rather than view-header, so it names
+    // the tab itself; otherwise the tab keeps the marketing default.
+    document.title = pageTitle('Sessions');
+  }
 
   private reset(): void {
     window.removeEventListener('keydown', this.shortcut);

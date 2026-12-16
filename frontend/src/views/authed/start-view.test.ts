@@ -85,6 +85,12 @@ describe('Start: What should Preloop do first?', () => {
     invalidateApiCaches();
   });
 
+  it('names the browser tab after the page, not the marketing default', async () => {
+    document.title = 'Marketing default';
+    await mount();
+    expect(document.title).to.match(/^Start( · .+)?$/);
+  });
+
   it('shows exactly the five cards with their needs and exclusions', async () => {
     const view = await mount();
     const shown = cards(view).map((card) => ({
