@@ -579,9 +579,29 @@ export class RecordsView extends LitElement {
           .toLowerCase()
           .includes(this.query.toLowerCase())
     );
-    const loading =
-      (this.canPolicies && !this.retention && !this.errors.retention) ||
-      (this.canAudit && !this.keys && !this.errors.keys);
+    const loadingRetention =
+      this.canPolicies && !this.retention && !this.errors.retention;
+    const loadingKeys = this.canAudit && !this.keys && !this.errors.keys;
+    const loading = loadingRetention || loadingKeys;
+    // Keep independently fetched rows in their own slots so an early key
+    // stays in place and retains focus when the retention classes arrive.
+    const placeholder = html`<div
+      class="class-row"
+      aria-hidden="true"
+      data-skeleton-row
+    >
+      <span class="stroke"></span><span class="stroke"></span
+      ><span class="stroke"></span>
+    </div>`;
+    const renderRow = (row: (typeof rows)[number]) =>
+      html`<button
+        class="class-row"
+        @click=${() => this.selectPanel(row.panel)}
+      >
+        <span>${row.name}</span>
+        ${badge(row.state, ['Verified', 'Active'].includes(row.state) ? 'success' : 'neutral')}
+        <span class="meta">${row.detail}</span>
+      </button>`;
     return html`<view-header
         headerText="Records"
         width="wide"
@@ -675,8 +695,8 @@ export class RecordsView extends LitElement {
                       <span>Record class</span><span>State</span
                       ><span>Details</span>
                     </div>
-                    ${visible.map((row) => html`<button class="class-row" @click=${() => this.selectPanel(row.panel)}><span>${row.name}</span>${badge(row.state, ['Verified', 'Active'].includes(row.state) ? 'success' : 'neutral')}<span class="meta">${row.detail}</span></button>`)}
-                    ${loading ? Array.from({ length: 5 }, () => html`<div class="class-row" aria-hidden="true" data-skeleton-row><span class="stroke"></span><span class="stroke"></span><span class="stroke"></span></div>`) : nothing}
+                    ${loadingRetention ? Object.keys(names).map(() => placeholder) : visible.filter((row) => row.panel !== 'signing-keys').map(renderRow)}
+                    ${loadingKeys ? placeholder : visible.filter((row) => row.panel === 'signing-keys').map(renderRow)}
                   </section>`
                 : html`<p>
                     No records match.

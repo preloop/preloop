@@ -1093,6 +1093,28 @@ describe('console frame in the shell', () => {
     );
   });
 
+  it('keeps Find in place as the account name arrives', async () => {
+    await setViewport({ width: 1440, height: 900 });
+    choice = true;
+    const details = Promise.withResolvers<Response>();
+    fetchStub
+      .withArgs(
+        sinon.match((url: unknown) => String(url).endsWith('/account/details'))
+      )
+      .returns(details.promise);
+    const el = await mount();
+    const root = el.shadowRoot!;
+    const find = () => root.querySelector('console-find-dialog');
+    await waitUntil(() => !!find()?.getBoundingClientRect().width);
+    const before = find()!.getBoundingClientRect().left;
+    const name = 'Example organization with a long account name';
+    details.resolve(json({ id: 'account-1', organization_name: name }));
+    await waitUntil(() =>
+      root.querySelector('.frame-account')?.textContent?.includes(name)
+    );
+    expect(find()!.getBoundingClientRect().left).to.equal(before);
+  });
+
   it('shows the account name in the new top bar with a single membership', async () => {
     choice = true;
     const el = await mount();

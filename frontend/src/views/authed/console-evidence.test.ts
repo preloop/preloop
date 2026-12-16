@@ -146,6 +146,55 @@ describe('Audit evidence in the new console', () => {
     expect(root.textContent).to.contain('180 days');
   });
 
+  for (const first of ['keys', 'retention']) {
+    it(`keeps Records rows in place with ${first} first`, async () => {
+      const keys = sinon.promise<Response>();
+      const retention = sinon.promise<Response>();
+      fetchStub.callsFake(async (url) => {
+        if (String(url).endsWith('/signing/keys')) return keys;
+        if (String(url).endsWith('/retention/settings')) return retention;
+        return reply({});
+      });
+      const view = await fixture(html`<records-view></records-view>`);
+      const root = view.shadowRoot!;
+      const slots = () => [...root.querySelectorAll('.class-row:not(.labels)')];
+      const positions = () =>
+        slots().map((row) => row.getBoundingClientRect().top);
+      const initial = positions();
+      expect(initial).to.have.length(6);
+      const loadKeys = () => keys.resolve(reply({ keys: [] }));
+      const loadRetention = () =>
+        retention.resolve(
+          reply({
+            classes: [
+              'audit',
+              'approvals',
+              'evidence',
+              'runtime_sessions',
+              'usage',
+            ].map((record_class) => ({ record_class, days: 180 })),
+          })
+        );
+      const [loadFirst, loadRest] =
+        first === 'keys'
+          ? [loadKeys, loadRetention]
+          : [loadRetention, loadKeys];
+      loadFirst();
+      await waitUntil(() => !!root.querySelector('button.class-row'));
+      expect(positions()).to.eql(initial);
+      const ready = root.querySelector<HTMLButtonElement>('button.class-row')!;
+      expect(ready.textContent).to.contain(
+        first === 'keys' ? 'Signing keys' : 'Audit events'
+      );
+      ready.focus();
+      loadRest();
+      await waitUntil(() => !root.querySelector('[data-skeleton-row]'));
+      expect(positions()).to.eql(initial);
+      expect(root.activeElement === ready).to.be.true;
+      expect(slots()[5].textContent).to.contain('Signing keys');
+    });
+  }
+
   it('builds the export form on demand and returns focus on close', async () => {
     const view = await fixture<AuditView>(html`<audit-view></audit-view>`);
     await waitUntil(() => !!table(view)?.querySelector('.name a'));
