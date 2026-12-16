@@ -4,6 +4,7 @@ import { installSupportAssistant } from '../support-loader';
 import { runtimeSessionPathRedirect } from '../utils/runtime-session-route';
 import { isNewConsole } from '../utils/console-preferences';
 import { consoleHref, withConsoleAliases } from '../console-route-aliases';
+import { inboxRoutes } from '../console-inbox-item';
 import { consumeLoginReturn } from '../utils/login-return';
 import { releaseBlogFallback } from '../release-blog';
 import { LitElement, html, css } from 'lit';
@@ -722,7 +723,10 @@ export class LitApp extends LitElement {
         // Today's pages, then each again at its path in the new navigation
         // (prepended, so the local wildcard stays last). One parent, one
         // registry: both frames route through the same children.
-        children: withConsoleAliases(consoleChildRoutes()),
+        children: [
+          ...inboxRoutes(),
+          ...withConsoleAliases(consoleChildRoutes()),
+        ],
       },
       // Must stay last: Vaadin Router matches in order, so a catch-all above
       // any real route would swallow it.

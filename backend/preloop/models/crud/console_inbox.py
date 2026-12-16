@@ -24,6 +24,7 @@ from preloop.models import models
 from preloop.models.crud.approval_request import crud_approval_request
 from preloop.models.crud.attention_dismissal import crud_attention_dismissal
 from preloop.models.models.budget import BudgetPeriod
+from preloop.models.schemas.approval_request import approval_question_context
 from preloop.models.crud.budget import (
     crud_budget_spend,
     get_period_start,
@@ -250,6 +251,12 @@ def _voted(user: models.User) -> Any:
     return models.ApprovalRequest.responses.contains([{"user_id": str(user.id)}])
 
 
+def _is_question() -> Any:
+    """Questions and handed items, as the approvals list classifies them."""
+    model = models.ApprovalRequest
+    return or_(model.item_kind.is_not(None), model.tool_name == "ask_user")
+
+
 def _approvals_query(
     db: Session,
     user: models.User,
@@ -298,9 +305,9 @@ def _approvals_query(
                 func.coalesce(model.resolved_at, model.requested_at) >= _naive(since)
             )
     if kind == "approvals":
-        query = query.filter(model.item_kind.is_(None))
+        query = query.filter(~_is_question())
     elif kind == "questions":
-        query = query.filter(model.item_kind.is_not(None))
+        query = query.filter(_is_question())
     return query
 
 
@@ -319,7 +326,9 @@ def _approval_entry(
         row.api_key_id is not None
         and getattr(row, "_inbox_own", False)  # set by the page reader
     )
-    kind = "questions" if row.item_kind else "approvals"
+    asked = approval_question_context(row.tool_name, row.tool_args)
+    question = bool(row.item_kind) or row.tool_name == "ask_user"
+    kind = "questions" if question else "approvals"
     expires = _aware(row.expires_at)
     expired = row.status == "pending" and expires is not None and expires <= now
     status = "expired" if expired else row.status
@@ -361,8 +370,12 @@ def _approval_entry(
         "my_vote": None if mine is None else bool(mine.get("approved")),
         "status": status,
         "item_kind": row.item_kind,
-        "question": row.summary if row.item_kind else None,
-        "options": (row.tool_args or {}).get("options") if row.item_kind else None,
+        "question": (asked["question"] or row.summary) if question else None,
+        "options": asked["question_options"],
+        "allow_free_text": asked["allow_free_text"],
+        "question_schema": asked["question_schema"],
+        "question_items": asked["question_items"],
+        "has_answer_form": asked["has_answer_form"],
         "comment": row.approver_comment,
         "decided_by_ai": row.decided_by_ai,
         "runtime_session_id": str(row.runtime_session_id)
@@ -857,7 +870,7 @@ def read_counts(
         model = models.ApprovalRequest
         rows = (
             waiting_query.with_entities(
-                model.item_kind.is_not(None).label("question"),
+                _is_question().label("question"),
                 _own(user).label("own"),
                 func.count(model.id),
             )

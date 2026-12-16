@@ -1,0 +1,1005 @@
+import {
+  css,
+  html,
+  LitElement,
+  nothing,
+  unsafeCSS,
+  type PropertyValues,
+} from 'lit';
+import { customElement, property, state } from 'lit/decorators.js';
+import '@shoelace-style/shoelace/dist/components/badge/badge.js';
+import '@shoelace-style/shoelace/dist/components/button/button.js';
+import '@shoelace-style/shoelace/dist/components/icon/icon.js';
+import { dismissAttentionItem, restoreAttentionItem } from '../../api';
+import '../../components/inbox-access';
+import '../../components/inbox-decision';
+import { decisionChip, timeLeft } from '../../components/inbox-decision';
+import '../../components/inbox-discovery';
+import { skeletonStroke } from '../../components/console-route-skeleton';
+import {
+  INBOX_CHANGED_EVENT,
+  INBOX_KINDS,
+  INBOX_RANGES,
+  inboxFilters,
+  inboxHref,
+  matchedCount,
+  readDismissed,
+  readInboxCounts,
+  readInboxPage,
+  refreshInboxCount,
+  type DismissedRow,
+  type InboxCounts,
+  type InboxFilters,
+  type InboxKind,
+  type InboxRange,
+  type InboxRow,
+} from '../../console-inbox-item';
+import {
+  CONSOLE_PAGE_SIZE,
+  ConsolePager,
+  type CursorSource,
+} from '../../console-paging';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { currentConsoleSession } from '../../console-session';
+import { enterConsolePage } from '../../console-transition';
+import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
+import consoleStyles from '../../styles/console-styles.css?inline';
+import { reducedMotionStyles } from '../../styles/reduced-motion';
+import { formatLocalDateTime, formatRelativeTime } from '../../utils/date';
+
+/** Icons the mock uses per kind, from the product's icon set. */
+const KIND_ICON: Record<InboxKind, string> = {
+  approvals: 'shield',
+  questions: 'chat-left-text',
+  access: 'key',
+  discoveries: 'eye',
+  failures: 'exclamation-triangle',
+  limits: 'speedometer2',
+  assignments: 'arrow-right-circle',
+};
+
+const LIVE_TOPICS = [
+  'approvals',
+  'managed_agents',
+  'flow_executions',
+  'budget_health',
+];
+
+/** A pinned-view writer registered by the Home slice. */
+export type InboxPinHandler = (view: {
+  name: string;
+  href: string;
+  filters: InboxFilters;
+}) => Promise<void> | void;
+let pinHandler: InboxPinHandler | null = null;
+/** Let the pinned-views owner offer Pin view here without a hard import. */
+export function registerInboxPinHandler(handler: InboxPinHandler | null): void {
+  pinHandler = handler;
+}
+
+/** A readable name for a filtered Inbox, for Pin view. */
+export function inboxViewName(filters: InboxFilters): string {
+  const kind = INBOX_KINDS.find(([key]) => key === filters.kind)?.[1];
+  const parts = [filters.state === 'decided' ? 'Decided' : 'Waiting'];
+  if (kind) parts.push(kind.toLowerCase());
+  if (filters.range !== '30d') parts.push(filters.range);
+  return `Inbox: ${parts.join(', ')}`;
+}
+
+function rowSource(filters: InboxFilters): CursorSource<InboxRow> {
+  return {
+    async page(cursor, limit, signal) {
+      const page = await readInboxPage(filters, cursor, limit, signal);
+      return { items: page.items, nextCursor: page.next_cursor };
+    },
+    async count(signal) {
+      const counts = await readInboxCounts(filters, signal);
+      const matched = matchedCount(counts, filters);
+      return { matched, total: matched };
+    },
+  };
+}
+
+/** The right-hand fact of a closed row: deadline, age or decision. */
+function rowMeta(row: InboxRow): unknown {
+  if (row.state === 'decided') {
+    const status = String((row.evidence as { status?: string }).status ?? '');
+    return decisionChip(status);
+  }
+  if ((row.evidence as { own?: boolean }).own)
+    return html`<sl-badge class="chip" variant="neutral" pill
+      >Waiting on others</sl-badge
+    >`;
+  const left = timeLeft(row.deadline);
+  if (left) return html`<span class="when">${left}</span>`;
+  const at = row.requested_at;
+  return at
+    ? html`<time class="when" datetime=${at} title=${formatLocalDateTime(at)}
+        >${formatRelativeTime(at)}</time
+      >`
+    : nothing;
+}
+
+/**
+ * Inbox: the routed queue with Waiting and Decided.
+ *
+ * Same authorization, order, counts and decision state as Needs you on Home
+ * and the navigation badge, all from `GET /console/inbox`. The first page
+ * paints from the scoped cache and refreshes; rows page by 50 with counts
+ * from their own read.
+ */
+@customElement('inbox-view')
+export class InboxView extends LitElement {
+  /** Tests and the frame may pass a location; otherwise window.location. */
+  @property({ attribute: false }) location?: {
+    pathname: string;
+    search: string;
+  };
+
+  @state() private filters: InboxFilters = inboxFilters('/console/inbox', '');
+  @state() private counts?: InboxCounts;
+  @state() private countFailed = false;
+  @state() private expanded = new Set<string>();
+  @state() private dismissed: DismissedRow[] = [];
+  @state() private notice = '';
+  @state() private tick = 0;
+
+  private pager?: ConsolePager<InboxRow>;
+  private cache?: ConsoleReadCache;
+  private ownCache = false;
+  private cleanup: Array<() => void> = [];
+  private countAbort?: AbortController;
+  private liveTimer?: number;
+  private searchTimer?: number;
+  private openedFor = '';
+  private transitioned = false;
+
+  static styles = [
+    unsafeCSS(consoleStyles),
+    reducedMotionStyles,
+    css`
+      :host {
+        display: block;
+      }
+      .page {
+        max-width: 1180px;
+        padding: var(--sl-spacing-x-large) var(--sl-spacing-x-large)
+          var(--sl-spacing-3x-large);
+      }
+      header {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: var(--sl-spacing-medium);
+      }
+      h1 {
+        margin: 0;
+        font-size: var(--console-text-h1);
+        font-weight: 600;
+        outline: none;
+      }
+      .state {
+        margin-top: 4px;
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+        min-height: 1.3em;
+      }
+      nav.tabs {
+        display: flex;
+        gap: var(--sl-spacing-large);
+        margin-top: var(--sl-spacing-large);
+        border-bottom: 1px solid var(--console-hairline);
+      }
+      nav.tabs a {
+        padding: var(--sl-spacing-x-small) 0;
+        color: var(--console-meta-color);
+        text-decoration: none;
+        border-bottom: 2px solid transparent;
+        margin-bottom: -1px;
+      }
+      nav.tabs a[aria-current='page'] {
+        color: var(--sl-color-neutral-1000);
+        border-bottom-color: var(--sl-color-primary-600);
+      }
+      .filters {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--sl-spacing-small);
+        margin: var(--sl-spacing-medium) 0;
+      }
+      .filters input[type='search'] {
+        flex: 1 1 280px;
+        min-width: 0;
+      }
+      .filters input,
+      .filters select {
+        font: inherit;
+        color: inherit;
+        background: var(--console-surface);
+        border: 1px solid var(--console-hairline);
+        border-radius: var(--sl-border-radius-medium);
+        padding: 6px 10px;
+        min-height: 34px;
+        box-sizing: border-box;
+      }
+      .count {
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+        white-space: nowrap;
+      }
+      .list {
+        background: var(--console-surface);
+        border-radius: var(--sl-border-radius-large);
+        padding: var(--sl-spacing-x-small) var(--sl-spacing-large);
+      }
+      article + article {
+        border-top: 1px solid var(--console-hairline);
+      }
+      .row {
+        display: grid;
+        grid-template-columns: 20px minmax(0, 1fr) auto 16px;
+        gap: var(--sl-spacing-small);
+        align-items: center;
+        width: 100%;
+        padding: var(--sl-spacing-small) 0;
+        background: none;
+        border: 0;
+        color: inherit;
+        font: inherit;
+        text-align: left;
+        cursor: pointer;
+      }
+      .row:hover {
+        background: var(--console-hover-tint);
+      }
+      .row:focus-visible {
+        outline: 2px solid var(--sl-color-primary-600);
+        outline-offset: 2px;
+      }
+      .title {
+        font-size: var(--console-text-body);
+        overflow-wrap: anywhere;
+      }
+      .detail,
+      .when {
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+      }
+      .detail {
+        overflow-wrap: anywhere;
+      }
+      .chevron {
+        transition: transform 120ms ease;
+      }
+      .row[aria-expanded='true'] .chevron {
+        transform: rotate(90deg);
+      }
+      .body {
+        padding: 0 0 var(--sl-spacing-medium) 0;
+      }
+      .advisory-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-x-small) var(--sl-spacing-small);
+        align-items: center;
+        margin-top: var(--sl-spacing-small);
+      }
+      a {
+        color: var(--console-link-color);
+      }
+      .facts {
+        margin: 0 0 var(--sl-spacing-small);
+        font-size: var(--console-text-body);
+      }
+      .more {
+        display: flex;
+        justify-content: center;
+        padding: var(--sl-spacing-medium) 0;
+      }
+      .empty {
+        padding: var(--sl-spacing-2x-large) 0;
+        text-align: center;
+        color: var(--console-meta-color);
+      }
+      .skeleton-row {
+        display: grid;
+        gap: 6px;
+        padding: var(--sl-spacing-small) 0;
+      }
+      [role='alert'] {
+        margin: var(--sl-spacing-small) 0;
+        font-size: var(--console-text-meta);
+      }
+      details.dismissed {
+        margin-top: var(--sl-spacing-large);
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+      }
+      details.dismissed li {
+        padding: var(--sl-spacing-x-small) 0;
+        list-style: none;
+      }
+      details.dismissed ul {
+        padding: 0;
+      }
+      .classic {
+        margin-top: var(--sl-spacing-large);
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+      }
+      @media (max-width: 767px) {
+        .page {
+          padding: var(--sl-spacing-medium);
+        }
+        .filters input[type='search'] {
+          flex-basis: 100%;
+        }
+        .filters input,
+        .filters select,
+        .row {
+          min-height: 44px;
+        }
+        .list {
+          padding: var(--sl-spacing-x-small) var(--sl-spacing-medium);
+        }
+        .row {
+          grid-template-columns: 20px minmax(0, 1fr) 16px;
+        }
+        .row .meta {
+          grid-column: 2;
+        }
+        .row .chevron {
+          grid-row: 1;
+          grid-column: 3;
+        }
+      }
+    `,
+  ];
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    const session = currentConsoleSession();
+    if (session?.cache && !session.cache.disposed) {
+      this.cache = session.cache;
+    } else {
+      // A private cache for this element only, never shared across people.
+      const local = `inbox-${Math.random().toString(36).slice(2)}`;
+      this.cache = new ConsoleReadCache({
+        person: local,
+        effectivePerson: local,
+        account: local,
+        scope: local,
+        accessRevision: local,
+      });
+      this.ownCache = true;
+    }
+    this.readLocation();
+    const changed = () => this.onChanged();
+    window.addEventListener(INBOX_CHANGED_EVENT, changed);
+    window.addEventListener('popstate', this.onPopState);
+    this.cleanup.push(() =>
+      window.removeEventListener(INBOX_CHANGED_EVENT, changed)
+    );
+    this.cleanup.push(() =>
+      window.removeEventListener('popstate', this.onPopState)
+    );
+    for (const topic of LIVE_TOPICS) {
+      this.cleanup.push(
+        unifiedWebSocketManager.subscribe(topic, () => this.scheduleLive())
+      );
+    }
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    for (const release of this.cleanup.splice(0)) release();
+    this.pager?.disconnect();
+    this.pager = undefined;
+    this.countAbort?.abort();
+    clearTimeout(this.liveTimer);
+    clearTimeout(this.searchTimer);
+    if (this.ownCache) this.cache?.dispose();
+  }
+
+  protected firstUpdated(): void {
+    const page = this.renderRoot.querySelector<HTMLElement>('.page');
+    if (page && !this.transitioned) {
+      this.transitioned = true;
+      this.cleanup.push(enterConsolePage(page));
+    }
+    this.renderRoot
+      .querySelector<HTMLElement>('h1')
+      ?.focus({ preventScroll: true });
+  }
+
+  protected willUpdate(changed: PropertyValues<this>): void {
+    if (changed.has('location') && this.location) this.readLocation();
+  }
+
+  private onPopState = (): void => this.readLocation();
+
+  private readLocation(): void {
+    const where = this.location ?? window.location;
+    const next = inboxFilters(where.pathname, where.search);
+    this.apply(next, false);
+  }
+
+  /** Switch filters: restart paging and the independent count. */
+  private apply(next: InboxFilters, push: boolean): void {
+    const same =
+      this.pager &&
+      next.state === this.filters.state &&
+      next.kind === this.filters.kind &&
+      next.q === this.filters.q &&
+      next.range === this.filters.range;
+    this.filters = next;
+    if (push) {
+      const href = inboxHref(next);
+      if (href !== window.location.pathname + window.location.search)
+        history.pushState(history.state, '', href);
+    }
+    if (same) return;
+    this.pager?.disconnect();
+    this.expanded = new Set();
+    this.openedFor = '';
+    this.pager = new ConsolePager(
+      this.cache!,
+      {
+        resource: 'console.inbox',
+        filters: {
+          state: next.state,
+          kind: next.kind ?? '',
+          q: next.q,
+        },
+        range: next.range,
+        sort: next.state === 'decided' ? 'decided_at.desc' : 'urgency',
+      },
+      rowSource(next),
+      () => this.onPage()
+    );
+    void this.pager.refresh();
+    void this.loadCounts();
+    if (next.state === 'waiting') void this.loadDismissed();
+  }
+
+  private onPage(): void {
+    const pager = this.pager;
+    if (!pager) return;
+    // On arrival open the linked row, or else the first row: its facts and
+    // actions show without a click.
+    const key = `${this.filters.state}|${this.filters.kind}|${this.filters.q}`;
+    if (pager.ready && this.openedFor !== key && pager.rows.length) {
+      this.openedFor = key;
+      const linked = new URLSearchParams(
+        (this.location ?? window.location).search
+      ).get('item');
+      const hash = window.location.hash.replace(/^#item-/, '');
+      const target =
+        pager.rows.find((row) => row.id === linked || row.id === hash) ??
+        pager.rows.find(
+          (row) => row.eligible || this.filters.state === 'decided'
+        );
+      if (target) this.expanded = new Set([target.id]);
+    }
+    this.tick++;
+  }
+
+  private async loadCounts(): Promise<void> {
+    this.countAbort?.abort();
+    const controller = new AbortController();
+    this.countAbort = controller;
+    try {
+      this.counts = await readInboxCounts(this.filters, controller.signal);
+      this.countFailed = false;
+    } catch {
+      if (!controller.signal.aborted) this.countFailed = true;
+    }
+  }
+
+  private async loadDismissed(): Promise<void> {
+    try {
+      this.dismissed = await readDismissed();
+    } catch {
+      this.dismissed = [];
+    }
+  }
+
+  private scheduleLive(): void {
+    if (this.liveTimer !== undefined) return;
+    this.liveTimer = window.setTimeout(() => {
+      this.liveTimer = undefined;
+      this.onChanged();
+    }, 1000);
+  }
+
+  private onChanged(): void {
+    this.cache?.invalidate('console.inbox');
+    void this.pager?.refresh();
+    void this.loadCounts();
+    void refreshInboxCount();
+  }
+
+  private toggle(row: InboxRow): void {
+    const next = new Set(this.expanded);
+    if (next.has(row.id)) next.delete(row.id);
+    else next.add(row.id);
+    this.expanded = next;
+  }
+
+  /** Review next: open and focus the first actionable row. */
+  private async reviewNext(): Promise<void> {
+    const rows = this.pager?.rows ?? [];
+    const target =
+      this.filters.state === 'decided'
+        ? rows[0]
+        : rows.find((row) => row.eligible);
+    if (!target) return;
+    this.expanded = new Set([...this.expanded, target.id]);
+    await this.updateComplete;
+    const article = this.renderRoot.querySelector<HTMLElement>(
+      `article[data-id="${CSS.escape(target.id)}"]`
+    );
+    article?.scrollIntoView({ block: 'nearest' });
+    const body = article?.querySelector<
+      HTMLElement & {
+        focusDecision?: () => void;
+        updateComplete?: Promise<unknown>;
+      }
+    >('inbox-decision, inbox-access, inbox-discovery');
+    if (body?.updateComplete) await body.updateComplete;
+    if (body?.focusDecision) body.focusDecision();
+    else article?.querySelector<HTMLElement>('.row')?.focus();
+  }
+
+  private onDecided(): void {
+    this.notice = '';
+    // Keep the decided row in place with its readback until the next read.
+    void this.loadCounts();
+    window.setTimeout(() => {
+      this.cache?.invalidate('console.inbox');
+      void this.pager?.refresh();
+    }, 1500);
+  }
+
+  private async dismiss(
+    row: InboxRow,
+    reason: 'expected' | 'snoozed' | 'fixed'
+  ): Promise<void> {
+    if (!row.fingerprint) return;
+    try {
+      await dismissAttentionItem(row.id, {
+        fingerprint: row.fingerprint,
+        reason,
+        ...(reason === 'snoozed' ? { snooze_days: 7 } : {}),
+      });
+      this.onChanged();
+      void this.loadDismissed();
+    } catch {
+      this.notice =
+        'Could not update this item. Check its state and try again.';
+    }
+  }
+
+  private async restore(row: DismissedRow): Promise<void> {
+    try {
+      await restoreAttentionItem(row.id);
+      this.onChanged();
+      void this.loadDismissed();
+    } catch {
+      this.notice = 'Could not restore this item. Try again.';
+    }
+  }
+
+  private onKeydown(event: KeyboardEvent): void {
+    if (!['j', 'k', 'ArrowDown', 'ArrowUp'].includes(event.key)) return;
+    const target = event.composedPath()[0] as HTMLElement;
+    if (!target.classList?.contains('row')) return;
+    const rows = Array.from(
+      this.renderRoot.querySelectorAll<HTMLElement>('.row')
+    );
+    const index = rows.indexOf(target);
+    const step = event.key === 'j' || event.key === 'ArrowDown' ? 1 : -1;
+    const next = rows[index + step];
+    if (next) {
+      event.preventDefault();
+      next.focus();
+    }
+  }
+
+  private set<K extends keyof InboxFilters>(
+    key: K,
+    value: InboxFilters[K]
+  ): void {
+    this.apply({ ...this.filters, [key]: value }, true);
+  }
+
+  private sentence(): unknown {
+    const counts = this.counts;
+    if (!counts)
+      return this.countFailed ? 'Could not count the Inbox.' : skeletonStroke();
+    if (
+      this.filters.state === 'decided' &&
+      counts.decided === 0 &&
+      !counts.waiting
+    )
+      return 'Nothing decided in this range.';
+    return counts.waiting
+      ? `${counts.waiting.toLocaleString()} waiting for you.`
+      : 'Nothing is waiting for you.';
+  }
+
+  private renderHeader(): unknown {
+    const decided = this.filters.state === 'decided';
+    const rows = this.pager?.rows ?? [];
+    const actionable = decided
+      ? rows.length > 0
+      : rows.some((row) => row.eligible);
+    return html`<header>
+      <div>
+        <h1 tabindex="-1">Inbox</h1>
+        <div class="state" role="status">${this.sentence()}</div>
+      </div>
+      ${
+        actionable
+          ? html`<sl-button
+              variant="primary"
+              size="medium"
+              @click=${() => this.reviewNext()}
+              >${decided ? 'Open latest' : 'Review next'}</sl-button
+            >`
+          : nothing
+      }
+    </header>`;
+  }
+
+  private renderTabs(): unknown {
+    const { state: current } = this.filters;
+    const tab = (value: 'waiting' | 'decided', label: string) =>
+      html`<a
+        href=${inboxHref({ ...this.filters, state: value })}
+        aria-current=${current === value ? 'page' : 'false'}
+        @click=${(event: MouseEvent) => {
+          if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+          event.preventDefault();
+          this.set('state', value);
+        }}
+        >${label}</a
+      >`;
+    return html`<nav class="tabs" aria-label="Inbox">
+      ${tab('waiting', 'Waiting')} ${tab('decided', 'Decided')}
+    </nav>`;
+  }
+
+  private renderFilters(): unknown {
+    const pager = this.pager;
+    const shown = pager?.rows.length ?? 0;
+    const matched = this.counts
+      ? matchedCount(this.counts, this.filters)
+      : undefined;
+    return html`<div class="filters">
+      <input
+        type="search"
+        aria-label="Search Inbox"
+        placeholder="Search Inbox"
+        maxlength="200"
+        .value=${this.filters.q}
+        @input=${(event: Event) => {
+          const value = (event.target as HTMLInputElement).value;
+          clearTimeout(this.searchTimer);
+          this.searchTimer = window.setTimeout(
+            () => this.set('q', value.trim()),
+            250
+          );
+        }}
+      />
+      <select
+        aria-label="Kind"
+        @change=${(event: Event) =>
+          this.set(
+            'kind',
+            ((event.target as HTMLSelectElement).value ||
+              null) as InboxKind | null
+          )}
+      >
+        <option value="" ?selected=${!this.filters.kind}>All kinds</option>
+        ${INBOX_KINDS.map(
+          ([kind, label]) =>
+            html`<option value=${kind} ?selected=${this.filters.kind === kind}>
+              ${label}
+            </option>`
+        )}
+      </select>
+      <select
+        aria-label="Range"
+        @change=${(event: Event) =>
+          this.set(
+            'range',
+            (event.target as HTMLSelectElement).value as InboxRange
+          )}
+      >
+        ${INBOX_RANGES.map(
+          (range) =>
+            html`<option
+              value=${range}
+              ?selected=${this.filters.range === range}
+            >
+              ${range}
+            </option>`
+        )}
+      </select>
+      ${
+        pinHandler
+          ? html`<sl-button
+              size="small"
+              @click=${() =>
+                pinHandler?.({
+                  name: inboxViewName(this.filters),
+                  href: inboxHref(this.filters),
+                  filters: this.filters,
+                })}
+              >Pin view</sl-button
+            >`
+          : nothing
+      }
+      <span class="count" role="status" aria-live="polite"
+        >${
+          matched === undefined
+            ? pager?.ready
+              ? `${shown}`
+              : ''
+            : `${Math.min(shown, matched).toLocaleString()} of ${matched.toLocaleString()}`
+        }</span
+      >
+    </div>`;
+  }
+
+  private renderAdvisory(row: InboxRow): unknown {
+    const evidence = row.evidence as Record<string, unknown>;
+    if (row.kind === 'failures') {
+      const flowId = encodeURIComponent(String(evidence.flow_id ?? ''));
+      const newest = evidence.newest_at as string | undefined;
+      return html`<p class="facts">
+          ${evidence.flow} failed ${evidence.count}
+          time${evidence.count === 1 ? '' : 's'} in the last 7 days. Cause:
+          ${row.detail.toLowerCase()}.
+          ${
+            newest
+              ? html`Newest
+                  <time datetime=${newest} title=${formatLocalDateTime(newest)}
+                    >${formatRelativeTime(newest)}</time
+                  >.`
+              : nothing
+          }
+        </p>
+        <div class="advisory-actions">
+          <a href=${`/console/flows/executions?flow_id=${flowId}&status=failed`}
+            >Open failed runs</a
+          >
+          <a href=${`/console/flows/${flowId}`}>Open flow</a>
+          ${this.renderDismiss(row)}
+        </div>`;
+    }
+    if (row.kind === 'limits') {
+      const money = (value: unknown) =>
+        typeof value === 'number' ? `$${value.toFixed(2)}` : '—';
+      return html`<p class="facts">
+          ${evidence.scope} spent ${money(evidence.spent_usd)} est. this
+          ${evidence.period} period. Warning at
+          ${money(evidence.soft_limit_usd)}, stop at
+          ${money(evidence.hard_limit_usd)}.
+          ${evidence.stopped ? 'Requests in this scope are stopped.' : ''}
+        </p>
+        <div class="advisory-actions">
+          <a href="/console/cost">Open Spend</a>
+          ${
+            evidence.can_edit
+              ? html`<a href="/console/settings/budgets">Edit limit</a>`
+              : nothing
+          }
+          ${this.renderDismiss(row)}
+        </div>`;
+    }
+    return html`<p class="facts">${row.detail}</p>`;
+  }
+
+  private renderDismiss(row: InboxRow): unknown {
+    if (!row.fingerprint) return nothing;
+    return html`<sl-button
+        size="small"
+        @click=${() => this.dismiss(row, 'expected')}
+        >Expected</sl-button
+      >
+      <sl-button size="small" @click=${() => this.dismiss(row, 'snoozed')}
+        >Snooze 7 days</sl-button
+      >
+      <sl-button size="small" @click=${() => this.dismiss(row, 'fixed')}
+        >Fixed</sl-button
+      >`;
+  }
+
+  private renderBody(row: InboxRow): unknown {
+    switch (row.kind) {
+      case 'approvals':
+      case 'questions':
+        return html`<inbox-decision .row=${row}></inbox-decision>`;
+      case 'access':
+        return html`<inbox-access .row=${row}></inbox-access>`;
+      case 'discoveries':
+        return html`<inbox-discovery .row=${row}></inbox-discovery>`;
+      default:
+        return this.renderAdvisory(row);
+    }
+  }
+
+  private renderRow(row: InboxRow): unknown {
+    const open = this.expanded.has(row.id);
+    const bodyId = `body-${row.id}`;
+    return html`<article data-id=${row.id} id=${`item-${row.id}`}>
+      <button
+        type="button"
+        class="row"
+        aria-expanded=${open ? 'true' : 'false'}
+        aria-controls=${bodyId}
+        @click=${() => this.toggle(row)}
+      >
+        <sl-icon
+          name=${KIND_ICON[row.kind] ?? 'circle'}
+          aria-hidden="true"
+        ></sl-icon>
+        <span>
+          <span class="title">${row.title}</span><br />
+          <span class="detail">${row.detail}</span>
+        </span>
+        <span class="meta">${rowMeta(row)}</span>
+        <sl-icon
+          class="chevron"
+          name="chevron-right"
+          aria-hidden="true"
+        ></sl-icon>
+      </button>
+      ${open ? html`<div class="body" id=${bodyId}>${this.renderBody(row)}</div>` : nothing}
+    </article>`;
+  }
+
+  private renderSkeleton(): unknown {
+    return html`<div
+      class="list"
+      aria-busy="true"
+      aria-label="Loading the Inbox"
+    >
+      ${[0, 1, 2].map(
+        () =>
+          html`<div class="skeleton-row">
+            ${skeletonStroke()}${skeletonStroke()}
+          </div>`
+      )}
+    </div>`;
+  }
+
+  private renderList(): unknown {
+    const pager = this.pager;
+    if (!pager) return this.renderSkeleton();
+    if (pager.pageFailed && !pager.rows.length)
+      return html`<div role="alert">
+        Could not load the Inbox.
+        <sl-button size="small" @click=${() => pager.retry()}>Retry</sl-button>
+      </div>`;
+    if (!pager.ready) return this.renderSkeleton();
+    if (!pager.rows.length) {
+      const filtered = Boolean(
+        this.filters.kind || this.filters.q || this.filters.range !== '30d'
+      );
+      return filtered
+        ? html`<div class="empty">
+            <p>Nothing matches these filters.</p>
+            <sl-button
+              size="small"
+              @click=${() =>
+                this.apply(
+                  {
+                    state: this.filters.state,
+                    kind: null,
+                    q: '',
+                    range: '30d',
+                  },
+                  true
+                )}
+              >Clear filters</sl-button
+            >
+          </div>`
+        : html`<div class="empty">
+            <p>
+              ${
+                this.filters.state === 'decided'
+                  ? 'Decisions you make will appear here.'
+                  : 'Requests for you will appear here.'
+              }
+            </p>
+            <a href="/console">Go Home</a>
+          </div>`;
+    }
+    return html`<div
+        class="list"
+        @keydown=${this.onKeydown}
+        @inbox-decided=${() => this.onDecided()}
+      >
+        ${pager.rows.map((row) => this.renderRow(row))}
+      </div>
+      ${
+        pager.pageFailed
+          ? html`<div role="alert">
+              Could not load more of the Inbox.
+              <sl-button size="small" @click=${() => pager.retry()}
+                >Retry</sl-button
+              >
+            </div>`
+          : nothing
+      }
+      ${
+        pager.hasMore
+          ? html`<div class="more">
+              <sl-button
+                size="small"
+                ?loading=${pager.loading}
+                @click=${() => pager.loadMore()}
+                >Show ${CONSOLE_PAGE_SIZE} more</sl-button
+              >
+            </div>`
+          : nothing
+      }`;
+  }
+
+  private renderDismissed(): unknown {
+    if (this.filters.state !== 'waiting' || !this.dismissed.length)
+      return nothing;
+    return html`<details class="dismissed">
+      <summary>Dismissed (${this.dismissed.length})</summary>
+      <ul>
+        ${this.dismissed.map(
+          (row) =>
+            html`<li>
+              ${row.title} ·
+              ${
+                row.reason === 'snoozed'
+                  ? `Snoozed until ${row.snooze_until ? formatLocalDateTime(row.snooze_until) : 'later'}`
+                  : row.reason === 'fixed'
+                    ? 'Marked fixed'
+                    : 'Expected'
+              }
+              ${row.dismissed_at ? html` · ${formatRelativeTime(row.dismissed_at)}` : nothing}
+              <sl-button
+                size="small"
+                variant="text"
+                @click=${() => this.restore(row)}
+                >Restore</sl-button
+              >
+            </li>`
+        )}
+      </ul>
+    </details>`;
+  }
+
+  render(): unknown {
+    void this.tick;
+    const classic =
+      this.filters.kind === 'approvals' || !this.filters.kind
+        ? '/console/approvals?classic=1'
+        : '/console/attention?classic=1';
+    return html`<div class="page">
+      ${this.renderHeader()} ${this.renderTabs()} ${this.renderFilters()}
+      ${this.notice ? html`<div role="alert">${this.notice}</div>` : nothing}
+      ${this.renderList()} ${this.renderDismissed()}
+      <p class="classic">
+        Statistics, delivery checks and bulk decisions are on the
+        <a href=${classic}>full list</a>.
+      </p>
+    </div>`;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'inbox-view': InboxView;
+  }
+}
