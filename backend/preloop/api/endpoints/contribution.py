@@ -11,10 +11,10 @@ from preloop.api.auth import get_current_active_user
 from preloop.models import models
 from preloop.models.crud import contribution
 from preloop.models.db.session import get_db_session
-from preloop.services import builtin_conversation as agent
-from preloop.services import contribution_run as runs
+from preloop.services import builtin_conversation as agent, contribution_run as runs
+from preloop.services.contribution_adapters import configured
 from preloop.services.contribution_publisher import Kind
-from preloop.services.contribution_status import project
+from preloop.services.contribution_status import project, reconcile
 
 router = APIRouter(prefix="/contribution", tags=["Preloop agent"])
 DB = Annotated[Session, Depends(get_db_session)]
@@ -36,7 +36,7 @@ Owner = Annotated[models.User, Depends(human)]
 
 def policy(request: Request) -> runs.Funding:
     """Use only the installation's local adapter. No runtime can select it."""
-    return getattr(request.app.state, "contribution_funding", runs.unavailable)
+    return configured(request.app).resources
 
 
 class Words(BaseModel):
@@ -165,6 +165,7 @@ def confirm_contribution(
     if runs.confirm(
         db, user, row, body.revision, state, provider(user, state["model_id"])
     ):
-        runs.advance(db, request_id, provider)
+        if runs.advance(db, request_id, provider):
+            reconcile(db, request_id, configured(request.app))
     current, _ = owned(db, user, request_id)
     return project(current, user)

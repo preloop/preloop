@@ -39,6 +39,7 @@ assertion leaves release verification incomplete.
 
 ```bash
 export PRELOOP_DISABLE_TELEMETRY=true
+export MODEL_PRICE_LIVE_LOOKUP_ENABLED=false LITELLM_LOCAL_MODEL_COST_MAP=true
 PYTHONPATH="$PWD/backend" .venv/bin/pytest -q \
   backend/tests/services/test_agent_injection.py \
   backend/tests/services/test_agent_panel.py \
@@ -54,6 +55,55 @@ PYTHONPATH="$PWD/backend" .venv/bin/pytest -q \
 Keep publication adapters disconnected during verification. The worker and
 bot tests check the approved bytes, funding, retries, release inclusion and
 effective availability without sending a proposal to a remote repository.
+
+### Contribution host contract
+
+The stock API has no contribution adapters. The agent remains off by default.
+An embedding host can pass a server-side `Adapters` instance from
+[contribution_adapters.py](backend/preloop/services/contribution_adapters.py)
+to `create_app(contributions=...)` before startup. The old funding and receipt
+key attributes alone confer no authority. The console choice, human session,
+account eligibility, ownership, budget, stop and confirmation checks still
+apply. Missing publication capability leaves an eligible person a private draft.
+
+| Host interface | Required evidence or behavior |
+| --- | --- |
+| `funding(user, model_id)` | Local policy only. Return `Resources` with an explicit Cloud cap or authorized local runner, budget and estimate. Never contact a worker or publisher to price a draft. |
+| Runner | An isolated public checkout, no account context or publishing credentials, local spend and stop enforcement, authenticated results and lookup by opaque key. Only a proven refusal before start releases a reserved slot. A private implementation needs a separate issue review. |
+| Publisher | A separate restricted identity for the fixed repository, bot and fork. Verify secret-free fork checks before admitting pulls, then check the exact head before opening. Publish the exact approved words and scanned replacements once by key. Report definitive rejection with `PermissionError`, uncertainty with `TimeoutError`. |
+| `forge(key)` | Read the authenticated operation journal and actual upstream text, number, repository, bot, fork, branch, head, passing check head and digest of the independently read file replacements. Use `files_digest` in [contribution_publisher.py](backend/preloop/services/contribution_publisher.py). Return a monotonic snapshot with an explicit relationship for an issue's resulting change, merge commit and merge time. |
+| `release(change, merge_sha)` | Read a verified inclusion index for that exact repository, change and commit. Supply the applicable release version, timestamp, immutable artifact SHA-256 and capability. A tag, title match, CLI manifest or image signature alone cannot establish inclusion. |
+| `running(account_id)` | Read the actual serving build, hosting mode, version, artifact digest and rollback state. Advance the deployment generation on replacement or rollback. Self-hosted verification also checks the running server version. |
+| `access(account_id, user_id, capability)` | Read effective access for that membership on the same artifact and deployment generation. Global feature declarations alone cannot establish access. |
+
+The four observation readers must be bounded, local and read-only. They run
+under the journal lock. Keep the operation mapping private. Return `None` for
+missing evidence and use timezone-aware observation times. Running and access
+proof expire after five minutes. A release must follow the verified merge.
+A rollback changes the running build observation and preserves release history.
+
+The existing API execution monitor walks 32 confirmed requests per tick with
+a primary-key cursor. Each replica can revisit a row. Row locks, source
+ordering and stable notice timestamps make repeats safe. Size the local
+observation feed and monitor coverage for the freshness window. The monitor
+cannot start jobs or publish. **Check submission** can recover an admitted
+job by key and resume the reviewed operation. An uncertain publication waits
+for readback. Legacy signal-only records stay unconfirmed until verified.
+A legacy pull missing its original scanned file digest cannot be verified
+automatically. Never recreate the public request to fill that gap.
+
+The existing receipt route accepts a refresh signal only with
+a separate installation key of at least 32 bytes. Its signature is the hex
+HMAC-SHA256 of `b"contribution.v1\0" + delivery.model_dump_json().encode()`.
+The payload cannot attest merge, deployment, installation or access.
+
+Run the fixture with network access denied except to the isolated database.
+It exercises synthetic authority, byte and credit drift, fork readback,
+timeouts, replay, membership loss, release inclusion and rollback. It cannot
+certify sandbox isolation, bot permissions, live fork checks, release provenance,
+tenant rollout or external notification delivery. The host must independently
+verify these capabilities. This repository supplies no such credentials,
+signer, release index or rollout feed.
 
 ### CLI Hook Latency
 
