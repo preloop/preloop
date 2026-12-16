@@ -1,5 +1,6 @@
 import { LitElement, css, html, nothing, type TemplateResult } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
+import { repeat } from 'lit/directives/repeat.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import { formatRelativeTime } from '../utils/date';
 import {
@@ -85,7 +86,7 @@ export function rankFindLabel(
 }
 
 /** One result row of Find. */
-export interface FindResult {
+export type FindResult = {
   kind: 'page' | 'object' | 'action';
   /** Stable id for de-duplication and ties. */
   id: string;
@@ -93,7 +94,6 @@ export interface FindResult {
   /** Type and scope, then one distinguishing detail. */
   detail: string;
   icon: string;
-  href: string;
   /** Heading for a scoped name match. */
   group?: string;
   /** Canonical session id (runtime id or `thread-` alias) for Open in window. */
@@ -101,9 +101,11 @@ export interface FindResult {
   sessionMode?: SessionMode;
   /** Leading phrases that select an action (`invite`). */
   phrases?: readonly string[];
-  /** Other authorized names, e.g. a person's username. */
-  aliases?: readonly string[];
-}
+  /** Optional destinations can mount or disappear while Find is open. */
+  available?: () => boolean;
+} & ({ href: string; open?: never } | { href?: never; open: () => void });
+
+type FindPage = FindResult & { href: string };
 
 export interface FindGroup {
   label: string;
@@ -113,6 +115,7 @@ export interface FindGroup {
 function ranked(query: string, rows: readonly FindResult[]): FindResult[] {
   const seen = new Set<string>();
   return rows
+    .filter((row) => !row.available || row.available())
     .map((row) => ({
       row,
       rank: Math.min(
@@ -202,11 +205,9 @@ const previousNames: Readonly<Record<string, readonly string[]>> = {
 export function pageResults(
   tree: readonly NavEntry[],
   foot: readonly NavEntry[],
-  access: NavAccess,
-  canPreview = false,
-  mapAvailable = false
-): FindResult[] {
-  const rows = new Map<string, FindResult>();
+  access: NavAccess
+): FindPage[] {
+  const rows = new Map<string, FindPage>();
   for (const entry of [...tree, ...foot]) {
     // The footer shortcut is a verb. Keep Invitations as the page result
     // and reserve "invite" for the authorized form, including on Enter.
@@ -457,121 +458,14 @@ export function addActionsFor(
   }));
 }
 
-/** Keep only installed, authorized forms, including the alias permission. */
-export function catalogueActions(
-  forms: AddAction[],
-  catalogue?: ActionCatalogue,
-  members = false
-): AddAction[] {
-  if (!catalogue) return [];
-  const actions: AddAction[] = forms.flatMap((form) => {
-    const action = resolveAction(catalogue, form.id);
-    if (!action?.addable) return [];
-    return [
-      {
-        ...form,
-        href:
-          action.id === 'person.invite'
-            ? members
-              ? '/console/people?dialog=invite'
-              : '/console/people/invitations?classic=1&dialog=invite'
-            : action.id === 'tracker.connect'
-              ? '/console/flows/trackers?dialog=connect'
-              : form.href,
-        id: action.id,
-        label: action.title,
-        phrases: [...new Set([...form.phrases, ...action.phrases])],
-      },
-    ];
-  });
-  // Personal setup makes no credential grant and needs no directory access.
-  const personal = resolveAction(catalogue, 'connection.signin');
-  if (
-    personal?.addable &&
-    !actions.some((item) => item.id === 'agent.connect')
-  ) {
-    actions.push({
-      id: personal.id,
-      label: personal.title,
-      phrases: personal.phrases,
-      place: 'Home',
-      icon: 'plug',
-      consequence: 'Check your own sign-in and available tools.',
-      href: '/console?dialog=connect',
-    });
-  }
-  return actions;
+/** The list, its runner picker and the eventual start each have a separate gate. */
+export function canStartSession(access: NavAccess): boolean {
+  return ['view_runtime_sessions', 'view_flows', 'execute_flows'].every(
+    (permission) => access.can([permission])
+  );
 }
 
-/** Role assignment is a Find action, outside the creation menu. */
-export function roleActions(
-  access: NavAccess,
-  members: boolean,
-  catalogue?: ActionCatalogue
-): FindResult[] {
-  if (
-    !members ||
-    !access.feature('rbac') ||
-    !access.can(['assign_roles']) ||
-    !catalogue
-  )
-    return [];
-  const action = resolveAction(catalogue, 'role.assign');
-  return action
-    ? [
-        {
-          kind: 'action',
-          id: action.id,
-          label: action.title,
-          phrases: action.phrases,
-          detail: 'People · Choose a member',
-          icon: 'people',
-          href: '/console/people?classic=1',
-        },
-      ]
-    : [];
-}
-
-export function findOnlyActions(
-  access: NavAccess,
-  tree: readonly NavEntry[],
-  catalogue?: ActionCatalogue
-): AddAction[] {
-  const pause = catalogue && resolveAction(catalogue, 'flow.pause');
-  if (
-    !pause ||
-    !access.can(['edit_flows']) ||
-    !tree.some((entry) =>
-      entry.links.some((link) => link.href === '/console/flows')
-    )
-  )
-    return [];
-  return [
-    {
-      id: pause.id,
-      label: pause.title,
-      place: 'Flows',
-      consequence: 'Stop new starts. Active runs will finish.',
-      phrases: ['pause', ...pause.phrases],
-      href: '/console/flows',
-      icon: 'pause-circle',
-    },
-  ];
-}
-
-export type LaunchAction = (id: string, email?: string) => Promise<void>;
-
-/** Only an unambiguous single address may travel from Find to the form. */
-export function invitationDraft(id: string, text: string): string | undefined {
-  if (id !== 'person.invite') return;
-  const email = /^invite\s+([^\s,;<>]+)$/iu.exec(text.trim())?.[1];
-  if (!email || email.length > 254 || !/^[^@]+@[^@]+\.[^@]+$/u.test(email))
-    return;
-  const field = document.createElement('input');
-  field.type = 'email';
-  field.value = email;
-  return field.validity.valid && field.value === email ? email : undefined;
-}
+export const SESSION_LIST = '/console/sessions?view=all';
 
 /** Add actions as Find rows. */
 export function actionResults(actions: readonly AddAction[]): FindResult[] {
@@ -1411,8 +1305,13 @@ export class ConsoleFindDialog extends LitElement {
   }
 
   private _choose(result: FindResult | undefined): void {
-    if (!result) return;
-    const draft = invitationDraft(result.id, this._query);
+    if (!result || (result.available && !result.available())) return;
+    if (result.kind === 'action' && !this.actions.includes(result)) return;
+    if (result.open) {
+      this.close();
+      result.open();
+      return;
+    }
     this._returnFocus = null;
     this.close();
     if (result.id === SUPPORT_ACTION.id) {
@@ -1557,43 +1456,44 @@ export class ConsoleFindDialog extends LitElement {
                           <div class="eyebrow" aria-hidden="true">
                             ${group.label} · ${group.results.length}
                           </div>
-                          ${group.results.map((result) => {
-                            const i = index++;
-                            const isActive = result === active;
-                            return html`<div
-                              id=${optionId(i)}
-                              role="option"
-                              class="item ${isActive ? 'active' : ''}"
-                              aria-selected=${isActive ? 'true' : 'false'}
-                              data-kind=${result.kind}
-                              data-href=${result.href}
-                              @pointerenter=${() => this._warm(result)}
-                              @mousemove=${() => {
-                                this._moved = true;
-                                this._active = i;
-                              }}
-                              @click=${() => this._choose(result)}
-                            >
-                              <sl-icon
-                                name=${result.icon}
-                                aria-hidden="true"
-                              ></sl-icon>
-                              <span class="grow"
-                                ><span class="label">${result.label}</span
-                                ><span class="meta"
-                                  >${result.detail}</span
-                                ></span
+                          ${repeat(
+                            group.results,
+                            (result) => result.kind + ':' + result.id,
+                            (result) => {
+                              const i = index++;
+                              const isActive = result === active;
+                              return html`<div
+                                id=${optionId(i)}
+                                role="option"
+                                class="item ${isActive ? 'active' : ''}"
+                                aria-selected=${isActive ? 'true' : 'false'}
+                                data-kind=${result.kind}
+                                data-href=${result.href ?? nothing}
+                                @pointerenter=${() => this._warm(result)}
+                                @mousemove=${() => (this._chosen = result)}
+                                @click=${() => this._choose(result)}
                               >
-                              ${
-                                isActive
-                                  ? html`<sl-icon
-                                      name="chevron-right"
-                                      aria-hidden="true"
-                                    ></sl-icon>`
-                                  : nothing
-                              }
-                            </div>`;
-                          })}
+                                <sl-icon
+                                  name=${result.icon}
+                                  aria-hidden="true"
+                                ></sl-icon>
+                                <span class="grow"
+                                  ><span class="label">${result.label}</span
+                                  ><span class="meta"
+                                    >${result.detail}</span
+                                  ></span
+                                >
+                                ${
+                                  isActive
+                                    ? html`<sl-icon
+                                        name="chevron-right"
+                                        aria-hidden="true"
+                                      ></sl-icon>`
+                                    : nothing
+                                }
+                              </div>`;
+                            }
+                          )}
                         </div>`
                     )}
                   </div>

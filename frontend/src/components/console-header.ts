@@ -2167,18 +2167,8 @@ export class ConsoleHeader extends LitElement {
 
   /** Help in the new frame's person menu: the same links as the bar's menu. */
   private renderPersonHelp() {
-    let brand;
-    try {
-      brand = getBrandConfig();
-    } catch {
-      return nothing;
-    }
-    const links = [
-      ['Documentation', brand.docs_url],
-      ["What's new", releaseBlogUrl(brand.changelog_url, this.serverVersion)],
-      ['Report an issue', brand.report_issue_url],
-    ].filter(([, url]) => url) as [string, string][];
-    if (!links.length && !this.cloudSupport) return nothing;
+    const links = personHelpLinks(this.serverVersion, this.cloudSupport);
+    if (!links.length) return nothing;
     return html`<sl-menu-item data-testid="person-help">
       <sl-icon name="question-circle" slot="prefix"></sl-icon>
       Help
@@ -2187,14 +2177,9 @@ export class ConsoleHeader extends LitElement {
         aria-label="Help"
         @sl-select=${(event: CustomEvent<{ item: { value: string } }>) => {
           event.stopPropagation();
-          if (event.detail.item.value === 'cloud-support') {
-            window.dispatchEvent(new Event('preloop-open-support'));
-            return;
-          }
-          window.open(event.detail.item.value, '_blank', 'noopener');
+          openPersonHelp(event.detail.item.value);
         }}
       >
-        ${this.cloudSupport ? html`<sl-menu-item value="cloud-support">Ask Preloop support</sl-menu-item>` : nothing}
         ${links.map(
           ([label, url]) =>
             html`<sl-menu-item value=${url}>${label}</sl-menu-item>`
