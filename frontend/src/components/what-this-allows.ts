@@ -624,6 +624,8 @@ export class WhatThisAllows extends LitElement {
       return html`<div aria-busy="true" aria-label="Loading preview">
         ${[0, 1, 2].map(() => html`<div class="placeholder"></div>`)}
       </div>`;
+    if (!this.loaded.length && !this.error && !this.allowCustom && this.samples)
+      return nothing;
     if (!this.loaded.length && !this.error)
       return html`<p class="empty">
         ${
@@ -653,7 +655,7 @@ export class WhatThisAllows extends LitElement {
           >${this.scope === 'proposed' ? 'Proposed change, not saved' : 'Uses the saved settings'}</span
         >
       </header>
-      ${this.loaded[0]?.preview.credential.upstream?.auth_type === 'tracker' ? html`<span class="scope">PR reviewer uses the shared tracker sign-in.</span>` : nothing}
+      ${this.loaded.some((sample) => sample.preview.credential.upstream?.auth_type === 'tracker') ? html`<span class="scope">${this.subjectName || 'This flow'} uses the shared tracker sign-in.</span>` : nothing}
       ${
         this.error
           ? html`<p class="error" role="alert">

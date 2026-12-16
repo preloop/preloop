@@ -36323,6 +36323,204 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/flows/creation/preview:
+    post:
+      tags:
+      - Flows
+      summary: Preview Flow Creation
+      description: Check a draft without saving, launching or contacting any provider.
+      operationId: preview_flow_creation_api_v1_flows_creation_preview_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FlowCreate'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Preview Flow Creation Api V1 Flows Creation Preview
+                  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/flows/creation:
+    post:
+      tags:
+      - Flows
+      summary: Confirm Flow Creation
+      description: Create exactly once, rechecking live scope and the reviewed consequences.
+      operationId: confirm_flow_creation_api_v1_flows_creation_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfirmFlowCreation'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Confirm Flow Creation Api V1 Flows Creation Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/flows/creation/{request_id}:
+    get:
+      tags:
+      - Flows
+      summary: Read Flow Creation
+      description: Reconcile a lost response and wait for a genuine non-skipped run.
+      operationId: read_flow_creation_api_v1_flows_creation__request_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Read Flow Creation Api V1 Flows Creation  Request
+                  Id  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/flows/new/choices:
+    get:
+      tags:
+      - Flows
+      summary: Flow Creation Choices
+      description: Search one authorized picker, or count its matches independently.
+      operationId: flow_creation_choices_api_v1_flows_new_choices_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: kind
+        in: query
+        required: true
+        schema:
+          enum:
+          - preset
+          - project
+          - model
+          type: string
+          title: Kind
+      - name: search
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 256
+          default: ''
+          title: Search
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      - name: count_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Count Only
+      - name: tracker_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tracker Id
+      - name: organization_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Organization Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Flow Creation Choices Api V1 Flows New Choices Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/flows/lookup:
     get:
       tags:
@@ -64899,6 +65097,25 @@ components:
       - revision
       title: Confirm
       description: The reviewed set and its order, inventory and destination revision.
+    ConfirmFlowCreation:
+      properties:
+        request_id:
+          type: string
+          format: uuid
+          title: Request Id
+        plan_digest:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Plan Digest
+        flow:
+          $ref: '#/components/schemas/FlowCreate'
+      type: object
+      required:
+      - request_id
+      - plan_digest
+      - flow
+      title: ConfirmFlowCreation
+      description: The exact reviewed request, safe to resubmit after a network failure.
     ConfirmedEnrollment:
       properties:
         recovery_codes:

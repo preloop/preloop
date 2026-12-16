@@ -5,6 +5,8 @@ import {
 } from './flow-detail-route';
 import { consoleHref } from '../../console-route-aliases';
 import '../../components/review-setup';
+import '../../components/flow-creation';
+import type { FlowCreation } from '../../components/flow-creation';
 import '../../components/flow-review-grant';
 import '../../components/flow-conversation-list';
 import '../../components/flow-ci-health-card';
@@ -861,7 +863,7 @@ export class FlowView extends LitElement {
     this.projects = [];
     this.organizations = [];
     this.recentExecutions = [];
-    if (this.reviewSetup) {
+    if (this.reviewSetup || (isNewConsole() && !this.flowId)) {
       this.requestUpdate();
       return;
     }
@@ -1582,6 +1584,12 @@ export class FlowView extends LitElement {
 
   render() {
     if (this.reviewSetup) return html`<review-setup></review-setup>`;
+    if (isNewConsole() && !this.flowId)
+      return repeat(
+        [this._routeSearch],
+        (search) => search,
+        (search) => html`<flow-creation .search=${search}></flow-creation>`
+      );
     if (this.consolePage)
       return this.isEditing
         ? this.renderConsoleEdit()
@@ -4171,6 +4179,9 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
   }
 
   async onBeforeLeave(_location: RouterLocation, commands: RouterCommands) {
+    const wizard =
+      this.shadowRoot?.querySelector<FlowCreation>('flow-creation');
+    if (wizard && !(await wizard.confirmLeave())) return commands.prevent();
     const form =
       this.shadowRoot?.querySelector<PreloopFlowForm>('preloop-flow-form');
     if (form && !(await form.confirmLeave())) return commands.prevent();

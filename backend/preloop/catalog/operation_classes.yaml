@@ -976,6 +976,14 @@
   count_participants_api_v1_flow_governor_flows_count_get
 - R GET /api/v1/flows
   read_flows_api_v1_flows_get
+- R GET /api/v1/flows/new/choices
+  flow_creation_choices_api_v1_flows_new_choices_get
+- R GET /api/v1/flows/creation/{request_id}
+  read_flow_creation_api_v1_flows_creation__request_id__get
+- R POST /api/v1/flows/creation/preview
+  preview_flow_creation_api_v1_flows_creation_preview_post
+- W POST /api/v1/flows/creation
+  confirm_flow_creation_api_v1_flows_creation_post
 - W POST /api/v1/flows
   create_flow_api_v1_flows_post
 - W DELETE /api/v1/flows/{flow_id}
