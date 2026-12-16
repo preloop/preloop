@@ -1,0 +1,140 @@
+import { expect } from '@open-wc/testing';
+import sinon from 'sinon';
+import { invalidateApiCaches } from './api';
+import { ConsoleReadCache, type ConsoleScope } from './console-read-cache';
+
+const scope: ConsoleScope = {
+  person: 'operator',
+  effectivePerson: 'member',
+  account: 'a',
+  scope: 'team',
+  accessRevision: '1',
+};
+
+describe('ConsoleReadCache', () => {
+  let cache: ConsoleReadCache;
+  beforeEach(() => {
+    cache = new ConsoleReadCache(scope, 2);
+  });
+  afterEach(() => cache.dispose());
+
+  it('coalesces reads, returns the previous value synchronously and retains its age on failure', async () => {
+    const load = sinon.stub().resolves('first');
+    const key = {
+      resource: 'rows',
+      filters: { state: 'open', kind: 'access' },
+    };
+    const first = cache.read(key, load);
+    expect(first.hit).to.equal(undefined);
+    expect(
+      cache.read({ ...key, filters: { kind: 'access', state: 'open' } }, load)
+        .refresh
+    ).to.equal(first.refresh);
+    await first.refresh;
+    expect(load.calledOnce).to.equal(true);
+    const second = cache.read(key, async () => {
+      throw new Error('offline');
+    });
+    expect(second.hit?.value).to.equal('first');
+    await second.refresh.catch(() => undefined);
+    expect(cache.peek(key)).to.deep.equal(second.hit);
+    await cache.read(key, async () => 'new').refresh;
+    expect(cache.peek(key)?.value).to.equal('new');
+  });
+
+  it('separates every identity and predicate axis and evicts the least recently used entry', async () => {
+    const key = { resource: 'agents' };
+    await cache.read(key, async () => 1).refresh;
+    for (const field of Object.keys(scope)) {
+      const other = new ConsoleReadCache({ ...scope, [field]: 'other' });
+      expect(other.peek(key), field).to.equal(undefined);
+      other.dispose();
+    }
+    for (const change of [
+      { filters: { kind: 'access' } },
+      { sort: 'name' },
+      { cursor: 'abc' },
+      { range: '30d' },
+      { resource: 'count' },
+    ]) {
+      expect(cache.peek({ ...key, ...change })).to.equal(undefined);
+    }
+    await cache.read({ resource: 'count' }, async () => 2).refresh;
+    cache.peek(key);
+    await cache.read({ resource: 'home' }, async () => 3).refresh;
+    expect(cache.peek({ resource: 'count' })).to.equal(undefined);
+    expect(cache.peek(key)?.value).to.equal(1);
+  });
+
+  it('aborts invalidated reads and rejects late results, even late denials', async () => {
+    const key = { resource: 'flows' };
+    let finish!: (n: number) => void;
+    let signal!: AbortSignal;
+    const slow = cache.read(key, (s) => {
+      signal = s;
+      return new Promise<number>((resolve) => {
+        finish = resolve;
+      });
+    });
+    await Promise.resolve();
+    cache.invalidate('flows', 'flows.count', 'home');
+    expect(signal.aborted).to.equal(true);
+    await cache.read(key, async () => 2).refresh;
+    finish(1);
+    expect((await slow.refresh.catch((e) => e)).name).to.equal('AbortError');
+    expect(cache.peek(key)?.value).to.equal(2);
+    const denied = cache.read(key, async () => {
+      throw { status: 403 };
+    });
+    cache.invalidate('flows');
+    await denied.refresh.catch(() => undefined);
+    expect(cache.disposed).to.equal(false);
+  });
+
+  it('only cancels a shared request when the last observer leaves', async () => {
+    const first = new AbortController();
+    const second = new AbortController();
+    let signal!: AbortSignal;
+    let finish!: (value: string) => void;
+    const load = (s: AbortSignal): Promise<string> => {
+      signal = s;
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    };
+    const key = { resource: 'flows' };
+    const pending = cache.read(key, load, first.signal);
+    expect(cache.read(key, load, second.signal).refresh).to.equal(
+      pending.refresh
+    );
+    await Promise.resolve();
+    first.abort();
+    expect(signal.aborted).to.be.false;
+    second.abort();
+    expect(signal.aborted).to.be.true;
+    const replacement = cache.read(key, async () => 'current');
+    finish('old');
+    await replacement.refresh;
+    expect((await pending.refresh.catch((e) => e)).name).to.equal('AbortError');
+    expect(cache.peek(key)?.value).to.equal('current');
+  });
+
+  for (const reason of [401, 403, 'logout']) {
+    it(`purges subscriptions, pending reads and displayed values on ${reason}`, async () => {
+      const key = { resource: 'people' };
+      await cache.read(key, async () => 1).refresh;
+      const reset = sinon.spy();
+      cache.onDispose(reset);
+      if (reason === 'logout') invalidateApiCaches();
+      else
+        await cache
+          .read(key, async () => {
+            throw { status: reason };
+          })
+          .refresh.catch(() => undefined);
+      expect(reset.calledOnce).to.equal(true);
+      expect(cache.peek(key)).to.equal(undefined);
+      expect(() => cache.read(key, async () => 2)).to.throw();
+    });
+  }
+});
