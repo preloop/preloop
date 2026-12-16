@@ -9,12 +9,37 @@ import {
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
-import { fetchWithAuth } from '../api';
+import { ApiError, fetchWithAuth, isTokenRefresh } from '../api';
+import { hasPermission } from '../permissions';
+import { currentConsoleSession } from '../console-session';
+import {
+  getConsolePreferences,
+  isNewConsole,
+  subscribeConsolePreferences,
+} from '../utils/console-preferences';
+import {
+  blankValues,
+  example,
+  fieldLabel,
+  INPUT_TYPES,
+  sampleArguments,
+  type ArgumentType,
+  type SampleValue,
+  type SampleSchema,
+} from './preview-arguments';
 import { REST_API_PREFIX } from '../api-path';
 import type { SetInput } from '../services/tool-sets';
 import consoleStyles from '../styles/console-styles.css?inline';
 
-export type PreviewSubjectKind = 'member' | 'agent' | 'client';
+export { sampleArguments } from './preview-arguments';
+
+export type PreviewSubjectKind = 'member' | 'agent' | 'client' | 'invitee';
+
+export interface PlannedAccess {
+  tool_set_id?: string | null;
+  no_tools?: boolean;
+  team_ids?: string[];
+}
 
 /** A member id, an agent id, or `<member id>:<client id>` for a client. */
 export interface PreviewSubject {
@@ -56,6 +81,14 @@ export interface EffectiveAccess {
     workflow_name: string | null;
   } | null;
   unknowns: string[];
+  rule?: {
+    id: string;
+    description: string | null;
+    action: 'allow' | 'deny' | 'require_approval';
+    priority: number;
+  } | null;
+  signin?: { server_id: string; server_name: string; pending: boolean }[];
+  if_signed_in?: PreviewOutcome | null;
 }
 
 interface Choice {
@@ -65,19 +98,73 @@ interface Choice {
   detail: string;
 }
 
-/** One sample value as typed; kept local until the person tests the call. */
-interface SampleValue {
-  name: string;
-  value: string;
+interface Choices {
+  subjects: Choice[];
+  tools: Choice[];
+}
+
+/** Reuse the current account's tool labels while checking for visibility changes. */
+export function readPreviewChoices(signal?: AbortSignal): {
+  hit?: { value: Choices };
+  refresh: Promise<Choices>;
+} {
+  const read = async (abort?: AbortSignal): Promise<Choices> => {
+    const response = await fetchWithAuth(
+      `${REST_API_PREFIX}/effective-access/choices`,
+      { signal: abort }
+    );
+    if (!response.ok)
+      throw new ApiError('Could not load tools.', response.status);
+    return response.json();
+  };
+  const cache = isNewConsole() && currentConsoleSession()?.cache;
+  return cache
+    ? cache.read({ resource: 'effective-access-choices' }, read, signal)
+    : { refresh: read(signal) };
+}
+
+/** Only the evaluator can predict a hypothetical sign-in. */
+export function afterSignIn(result: EffectiveAccess): EffectiveAccess | null {
+  const outcome = result.if_signed_in;
+  if (
+    !outcome ||
+    !result.signin?.length ||
+    result.controlling?.key !== 'credential'
+  )
+    return null;
+  if (result.outcome === 'blocked' && result.signin.some((s) => s.pending))
+    return null;
+  const wanted = {
+    blocked: 'block',
+    indeterminate: 'unknown',
+    approval_required: 'approval',
+    allowed: null,
+  }[outcome];
+  return {
+    ...result,
+    outcome,
+    controlling:
+      result.stages.find(
+        (s) => s.key !== 'credential' && s.outcome === wanted
+      ) ?? null,
+    credential: {
+      ...result.credential,
+      upstream: {
+        mode: 'member',
+        auth_type: result.credential.upstream?.auth_type ?? 'none',
+      },
+    },
+    if_signed_in: null,
+  };
 }
 
 /** The four outcome words, in the runtime's priority order. */
-export const OUTCOME_WORD: Record<PreviewOutcome, string> = {
+export const OUTCOME_WORD = {
   blocked: 'Refused',
   indeterminate: 'Cannot tell yet',
   approval_required: 'Held',
   allowed: 'Allowed',
-};
+} as const satisfies Record<PreviewOutcome, string>;
 
 const STAGE_WORD: Record<PreviewStage['outcome'], string> = {
   pass: 'Lets it through',
@@ -86,12 +173,45 @@ const STAGE_WORD: Record<PreviewStage['outcome'], string> = {
   unknown: 'Cannot tell',
 };
 
-/**
- * Turn typed sample values into call arguments. Numbers, true, false, null
- * and JSON objects or lists are read as such; anything else stays text, so
- * nobody has to write JSON to try a call.
- */
-export function sampleArguments(
+/** Use only the server's visible rule and the interactive member's own connection. */
+export function previewActions(
+  result: EffectiveAccess,
+  subject: PreviewSubject | null
+) {
+  const session = currentConsoleSession();
+  if (!session?.enabled) return nothing;
+  const { effectivePerson } = session.cache.scope;
+  const own =
+    subject?.kind === 'member' &&
+    subject.id === effectivePerson &&
+    !getConsolePreferences().impersonating;
+  const signIn =
+    own &&
+    result.controlling?.key === 'credential' &&
+    result.if_signed_in !== 'blocked' &&
+    result.signin?.find((s) => !s.pending);
+  const rule = hasPermission(session.permissions, 'view_tools') && result.rule;
+  if (!rule && !signIn) return nothing;
+  return html`<div class="links">
+    ${
+      rule
+        ? html`<details>
+            <summary>See rule</summary>
+            <span
+              >${rule.description || 'Access rule'} ·
+              ${{ allow: 'Allow', deny: 'Refuse', require_approval: 'Hold for approval' }[rule.action]}
+              · Priority ${rule.priority}</span
+            >
+            ${hasPermission(session.permissions, 'manage_tools') ? html`<a href=${`/console/rules?rule=${encodeURIComponent(rule.id)}`} target="_blank" rel="noopener">Open in Rules</a>` : nothing}
+          </details>`
+        : nothing
+    }
+    ${signIn ? html`<a href=${`/console/tools?setup=mcp&setup_service=${encodeURIComponent(signIn.server_id)}`} target="_blank" rel="noopener">Sign in to ${signIn.server_name}</a>` : nothing}
+  </div>`;
+}
+
+/** Preserve the original free-form editor in the classic grant wizard. */
+function legacyArguments(
   values: readonly SampleValue[]
 ): Record<string, unknown> {
   const args: Record<string, unknown> = {};
@@ -140,6 +260,22 @@ export function signInPhrase(result: EffectiveAccess): string {
   }
 }
 
+/** The first deciding check, without internal stage names. */
+export function decidingPhrase(preview: EffectiveAccess): string {
+  const stage = preview.controlling;
+  if (!stage) return '';
+  if (stage.key === 'tool_set') {
+    const [set, rest = ''] = stage.detail.split(': ');
+    if (rest.startsWith('Outside selection')) return `Outside ${set}`;
+    if (rest.startsWith('Read-only')) return `${set} is read-only`;
+    if (rest.startsWith('Tool set disabled')) return `${set} is turned off`;
+    return stage.outcome === 'block'
+      ? `${set} refuses this tool`
+      : `${set} holds this tool`;
+  }
+  return stage.detail.replace(/\.$/, '');
+}
+
 function sentence(text: string): string {
   const trimmed = text.trim();
   if (!trimmed) return '';
@@ -150,9 +286,7 @@ function sentence(text: string): string {
 export function reviewerPhrase(result: EffectiveAccess): string {
   if (result.outcome !== 'approval_required') return 'No one would be asked.';
   const name = result.approval_route?.workflow_name;
-  return name
-    ? `${name} would be asked.`
-    : 'The account’s default approval route would be asked.';
+  return name ? `${name} would be asked.` : 'The reviewer is not known yet.';
 }
 
 /**
@@ -160,7 +294,7 @@ export function reviewerPhrase(result: EffectiveAccess): string {
  * uses and who would be asked. The outcome word itself is the chip.
  */
 export function outcomeSentence(result: EffectiveAccess): string {
-  const deciding = result.controlling?.detail ?? '';
+  const deciding = decidingPhrase(result);
   switch (result.outcome) {
     case 'allowed':
       return [signInPhrase(result), reviewerPhrase(result)].join(' ');
@@ -216,14 +350,25 @@ export class EffectiveAccessPreview extends LitElement {
   @state() private error = '';
   @state() private noAccess = false;
   @state() private loading = false;
-  @state() private choices: { subjects: Choice[]; tools: Choice[] } | null =
-    null;
+  @state() private choices: Choices | null = null;
   @state() private pickedSubject = '';
   @state() private pickedTool = '';
   @state() private values: SampleValue[] = [];
   private lastRun: (() => void) | null = null;
 
   private request = 0;
+  @state() private saved: EffectiveAccess | null = null;
+  @state() private schema: SampleSchema | null = null;
+  @state() private schemaLoading = false;
+  @state() private schemaFailed = false;
+  private choiceRead?: AbortController;
+  private schemaRead?: AbortController;
+  private previewRead?: AbortController;
+  private release?: () => void;
+  private unsubscribe?: () => void;
+  private inputKey = '';
+  private changedDraft = false;
+  private modern = false;
 
   static styles = [
     unsafeCSS(consoleStyles),
@@ -232,6 +377,17 @@ export class EffectiveAccessPreview extends LitElement {
         display: block;
         overflow-wrap: anywhere;
         font-size: var(--console-text-body, 0.875rem);
+      }
+      :host,
+      label,
+      .field,
+      .values,
+      .fields,
+      .value-row,
+      .result,
+      .headline > *,
+      dd {
+        min-width: 0;
       }
       form {
         display: grid;
@@ -245,6 +401,7 @@ export class EffectiveAccessPreview extends LitElement {
         display: grid;
         gap: 0.25rem;
         align-content: start;
+        grid-template-columns: minmax(0, 1fr);
         color: var(--console-meta-color);
         font-size: var(--console-text-meta, 0.8125rem);
       }
@@ -255,13 +412,17 @@ export class EffectiveAccessPreview extends LitElement {
         box-sizing: border-box;
         font: inherit;
         font-size: var(--console-text-body, 0.875rem);
-        color: var(--console-text-color, inherit);
+        color: var(--sl-input-color);
         background: transparent;
         border: 1px solid var(--console-hairline);
         border-radius: var(--sl-border-radius-medium, 4px);
         padding: 0.375rem 0.5rem;
       }
+      form > label:only-of-type {
+        grid-column: 1 / -1;
+      }
       .values {
+        grid-template-columns: minmax(0, 1fr);
         grid-column: 1 / -1;
         display: grid;
         gap: 0.5rem;
@@ -271,6 +432,24 @@ export class EffectiveAccessPreview extends LitElement {
         grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
         gap: 0.5rem;
         align-items: center;
+      }
+      .fields {
+        display: grid;
+        gap: var(--sl-spacing-small);
+        grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr));
+      }
+      .typed {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+        align-items: end;
+      }
+      .typed > input:first-child {
+        grid-column: 1 / -1;
+      }
+      .loading {
+        display: block;
+        height: 2.25rem;
+        border-radius: var(--sl-border-radius-medium);
+        background: var(--console-hover-tint);
       }
       .actions {
         grid-column: 1 / -1;
@@ -297,6 +476,15 @@ export class EffectiveAccessPreview extends LitElement {
         gap: 0.25rem 0.5rem;
         margin: 0;
       }
+      .links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-small);
+        font-size: var(--console-text-meta);
+      }
+      .links a {
+        color: var(--console-link-color);
+      }
       .headline sl-badge {
         align-self: center;
       }
@@ -307,7 +495,7 @@ export class EffectiveAccessPreview extends LitElement {
       }
       dl {
         display: grid;
-        grid-template-columns: max-content 1fr;
+        grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
         gap: 0.25rem 1rem;
         margin: 0.5rem 0 0;
       }
@@ -334,6 +522,19 @@ export class EffectiveAccessPreview extends LitElement {
         }
       }
       @media (max-width: 767px), (pointer: coarse) {
+        .links a {
+          display: flex;
+          min-height: 44px;
+          align-items: center;
+        }
+        details summary {
+          box-sizing: border-box;
+          min-height: 44px;
+          padding-block: var(--sl-spacing-medium);
+        }
+        sl-button::part(base) {
+          align-items: center;
+        }
         select,
         input,
         sl-button::part(base) {
@@ -362,41 +563,77 @@ export class EffectiveAccessPreview extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    this.modern = isNewConsole();
+    this.release = currentConsoleSession()?.cache.onDispose(this.deny);
+    window.addEventListener('auth-change', this.onAuth);
+    this.unsubscribe = subscribeConsolePreferences(() => {
+      if (this.modern !== isNewConsole()) this.deny();
+    });
     if (!this.composed && this.expanded) void this.ensureChoices();
   }
 
+  private onAuth = (event: Event): void => {
+    if (!isTokenRefresh(event)) this.deny();
+  };
+
+  disconnectedCallback(): void {
+    this.release?.();
+    this.unsubscribe?.();
+    window.removeEventListener('auth-change', this.onAuth);
+    this.clear();
+    super.disconnectedCallback();
+  }
+
+  private clear(): void {
+    this.choiceRead?.abort();
+    this.schemaRead?.abort();
+    this.invalidate();
+    this.choices = null;
+    this.schema = null;
+    this.schemaFailed = false;
+    this.schemaLoading = false;
+    this.pickedTool = this.pickedSubject = '';
+    this.values = [];
+  }
+
+  private deny = (): void => {
+    if (this.noAccess) return;
+    this.clear();
+    this.dispatchEvent(new CustomEvent('preview-denied'));
+    this.noAccess = true;
+  };
+
   protected willUpdate(changed: PropertyValues<this>): void {
-    const inputs = [
-      'subject',
-      'toolId',
-      'toolSetId',
-      'arguments',
-      'proposed',
-      'assign',
-    ] as const;
-    // Clear before rendering so an answer for an older draft never shows.
-    if (inputs.some((key) => changed.has(key))) this.invalidate();
+    const key = JSON.stringify([
+      this.subject,
+      this.invitee,
+      this.fixedCaller,
+      this.toolId,
+      this.toolSetId,
+      this.arguments,
+      this.proposed,
+      this.assign,
+    ]);
+    this.changedDraft = key !== this.inputKey;
+    if (!this.changedDraft) return;
+    this.inputKey = key;
+    if (changed.has('toolId') && this.toolId) this.clear();
+    else this.invalidate();
   }
 
   protected updated(changed: PropertyValues<this>): void {
-    // Hosts lay the open block out at full width.
     this.toggleAttribute('open', this.expanded);
-    const inputs = [
-      'subject',
-      'toolId',
-      'toolSetId',
-      'arguments',
-      'proposed',
-      'assign',
-    ] as const;
-    if (this.composed && this.expanded && inputs.some((k) => changed.has(k))) {
-      this.testComposed();
-    }
+    if (!this.expanded || this.noAccess) return;
+    if (!this.composed && changed.get('toolId')) void this.ensureChoices();
+    if (this.composed && this.changedDraft) this.testComposed();
   }
 
   /** Drop the shown result and any reply still on its way. */
   private invalidate(): void {
+    this.previewRead?.abort();
     this.request++;
+    this.saved = null;
+    this.lastRun = null;
     this.result = null;
     this.loading = false;
     if (!this.noAccess) this.error = '';
@@ -408,68 +645,119 @@ export class EffectiveAccessPreview extends LitElement {
 
   private async ensureChoices(): Promise<void> {
     if (this.choices || this.noAccess) return;
+    this.choiceRead?.abort();
+    const { signal } = (this.choiceRead = new AbortController());
+    this.error = '';
     try {
-      const response = await fetchWithAuth(
-        `${REST_API_PREFIX}/effective-access/choices`
-      );
-      if (response.status === 401 || response.status === 403) {
-        this.noAccess = true;
-        return;
+      const { hit, refresh } = readPreviewChoices(signal);
+      if (hit) this.choices = hit.value;
+      const choices = await refresh;
+      if (signal.aborted) return;
+      this.choices = choices;
+      if (
+        this.pickedTool &&
+        !choices.tools.some((t) => t.id === this.pickedTool)
+      )
+        void this.selectTool('');
+      if (!this.subject && this.pickedSubject && !this.pickedSubjectValue()) {
+        this.pickedSubject = '';
+        this.invalidate();
       }
-      if (!response.ok) throw new Error();
-      this.choices = await response.json();
-      this.error = '';
-    } catch {
-      this.error = 'Could not load the tools to test.';
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error instanceof ApiError && [401, 403].includes(error.status))
+        this.deny();
+      else this.error = 'Could not load the tools to test.';
     }
   }
 
-  /** Request one preview; a later request or any edit supersedes it. */
+  private async selectTool(id: string): Promise<void> {
+    this.schemaRead?.abort();
+    this.invalidate();
+    const tool = this.choices?.tools.find((t) => t.id === id);
+    this.pickedTool = tool?.id ?? '';
+    if (!this.modern) return;
+    this.schema = null;
+    this.schemaFailed = false;
+    this.schemaLoading = !!tool;
+    this.values = [];
+    if (!tool) return;
+    const { signal } = (this.schemaRead = new AbortController());
+    try {
+      const response = await fetchWithAuth(
+        `${REST_API_PREFIX}/effective-access/schema?tool_id=${encodeURIComponent(tool.id)}`,
+        { signal, cache: 'no-store' }
+      );
+      if (signal.aborted) return;
+      if ([401, 403].includes(response.status)) return this.deny();
+      if (!response.ok) throw new Error();
+      const schema: SampleSchema = await response.json();
+      if (signal.aborted) return;
+      this.values = blankValues(schema);
+      this.schema = schema;
+    } catch {
+      if (!signal.aborted) this.schemaFailed = true;
+    } finally {
+      if (!signal.aborted) this.schemaLoading = false;
+    }
+  }
+
+  /** Compare the same call against saved and proposed scope, never an invented member. */
   private async run(
     subject: PreviewSubject,
     toolId: string,
     args: Record<string, unknown>
   ): Promise<void> {
-    const ticket = ++this.request;
+    this.invalidate();
+    if (this.noAccess || (subject.kind === 'invitee' && !this.invitee)) return;
+    const ticket = this.request;
+    const { signal } = (this.previewRead = new AbortController());
     this.lastRun = () => void this.run(subject, toolId, args);
-    this.result = null;
     this.loading = true;
-    this.error = '';
-    try {
+    const compare =
+      this.modern &&
+      !this.composed &&
+      subject.kind !== 'invitee' &&
+      (this.assign || !!this.proposed);
+    const check = async (saved: boolean): Promise<EffectiveAccess> => {
       const response = await fetchWithAuth(
         `${REST_API_PREFIX}/effective-access/preview`,
         {
           method: 'POST',
+          signal,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             subject,
             tool_id: toolId,
             arguments: args,
-            tool_set_id: this.toolSetId || null,
-            proposed: this.proposed,
-            assign: this.assign,
+            schema_revision: this.schema?.revision,
+            tool_set_id: saved ? null : this.toolSetId || null,
+            proposed: saved ? null : this.proposed,
+            assign: !saved && this.assign,
           }),
         }
       );
+      if (!response.ok) throw new ApiError('Preview failed.', response.status);
+      return response.json();
+    };
+    try {
+      const [result, saved] = await Promise.all([
+        check(false),
+        compare ? check(true) : null,
+      ]);
       if (ticket !== this.request) return;
-      if (response.status === 401 || response.status === 403) {
-        this.noAccess = true;
-        return;
-      }
-      if (!response.ok) {
-        const { detail } = await response.json().catch(() => ({}));
-        if (ticket !== this.request) return;
-        this.error =
-          typeof detail === 'string'
-            ? detail
-            : 'Could not load a reliable preview.';
-        return;
-      }
-      const result: EffectiveAccess = await response.json();
-      if (ticket === this.request) this.result = result;
-    } catch {
-      if (ticket === this.request)
+      this.result = result;
+      this.saved = result.scope === 'proposed' ? saved : null;
+    } catch (error) {
+      if (ticket !== this.request) return;
+      const status = error instanceof ApiError ? error.status : 0;
+      if ([401, 403].includes(status)) return this.deny();
+      if (status === 409 && this.schema) {
+        void this.selectTool(toolId);
+        this.error = 'Tool inputs changed. Review the fields and test again.';
+      } else {
         this.error = 'Could not load a reliable preview.';
+      }
     } finally {
       if (ticket === this.request) this.loading = false;
     }
@@ -492,20 +780,34 @@ export class EffectiveAccessPreview extends LitElement {
       return;
     }
     const subject = this.pickedSubjectValue();
-    if (!subject || !this.pickedTool) {
+    if (this.loading || this.schemaLoading || this.schemaFailed) return;
+    if (
+      !subject ||
+      !this.choices?.tools.some((t) => t.id === this.pickedTool)
+    ) {
       this.invalidate();
       this.error = this.subject
         ? 'Choose a tool to try a sample call.'
         : 'Choose who and which tool to test.';
       return;
     }
-    void this.run(subject, this.pickedTool, sampleArguments(this.values));
+    this.invalidate();
+    try {
+      const args = this.modern
+        ? sampleArguments(this.values, this.schema)
+        : legacyArguments(this.values);
+      void this.run(subject, this.pickedTool, args);
+    } catch (error) {
+      this.error =
+        error instanceof Error
+          ? error.message
+          : 'Supply the missing arguments.';
+    }
   }
 
   /** Any edit makes the shown answer out of date. */
   private edit(apply: () => void): void {
     apply();
-    this.lastRun = null;
     this.invalidate();
   }
 
@@ -517,10 +819,27 @@ export class EffectiveAccessPreview extends LitElement {
     });
   }
 
-  private openBlock(): void {
+  private async openBlock(): Promise<void> {
     this.open = true;
-    if (this.composed) this.testComposed();
-    else void this.ensureChoices();
+    if (this.composed) {
+      this.testComposed();
+      return;
+    }
+    const read = this.ensureChoices();
+    await this.updateComplete;
+    const loading = this.renderRoot.querySelector<HTMLElement>('.loading');
+    if (this.modern)
+      (loading ?? this.renderRoot.querySelector('select'))?.focus();
+    await read;
+    await this.updateComplete;
+    if (
+      loading &&
+      this.isConnected &&
+      this.modern &&
+      !this.noAccess &&
+      document.activeElement === document.body
+    )
+      this.renderRoot.querySelector('select')?.focus();
   }
 
   private toolLabel(id: string): string {
@@ -567,56 +886,129 @@ export class EffectiveAccessPreview extends LitElement {
     </label>`;
   }
 
-  private renderValues() {
-    return html`<div class="values" role="group" aria-label="Sample values">
-      ${this.values.map(
-        (v, i) =>
-          html`<div class="value-row">
-            <input
-              aria-label=${`Value ${i + 1} name`}
-              placeholder="Name, e.g. amount"
-              spellcheck="false"
-              .value=${v.name}
-              @input=${(e: Event) =>
-                this.setValue(i, {
-                  name: (e.target as HTMLInputElement).value,
-                })}
-            />
-            <input
-              aria-label=${`Value ${i + 1}`}
-              placeholder="Value, e.g. 2400"
-              spellcheck="false"
-              .value=${v.value}
-              @input=${(e: Event) =>
-                this.setValue(i, {
-                  value: (e.target as HTMLInputElement).value,
-                })}
-            />
-            <sl-button
-              size="small"
-              variant="text"
-              @click=${() =>
-                this.edit(
-                  () => (this.values = this.values.filter((_, j) => j !== i))
-                )}
-              >Remove</sl-button
-            >
-          </div>`
-      )}
-      <div>
-        <sl-button
-          size="small"
-          variant="text"
-          @click=${() =>
-            this.edit(
-              () => (this.values = [...this.values, { name: '', value: '' }])
+  private renderValue(row: SampleValue, index: number) {
+    const field = this.schema?.fields?.[index];
+    const label = field ? fieldLabel(field) : `Value ${index + 1}`;
+    const types = field?.types.length
+      ? field.types
+      : (Object.keys(INPUT_TYPES) as ArgumentType[]);
+    const change = (e: Event): void =>
+      this.setValue(index, { value: (e.target as HTMLInputElement).value });
+    const selector =
+      this.modern && types.length > 1
+        ? html`<select
+            aria-label=${`${label} type`}
+            @change=${(e: Event) => {
+              const type = (e.target as HTMLSelectElement)
+                .value as ArgumentType;
+              this.setValue(index, {
+                type,
+                value: type === 'null' ? 'null' : '',
+              });
+            }}
+          >
+            ${types.map((t) => html`<option value=${t} ?selected=${t === row.type}>${INPUT_TYPES[t]}</option>`)}
+          </select>`
+        : nothing;
+    const input =
+      row.type === 'boolean' || row.type === 'null'
+        ? html`<select
+            id=${`argument-${index}`}
+            name=${field?.name ?? nothing}
+            aria-label=${label}
+            aria-required=${!!field?.required}
+            @change=${change}
+          >
+            <option value="" ?selected=${!row.value}>Choose a value</option>
+            ${(row.type === 'boolean' ? ['true', 'false'] : ['null']).map(
+              (v) =>
+                html`<option value=${v} ?selected=${row.value === v}>
+                  ${v}
+                </option>`
             )}
-          >Add a sample value</sl-button
+          </select>`
+        : html`<input
+            id=${`argument-${index}`}
+            name=${field?.name ?? nothing}
+            aria-label=${label}
+            aria-required=${!!field?.required}
+            inputmode=${row.type === 'integer' ? 'numeric' : row.type === 'number' ? 'decimal' : 'text'}
+            placeholder=${field ? `e.g. ${example(field, row.type)}` : 'Value, e.g. 2400'}
+            spellcheck="false"
+            .value=${row.value}
+            @input=${change}
+          />`;
+    if (field)
+      return html`<div class="field">
+        <label for=${`argument-${index}`}
+          >${label}${field.required ? ' · required' : ''}</label
         >
-        <span class="meta"
-          >Optional. Rules that look at amounts or other values need them.</span
+        ${selector} ${input}
+      </div>`;
+    return html`<div class=${this.modern ? 'value-row typed' : 'value-row'}>
+      <input
+        aria-label=${`Value ${index + 1} name`}
+        placeholder="Name, e.g. amount"
+        spellcheck="false"
+        .value=${row.name}
+        @input=${(e: Event) => this.setValue(index, { name: (e.target as HTMLInputElement).value })}
+      />
+      ${selector} ${input}
+      <sl-button
+        size="small"
+        variant="text"
+        @click=${() => this.edit(() => (this.values = this.values.filter((_, j) => j !== index)))}
+        >Remove</sl-button
+      >
+    </div>`;
+  }
+
+  private renderValues() {
+    if (this.modern && !this.pickedTool) return nothing;
+    if (this.schemaLoading)
+      return html`<div
+        class="values"
+        aria-label="Loading inputs"
+        aria-busy="true"
+      >
+        <span class="loading"></span>
+      </div>`;
+    if (this.schemaFailed)
+      return html`<div class="values" role="alert">
+        Could not check this tool’s inputs.
+        <sl-button size="small" @click=${() => this.selectTool(this.pickedTool)}
+          >Retry</sl-button
         >
-      </div>
+      </div>`;
+    if (this.schema?.requires_secret)
+      return html`<div class="values" role="status">
+        This tool needs a secret. Choose another tool to test.
+      </div>`;
+    const count = this.schema?.fields?.length ?? 0;
+    return html`<div class="values" role="group" aria-label="Sample values">
+      ${this.modern && !this.schema?.fields ? html`<span class="meta">The tool schema is unavailable. Supply the missing arguments.</span>` : nothing}
+      ${
+        count
+          ? html`<div class="fields">
+              ${this.values.slice(0, count).map((v, i) => this.renderValue(v, i))}
+            </div>`
+          : nothing
+      }
+      ${this.values.slice(count).map((v, i) => this.renderValue(v, i + count))}
+      ${
+        !this.schema || this.schema.additional
+          ? html`<div>
+              <sl-button
+                size="small"
+                variant="text"
+                @click=${() => this.edit(() => (this.values = [...this.values, { name: '', value: '', type: 'string' }]))}
+                >Add a sample value</sl-button
+              >
+              ${this.modern ? nothing : html`<span class="meta">Optional. Rules that look at amounts or other values need them.</span>`}
+            </div>`
+          : nothing
+      }
+      ${this.modern && (count || this.schema?.additional) ? html`<span class="meta">Use made-up values. Leave out secrets.</span>` : nothing}
     </div>`;
   }
 
@@ -624,19 +1016,21 @@ export class EffectiveAccessPreview extends LitElement {
     if (!this.choices) {
       return this.error
         ? nothing
-        : html`<p role="status" class="meta">Loading tools…</p>`;
+        : html`<div
+            class="loading"
+            tabindex="-1"
+            aria-busy="true"
+            aria-label="Loading tools"
+          ></div>`;
     }
-    return html`<form @submit=${this.submit}>
+    return html`<form autocomplete="off" @submit=${this.submit}>
       ${this.renderWho()}
       <label
         >Tool
         <select
           aria-label="Tool"
           .value=${this.pickedTool}
-          @change=${(e: Event) =>
-            this.edit(
-              () => (this.pickedTool = (e.target as HTMLSelectElement).value)
-            )}
+          @change=${(e: Event) => this.selectTool((e.target as HTMLSelectElement).value)}
         >
           <option value="">Choose a tool</option>
           ${this.choices.tools.map(
@@ -649,10 +1043,26 @@ export class EffectiveAccessPreview extends LitElement {
       </label>
       ${this.renderValues()}
       <div class="actions">
-        <sl-button type="submit" size="small" ?loading=${this.loading}
+        <sl-button
+          type="submit"
+          size="small"
+          ?loading=${this.loading}
+          ?disabled=${this.schemaLoading || this.schemaFailed || !!this.schema?.requires_secret}
           >Test a call</sl-button
         >
-        <span class="meta">Nothing runs and nothing is saved.</span>
+        ${
+          this.values.length || this.result || this.error
+            ? html`<sl-button
+                size="small"
+                variant="text"
+                @click=${() => this.edit(() => (this.values = blankValues(this.schema)))}
+                >Reset sample</sl-button
+              >`
+            : nothing
+        }
+        <span class="meta"
+          >${this.modern ? 'No tool runs and no approval is sent.' : 'Nothing runs and nothing is saved.'}</span
+        >
       </div>
     </form>`;
   }
@@ -689,10 +1099,13 @@ export class EffectiveAccessPreview extends LitElement {
     }
   }
 
-  private renderDetail(result: EffectiveAccess) {
+  private renderDetail(
+    result: EffectiveAccess,
+    label = 'How this was decided'
+  ) {
     const upstream = result.credential.upstream;
     return html`<details>
-      <summary>How this was decided</summary>
+      <summary>${label}</summary>
       <dl>
         <dt>Tool set</dt>
         <dd>
@@ -751,39 +1164,84 @@ export class EffectiveAccessPreview extends LitElement {
     </details>`;
   }
 
+  private renderConditional(later: EffectiveAccess | null, who: string) {
+    if (!later) return nothing;
+    const detail = later.controlling?.detail;
+    const reason =
+      later.outcome === 'approval_required'
+        ? [detail && sentence(detail), reviewerPhrase(later)]
+            .filter(Boolean)
+            .join(' ')
+        : later.outcome === 'allowed'
+          ? 'No reviewer.'
+          : outcomeSentence(later);
+    return html`<span class="headline">
+      <strong>If ${who} signs in</strong>
+      ${this.renderOutcome(later.outcome)}
+      <span>${reason}</span>
+    </span>`;
+  }
+
   private renderResult(result: EffectiveAccess, toolId: string) {
+    const later = this.modern ? afterSignIn(result) : null;
+    const who =
+      this.subjectName ||
+      (this.subject?.kind === 'invitee' ? 'the invitee' : 'the caller');
+    const saved = this.saved;
+    const same =
+      saved &&
+      saved.outcome === result.outcome &&
+      saved.if_signed_in === result.if_signed_in &&
+      outcomeSentence(saved) === outcomeSentence(result) &&
+      outcomeSentence(afterSignIn(saved) ?? saved) ===
+        outcomeSentence(later ?? result);
     return html`<section
       class="result"
       aria-live="polite"
       aria-label="Test result"
     >
+      ${
+        saved && !same
+          ? html`<p class="headline">
+              ${this.renderOutcome(saved.outcome)}
+              <strong>Saved</strong>
+              <span>${outcomeSentence(saved)}</span>
+              ${this.renderConditional(afterSignIn(saved), who)}
+            </p>`
+          : nothing
+      }
       <p class="headline">
         ${this.renderOutcome(result.outcome)}
         <strong>${this.toolLabel(toolId)}</strong>
+        ${saved ? html`<span class="scope">${same ? 'Saved and proposed' : 'Proposed'}</span>` : nothing}
         <span>${outcomeSentence(result)}</span>
       </p>
+      ${this.renderConditional(later, who)}
       <span class="scope"
         >${
-          result.scope === 'proposed'
+          result.scope === 'proposed' || this.subject?.kind === 'invitee'
             ? 'Proposed change, not saved.'
             : 'Saved access.'
         }
+        ${this.modern && result.scope === 'saved' && this.proposed ? result.unknowns.find((u) => u.includes('not assigned')) : nothing}
         Nothing ran. The provider still decides its own access.</span
       >
-      ${this.renderDetail(result)}
+      ${this.modern ? previewActions(result, this.pickedSubjectValue()) : nothing}
+      ${saved ? this.renderDetail(saved, 'Saved checks') : nothing}
+      ${this.renderDetail(result, saved ? 'Proposed checks' : 'How this was decided')}
     </section>`;
   }
 
   render() {
-    if (!this.expanded) {
-      return html`<sl-button size="small" @click=${this.openBlock}
-        >Test a call</sl-button
-      >`;
-    }
     if (this.noAccess) {
       return html`<p class="meta">
         You cannot test a call here. An account admin can review your access.
       </p>`;
+    }
+    if (!this.expanded) {
+      return html`<sl-button size="small" @click=${this.openBlock}
+        >Test a call</sl-button
+      >`;
     }
     const toolId = this.composed ? this.toolId : this.pickedTool;
     return html`

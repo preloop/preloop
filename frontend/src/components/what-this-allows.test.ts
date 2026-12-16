@@ -11,6 +11,10 @@ import {
   type AllowsState,
 } from './what-this-allows';
 import './what-this-allows';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../utils/console-preferences';
 
 function preview(over: Partial<AccessPreview>): AccessPreview {
   return {
@@ -79,6 +83,7 @@ const pending = sample('reply', 'Tickets', {
 
 describe('what-this-allows', () => {
   afterEach(() => {
+    resetConsolePreferencesForTest();
     sinon.restore();
     localStorage.removeItem('accessToken');
   });
@@ -115,7 +120,7 @@ describe('what-this-allows', () => {
       preview: { ...held.preview, approval_route: null },
     };
     expect(sampleSentence(unnamed, 'Jane').rest).to.contain(
-      'Asks the account’s default workflow'
+      'Reviewer not known yet'
     );
   });
 
@@ -216,6 +221,78 @@ describe('what-this-allows', () => {
     expect(states.at(-1)!.fresh).to.equal(false);
   });
 
+  it('uses the planned invitation for a custom call and clears it on a scope edit', async () => {
+    localStorage.setItem('accessToken', 'test');
+    setNewConsoleForTest(true);
+    const fetch = sinon.stub(window, 'fetch');
+    fetch.onFirstCall().resolves(
+      new Response(
+        JSON.stringify({
+          tools: [{ id: 'tool-1', name: 'read', detail: 'Example' }],
+          subjects: [],
+        })
+      )
+    );
+    fetch.onSecondCall().resolves(
+      Response.json({
+        revision: 'v1',
+        fields: [{ name: 'reference', types: ['string'], required: true }],
+        additional: false,
+      })
+    );
+    fetch
+      .onThirdCall()
+      .resolves(Response.json({ ...pending.preview, scope: 'proposed' }));
+    const plan = { tool_set_id: 'set-1', team_ids: ['team-1'] };
+    const host = await fixture<WhatThisAllows>(
+      html`<what-this-allows
+        .subject=${{ kind: 'invitee', id: 'new' }}
+        .invitee=${plan}
+        .samples=${[held, allowed, refused, sample('view', 'Calendar', {}), sample('fetch', 'Archive', {})]}
+      ></what-this-allows>`
+    );
+    const block = host.shadowRoot!.querySelector('effective-access-preview')!;
+    const root = block.shadowRoot!;
+    root.querySelector('sl-button')!.click();
+    await waitUntil(() => !!root.querySelector('select'));
+    expect(root.querySelector('[aria-label="Who"]')).to.equal(null);
+    const tool = root.querySelector('select')!;
+    tool.value = 'tool-1';
+    tool.dispatchEvent(new Event('change'));
+    await waitUntil(() => root.querySelector('input[name=reference]'));
+    const field = root.querySelector<HTMLInputElement>(
+      'input[name=reference]'
+    )!;
+    field.value = 'null';
+    field.dispatchEvent(new Event('input'));
+    expect(fetch.callCount).to.equal(2);
+    expect(
+      host.shadowRoot!.querySelectorAll('effective-access-preview')
+    ).to.have.length(1);
+    root.querySelector('form')!.requestSubmit();
+    await waitUntil(() => !!root.querySelector('.result'));
+    expect(JSON.parse(fetch.thirdCall.args[1]!.body as string)).to.deep.include(
+      {
+        subject: { kind: 'invitee', id: 'new' },
+        invitee: plan,
+        tool_id: 'tool-1',
+        arguments: { reference: 'null' },
+      }
+    );
+    expect(fetch.callCount).to.equal(3);
+    expect(
+      [...root.querySelectorAll('[data-outcome]')].map((e) =>
+        e.textContent?.trim()
+      )
+    ).to.deep.equal(['Cannot tell yet', 'Allowed']);
+    expect(root.textContent).to.contain('Proposed change');
+    expect(root.textContent).not.to.contain('Saved access');
+    host.invitee = { no_tools: true };
+    await host.updateComplete;
+    await block.updateComplete;
+    expect(root.querySelector('.result')).to.equal(null);
+  });
+
   it('ignores a stale response after the inputs change', async () => {
     localStorage.setItem('accessToken', 'test');
     let release!: (r: Response) => void;
@@ -241,7 +318,9 @@ describe('what-this-allows', () => {
 
   it('says so when the viewer cannot test calls', async () => {
     localStorage.setItem('accessToken', 'test');
-    sinon.stub(window, 'fetch').resolves(new Response('{}', { status: 403 }));
+    const calls = sinon
+      .stub(window, 'fetch')
+      .resolves(new Response('{}', { status: 403 }));
     const el = await fixture<WhatThisAllows>(
       html`<what-this-allows
         .subject=${{ kind: 'member', id: 'user-1' }}
@@ -251,6 +330,12 @@ describe('what-this-allows', () => {
       el.shadowRoot!.textContent!.includes('You cannot test a call here.')
     );
     expect(el.shadowRoot!.textContent).to.not.contain('Test a call');
+    el.subject = { kind: 'member', id: 'user-2' };
+    await el.updateComplete;
+    expect(calls.callCount).to.equal(1);
+    expect(el.shadowRoot!.textContent).to.contain(
+      'You cannot test a call here.'
+    );
   });
 
   it('shows the empty state and keeps Test a call secondary', async () => {

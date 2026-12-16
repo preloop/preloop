@@ -14,6 +14,14 @@ import { fetchWithAuth } from '../api';
 import { REST_API_PREFIX } from '../api-path';
 import type { SetInput } from '../services/tool-sets';
 import consoleStyles from '../styles/console-styles.css?inline';
+import {
+  afterSignIn,
+  callPhrase,
+  decidingPhrase,
+  OUTCOME_WORD,
+  previewActions,
+} from './effective-access-preview';
+import { currentConsoleSession } from '../console-session';
 import type {
   EffectiveAccess,
   PreviewOutcome,
@@ -36,10 +44,7 @@ export interface PlannedAccess {
   team_ids?: string[];
 }
 
-export interface AccessPreview extends EffectiveAccess {
-  signin?: { server_id: string; server_name: string; pending: boolean }[];
-  if_signed_in?: PreviewOutcome | null;
-}
+export type AccessPreview = EffectiveAccess;
 
 export interface AccessSample {
   tool_id: string;
@@ -53,12 +58,7 @@ export interface AccessSample {
 /** The four words on screen, in the runtime's priority order. */
 export type AllowsOutcome = 'Allowed' | 'Held' | 'Refused' | 'Cannot tell yet';
 
-const LABEL: Record<PreviewOutcome, AllowsOutcome> = {
-  blocked: 'Refused',
-  indeterminate: 'Cannot tell yet',
-  approval_required: 'Held',
-  allowed: 'Allowed',
-};
+const LABEL = OUTCOME_WORD;
 
 /** Allowed green, Held amber, Refused and Cannot tell yet neutral. */
 const VARIANT: Record<AllowsOutcome, 'success' | 'warning' | 'neutral'> = {
@@ -76,12 +76,7 @@ export function outcomeVariant(outcome: PreviewOutcome): string {
   return VARIANT[LABEL[outcome]];
 }
 
-/** `issue_refund` on Payments reads "Issue refund on Payments". */
-export function actionPhrase(tool: string, server: string): string {
-  const words = tool.replace(/[_-]+/g, ' ').trim();
-  const phrase = words.charAt(0).toUpperCase() + words.slice(1);
-  return server ? `${phrase} on ${server}` : phrase;
-}
+export const actionPhrase = callPhrase;
 
 function possessive(name: string): string {
   return name.endsWith('s') ? `${name}’` : `${name}’s`;
@@ -112,25 +107,13 @@ export function identityPhrase(
   }
 }
 
-/** The first deciding check, without internal stage names. */
-export function decidingPhrase(preview: AccessPreview): string {
-  const stage = preview.controlling;
-  if (!stage) return '';
-  if (stage.key === 'tool_set') {
-    const [set, rest = ''] = stage.detail.split(': ');
-    if (rest.startsWith('Outside selection')) return `Outside ${set}`;
-    if (rest.startsWith('Read-only')) return `${set} is read-only`;
-    if (rest.startsWith('Tool set disabled')) return `${set} is turned off`;
-    return `${set} holds this tool`;
-  }
-  return stage.detail.replace(/\.$/, '');
-}
+export { decidingPhrase } from './effective-access-preview';
 
 /** Who decides a held call. Only a known workflow is named; never a guess. */
 export function reviewerPhrase(preview: AccessPreview): string {
   if (preview.outcome !== 'approval_required') return 'No reviewer';
   const name = preview.approval_route?.workflow_name;
-  return name ? `Asks ${name}` : 'Asks the account’s default workflow';
+  return name ? `Asks ${name}` : 'Reviewer not known yet';
 }
 
 /** One sentence: action, identity, deciding check and reviewer. */
@@ -139,21 +122,10 @@ export function sampleSentence(
   name: string,
   outcome: PreviewOutcome = sample.preview.outcome
 ): { action: string; rest: string } {
-  // A conditional outcome is decided by the first check that still holds
-  // once the pending sign-in is treated as done.
-  const conditional = outcome !== sample.preview.outcome;
-  const wanted = { approval_required: 'approval', blocked: 'block' }[
-    outcome as 'approval_required' | 'blocked'
-  ];
-  const preview = {
-    ...sample.preview,
-    outcome,
-    controlling: conditional
-      ? (sample.preview.stages.find(
-          (s) => s.key !== 'credential' && s.outcome === wanted
-        ) ?? null)
-      : sample.preview.controlling,
-  };
+  const preview =
+    outcome !== sample.preview.outcome || dependsOnSignIn(sample)
+      ? (afterSignIn(sample.preview) ?? sample.preview)
+      : sample.preview;
   const action = actionPhrase(sample.tool_name, sample.server_name) + '.';
   const parts: string[] = [];
   if (outcome === 'blocked') {
@@ -189,11 +161,9 @@ export function sampleSentence(
 export function dependsOnSignIn(sample: AccessSample): boolean {
   const p = sample.preview;
   return Boolean(
-    p.signin?.length &&
-    p.signin.some((s) => s.pending) &&
+    p.signin?.some((s) => s.pending) &&
     p.outcome === 'indeterminate' &&
-    p.controlling?.key === 'credential' &&
-    p.if_signed_in
+    afterSignIn(p)
   );
 }
 
@@ -255,7 +225,31 @@ export class WhatThisAllows extends LitElement {
   @state() private customError = '';
   @state() private custom: AccessSample | null = null;
   private request = 0;
-  private savedAt?: Date;
+  private refreshRead?: AbortController;
+  private release?: () => void;
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    this.release = currentConsoleSession()?.cache.onDispose(this.deny);
+  }
+
+  private deny = (): void => {
+    if (this.denied) return;
+    this.request++;
+    this.refreshRead?.abort();
+    this.denied = true;
+    this.loaded = [];
+    this.loading = this.fresh = false;
+    this.error = '';
+    this.emit();
+  };
+
+  disconnectedCallback(): void {
+    this.request++;
+    this.refreshRead?.abort();
+    this.release?.();
+    super.disconnectedCallback();
+  }
 
   static styles = [
     unsafeCSS(consoleStyles),
@@ -267,7 +261,8 @@ export class WhatThisAllows extends LitElement {
       }
       header {
         display: flex;
-        align-items: baseline;
+        align-items: center;
+        flex-wrap: wrap;
         justify-content: space-between;
         gap: var(--sl-spacing-small);
         padding-block: var(--sl-spacing-small);
@@ -277,6 +272,9 @@ export class WhatThisAllows extends LitElement {
         margin: 0;
         font-size: var(--console-text-card-title);
         font-weight: 600;
+      }
+      header h3 {
+        margin-inline-end: auto;
       }
       .scope {
         color: var(--console-meta-color);
@@ -337,10 +335,10 @@ export class WhatThisAllows extends LitElement {
         padding-block: var(--sl-spacing-small);
         color: var(--console-help-color);
       }
+      .links a {
+        color: var(--console-link-color);
+      }
       .actions {
-        display: flex;
-        gap: var(--sl-spacing-x-small);
-        flex-wrap: wrap;
         padding-block: var(--sl-spacing-small) 0;
       }
       form {
@@ -373,9 +371,19 @@ export class WhatThisAllows extends LitElement {
           flex-direction: column;
           gap: var(--sl-spacing-2x-small);
         }
-        select,
-        textarea,
-        sl-button {
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        .links a {
+          display: inline-flex;
+          align-items: center;
+          min-height: 44px;
+        }
+        sl-button::part(base) {
+          align-items: center;
+        }
+        details > summary,
+        sl-button::part(base) {
+          box-sizing: border-box;
           min-height: 44px;
         }
       }
@@ -383,12 +391,15 @@ export class WhatThisAllows extends LitElement {
   ];
 
   get scope(): AllowsScope {
-    return this.invitee || this.proposed || this.assign ? 'proposed' : 'saved';
+    if (this.invitee) return 'proposed';
+    if (this.loaded.length) return this.loaded[0].preview.scope;
+    return this.proposed || this.assign ? 'proposed' : 'saved';
   }
 
   private get name(): string {
     if (this.subjectName) return this.subjectName;
-    return this.subject?.kind === 'agent' ? 'This agent' : 'They';
+    if (this.subject?.kind === 'invitee') return 'the invitee';
+    return this.subject?.kind === 'agent' ? 'this agent' : 'the caller';
   }
 
   private inputKey = '';
@@ -420,9 +431,10 @@ export class WhatThisAllows extends LitElement {
   }
 
   private body(): Record<string, unknown> | null {
-    if (!this.subject) return null;
+    if (!this.subject || (this.subject.kind === 'invitee' && !this.invitee))
+      return null;
     const body: Record<string, unknown> = { subject: this.subject };
-    if (this.subject.kind === 'invitee') body.invitee = this.invitee ?? {};
+    if (this.subject.kind === 'invitee') body.invitee = this.invitee;
     if (this.toolSetId) body.tool_set_id = this.toolSetId;
     if (this.proposed) body.proposed = this.proposed;
     if (this.assign) body.assign = true;
@@ -431,10 +443,13 @@ export class WhatThisAllows extends LitElement {
 
   /** Re-read the samples. Stale responses are ignored. */
   async refresh(): Promise<void> {
+    if (this.denied) return;
     const request = ++this.request;
+    this.refreshRead?.abort();
+    this.loaded = [];
+    this.loading = false;
     this.fresh = false;
     this.error = '';
-    this.denied = false;
     if (this.samples) {
       this.loaded = this.samples;
       this.fresh = true;
@@ -450,7 +465,9 @@ export class WhatThisAllows extends LitElement {
     this.loading = true;
     this.emit();
     try {
+      this.refreshRead = new AbortController();
       const response = await fetchWithAuth(`${API}/samples`, {
+        signal: this.refreshRead.signal,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
@@ -561,6 +578,7 @@ export class WhatThisAllows extends LitElement {
   ) {
     const { action, rest } = sampleSentence(sample, this.name, outcome);
     const p = sample.preview;
+    const later = !dependsOnSignIn(sample) ? afterSignIn(p) : null;
     const remaining = p.stages.filter(
       (s) => s.key !== p.controlling?.key && s.outcome !== 'pass'
     );
@@ -571,7 +589,10 @@ export class WhatThisAllows extends LitElement {
           <sl-badge class="chip" pill variant=${outcomeVariant(outcome)}
             >${outcomeLabel(outcome)}</sl-badge
           >
-          <span><b>${action}</b> ${rest}</span>
+          <span
+            ><b>${action}</b> ${rest}
+            ${later ? html`<br />If ${this.name} signs in, ${outcomeLabel(later.outcome)}. ${sampleSentence({ ...sample, preview: later }, this.name).rest}` : nothing}
+          </span>
         </summary>
         <div class="more">
           <span>${reviewerPhrase({ ...p, outcome })}.</span>
@@ -580,6 +601,7 @@ export class WhatThisAllows extends LitElement {
               html`<span>Inherited from ${a.label}: ${a.tool_set_name}.</span>`
           )}
           ${remaining.map((s) => html`<span>${s.label}: ${s.detail}.</span>`)}
+          ${previewActions(p, this.subject)}
           ${p.unknowns.map((u) => html`<span>${u}</span>`)}
         </div>
       </details>
@@ -592,7 +614,7 @@ export class WhatThisAllows extends LitElement {
     const later = all.filter(dependsOnSignIn);
     const servers = [
       ...new Set(
-        all.flatMap((s) =>
+        later.flatMap((s) =>
           (s.preview.signin ?? [])
             .filter((x) => x.pending)
             .map((x) => x.server_name)
@@ -654,6 +676,16 @@ export class WhatThisAllows extends LitElement {
     return html`<section aria-label=${this.heading}>
       <header>
         <h3>${this.heading}</h3>
+        ${
+          this.subject && !this.samples && this.fresh
+            ? html`<sl-button
+                size="small"
+                variant="text"
+                @click=${() => this.refresh()}
+                >Refresh</sl-button
+              >`
+            : nothing
+        }
         <span class="scope"
           >${this.scope === 'proposed' ? 'Proposed' : 'Saved'}</span
         >
@@ -669,70 +701,28 @@ export class WhatThisAllows extends LitElement {
             </p>`
           : nothing
       }
+      ${
+        this.scope === 'saved' && this.proposed && this.loaded.length
+          ? html`<p class="scope">
+              The proposed tool set is not assigned to this caller.
+            </p>`
+          : nothing
+      }
       ${this.renderBody()}
       ${
         this.allowCustom && !this.denied
           ? html`<div class="actions">
-                <sl-button size="small" @click=${this.openTest}
-                  >${this.testing ? 'Close test' : 'Test a call'}</sl-button
-                >
-              </div>
-              ${
-                this.testing
-                  ? html`<form @submit=${this.runTest}>
-                      <label
-                        >Tool
-                        <select
-                          .value=${this.customTool}
-                          @change=${(e: Event) =>
-                            (this.customTool = (
-                              e.target as HTMLSelectElement
-                            ).value)}
-                        >
-                          ${this.tools.map(
-                            (t) =>
-                              html`<option value=${t.id}>
-                                ${t.detail ? `${t.name} (${t.detail})` : t.name}
-                              </option>`
-                          )}
-                        </select></label
-                      >
-                      <label
-                        >Arguments
-                        <textarea
-                          .value=${this.customArgs}
-                          @input=${(e: Event) =>
-                            (this.customArgs = (
-                              e.target as HTMLTextAreaElement
-                            ).value)}
-                        ></textarea>
-                      </label>
-                      <span class="scope"
-                        >No approval or provider call is made. Inputs stay on
-                        this page.</span
-                      >
-                      ${
-                        this.customError
-                          ? html`<span class="error" role="alert"
-                              >${this.customError}</span
-                            >`
-                          : nothing
-                      }
-                      <div class="actions">
-                        <sl-button size="small" type="submit">Test</sl-button>
-                        <sl-button
-                          size="small"
-                          variant="text"
-                          @click=${() => {
-                            this.custom = null;
-                            this.customArgs = '{}';
-                          }}
-                          >Reset sample</sl-button
-                        >
-                      </div>
-                    </form>`
-                  : nothing
-              }`
+              <effective-access-preview
+                collapsed
+                @preview-denied=${this.deny}
+                .subject=${this.subject}
+                .subjectName=${this.name}
+                .invitee=${this.invitee}
+                .toolSetId=${this.toolSetId}
+                .proposed=${this.proposed}
+                .assign=${this.assign}
+              ></effective-access-preview>
+            </div>`
           : nothing
       }
     </section>`;

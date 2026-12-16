@@ -2,6 +2,10 @@ import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { InvitePerson, NO_TOOLS, invitationBody } from './invite-person';
 import './invite-person';
+import {
+  setNewConsoleForTest,
+  resetConsolePreferencesForTest,
+} from '../utils/console-preferences';
 import type { Role } from '../types';
 
 const roles: Role[] = [
@@ -80,6 +84,30 @@ function stubApi(
         subjects: [],
         tools: [{ id: 'srv-1/refund', name: 'refund', detail: 'Payments' }],
       });
+    if (url.includes('/effective-access/schema'))
+      return json({ fields: [], revision: 'schema', additional: false });
+    if (url.includes('/effective-access/preview')) {
+      writes.push({ url, body: JSON.parse(String(init?.body)) });
+      return json({
+        scope: 'proposed',
+        outcome: 'blocked',
+        controlling: {
+          key: 'tool_set',
+          label: 'Tool set',
+          outcome: 'block',
+          detail: 'No tools: Outside selection',
+        },
+        credential: { upstream: { mode: 'pending_signin' } },
+        signin: [
+          { server_id: 'srv-1', server_name: 'Payments', pending: true },
+        ],
+        if_signed_in: 'blocked',
+        assignments: [],
+        stages: [],
+        unknowns: [],
+        approval_route: null,
+      });
+    }
     if (url.includes('/features'))
       return json({ features: { rbac: options.rbac ?? true } });
     if (url.includes('/roles')) return json({ roles, total: 2 });
@@ -173,6 +201,63 @@ describe('invite-person', () => {
         teamIds: [],
       })
     ).to.not.have.property('role_ids');
+  });
+
+  it('tests No tools with proposed teams and never promotes sign-in above refusal', async () => {
+    setNewConsoleForTest(true);
+    localStorage.setItem('accessToken', 'test');
+    try {
+      const calls = stubApi();
+      const el = await openDialog();
+      await fillPerson(el);
+      root(el).querySelector<HTMLInputElement>('input[type=checkbox]')!.click();
+      primary(el).click();
+      await el.updateComplete;
+      const sets =
+        root(el).querySelectorAll<HTMLInputElement>('input[name=set]');
+      sets[sets.length - 1].click();
+      await el.updateComplete;
+      primary(el).click();
+      await waitUntil(
+        () =>
+          !!root(el)
+            .querySelector('what-this-allows')
+            ?.shadowRoot?.querySelector('effective-access-preview')
+      );
+      const sample = root(el)
+        .querySelector('what-this-allows')!
+        .shadowRoot!.querySelector('effective-access-preview')!;
+      const body = sample.shadowRoot!;
+      body.querySelector('sl-button')!.click();
+      await waitUntil(() => body.querySelector('form'));
+      const tool = body.querySelector('select')!;
+      tool.value = 'srv-1/refund';
+      tool.dispatchEvent(new Event('change'));
+      await sample.updateComplete;
+      await waitUntil(
+        () =>
+          !body
+            .querySelector('sl-button[type=submit]')
+            ?.hasAttribute('disabled')
+      );
+      body.querySelector('form')!.requestSubmit();
+      await waitUntil(() => body.querySelector('.result'));
+      expect(calls.length).to.equal(1);
+      expect(calls[0].url).to.match(/effective-access\/preview$/);
+      expect(calls[0].body).to.deep.include({
+        subject: { kind: 'invitee', id: 'new' },
+        invitee: { no_tools: true, team_ids: ['t-1'] },
+        arguments: {},
+      });
+      expect(JSON.stringify(calls[0].body)).not.to.include('@');
+      expect(body.querySelectorAll('[data-outcome]')).to.have.length(1);
+      expect(body.textContent).to.contain('Refused');
+      expect(body.textContent).not.to.contain('signs in');
+      expect(body.textContent).not.to.contain('Saved access');
+      expect(primary(el).textContent?.trim()).to.equal('Send invite');
+    } finally {
+      resetConsolePreferencesForTest();
+    }
   });
 
   it('walks Person, Tools, Review and Verify with one primary each', async () => {
