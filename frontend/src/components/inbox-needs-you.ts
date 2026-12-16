@@ -6,6 +6,7 @@ import {
   INBOX_CHANGED_EVENT,
   INBOX_COUNT_EVENT,
   InboxCountEvent,
+  inboxBadge,
   readInboxCounts,
   readInboxPage,
   type InboxRow,
@@ -197,8 +198,9 @@ export class InboxNeedsYou extends LitElement {
       const show = (value: Awaited<ReturnType<typeof read>>) => {
         if (controller.signal.aborted || cache?.disposed) return;
         this.rows = value.rows;
-        this.total = value.waiting;
-        this.partial = value.partial;
+        const badge = inboxBadge(cache) ?? value;
+        this.total = badge.waiting;
+        this.partial = !!badge.partial;
         this.failed = false;
         this.loaded = true;
       };

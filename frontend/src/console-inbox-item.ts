@@ -307,6 +307,16 @@ export function inboxWaiting(): number | undefined {
     : Math.max(0, published + pendingDelta);
 }
 
+/** Keep late Home rows aligned with the latest scoped badge, including pending decisions. */
+export function inboxBadge(
+  cache: typeof boundCache
+): Pick<InboxCounts, 'waiting' | 'partial'> | undefined {
+  const waiting = inboxWaiting();
+  return cache && cache === boundCache && waiting !== undefined
+    ? { waiting, partial }
+    : undefined;
+}
+
 /** Re-read the routed waiting count and publish it to the badge. */
 export async function refreshInboxCount(): Promise<number | undefined> {
   const scope = bindCount();
