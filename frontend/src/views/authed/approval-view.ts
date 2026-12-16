@@ -665,12 +665,15 @@ export class ApprovalView extends AuthedElement {
 
   connectedCallback() {
     super.connectedCallback();
-    // Extract requestId from URL if not set. Both the console route
-    // (/console/approval/:id) and the legacy top-level link (/approval/:id,
+    // Extract requestId from URL if not set. The console route
+    // (/console/approval/:id), its new navigation path
+    // (/console/approvals/:id) and the legacy top-level link (/approval/:id,
     // which the backend redirects here) must resolve (issue #335).
     if (!this.requestId) {
       const path = window.location.pathname;
-      const match = path.match(/\/(?:console\/)?approval\/([^/?]+)/);
+      const match = path.match(
+        /\/(?:console\/approvals\/|(?:console\/)?approval\/)([^/?]+)/
+      );
       if (match) {
         this.requestId = match[1];
       }

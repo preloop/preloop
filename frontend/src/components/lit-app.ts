@@ -2,6 +2,7 @@ import { withWeeklyReportRoutes } from '../weekly-report-routes';
 import { REST_API_PREFIX } from '../api-path';
 import { installSupportAssistant } from '../support-loader';
 import { runtimeSessionPathRedirect } from '../utils/runtime-session-route';
+import { withConsoleAliases } from '../console-route-aliases';
 import { consumeLoginReturn } from '../utils/login-return';
 import { releaseBlogFallback } from '../release-blog';
 import { LitElement, html, css } from 'lit';
@@ -32,6 +33,238 @@ import './app-footer';
 import './update-banner';
 import './licence-banner';
 import { unifiedWebSocketManager } from '../services/unified-websocket-manager';
+
+/**
+ * Today's console pages, relative to `/console`. The route table mounts
+ * them at these paths and, through `withConsoleAliases`, at their paths in
+ * the new navigation.
+ */
+export function consoleChildRoutes(): Route[] {
+  return [
+    { path: '', component: 'dashboard-view' },
+    {
+      path: 'trackers',
+      children: [
+        { path: '', component: 'trackers-view' },
+        {
+          path: ':trackerId/issues/:issueId',
+          component: 'tracker-issue-view',
+        },
+        { path: ':trackerId', component: 'tracker-detail-view' },
+      ],
+    },
+    {
+      path: 'rule-editor',
+      component: 'tool-rule-page',
+    },
+    { path: 'tools', component: 'tools-view' },
+    { path: 'policies', component: 'policies-view' },
+    {
+      path: 'issues',
+      children: [
+        { path: '', component: 'issues-view' },
+        { path: 'compliance', component: 'issues-compliance-view' },
+        {
+          path: 'dependencies',
+          component: 'issues-dependencies-view',
+        },
+        // Two removed placeholder pages; an old bookmark lands on
+        // Similar issues.
+        { path: 'duplicates', redirect: '/console/issues' },
+        { path: 'assignments', redirect: '/console/issues' },
+      ],
+    },
+    {
+      path: 'flows',
+      children: [
+        { path: '', component: 'flows-view' },
+        { path: 'new', component: 'flow-view' },
+        { path: 'proposals', component: 'flow-proposals-view' },
+        { path: 'executions', component: 'flow-executions-view' },
+        {
+          path: 'executions/:executionId',
+          component: 'flow-execution-view',
+        },
+        { path: ':flowId', component: 'flow-view' },
+      ],
+    },
+    {
+      path: 'runners',
+      action: (_context, commands) => {
+        return commands.redirect('/console/settings/runners');
+      },
+    },
+    { path: '/sessions', component: 'agent-sessions-view' },
+    { path: '/runtime-sessions', component: 'runtime-sessions-view' },
+    { path: '/worker-results', component: 'worker-results-view' },
+    {
+      path: '/runtime-sessions/:sessionId',
+      action: (context, commands) =>
+        commands.redirect(
+          runtimeSessionPathRedirect(
+            String(context.params.sessionId),
+            context.search,
+            context.hash
+          )
+        ),
+    },
+    { path: '/artifacts', component: 'artifacts-view' },
+    { path: '/delivery-reports', component: 'delivery-reports-view' },
+    {
+      path: '/delivery-reports/:reportId',
+      component: 'delivery-report-view',
+    },
+    { path: '/agents', component: 'agents-view' },
+    // Before ':agentId' would not matter to Vaadin Router (it matches
+    // the full path), but keeping the more specific route first is how
+    // the file reads elsewhere.
+    { path: '/agents/:agentId/talk', component: 'agent-talk-view' },
+    {
+      path: '/flow-conversations/:conversationId/talk',
+      component: 'agent-talk-view',
+    },
+    { path: '/agents/:agentId', component: 'agent-detail-view' },
+    {
+      path: '/onboarding',
+      action: (_context, commands) => {
+        // Legacy onboarding page removed; agents onboard from the
+        // Agents page (or the dashboard get-started wizard).
+        return commands.redirect('/console/agents');
+      },
+    },
+    // Cost is a nav group like Audit and Settings: Spend answers "what
+    // did we pay", Gateway traffic answers "how much did we send and how
+    // close are we to the rate limits". The old flat URLs keep working
+    // (digest emails, bookmarks) and carry their query and hash along.
+    // Work items and issues are tabs on Spend now; old links land there.
+    {
+      path: 'cost/by-issue',
+      action: (_context, commands) =>
+        commands.redirect('/console/cost/spend?tab=issues'),
+    },
+    {
+      path: 'cost/work-items',
+      action: (_context, commands) =>
+        commands.redirect('/console/cost/spend?tab=work-items'),
+    },
+    { path: 'cost/spend', component: 'cost-view' },
+    { path: 'cost/gateway', component: 'api-usage-view' },
+    {
+      path: 'cost',
+      action: (context, commands) =>
+        commands.redirect(
+          `/console/cost/spend${context.search}${context.hash}`
+        ),
+    },
+    {
+      path: '/api-usage',
+      action: (context, commands) =>
+        commands.redirect(
+          `/console/cost/gateway${context.search}${context.hash}`
+        ),
+    },
+    { path: 'settings', redirect: '/console/settings/profile' },
+    { path: 'settings/profile', component: 'profile-view' },
+    { path: 'settings/security', component: 'security-view' },
+    { path: 'settings/ci-identities', component: 'ci-identities-view' },
+    { path: 'settings/api-keys', component: 'api-keys-view' },
+    { path: 'settings/runners', component: 'runners-view' },
+    { path: 'settings/flows', component: 'flows-settings-view' },
+    { path: 'settings/device-fleet', redirect: '/console' },
+    { path: 'settings/webhooks', component: 'webhooks-view' },
+    { path: 'settings/compliance', component: 'compliance-view' },
+    {
+      path: 'settings/compliance/extensions/:agentKind/:extensionKind/:extensionId',
+      component: 'extension-detail-view',
+    },
+    {
+      path: 'settings/compliance/devices/:fingerprint',
+      component: 'compliance-device-view',
+    },
+    {
+      path: 'settings/api-keys/:keyId',
+      component: 'api-key-view',
+    },
+    { path: 'ai-models', component: 'ai-models-view' },
+    {
+      path: 'ai-models/:modelId',
+      component: 'ai-model-detail-view',
+    },
+    { path: 'settings/appearance', component: 'appearance-view' },
+    { path: 'settings/account', component: 'account-view' },
+    { path: 'settings/plan', component: 'plan-view' },
+    { path: 'settings/records', component: 'records-view' },
+    { path: 'settings/emergency', component: 'emergency-view' },
+    {
+      path: 'settings/claude-organization',
+      component: 'claude-organization-view',
+    },
+    {
+      path: 'settings/subscriptions',
+      component: 'subscriptions-view',
+    },
+    { path: 'settings/users', component: 'user-management-view' },
+    {
+      path: 'settings/users/:userId',
+      component: 'user-detail-view',
+    },
+    { path: 'settings/teams', component: 'team-management-view' },
+    {
+      path: 'settings/invitations',
+      component: 'invitation-management-view',
+    },
+    {
+      path: 'settings/notification-preferences',
+      component: 'notification-preferences-view',
+    },
+    {
+      // No 'pricing-view' element exists (the public page is
+      // 'public-pricing-view'), so this route rendered a blank frame.
+      // The plan page shows the same cards as the public one, with the
+      // account's current plan marked on them.
+      path: 'pricing',
+      action: (_context, commands) =>
+        commands.redirect('/console/settings/plan'),
+    },
+    { path: 'approvals', component: 'approvals-view' },
+    { path: 'approval/:requestId', component: 'approval-view' },
+    { path: 'authorize', component: 'oauth-consent-view' },
+    {
+      path: 'governance',
+      action: async (context, commands) => {
+        // Policy-match lists also work without the optional review plugin.
+        if (
+          new URLSearchParams(context.search).get('kind') === 'policy_notices'
+        ) {
+          await import('./weekly-report-list');
+          return commands.component('weekly-report-list');
+        }
+        if (
+          new URLSearchParams(context.search).get('unsubscribe') ===
+          'weekly-report'
+        ) {
+          await import('../views/authed/governance-view');
+          return commands.component('governance-view');
+        }
+        return commands.redirect('/console/policies');
+      },
+    },
+    { path: 'audit', component: 'audit-view' },
+    { path: 'attention', component: 'attention-view' },
+    // The bell used to link here; the list lives under flows.
+    {
+      path: 'flow-executions',
+      redirect: '/console/flows/executions',
+    },
+    // Must stay the last console child: an unknown /console/* path (a
+    // typo, a stale bookmark, a capability route this deployment does
+    // not serve) renders the 404 inside the shell, with the sidebar,
+    // instead of falling through to the bare top-level page.
+    // CapabilityRouteGate prepends its routes, so they still match
+    // first.
+    { path: '(.*)', component: 'not-found-view' },
+  ];
+}
 
 @customElement('lit-app')
 export class LitApp extends LitElement {
@@ -403,231 +636,10 @@ export class LitApp extends LitElement {
             }
           }
         },
-        children: [
-          { path: '', component: 'dashboard-view' },
-          {
-            path: 'trackers',
-            children: [
-              { path: '', component: 'trackers-view' },
-              {
-                path: ':trackerId/issues/:issueId',
-                component: 'tracker-issue-view',
-              },
-              { path: ':trackerId', component: 'tracker-detail-view' },
-            ],
-          },
-          {
-            path: 'rule-editor',
-            component: 'tool-rule-page',
-          },
-          { path: 'tools', component: 'tools-view' },
-          { path: 'policies', component: 'policies-view' },
-          {
-            path: 'issues',
-            children: [
-              { path: '', component: 'issues-view' },
-              { path: 'compliance', component: 'issues-compliance-view' },
-              {
-                path: 'dependencies',
-                component: 'issues-dependencies-view',
-              },
-              // Two removed placeholder pages; an old bookmark lands on
-              // Similar issues.
-              { path: 'duplicates', redirect: '/console/issues' },
-              { path: 'assignments', redirect: '/console/issues' },
-            ],
-          },
-          {
-            path: 'flows',
-            children: [
-              { path: '', component: 'flows-view' },
-              { path: 'new', component: 'flow-view' },
-              { path: 'proposals', component: 'flow-proposals-view' },
-              { path: 'executions', component: 'flow-executions-view' },
-              {
-                path: 'executions/:executionId',
-                component: 'flow-execution-view',
-              },
-              { path: ':flowId', component: 'flow-view' },
-            ],
-          },
-          {
-            path: 'runners',
-            action: (_context, commands) => {
-              return commands.redirect('/console/settings/runners');
-            },
-          },
-          { path: '/sessions', component: 'agent-sessions-view' },
-          { path: '/runtime-sessions', component: 'runtime-sessions-view' },
-          { path: '/worker-results', component: 'worker-results-view' },
-          {
-            path: '/runtime-sessions/:sessionId',
-            action: (context, commands) =>
-              commands.redirect(
-                runtimeSessionPathRedirect(
-                  String(context.params.sessionId),
-                  context.search,
-                  context.hash
-                )
-              ),
-          },
-          { path: '/artifacts', component: 'artifacts-view' },
-          { path: '/delivery-reports', component: 'delivery-reports-view' },
-          {
-            path: '/delivery-reports/:reportId',
-            component: 'delivery-report-view',
-          },
-          { path: '/agents', component: 'agents-view' },
-          // Before ':agentId' would not matter to Vaadin Router (it matches
-          // the full path), but keeping the more specific route first is how
-          // the file reads elsewhere.
-          { path: '/agents/:agentId/talk', component: 'agent-talk-view' },
-          {
-            path: '/flow-conversations/:conversationId/talk',
-            component: 'agent-talk-view',
-          },
-          { path: '/agents/:agentId', component: 'agent-detail-view' },
-          {
-            path: '/onboarding',
-            action: (_context, commands) => {
-              // Legacy onboarding page removed; agents onboard from the
-              // Agents page (or the dashboard get-started wizard).
-              return commands.redirect('/console/agents');
-            },
-          },
-          // Cost is a nav group like Audit and Settings: Spend answers "what
-          // did we pay", Gateway traffic answers "how much did we send and how
-          // close are we to the rate limits". The old flat URLs keep working
-          // (digest emails, bookmarks) and carry their query and hash along.
-          // Work items and issues are tabs on Spend now; old links land there.
-          {
-            path: 'cost/by-issue',
-            action: (_context, commands) =>
-              commands.redirect('/console/cost/spend?tab=issues'),
-          },
-          {
-            path: 'cost/work-items',
-            action: (_context, commands) =>
-              commands.redirect('/console/cost/spend?tab=work-items'),
-          },
-          { path: 'cost/spend', component: 'cost-view' },
-          { path: 'cost/gateway', component: 'api-usage-view' },
-          {
-            path: 'cost',
-            action: (context, commands) =>
-              commands.redirect(
-                `/console/cost/spend${context.search}${context.hash}`
-              ),
-          },
-          {
-            path: '/api-usage',
-            action: (context, commands) =>
-              commands.redirect(
-                `/console/cost/gateway${context.search}${context.hash}`
-              ),
-          },
-          { path: 'settings', redirect: '/console/settings/profile' },
-          { path: 'settings/profile', component: 'profile-view' },
-          { path: 'settings/security', component: 'security-view' },
-          { path: 'settings/ci-identities', component: 'ci-identities-view' },
-          { path: 'settings/api-keys', component: 'api-keys-view' },
-          { path: 'settings/runners', component: 'runners-view' },
-          { path: 'settings/flows', component: 'flows-settings-view' },
-          { path: 'settings/device-fleet', redirect: '/console' },
-          { path: 'settings/webhooks', component: 'webhooks-view' },
-          { path: 'settings/compliance', component: 'compliance-view' },
-          {
-            path: 'settings/compliance/extensions/:agentKind/:extensionKind/:extensionId',
-            component: 'extension-detail-view',
-          },
-          {
-            path: 'settings/compliance/devices/:fingerprint',
-            component: 'compliance-device-view',
-          },
-          {
-            path: 'settings/api-keys/:keyId',
-            component: 'api-key-view',
-          },
-          { path: 'ai-models', component: 'ai-models-view' },
-          {
-            path: 'ai-models/:modelId',
-            component: 'ai-model-detail-view',
-          },
-          { path: 'settings/appearance', component: 'appearance-view' },
-          { path: 'settings/account', component: 'account-view' },
-          { path: 'settings/plan', component: 'plan-view' },
-          { path: 'settings/records', component: 'records-view' },
-          { path: 'settings/emergency', component: 'emergency-view' },
-          {
-            path: 'settings/claude-organization',
-            component: 'claude-organization-view',
-          },
-          {
-            path: 'settings/subscriptions',
-            component: 'subscriptions-view',
-          },
-          { path: 'settings/users', component: 'user-management-view' },
-          {
-            path: 'settings/users/:userId',
-            component: 'user-detail-view',
-          },
-          { path: 'settings/teams', component: 'team-management-view' },
-          {
-            path: 'settings/invitations',
-            component: 'invitation-management-view',
-          },
-          {
-            path: 'settings/notification-preferences',
-            component: 'notification-preferences-view',
-          },
-          {
-            // No 'pricing-view' element exists (the public page is
-            // 'public-pricing-view'), so this route rendered a blank frame.
-            // The plan page shows the same cards as the public one, with the
-            // account's current plan marked on them.
-            path: 'pricing',
-            action: (_context, commands) =>
-              commands.redirect('/console/settings/plan'),
-          },
-          { path: 'approvals', component: 'approvals-view' },
-          { path: 'approval/:requestId', component: 'approval-view' },
-          { path: 'authorize', component: 'oauth-consent-view' },
-          {
-            path: 'governance',
-            action: async (context, commands) => {
-              // Policy-match lists also work without the optional review plugin.
-              if (
-                new URLSearchParams(context.search).get('kind') ===
-                'policy_notices'
-              ) {
-                await import('./weekly-report-list');
-                return commands.component('weekly-report-list');
-              }
-              if (
-                new URLSearchParams(context.search).get('unsubscribe') ===
-                'weekly-report'
-              ) {
-                await import('../views/authed/governance-view');
-                return commands.component('governance-view');
-              }
-              return commands.redirect('/console/policies');
-            },
-          },
-          { path: 'audit', component: 'audit-view' },
-          { path: 'attention', component: 'attention-view' },
-          // The bell used to link here; the list lives under flows.
-          {
-            path: 'flow-executions',
-            redirect: '/console/flows/executions',
-          },
-          // Must stay the last console child: an unknown /console/* path (a
-          // typo, a stale bookmark, a capability route this deployment does
-          // not serve) renders the 404 inside the shell, with the sidebar,
-          // instead of falling through to the bare top-level page.
-          // CapabilityRouteGate prepends its routes, so they still match
-          // first.
-          { path: '(.*)', component: 'not-found-view' },
-        ],
+        // Today's pages, then each again at its path in the new navigation
+        // (prepended, so the local wildcard stays last). One parent, one
+        // registry: both frames route through the same children.
+        children: withConsoleAliases(consoleChildRoutes()),
       },
       // Must stay last: Vaadin Router matches in order, so a catch-all above
       // any real route would swallow it.

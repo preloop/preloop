@@ -2,7 +2,7 @@ import { randomUuid } from '../utils/random-uuid';
 import { getBrandConfig } from '../brand-config';
 import { releaseBlogUrl } from '../release-blog';
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
-import { customElement, state } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
 import '@shoelace-style/shoelace/dist/components/menu/menu.js';
 import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
@@ -47,6 +47,7 @@ import {
 } from '../utils/attention-summary';
 import { debugLog } from '../utils/debug';
 import { showToast } from './confirm-dialog';
+import { isNewConsole, setNewConsole } from '../utils/console-preferences';
 
 /** The sentence for a failed bell decision: the server's words when it sent any. */
 function decisionErrorMessage(
@@ -108,6 +109,18 @@ interface UserNotification {
 export class ConsoleHeader extends LitElement {
   @state()
   private _user: UserDetails | null = null;
+
+  /** Drawn as the new frame's 56 px top bar (find and add slots). */
+  @property({ type: Boolean, reflect: true, attribute: 'new-frame' })
+  newFrame = false;
+
+  /**
+   * Try the new console / Switch back. Commits the person's choice; the
+   * shell changes its chrome in place, the page underneath stays.
+   */
+  private toggleConsoleFrame = () => {
+    setNewConsole(!isNewConsole());
+  };
 
   @state() private approvalsCheck: BellCheck = 'checking';
   @state() private runsCheck: BellCheck = 'checking';
@@ -309,6 +322,42 @@ export class ConsoleHeader extends LitElement {
       align-items: center;
       padding: 0.4rem;
       border-bottom: 1px solid var(--console-hairline);
+    }
+    /* New frame top bar: account, Find, (grow), Add, bell, person. */
+    :host([new-frame]) .header-container {
+      height: 56px;
+      box-sizing: border-box;
+      padding: 0 24px;
+      gap: 12px;
+      justify-content: flex-start;
+    }
+    :host([new-frame]) .nav-toggle {
+      margin-right: 0;
+    }
+    :host([new-frame]) .user-menu {
+      flex: 1;
+      flex-wrap: nowrap;
+    }
+    :host([new-frame]) .grow {
+      flex: 1;
+    }
+    :host(:not([new-frame])) .grow {
+      display: none;
+    }
+    @media (max-width: 767px) {
+      :host([new-frame]) .header-container {
+        height: 54px;
+        padding: 0 8px;
+        gap: 6px;
+      }
+      :host([new-frame]) ::slotted([slot='find']) {
+        display: none;
+      }
+    }
+    .frame-hint {
+      display: block;
+      font-size: var(--sl-font-size-x-small);
+      color: var(--console-meta-color);
     }
     .nav-toggle {
       display: flex;
@@ -1773,6 +1822,9 @@ export class ConsoleHeader extends LitElement {
           <!-- The account switcher, when the deployment reports the
                multi_account capability (the console shell fills it). -->
           <slot name="account-switcher"></slot>
+          <slot name="find"></slot>
+          <span class="grow"></span>
+          <slot name="add"></slot>
           <!-- Open talk windows, left of the bell: they belong to the
                operator's current work, not to the notification history. -->
           <talking-indicator></talking-indicator>
@@ -1892,6 +1944,14 @@ export class ConsoleHeader extends LitElement {
               >
                 <sl-icon name="bell" slot="prefix"></sl-icon>
                 Notification preferences
+              </sl-menu-item>
+              <sl-menu-item
+                data-testid="console-frame-switch"
+                @click=${this.toggleConsoleFrame}
+              >
+                <sl-icon name="layout-sidebar" slot="prefix"></sl-icon>
+                ${this.newFrame ? 'Switch back' : 'Try the new console'}
+                <span class="frame-hint">Only your view changes.</span>
               </sl-menu-item>
               <sl-divider></sl-divider>
               <sl-menu-item @click=${this.signOut}>
