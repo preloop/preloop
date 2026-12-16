@@ -490,7 +490,7 @@ const OWNERS: ReadonlyArray<[RegExp, NavEntryId]> = [
     'agents',
   ],
   [
-    /^\/console\/settings\/(users|teams|invitations|access-grants)(\/|$)/,
+    /^\/console\/settings\/(users|teams|invitations|access-grants|roles)(\/|$)/,
     'people',
   ],
   [/^\/console\/settings\/(device-fleet|compliance\/devices)(\/|$)/, 'devices'],

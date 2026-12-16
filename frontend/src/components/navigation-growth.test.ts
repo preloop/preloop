@@ -62,6 +62,16 @@ const empty = { scope: 'one', revealed: [], show_everything: false };
 const ids = (entries: NavEntry[]): string[] => entries.map(({ id }) => id);
 
 describe('sidebar growth', () => {
+  it('marks People, not Settings, on Roles at both of its addresses', () => {
+    expect(navOwner('/console/people/roles')).to.equal('people');
+    expect(navOwner('/console/settings/roles')).to.equal('people');
+    expect(navOwner('/console/people/roles', '?dialog=assign')).to.equal(
+      'people'
+    );
+    // Settings keeps its own pages.
+    expect(navOwner('/console/settings/account')).to.equal('settings');
+  });
+
   it('starts with the permanent entries and counts only dormant places', () => {
     const result = growNavigation(tree, mask, empty);
     expect(ids(result.visible)).to.eql(permanent);

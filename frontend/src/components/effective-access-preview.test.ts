@@ -112,6 +112,32 @@ describe('effective-access-preview', () => {
     localStorage.removeItem('accessToken');
   });
 
+  it('names every missing required argument at once', () => {
+    const schema = {
+      revision: 'v1',
+      fields: [
+        { name: 'customer_id', types: ['string'], required: true },
+        {
+          name: 'amount_minor',
+          types: ['integer'],
+          required: true,
+          minor_units: true,
+        },
+        { name: 'currency', types: ['string'], required: true },
+        { name: 'note', types: ['string'], required: false },
+      ],
+      additional: false,
+    } as any;
+    const blank = schema.fields.map((f: any) => ({
+      name: f.name,
+      type: f.types[0],
+      value: '',
+    }));
+    expect(() => sampleArguments(blank, schema)).to.throw(
+      'Enter a value for Customer id, Amount in minor units and Currency.'
+    );
+  });
+
   it('preserves explicit types, including text that looks like a literal', () => {
     expect(
       sampleArguments([
@@ -213,7 +239,20 @@ describe('effective-access-preview', () => {
     const submit = (): void => root.querySelector('form')!.requestSubmit();
     submit();
     await el.updateComplete;
-    expect(text(el)).to.include('Enter a value for Amount');
+    // Every missing required field is named once and marked, not only the first.
+    const problem = root.querySelector('[role=alert]')!;
+    expect(problem.classList.contains('problem')).to.equal(true);
+    expect(problem.textContent!.replace(/\s+/g, ' ').trim()).to.equal(
+      'Enter a value for Amount in minor units and Currency.'
+    );
+    expect(input('amount_minor').getAttribute('aria-invalid')).to.equal('true');
+    expect(input('currency').getAttribute('aria-invalid')).to.equal('true');
+    expect(input('reference').getAttribute('aria-invalid')).to.equal('false');
+    expect(input('currency').getAttribute('aria-describedby')).to.equal(
+      'preview-problem'
+    );
+    await waitUntil(() => root.activeElement === input('amount_minor'));
+    expect(checks).to.be.empty;
     set('amount_minor', '24.50');
     set('currency', 'GBP');
     submit();
@@ -694,6 +733,35 @@ describe('effective-access-preview', () => {
     retry.click();
     await waitUntil(() => el.shadowRoot!.querySelector('[data-outcome]'));
     expect(stub.callCount).to.equal(2);
+  });
+
+  it('gives Connections a real empty state in the new console only', async () => {
+    localStorage.setItem('accessToken', 'test');
+    sinon
+      .stub(window, 'fetch')
+      .callsFake(async (url) =>
+        String(url).endsWith('/connected-mcp-clients')
+          ? new Response('[]')
+          : new Response('[]')
+      );
+    setNewConsoleForTest(true);
+    try {
+      const el = await fixture<ConnectedMcpClients>(
+        html`<connected-mcp-clients></connected-mcp-clients>`
+      );
+      await waitUntil(() => el.shadowRoot!.querySelector('[data-empty]'));
+      const empty = el.shadowRoot!.querySelector('[data-empty]')!;
+      expect(empty.textContent).to.contain('No client has signed in yet.');
+      expect(empty.querySelector('a')!.getAttribute('href')).to.equal(
+        '/console/tools?setup=mcp'
+      );
+    } finally {
+      resetConsolePreferencesForTest();
+    }
+    const old = await fixture<ConnectedMcpClients>(
+      html`<connected-mcp-clients></connected-mcp-clients>`
+    );
+    await waitUntil(() => text(old).includes('No signed-in clients.'));
   });
 
   it('sits in Connections as a secondary action, only in the new console and for admins', async () => {

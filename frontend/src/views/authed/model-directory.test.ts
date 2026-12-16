@@ -4,7 +4,8 @@ import '../../setup-tests';
 import { invalidateApiCaches } from '../../api';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
-import { returnToCase } from './model-data';
+import { returnToCase, type ModelRow } from './model-data';
+import { providerName, signInFact } from './model-providers';
 import {
   setNewConsoleForTest,
   resetConsolePreferencesForTest,
@@ -229,6 +230,31 @@ describe('Scoped model directory and budgets', () => {
       () => !second.shadowRoot!.querySelector('console-windowed-list')
     );
   });
+  it('keeps the card view and a labelled column chooser on Models', async () => {
+    const host = await fixture<AIModelsView>(
+      html`<ai-models-view></ai-models-view>`
+    );
+    const directory = host.shadowRoot!.querySelector('model-directory')!;
+    await waitUntil(() => content(directory).includes('111 of 120 models'));
+    const root = directory.shadowRoot!;
+    const columns = root.querySelector('fieldset.columns')!;
+    expect(columns.querySelector('legend')!.textContent).to.equal('Columns');
+    expect(
+      [...columns.querySelectorAll('label')].map((l) => l.textContent!.trim())
+    ).to.deep.equal(['Provider', 'Tokens', 'Cost']);
+    const toggle = [...root.querySelectorAll('button')].find(
+      (b) => b.textContent!.trim() === 'Cards view'
+    )!;
+    toggle.click();
+    await directory.updateComplete;
+    expect(
+      [...root.querySelectorAll('button')].some(
+        (b) => b.textContent!.trim() === 'List view'
+      )
+    ).to.equal(true);
+    toggle.click();
+    await directory.updateComplete;
+  });
   it('expands one provider and checks the selected credential after replacement', async () => {
     at('/console/models/providers');
     const directory = await fixture(html`<model-directory></model-directory>`);
@@ -297,6 +323,23 @@ describe('Scoped model directory and budgets', () => {
     expect(writes[1].path).to.equal('/api/v1/ai-models?connection_id=model');
     expect(writes[1].data).not.to.have.property('api_key');
     expect(paths.some((p) => p.includes('completions'))).to.be.false;
+  });
+  it('returns focus to Add a model, not the body, after Add from the header closes', async () => {
+    const host = await fixture<AIModelsView>(
+      html`<ai-models-view></ai-models-view>`
+    );
+    await host.openConsoleForm({
+      id: 'model.add',
+      signal: new AbortController().signal,
+    });
+    const directory = host.shadowRoot!.querySelector('model-directory')!;
+    const wizard =
+      directory.shadowRoot!.querySelector<LitElement>('add-model')!;
+    wizard.dispatchEvent(new CustomEvent('close-modal'));
+    await waitUntil(() => !directory.shadowRoot!.querySelector('add-model'));
+    const active = directory.shadowRoot!.activeElement as HTMLElement | null;
+    expect(active?.textContent?.trim()).to.equal('Add a model');
+    expect(document.activeElement === document.body).to.equal(false);
   });
   it('opens pricing=edit, converts rates, preserves zero and previews the exact historical window before failure', async () => {
     at('/console/models/model?pricing=edit');
@@ -435,5 +478,43 @@ describe('Scoped model directory and budgets', () => {
     await waitUntil(() => paths.some((p) => p.includes('policy_id=budget')));
     expect(content(el)).to.include('You cannot save');
     expect(el.shadowRoot!.querySelector('[data-console-form]')).to.be.null;
+  });
+});
+
+describe('provider rows', () => {
+  const base = {
+    credentials: 'Stored',
+    configured: 1,
+    ownership: 'Account',
+  } as ModelRow;
+  const row = (id: string, extra: Partial<ModelRow> = {}): ModelRow => ({
+    ...base,
+    id,
+    name: 'Example AI',
+    ...extra,
+  });
+
+  it('tells same-named connections apart', () => {
+    const a = row('a');
+    const b = row('b');
+    const shared = row('c', { ownership: 'Shared' });
+    const rows = [a, b, shared];
+    expect(providerName(a, rows)).to.equal('Example AI');
+    expect(providerName(b, rows)).to.equal('Example AI · connection 2');
+    expect(providerName(shared, rows)).to.equal('Example AI · Shared');
+    expect(providerName(a, [a])).to.equal('Example AI');
+  });
+
+  it('says how many credentials are stored in words', () => {
+    expect(signInFact(row('a'))).to.equal('1 stored credential');
+    expect(signInFact(row('a', { configured: 2 }))).to.equal(
+      '2 stored credentials'
+    );
+    expect(
+      signInFact(row('a', { credentials: 'Mixed', configured: 1 }))
+    ).to.equal('Mixed · 1 stored credential');
+    expect(
+      signInFact(row('a', { credentials: 'Missing', configured: 0 }))
+    ).to.equal('Missing');
   });
 });

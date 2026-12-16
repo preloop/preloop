@@ -422,6 +422,8 @@ export class AgentsView extends LitElement {
 
   @state() private gatewaySummary: AgentGatewaySnapshot | null = null;
 
+  /** The button that opened Onboard, to return to on close. */
+  private onboardingOrigin?: HTMLElement;
   @state() private showOnboardingDialog = ['govern', 'cli'].includes(
     new URL(window.location.href).searchParams.get('onboard') ?? ''
   );
@@ -4199,7 +4201,10 @@ export class AgentsView extends LitElement {
         <div class="empty-actions">
           <sl-button
             variant="primary"
-            @click=${() => (this.showOnboardingDialog = true)}
+            @click=${(e: Event) => {
+              this.onboardingOrigin = e.currentTarget as HTMLElement;
+              this.showOnboardingDialog = true;
+            }}
           >
             <sl-icon slot="prefix" name="plus-lg"></sl-icon>
             Onboard existing agent
@@ -5537,6 +5542,21 @@ export class AgentsView extends LitElement {
     await focusFormTitle(this, signal);
   }
 
+  /**
+   * Back to what opened Onboard: the page's own button, also when Add or
+   * Find opened it from the header, never the document body.
+   */
+  private returnOnboardingFocus(): void {
+    const buttons = [
+      ...this.renderRoot.querySelectorAll<HTMLElement>('sl-button'),
+    ].filter((b) => b.textContent?.trim() === 'Onboard existing agent');
+    const target = this.onboardingOrigin?.isConnected
+      ? this.onboardingOrigin
+      : buttons[0];
+    this.onboardingOrigin = undefined;
+    target?.focus({ preventScroll: true });
+  }
+
   private renderOnboardingDialog() {
     return html`
       <sl-dialog
@@ -5545,6 +5565,7 @@ export class AgentsView extends LitElement {
         @sl-after-hide=${(e: Event) => {
           if (e.target === e.currentTarget) {
             this.showOnboardingDialog = false;
+            this.returnOnboardingFocus();
           }
         }}
         style="--width: 760px;"
@@ -5653,27 +5674,139 @@ export class AgentsView extends LitElement {
           }
         </sl-dialog>
 
-        ${
-          this.inventorySession
-            ? html`
-                <agent-inventory
-                  .address=${this.directoryAddress}
-                  .session=${this.inventorySession}
-                  .features=${this.featureFlags}
-                  .pending=${this.actionAgentId || ''}
-                  .actions=${(agent: ManagedAgentSummary) => this.getCardActions(agent, { includeTalk: true })}
-                  @agents-action=${(event: CustomEvent<string>) => this.directoryAction(event.detail)}
-                ></agent-inventory>
-                ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
-                ${this.featureFlags.copilot_seat_activity === true ? html`<copilot-activity-panel enabled inventory></copilot-activity-panel>` : nothing}
-              `
-            : html`
-                ${currentConsoleSession()?.enabled ? html`<a href="/console/agents">Back to all agents</a>` : nothing}
-                <div class="content-bounds ${this.pageBoxClass}">
-                  <view-header
-                    headerText="Agents"
-                    description=${!this.agents || this.agents.items.length ? '' : 'Agents connected to Preloop: their gateway credentials, MCP access, and live status. Onboard agents you already run with the CLI, or deploy new ones.'}
-                    width="extra-wide"
+        <div class="content-bounds ${this.pageBoxClass}">
+          <view-header
+            headerText="Agents"
+            description=${!this.agents || this.agents.items.length ? '' : 'Agents connected to Preloop: their gateway credentials, MCP access, and live status. Onboard agents you already run with the CLI, or deploy new ones.'}
+            width="extra-wide"
+          >
+            <div
+              slot="main-column"
+              style="display: flex; gap: var(--sl-spacing-small); align-items: center;"
+            >
+              <sl-button
+                variant="default"
+                @click=${() => {
+                  this.showDeployDialog = true;
+                }}
+              >
+                <sl-icon slot="prefix" name="cloud-arrow-up"></sl-icon>
+                Deploy new agent
+              </sl-button>
+              <sl-button
+                variant="primary"
+                @click=${(e: Event) => {
+                  this.onboardingOrigin = e.currentTarget as HTMLElement;
+                  this.showOnboardingDialog = true;
+                }}
+              >
+                <sl-icon slot="prefix" name="plus-lg"></sl-icon>
+                Onboard existing agent
+              </sl-button>
+            </div>
+          </view-header>
+          ${isNewConsole() && this.featureFlags.preloop_agent === true ? html`<sl-button variant="text" href="/console/agents/preloop_agent">Preloop agent · Built in</sl-button>` : nothing}
+
+          <sl-dialog
+            label="Extensions"
+            class="extensions-dialog"
+            style="--width: min(1400px, 96vw);"
+            ?open=${this.extensionsOpen}
+            @sl-after-hide=${(event: Event) => {
+              if (event.target === event.currentTarget)
+                this.extensionsOpen = false;
+            }}
+          >
+            ${
+              this.extensionsMounted
+                ? html`<extension-inventory-settings></extension-inventory-settings>
+                    <extension-inventory></extension-inventory>`
+                : nothing
+            }
+          </sl-dialog>
+          <list-toolbar
+            .search=${this.searchQuery}
+            searchPlaceholder="Search name, tags:env=prod, owner:username"
+            toggleLabel="Agents view"
+            .view=${this.currentView}
+            .views=${AGENTS_VIEW_MODES}
+            ?selecting=${this.selection.count > 0}
+            @search-change=${this.handleSearchChange}
+            @view-change=${this.handleViewChange}
+          >
+            <sl-button class="extensions-entry" @click=${this.openExtensions}>
+              <sl-icon slot="prefix" name="puzzle"></sl-icon>
+              Extensions
+              (${this.extensionCountUnavailable ? 'count unavailable' : (this.extensionCount ?? '…')})
+            </sl-button>
+            <sl-dropdown stay-open-on-select>
+              <sl-button slot="trigger" caret variant="default">
+                Agent kinds
+                (${
+                  this.agentKinds.length === AVAILABLE_AGENT_KINDS.length
+                    ? 'All'
+                    : this.agentKinds.length
+                })
+              </sl-button>
+              <div
+                style="padding: var(--sl-spacing-medium); background: var(--sl-panel-background-color); border: solid 1px var(--sl-panel-border-color); border-radius: var(--sl-border-radius-medium); box-shadow: var(--sl-shadow-large); display: flex; flex-direction: column; gap: var(--sl-spacing-small); min-width: 200px;"
+              >
+                <sl-checkbox
+                  .checked=${
+                    this.agentKinds.length === AVAILABLE_AGENT_KINDS.length
+                  }
+                  .indeterminate=${
+                    this.agentKinds.length > 0 &&
+                    this.agentKinds.length < AVAILABLE_AGENT_KINDS.length
+                  }
+                  @sl-change=${(e: any) =>
+                    this.handleAgentKindChange('all', e.target.checked)}
+                >
+                  Select all
+                </sl-checkbox>
+                <sl-divider
+                  style="margin: var(--sl-spacing-x-small) 0;"
+                ></sl-divider>
+                ${AVAILABLE_AGENT_KINDS.map(
+                  (kind) => html`
+                    <sl-checkbox
+                      .checked=${this.agentKinds.includes(kind.value)}
+                      @sl-change=${(e: any) =>
+                        this.handleAgentKindChange(
+                          kind.value,
+                          e.target.checked
+                        )}
+                    >
+                      ${kind.label}
+                    </sl-checkbox>
+                  `
+                )}
+              </div>
+            </sl-dropdown>
+
+            <sl-select
+              class="last-seen-filter"
+              label="Last seen"
+              value=${this.lastSeenAfter}
+              @sl-change=${this.handleLastSeenAfterChange}
+            >
+              <sl-option value="all">All time</sl-option>
+              <sl-option value="last_10_minutes">Last 10 minutes</sl-option>
+              <sl-option value="last_1_hour">Last 1 hour</sl-option>
+              <sl-option value="last_24_hours">Last 24 hours</sl-option>
+              <sl-option value="last_7_days">Last 7 days</sl-option>
+            </sl-select>
+            <span slot="count">${this.resultsLabel}</span>
+            ${this.renderKindFilterNotice()}
+            ${
+              // The numbers are lifetime totals; the Last seen filter picks
+              // which agents are listed, not the window they cover (B-02).
+              this.effectiveView === 'list' && this.resultsLabel
+                ? html`<span
+                    slot="count"
+                    class="usage-window"
+                    data-testid="agents-usage-window"
+                    title="Requests, tokens and spend are totals over all time"
                   >
                     <div
                       slot="main-column"

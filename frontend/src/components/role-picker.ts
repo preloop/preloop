@@ -116,6 +116,11 @@ export function permissionNames(role: Role): string[] {
     .filter((name): name is string => Boolean(name));
 }
 
+/** One plain sentence naming a role's most consequential grants. */
+export function roleSummary(role: Role): string {
+  return summary(new Set(permissionNames(role)));
+}
+
 function summary(grants: Set<string>): string {
   const names = [...new Set([...highlights, ...grants])]
     .filter((key) => grants.has(key))

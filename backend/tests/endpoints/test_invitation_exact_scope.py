@@ -441,15 +441,33 @@ def test_resend_and_cancel_refuse_finished_invitations(
     mail: MagicMock,
     action: str,
 ) -> None:
-    """Accepted invitations answer 409 with the member they created."""
+    """Accepted invitations stay accepted under both answers.
+
+    The original 400 text answer is the default; with ``conflict_detail`` the
+    409 names the member the invitation created.
+    """
     data = _exact(client, db_session, admin)
     result = _accept(db_session, mail)
     url = f"{API}/{data['id']}"
-    response = (
-        client.delete(url) if action == "cancel" else client.post(f"{url}/resend")
-    )
+
+    def call(**params: str) -> Any:
+        return (
+            client.delete(url, params=params)
+            if action == "cancel"
+            else client.post(f"{url}/resend", params=params)
+        )
+
+    response = call()
+    assert response.status_code == 400
+    assert response.json()["detail"] == f"Cannot {action} an accepted invitation"
+    response = call(conflict_detail="true")
     assert response.status_code == 409
     assert response.json()["detail"]["accepted_user_id"] == result["user_id"]
+    # Neither refusal changed the invitation or its member.
+    invitation = crud_user_invitation.get(db_session, id=UUID(data["id"]))
+    db_session.refresh(invitation)
+    assert invitation.status == models.UserInvitationStatus.ACCEPTED
+    assert str(invitation.accepted_by) == result["user_id"]
 
 
 def test_cancel_twice_is_a_conflict(
@@ -458,8 +476,21 @@ def test_cancel_twice_is_a_conflict(
     """A cancelled invitation cannot be cancelled or resent again."""
     data = _exact(client, db_session, admin)
     assert client.delete(f"{API}/{data['id']}").status_code == 204
-    assert client.delete(f"{API}/{data['id']}").status_code == 409
+    response = client.delete(f"{API}/{data['id']}")
+    assert response.status_code == 400
+    assert "cancelled" in response.json()["detail"]
+    assert (
+        client.delete(
+            f"{API}/{data['id']}", params={"conflict_detail": "true"}
+        ).status_code
+        == 409
+    )
     response = client.post(f"{API}/{data['id']}/resend")
+    assert response.status_code == 400
+    assert "status" in response.json()["detail"]
+    response = client.post(
+        f"{API}/{data['id']}/resend", params={"conflict_detail": "true"}
+    )
     assert response.status_code == 409
     assert response.json()["detail"]["status"] == "cancelled"
 
