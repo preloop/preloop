@@ -866,7 +866,9 @@ export class ConsoleNavigation extends LitElement {
         }
         .static .nav-item[data-entry='inbox'] {
           flex-direction: column;
+          justify-content: flex-start;
           height: 44px;
+          padding: 3px 6px 3px 3px;
           gap: 2px;
         }
         .static .nav-item .count {
@@ -882,10 +884,6 @@ export class ConsoleNavigation extends LitElement {
           right: 2px;
           padding: 0 3px;
           font-variant-numeric: tabular-nums;
-        }
-        .static .nav-item:has(.count.badge) {
-          justify-content: flex-start;
-          padding-left: 3px;
         }
         .static .compact {
           display: flex;
@@ -1347,8 +1345,11 @@ export class ConsoleBottomBar extends LitElement {
         opacity: 0.7;
         background: var(--console-hover-tint);
       }
+      /* Give the total the icon's slot so large counts stay readable and
+         the Inbox label stays centered as the independent read settles. */
       .navcount {
-        padding-left: 4px;
+        height: 18px;
+        margin: 0;
         font-variant-numeric: tabular-nums;
       }
     `,
@@ -1376,18 +1377,18 @@ export class ConsoleBottomBar extends LitElement {
         @pointerdown=${pressConsoleLink}
         aria-current=${this.owner === id ? 'page' : nothing}
         @click=${(e: MouseEvent) => this._go(e, href)}
-        ><sl-icon name=${icon} aria-hidden="true"></sl-icon
-        ><span
-          >${label}${
-            id === 'inbox' && this.waiting > 0
-              ? html`<span
-                  class="navcount"
-                  aria-label="${this.partial ? 'At least ' : ''}${this.waiting} waiting"
-                  >${this.waiting}${this.partial ? '+' : ''}</span
-                >`
-              : nothing
-          }</span
-        ></a
+        aria-label=${
+          id === 'inbox' && this.waiting > 0
+            ? `Inbox, ${this.partial ? 'at least ' : ''}${this.waiting} waiting`
+            : nothing
+        }
+        >${
+          id === 'inbox' && this.waiting > 0
+            ? html`<span class="count navcount" aria-hidden="true"
+                >${this.waiting}${this.partial ? '+' : ''}</span
+              >`
+            : html`<sl-icon name=${icon} aria-hidden="true"></sl-icon>`
+        }<span>${label}</span></a
       >`;
     return html`<nav aria-label="Quick navigation" style="display:contents">
       ${link('home', '/console', 'house', 'Home')}

@@ -439,12 +439,27 @@ async function exercise(page: Page, journey: Journey) {
 }
 
 /** Only successful reads of the measured list contribute paging metadata. */
-function listRead(api: RegExp, response: Response): string | undefined {
+function listRead(
+  api: RegExp,
+  response: Response,
+  started = 0
+): string | undefined {
   if (!response.ok()) return;
   const url = new URL(response.url());
   if (!url.pathname.startsWith('/api/v1/')) return;
   const resource = url.pathname.slice('/api/v1/'.length).replace(/\/$/, '');
   const request = response.request();
+  // This page's frame can already have an unfiltered count in flight when
+  // the observer attaches. Inbox and Approvals share that exact GET.
+  if (
+    request.timing().startTime < started &&
+    !(
+      request.method() === 'GET' &&
+      response.url() === baseURL + '/api/v1/console/inbox/count' &&
+      api.test('console/inbox')
+    )
+  )
+    return;
   if (
     request.method() === 'POST' &&
     resource === 'sessions/query' &&
@@ -510,9 +525,8 @@ async function measure(
   const started = Date.now();
   page.on('response', (response) => {
     const at = response.request().timing().startTime;
-    if (at < started) return;
     if (!journey.api) return;
-    const size = listRead(journey.api, response);
+    const size = listRead(journey.api, response, started);
     if (size !== undefined) reads.push({ at, size });
   });
   if (mode !== 'cold') await prime(page, journey, frame);
@@ -569,6 +583,14 @@ async function measure(
       if (sizes.find((x) => x !== 'count') !== '50')
         issues.push('first request did not ask for 50 rows');
       if (!sizes.includes('count')) issues.push('missing independent count');
+      if (
+        journey.leaf === 'inbox-view' &&
+        !(await page
+          .locator('inbox-view .filters .count')
+          .filter({ hasText: /\d+ of / })
+          .isVisible())
+      )
+        issues.push('missing rendered Inbox total');
     }
     if (
       journey.list &&
@@ -815,6 +837,35 @@ test('probe separates row reads from independent counts for the same list', asyn
   });
   expect(flowReads).toEqual(['1', '50', 'count']);
   expect(sessionReads).toEqual(['50', 'count']);
+});
+
+test('probe accepts only the shared successful Inbox count from before navigation', async ({
+  page,
+}) => {
+  const api = journeys('new').find((j) => j.name === 'Inbox')!.api!;
+  const reads: string[] = [];
+  await page.route(baseURL + '/**', (route) =>
+    route.fulfill({
+      json: {},
+      status: route.request().method() === 'POST' ? 403 : 200,
+    })
+  );
+  await page.goto(baseURL);
+  page.on('response', (response) => {
+    const size = listRead(
+      api,
+      response,
+      response.request().timing().startTime + 1
+    );
+    if (size) reads.push(size);
+  });
+  await page.evaluate(async () => {
+    await fetch('/api/v1/console/inbox?limit=50');
+    await fetch('/api/v1/console/inbox/count?q=example');
+    await fetch('/api/v1/console/inbox/count', { method: 'POST' });
+    await fetch('/api/v1/console/inbox/count');
+  });
+  expect(reads).toEqual(['count']);
 });
 
 test('probe sees drawer dismissal and outlet paint before the Flows import resolves', async ({

@@ -537,6 +537,49 @@ describe('console frame in the shell', () => {
     });
   }
 
+  it('reserves the rail badge before the count arrives', async () => {
+    await setViewport({ width: 820, height: 900 });
+    choice = true;
+    const navigation = nav(await mount());
+    await navigation.updateComplete;
+    const icon = () =>
+      navigation
+        .shadowRoot!.querySelector('.static [data-entry="inbox"] sl-icon')!
+        .getBoundingClientRect();
+    navigation.waiting = 0;
+    await navigation.updateComplete;
+    const before = icon();
+    navigation.waiting = 2751;
+    await navigation.updateComplete;
+    expect([icon().left, icon().top]).to.deep.equal([before.left, before.top]);
+  });
+
+  it('keeps the phone Inbox label in place when the count arrives', async () => {
+    await setViewport({ width: 390, height: 844 });
+    const bar = await fixture<HTMLElementTagNameMap['console-bottom-bar']>(
+      html`<console-bottom-bar></console-bottom-bar>`
+    );
+    const label = bar.shadowRoot!.querySelector(
+      'a[href="/console/inbox"] > span'
+    )!;
+    const left = label.getBoundingClientRect().left;
+    bar.waiting = 2751;
+    await bar.updateComplete;
+    expect(label.getBoundingClientRect().left).to.equal(left);
+    const count = bar.shadowRoot!.querySelector('.navcount')!;
+    bar.waiting = 12500;
+    bar.partial = true;
+    await bar.updateComplete;
+    expect(count.textContent).to.equal('12500+');
+    expect(label.closest('a')!.getAttribute('aria-label')).to.equal(
+      'Inbox, at least 12500 waiting'
+    );
+    expect(count.scrollWidth).to.be.at.most(count.clientWidth);
+    expect(count.getBoundingClientRect().right).to.be.at.most(
+      label.closest('a')!.getBoundingClientRect().right
+    );
+  });
+
   it('reserves the account actions without links while navigation is pending', async () => {
     choice = true;
     await setViewport({ width: 1440, height: 900 });

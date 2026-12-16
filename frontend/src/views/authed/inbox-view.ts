@@ -241,12 +241,13 @@ export class InboxView extends LitElement {
         margin-top: 4px;
         font-size: var(--console-text-meta);
         color: var(--console-meta-color);
-        min-height: 1.3em;
+        min-height: 1.5em;
+        min-inline-size: min(21ch, 100%);
       }
       .heading-facts {
         display: flex;
         flex-wrap: wrap;
-        align-items: baseline;
+        align-items: center;
         column-gap: var(--sl-spacing-medium);
       }
       header a {
@@ -411,9 +412,6 @@ export class InboxView extends LitElement {
         background: var(--sl-color-neutral-100);
         border-radius: var(--sl-border-radius-medium);
       }
-      .state {
-        min-height: 1.5em;
-      }
       .skeleton-row {
         display: grid;
         gap: 6px;
@@ -504,6 +502,11 @@ export class InboxView extends LitElement {
       @media (max-width: 767px) {
         .page {
           padding: 0 0 var(--sl-spacing-x-large);
+        }
+        /* Keep the link on its own line before Review next arrives. */
+        .heading-facts {
+          flex-direction: column;
+          align-items: flex-start;
         }
         .filters input[type='search'] {
           flex-basis: 100%;

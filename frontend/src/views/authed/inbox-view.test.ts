@@ -318,6 +318,39 @@ describe('Inbox, the routed queue', () => {
     ).to.have.length(1);
   });
 
+  for (const width of [390, 1440]) {
+    it(`keeps the approvals link and tabs still through both reads at ${width}px`, async () => {
+      await setViewport({ width, height: 844 });
+      let finishCount!: (value: Response) => void;
+      let finishPage!: (value: Response) => void;
+      const count = new Promise<Response>((resolve) => (finishCount = resolve));
+      const page = new Promise<Response>((resolve) => (finishPage = resolve));
+      fetchStub.withArgs(sinon.match(/inbox\/count$/)).returns(count);
+      pages = () => page;
+      const view = await mount();
+      const approvals = () => root(view).querySelector('header a');
+      await waitUntil(approvals);
+      const positions = () => {
+        const link = approvals() as HTMLElement;
+        return [
+          link.offsetLeft,
+          link.offsetTop,
+          root(view).querySelector<HTMLElement>('nav.tabs')!.offsetTop,
+        ];
+      };
+      const before = positions();
+      finishCount(json({ ...counts, waiting: 2751 }));
+      await waitUntil(() =>
+        root(view).querySelector('.state')!.textContent!.includes('waiting')
+      );
+      expect(positions()).to.deep.equal(before);
+      finishPage(json({ items: [approval(1)], next_cursor: null }));
+      await ready(view);
+      await nextFrame();
+      expect(positions()).to.deep.equal(before);
+    });
+  }
+
   it('offers the full approvals list even with nothing waiting', async () => {
     counts = { waiting: 0, decided: 0, mine: 0, by_kind: {} };
     pages = () => json({ items: [], next_cursor: null });
