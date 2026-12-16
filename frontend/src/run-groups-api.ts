@@ -234,7 +234,7 @@ export function groupRunCount(
 // ---------------------------------------------------------------- Flows
 
 export type FlowGroupBy = 'preset' | 'tracker' | 'pool' | 'state';
-export type FlowState = 'enabled' | 'paused' | 'retired';
+export type FlowState = 'enabled' | 'paused' | 'draft' | 'retired';
 
 export interface FlowFilters {
   type?: readonly string[];
@@ -256,6 +256,7 @@ export interface FlowGroup {
   flows: number;
   paused: number;
   retired: number;
+  has_shared: boolean;
   latest_status: string | null;
   latest_run_at: string | null;
 }
@@ -264,6 +265,8 @@ export interface FlowItem {
   id: string;
   name: string;
   is_enabled: boolean;
+  is_preset: boolean;
+  is_shared: boolean;
   retired_at: string | null;
   config_revision: number | null;
   trigger_event_source: string | null;

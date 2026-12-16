@@ -1964,6 +1964,7 @@ def read_preset_summaries(
     presets = crud_flow.get_presets_for_account(
         db, account_id=current_user.account_id, summary=True
     )
+    presets = filter_viewable(db, current_user, VISIBLE_FLOW, presets)
     _annotate_presets(presets)
     return [
         FlowPresetSummary(

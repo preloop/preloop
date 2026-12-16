@@ -292,9 +292,12 @@ Switching back from Start or Rollout plan returns to the classic dashboard.
   `/flows/count`, and open in place with their own cursor. Retired flows are
   listed only when the Retired status is chosen. Pausing, resuming, retiring
   or restoring many flows goes through a work selection
-  (`src/components/work-selection.ts`): the server freezes the exact list
-  first, then reports one receipt per flow. Group counts, member pages and
-  selection previews share the search, type, status and statistics window.
+  (`src/components/work-selection.ts`). The server freezes the exact list
+  and reports one receipt per flow. Group counts, member pages and selection
+  previews share the search, type, status and statistics window. Apply
+  rechecks the original group and filters for each batch of frozen IDs.
+  Saved presets and shared flows count in the catalogue. The review explains
+  why they cannot be paused, resumed or retired.
   The grouped view leaves the flat list idle.
 - Flow detail reads the first run, lifetime totals and one page of recent
   cases independently. An individual case can retain a saved estimate even

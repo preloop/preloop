@@ -9,7 +9,7 @@ dependency is the human ``get_current_active_user``, never a CI context.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Dict, List, Literal, Optional, cast
+from typing import Any, Dict, List, Optional, cast
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -383,7 +383,7 @@ class _FlowQuery:
         statuses: list[console_groups.FlowStatus] | None = Query(None, alias="status"),
         stats_since: datetime | None = None,
         search: Optional[str] = None,
-        state: Literal["enabled", "paused", "retired"] | None = None,
+        state: console_groups.FlowState | None = None,
         tracker_id: Optional[str] = None,
         pool: Optional[str] = None,
         last_run_before: Optional[datetime] = None,

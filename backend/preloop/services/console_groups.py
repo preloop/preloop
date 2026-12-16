@@ -186,7 +186,16 @@ def trigger_label(row: models.Flow, names: dict[str, str]) -> str:
 
 
 FlowStatus = Literal["enabled", "paused", "draft", "failing", "retired", "scheduled"]
+FlowState = Literal["enabled", "paused", "draft", "retired"]
 FlowType = UUID | Literal["custom"]
+
+
+def _preset_names(db: Session, user: models.User) -> dict[UUID, str]:
+    """Resolve labels only from presets the viewer can read."""
+    rows = crud_flow.catalogue_presets(db, account_id=user.account_id)
+    return {
+        row.id: str(row.name) for row in filter_viewable(db, user, VISIBLE_FLOW, rows)
+    }
 
 
 def flow_catalogue(
@@ -205,14 +214,6 @@ def flow_catalogue(
     triggers = {}
     if search or any(key.lstrip("-") == "trigger" for key in sort):
         triggers = _trigger_labels(db, user)
-    presets = {}
-    if search:
-        presets = {
-            row.id: str(row.name)
-            for row in crud_flow.get_presets_for_account(
-                db, account_id=user.account_id, summary=True
-            )
-        }
     return FlowListQuery(
         account_id=user.account_id,
         since=naive_utc(since)
@@ -222,7 +223,7 @@ def flow_catalogue(
         statuses=list(statuses),
         sort=sort,
         triggers=triggers,
-        presets=presets,
+        presets=_preset_names(db, user) if search else {},
     )
 
 
@@ -235,7 +236,7 @@ class FlowFilter(BaseModel):
     stats_since: datetime | None = None
 
     search: Optional[str] = None
-    state: Literal["enabled", "paused", "retired"] | None = None
+    state: FlowState | None = None
     tracker_id: Optional[str] = None
     pool: Optional[str] = None
     last_run_before: Optional[datetime] = None
@@ -251,13 +252,18 @@ class FlowEntry:
     keys: Dict[str, Tuple[str, str, Optional[str]]]
     run: Optional[Dict[str, Any]]
     trigger: str
+    shared: bool
 
 
-def flow_state(flow: Any) -> str:
-    """``retired``, ``paused`` or ``enabled``."""
+def flow_state(flow: Any, has_run: bool) -> FlowState:
+    """Match the catalogue state, using lifetime history even for short ranges."""
     if flow.retired_at is not None:
         return "retired"
-    return "enabled" if flow.is_enabled else "paused"
+    if not flow.is_enabled:
+        return "paused"
+    if not flow.trigger_event_source and not has_run:
+        return "draft"
+    return "enabled"
 
 
 def _tracker_key(flow: Any, trackers: Dict[str, str]) -> Tuple[str, str, Optional[str]]:
@@ -295,7 +301,7 @@ def _pool_key(pool: Optional[str], default_pool: Optional[str]) -> Tuple[str, st
 
 
 def flow_entries(
-    db: Session, user: Any, flow_filter: FlowFilter
+    db: Session, user: Any, flow_filter: FlowFilter, *, ids: list[Any] | None = None
 ) -> Tuple[List[FlowEntry], int]:
     """Visible flows that match the filter, with keys and run stats.
 
@@ -303,13 +309,16 @@ def flow_entries(
         db: Database session.
         user: The caller.
         flow_filter: Filters.
+        ids: Bound a recheck to the current batch of frozen targets.
 
     Returns:
         ``(matching entries ordered by name, total in the default scope)``.
     """
     from preloop.models.crud import crud_tracker
 
-    rows = crud_flow.grouping_rows(db, account_id=user.account_id)
+    rows = crud_flow.grouping_rows(
+        db, account_id=user.account_id, include_shared=True, ids=ids
+    )
     if get_authorizer() is not None:
         rows = filter_viewable(db, user, VISIBLE_FLOW, rows)
     total = sum(1 for row in rows if row.retired_at is None)
@@ -323,7 +332,7 @@ def flow_entries(
         [],
     )
     if catalogue:
-        matched = catalogue.matching_ids(db)
+        matched = catalogue.matching_ids(db, visible=[row.id for row in rows])
         rows = [row for row in rows if row.id in matched]
     trackers = (
         {
@@ -337,15 +346,21 @@ def flow_entries(
     )
     account = crud_account.get(db, id=user.account_id)
     default_pool = getattr(account, "default_runner_pool", None)
-    presets = crud_flow.names_by_id(
-        db, ids=[row.source_preset_id for row in rows if row.source_preset_id]
-    )
+    presets = catalogue.presets if catalogue and catalogue.search else None
+    if presets is None:
+        presets = (
+            _preset_names(db, user) if any(row.source_preset_id for row in rows) else {}
+        )
     runs = crud_flow_execution.flow_run_summary(
-        db, flow_ids=[row.id for row in rows], since=naive_utc(flow_filter.stats_since)
+        db,
+        flow_ids=[row.id for row in rows if row.account_id == user.account_id],
+        since=naive_utc(flow_filter.stats_since),
     )
     entries: List[FlowEntry] = []
     for row in rows:
-        state = flow_state(row)
+        shared = row.account_id != user.account_id
+        run = runs.get(str(row.id))
+        state = flow_state(row, run is not None)
         if state == "retired" and not (
             flow_filter.include_retired
             or flow_filter.state == "retired"
@@ -354,11 +369,18 @@ def flow_entries(
             continue
         if flow_filter.state and state != flow_filter.state:
             continue
-        tracker = _tracker_key(row, trackers)
-        pool_key, pool_label = _pool_key(
-            cast(str | None, row.runner_pool), default_pool
-        )
-        preset_name = presets.get(str(row.source_preset_id or ""))
+        # A share exposes catalogue metadata, not the owner's routing or runs.
+        tracker: tuple[str, str, str | None]
+        if shared:
+            tracker = ("shared", "Shared", None)
+            pool_key, pool_label = "shared", "Shared"
+            if flow_filter.never_run is not None or flow_filter.last_run_before:
+                continue
+        else:
+            tracker = _tracker_key(row, trackers)
+            pool_key, pool_label = _pool_key(
+                cast(str | None, row.runner_pool), default_pool
+            )
         if flow_filter.tracker_id and not (
             tracker[0] == flow_filter.tracker_id
             or tracker[0].startswith(f"{flow_filter.tracker_id}:")
@@ -366,7 +388,6 @@ def flow_entries(
             continue
         if flow_filter.pool and pool_key != flow_filter.pool:
             continue
-        run = runs.get(str(row.id))
         if flow_filter.never_run is True and run is not None:
             continue
         if flow_filter.never_run is False and run is None:
@@ -375,12 +396,12 @@ def flow_entries(
             bound = naive_utc(flow_filter.last_run_before)
             if run is not None and run["start_time"] >= bound:
                 continue
+        source_id = cast(UUID | None, row.source_preset_id)
         preset = (
-            (str(row.source_preset_id), preset_name or "Preset", None)
-            if row.source_preset_id
+            (str(source_id), presets.get(source_id, "Preset"), None)
+            if source_id
             else ("none", "No preset", None)
         )
-        state_labels = {"enabled": "Enabled", "paused": "Paused", "retired": "Retired"}
         entries.append(
             FlowEntry(
                 flow=row,
@@ -388,10 +409,11 @@ def flow_entries(
                     "preset": preset,
                     "tracker": tracker,
                     "pool": (pool_key, pool_label, None),
-                    "state": (state, state_labels[state], None),
+                    "state": (state, state.capitalize(), None),
                 },
                 run=run,
                 trigger=trigger_label(row, trackers),
+                shared=shared,
             )
         )
     return entries, total
@@ -416,14 +438,16 @@ def flow_groups(entries: List[FlowEntry], by: str) -> List[Dict[str, Any]]:
                 "flows": 0,
                 "paused": 0,
                 "retired": 0,
+                "has_shared": False,
                 "latest_status": None,
                 "latest_run_at": None,
             },
         )
         group["flows"] += 1
+        group["has_shared"] |= entry.shared
         if by == "preset":
             triggers.setdefault(key, set()).add(entry.trigger)
-        state = flow_state(entry.flow)
+        state = entry.keys["state"][0]
         group["paused"] += int(state == "paused")
         group["retired"] += int(state == "retired")
         if entry.run and (
@@ -451,6 +475,8 @@ def flow_member(entry: FlowEntry) -> Dict[str, Any]:
         "id": flow.id,
         "name": flow.name,
         "is_enabled": bool(flow.is_enabled),
+        "is_preset": bool(flow.is_preset),
+        "is_shared": entry.shared,
         "retired_at": flow.retired_at,
         "config_revision": int(flow.config_revision or 1),
         "trigger_event_source": flow.trigger_event_source,
