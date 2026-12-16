@@ -5,6 +5,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -13,7 +14,11 @@ from preloop.models.crud import console_inbox_notices as notices
 from preloop.models.crud.attention_dismissal import crud_attention_dismissal
 
 EVERYTHING = crud.InboxAccess(
-    view_flows=True, view_cost=True, manage_budgets=True, view_policies=True
+    view_flows=True,
+    view_cost=True,
+    manage_budgets=True,
+    view_policies=True,
+    view_mcp_findings=True,
 )
 
 
@@ -229,6 +234,7 @@ def test_registered_source_is_listed_counted_and_removable(
 
     notices.register_inbox_source("test-mcp", findings)
     try:
+        assert rows(db_session, test_user, crud.InboxAccess(), "failures") == []
         found = rows(db_session, test_user, kind="failures")
         assert [r["evidence"]["source"] for r in found] == ["mcp"]
         counts = crud.read_counts(db_session, test_user, EVERYTHING)
@@ -236,3 +242,64 @@ def test_registered_source_is_listed_counted_and_removable(
     finally:
         notices.unregister_inbox_source("test-mcp")
     assert rows(db_session, test_user, kind="failures") == []
+
+
+def test_registered_findings_respect_access_and_coverage(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a permitted reader sees one routed item and its lower-bound count."""
+    from preloop.api.endpoints import console_inbox as api
+
+    enabled = False
+    permissions: list[str] = []
+    calls = 0
+
+    def findings(
+        db: Session, user: models.User, access: crud.InboxAccess, now: datetime
+    ) -> notices.InboxSourcePage:
+        """Simulate a bounded plugin page with an overlapping finding."""
+        nonlocal calls
+        calls += 1
+        entry = crud.InboxEntry(
+            id="mcp:example",
+            kind="failures",
+            priority=4,
+            deadline=None,
+            requested=now,
+            revision="1",
+            eligible=True,
+            title="Review a server",
+            detail="Configuration only",
+            evidence={"source": "mcp", "finding": {"id": "example", "state": "open"}},
+        )
+        return notices.InboxSourcePage([entry, entry], possibly_truncated=True)
+
+    monkeypatch.setattr(api, "members_have_full_access", lambda: False)
+    monkeypatch.setattr(api, "get_user_permissions", lambda *_: permissions)
+    monkeypatch.setattr(
+        api.get_plugin_manager(),
+        "get_enabled_features",
+        lambda: {"features": {"mcp_findings": enabled}},
+    )
+    inbox = "/api/v1/console/inbox"
+    notices.register_inbox_source("mcp_findings", findings)
+    try:
+        permissions = ["view_mcp_findings"]
+        assert client.get(inbox).json()["items"] == []
+        assert client.get(inbox + "/count").json()["waiting"] == 0
+        enabled = True
+        permissions = ["approve_mcp_servers", "ignore_mcp_findings"]
+        assert client.get(inbox).json()["items"] == []
+        counts = client.get(inbox + "/count").json()
+        assert counts["waiting"] == 0 and not counts["partial"]
+        assert calls == 0
+        permissions = ["view_mcp_findings"]
+        found = client.get(inbox, params={"kind": "failures"}).json()
+        assert [row["id"] for row in found["items"]] == ["mcp:example"]
+        counts = client.get(inbox + "/count").json()
+        assert counts["waiting"] == counts["by_kind"]["failures"] == 1
+        assert counts["partial"]
+        filtered = client.get(inbox + "/count", params={"q": "absent"}).json()
+        assert filtered["waiting"] == 0 and filtered["partial"]
+    finally:
+        notices.unregister_inbox_source("mcp_findings")
