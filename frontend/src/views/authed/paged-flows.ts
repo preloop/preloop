@@ -1,6 +1,11 @@
 import { html, nothing, type LitElement } from 'lit';
-import '@shoelace-style/shoelace/dist/components/badge/badge.js';
-import '@shoelace-style/shoelace/dist/components/button/button.js';
+import { withSafeIcon } from '../../utils/icon-name';
+import type {
+  FlowFilterState,
+  FlowRange,
+  FlowListItem,
+  FlowListRow,
+} from './flows-view';
 import {
   ApiError,
   fetchWithAuth,
@@ -13,7 +18,6 @@ import { type ConsoleRouteSkeleton } from '../../components/console-route-skelet
 import '../../components/console-route-skeleton';
 import {
   type ConsoleWindowedList,
-  type ConsoleRow,
   type ListAnchor,
 } from '../../components/console-windowed-list';
 import '../../components/console-windowed-list';
@@ -28,41 +32,75 @@ import { type ConsoleReadCache, readStatus } from '../../console-read-cache';
 import { enterConsolePage } from '../../console-transition';
 import { hasPermission } from '../../permissions';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
-import { formatLocalDateTime, formatRelativeTime } from '../../utils/date';
-import { flowTriggerSummary } from '../../utils/flow-trigger';
-import { type FlowListSession, flowsRoute } from './flows-route';
+import { formatRelativeTime } from '../../utils/date';
+
+import type { ExecutionSubjectSource } from '../../utils/execution-subject';
+import { type FlowListSession } from './flows-route';
 
 const flows = REST_API_PREFIX + '/flows';
 const affected = ['flows', 'flows.count', 'flow.summary', 'home'];
-const anchors = new WeakMap<ConsoleReadCache, ListAnchor>();
-
-/** Project presentation values only. Execution subjects and flow configuration stay out. */
-interface FlowRow {
-  id: string;
-  name: string;
-  enabled: boolean;
-  trigger: string;
-  last?: string;
-  runId?: string;
-  runs?: number;
+export interface FlowQuery {
+  filters: FlowFilterState;
+  range: FlowRange;
+  sort: string[];
 }
 
-function project(summary: FlowSummary): FlowRow {
+const anchors = new WeakMap<
+  ConsoleReadCache,
+  { anchor: ListAnchor; query: FlowQuery }
+>();
+const initial: FlowQuery = {
+  filters: { query: '', presets: [], statuses: [] },
+  range: 'month',
+  sort: ['-last_run'],
+};
+
+/** Cache only display fields. Never retain configuration, subjects or their URLs. */
+function project(summary: FlowSummary): FlowListItem {
   const stats = summary.execution_stats;
-  return {
+  const last = stats?.last_run;
+  return withSafeIcon({
     id: summary.id,
     name: summary.name,
-    enabled: summary.is_enabled,
-    trigger: flowTriggerSummary({
-      trigger_event_source: summary.trigger_event_source ?? undefined,
-      trigger_event_types: summary.trigger_event_types ?? undefined,
-      schedule_state: summary.schedule_state,
-    }).label,
-    last: stats?.last_run?.start_time as string | undefined,
-    runId: stats?.last_run?.id as string | undefined,
-    runs:
-      typeof stats?.total_execs === 'number' ? stats.total_execs : undefined,
-  };
+    is_enabled: summary.is_enabled,
+    description: summary.description ?? undefined,
+    icon: summary.icon ?? undefined,
+    model_health: summary.model_health,
+    ci_only: summary.ci_only,
+    source_preset_id: summary.source_preset_id,
+    trigger_event_source: summary.trigger_event_source ?? undefined,
+    trigger_event_types: summary.trigger_event_types ?? undefined,
+    schedule_state: summary.schedule_state,
+    execution_stats: stats
+      ? {
+          since: stats.since,
+          runs: stats.runs,
+          failed: stats.failed,
+          cost: stats.cost,
+          token_usage: stats.token_usage,
+          total_execs: stats.total_execs,
+          running_execs: stats.running_execs,
+          last_run_at: stats.last_run_at,
+          last_run: last && {
+            id: last.id,
+            status: last.status,
+            start_time: last.start_time,
+            end_time: last.end_time,
+          },
+        }
+      : undefined,
+  });
+}
+
+export function rangeStartDate(range: FlowRange): string {
+  const date = new Date();
+  if (range === 'year') date.setFullYear(date.getFullYear() - 1);
+  else
+    date.setTime(
+      date.getTime() -
+        (range === 'day' ? 1 : range === 'week' ? 7 : 30) * 86400000
+    );
+  return date.toISOString();
 }
 
 async function read(path: string, signal: AbortSignal): Promise<Response> {
@@ -77,33 +115,79 @@ function total(response: Response): number | undefined {
   return header && /^\d+$/.test(header) ? Number(header) : undefined;
 }
 
-/** The existing API orders by created_at and id and accepts a visible-row offset. */
-const source: CursorSource<FlowRow> = {
-  async page(cursor, limit, signal) {
-    const skip = Number(cursor);
-    const response = await read(
-      `/summary?skip=${skip}&limit=${limit}&include_stats=true`,
-      signal
-    );
-    const items: FlowRow[] = (await response.json()).map(project);
-    const end = skip + items.length;
-    return {
-      items,
-      nextCursor:
-        items.length === limit && end < (total(response) ?? Infinity)
-          ? String(end)
-          : null,
-    };
-  },
-  async count(signal) {
-    // Same visibility predicate. limit=0 returns just the authorized total.
-    const count = total(await read('?limit=0', signal));
-    if (count === undefined) throw new Error('Count unavailable');
-    return { matched: count, total: count };
-  },
-};
+function listQuery({ filters, sort, range }: FlowQuery) {
+  return {
+    resource: 'flows',
+    filters: { ...filters },
+    range,
+    sort: sort.join(','),
+  };
+}
 
-const listQuery = { resource: 'flows', sort: 'created_at,id' };
+function source(
+  { filters, sort, range }: FlowQuery,
+  subjects?: WeakMap<FlowListItem, ExecutionSubjectSource>
+): CursorSource<FlowListItem> {
+  const params = new URLSearchParams();
+  if (filters.query.trim()) params.set('search', filters.query.trim());
+  for (const value of filters.presets) params.append('type', value);
+  for (const value of filters.statuses) params.append('status', value);
+  // One boundary for all pages and their count, renewed together on refresh.
+  let since = rangeStartDate(range);
+  return {
+    async page(cursor, limit, signal) {
+      const skip = Number(cursor);
+      const query = new URLSearchParams(params);
+      query.set('stats_since', since);
+      for (const key of sort) query.append('sort', key);
+      const response = await read(
+        `/summary?skip=${skip}&limit=${limit}&include_stats=true&${query}`,
+        signal
+      );
+      const summaries: FlowSummary[] = await response.json();
+      const items = summaries.map((summary) => {
+        const item = project(summary);
+        const run = summary.execution_stats?.last_run;
+        if (subjects && run)
+          subjects.set(item, {
+            trigger_subject: run.trigger_subject,
+            trigger_subject_url: run.trigger_subject_url,
+            trigger_subject_ci: run.trigger_subject_ci,
+            trigger_subject_ci_url: run.trigger_subject_ci_url,
+          });
+        return item;
+      });
+      const end = skip + items.length;
+      return {
+        items,
+        nextCursor:
+          items.length === limit && end < (total(response) ?? Infinity)
+            ? String(end)
+            : null,
+      };
+    },
+    async count(signal) {
+      since = rangeStartDate(range);
+      const [all, filtered] = await Promise.all([
+        read('?limit=0', signal),
+        params.size
+          ? read(
+              '/summary?limit=0&stats_since=' +
+                encodeURIComponent(since) +
+                '&' +
+                params,
+              signal
+            )
+          : undefined,
+      ]);
+      const count = total(all);
+      const matched = filtered ? total(filtered) : count;
+      if (count === undefined || matched === undefined)
+        throw new Error('Count unavailable');
+      return { matched, total: count };
+    },
+  };
+}
 
 /**
  * Warm the list's module and first page on a navigation link's intent, keyed
@@ -115,14 +199,24 @@ export function warmFlowsList(session: FlowListSession): () => void {
     allowed: () =>
       session.enabled && hasPermission(session.permissions, 'view_flows'),
     load: consoleRouteLoaders['flows-view'],
-    query: { ...listQuery, cursor: null },
-    summary: (signal) => source.page(null, CONSOLE_PAGE_SIZE, signal),
+    query: { ...listQuery(initial), cursor: null },
+    summary: (signal) => source(initial).page(null, CONSOLE_PAGE_SIZE, signal),
   });
 }
 
 /** The opt-in list shares the existing flows-view route and leaves its legacy path intact. */
 export class PagedFlows {
-  private readonly pager: ConsolePager<FlowRow>;
+  pager!: ConsolePager<FlowListItem>;
+  /** Subjects and signed links live only for this visit, outside the read cache. */
+  private subjects = new WeakMap<FlowListItem, ExecutionSubjectSource>();
+
+  subject(row: FlowListItem): ExecutionSubjectSource | undefined {
+    return this.subjects.get(row);
+  }
+
+  private query!: FlowQuery;
+  private key = '';
+  private readonly changed: (busy: boolean) => void;
   private readonly writes: ConsoleWrites;
   private readonly pending = new Map<string, boolean>();
   private readonly cache: ConsoleReadCache;
@@ -138,34 +232,66 @@ export class PagedFlows {
   ) {
     this.cache = session.cache;
     this.writes = new ConsoleWrites(this.cache);
-    this.pager = new ConsolePager(this.cache, listQuery, source, () => {
-      if (this.connected)
-        changed(!this.pager.ready && !this.pager.pageFailed && this.allowed);
-    });
+    this.changed = changed;
   }
 
-  private get allowed(): boolean {
+  get backQuery(): FlowQuery | undefined {
+    return this.session.back ? anchors.get(this.cache)?.query : undefined;
+  }
+
+  update(query: FlowQuery): void {
+    if (!this.allowed || !this.connected) return;
+    const key = JSON.stringify(listQuery(query));
+    if (key === this.key) return;
+    this.key = key;
+    this.query = query;
+    const previous = this.pager;
+    this.pager = new ConsolePager(
+      this.cache,
+      listQuery(query),
+      source(query, this.subjects),
+      () => {
+        if (this.connected)
+          this.changed(
+            !this.pager.ready && !this.pager.pageFailed && this.allowed
+          );
+      }
+    );
+    previous?.disconnect();
+    void this.pager.refresh();
+  }
+
+  invalidate(): void {
+    this.cache.invalidate(...affected);
+    if (this.connected && this.allowed) void this.pager.refresh();
+  }
+
+  can(permission: string): boolean {
+    return this.allowed && hasPermission(this.session.permissions, permission);
+  }
+
+  get allowed(): boolean {
     return (
       !this.cache.disposed &&
       hasPermission(this.session.permissions, 'view_flows')
     );
   }
 
-  private get list(): ConsoleWindowedList<FlowRow> | null {
-    return this.host.renderRoot.querySelector('console-windowed-list');
+  private get list(): ConsoleWindowedList<FlowListRow> | null {
+    return this.host.renderRoot.querySelector('flow-windowed-list');
   }
 
-  connect(): void {
+  connect(query: FlowQuery, refreshActive: () => void): void {
     if (!this.allowed) return;
-    void this.pager.refresh();
+    this.update(query);
     const unsubscribe = unifiedWebSocketManager.subscribe(
       'flow_executions',
       () => {
         if (this.timer !== undefined || !this.allowed) return;
         this.timer = window.setTimeout(() => {
           this.timer = undefined;
-          this.cache.invalidate(...affected);
-          void this.pager.refresh();
+          this.invalidate();
+          refreshActive();
         }, 1000);
       }
     );
@@ -183,50 +309,60 @@ export class PagedFlows {
         this.cleanup.push(enterConsolePage(skeleton));
       await skeleton.updateComplete;
       if (!this.connected) return;
-      const anchor = this.session.back && anchors.get(this.cache);
+      const anchor = this.session.back && anchors.get(this.cache)?.anchor;
       if (anchor && this.list) await this.list.restore(anchor);
       else skeleton.focusHeading();
     });
   }
 
   disconnect(): void {
+    if (!this.connected) return;
     this.connected = false;
     const anchor = this.list?.anchor();
-    if (anchor && this.allowed) anchors.set(this.cache, anchor);
+    if (anchor && this.allowed)
+      anchors.set(this.cache, { anchor, query: this.query });
     if (this.cache.disposed) anchors.delete(this.cache);
     this.pending.clear();
+    this.subjects = new WeakMap();
     this.message = '';
     clearTimeout(this.timer);
     for (const release of this.cleanup.splice(0)) release();
-    this.pager.disconnect();
+    this.pager?.disconnect();
     this.host.requestUpdate();
   }
 
-  private warm(row: FlowRow, index: number): () => void {
-    return warmOnIntent({
-      cache: this.cache,
-      allowed: () => this.connected && this.allowed,
-      load: consoleRouteLoaders['flow-view'],
-      query: { resource: 'flow.summary', filters: { id: row.id } },
-      summary: async (signal) => {
-        // There is no per-id summary endpoint. Check the id at the known
-        // position and never warm the full editor response.
-        const response = await read(`/summary?skip=${index}&limit=1`, signal);
-        const [summary] = (await response.json()) as FlowSummary[];
-        if (summary?.id !== row.id) throw new Error('Flow moved');
-        return project(summary);
-      },
+  /**
+   * Row intent only fetches the detail page's module. There is no per-id
+   * summary endpoint, and an offset read can miss after inserts or deletes,
+   * so a row never warms data.
+   */
+  private rowModule?: Promise<unknown>;
+  warmRow = (): void => {
+    if (this.cache.disposed || !this.connected || !this.allowed) return;
+    this.rowModule ??= consoleRouteLoaders['flow-view']().catch(() => {
+      this.rowModule = undefined;
     });
+  };
+
+  pendingState(id: string): boolean | undefined {
+    return this.pending.get(id);
   }
 
-  private async toggle(row: FlowRow, button: HTMLButtonElement): Promise<void> {
+  busy(id: string): boolean {
+    return this.writes.busy(id);
+  }
+
+  async toggle(row: FlowListRow): Promise<void> {
     if (
       !this.connected ||
       !this.allowed ||
       !hasPermission(this.session.permissions, 'edit_flows')
     )
       return;
-    const next = !row.enabled;
+    const button = this.list?.shadowRoot?.querySelector<HTMLElement>(
+      `[data-id="${CSS.escape(row.id)}"] .action button`
+    );
+    const next = row.status === 'paused';
     const path = '/' + encodeURIComponent(row.id);
     this.message = '';
     await this.writes.run({
@@ -268,7 +404,7 @@ export class PagedFlows {
       commit: (enabled) => {
         this.pending.delete(row.id);
         const current = this.pager.rows.find((item) => item.id === row.id);
-        if (current) current.enabled = enabled;
+        if (current) current.is_enabled = enabled;
         if (this.connected) void this.pager.refresh();
       },
       refused: (error, verified) => {
@@ -283,71 +419,17 @@ export class PagedFlows {
               : 'Could not confirm the change. Refresh before trying again.';
       },
       focus: () => {
-        if (button.isConnected) button.focus({ preventScroll: true });
+        if (button?.isConnected) button.focus({ preventScroll: true });
       },
     });
     this.host.requestUpdate();
   }
 
-  private row(row: FlowRow, index: number): ConsoleRow {
-    const pending = this.pending.get(row.id);
-    const state =
-      pending !== undefined
-        ? html`<sl-badge class="chip" variant="neutral" pill
-            >${pending ? 'Resuming…' : 'Pausing…'}</sl-badge
-          >`
-        : row.enabled
-          ? html`<sl-badge class="chip" variant="success" pill
-              >Enabled</sl-badge
-            >`
-          : html`<sl-badge class="chip" variant="neutral" pill
-              >Paused</sl-badge
-            >`;
-    const href = '/console/flows/' + encodeURIComponent(row.id);
-    const last =
-      row.last && row.runId
-        ? html`<a
-            href=${'/console/flows/executions/' + encodeURIComponent(row.runId)}
-            ><time datetime=${row.last} title=${formatLocalDateTime(row.last)}
-              >${formatRelativeTime(row.last)}</time
-            ></a
-          >`
-        : row.runs === 0
-          ? 'Never run'
-          : '—';
-    return {
-      id: row.id,
-      name: row.name,
-      href,
-      warm: this.warm(row, index),
-      facts: [state, row.trigger, last, row.runs?.toLocaleString() ?? '—'],
-      actions: hasPermission(this.session.permissions, 'edit_flows')
-        ? html` <button
-              type="button"
-              aria-disabled=${this.writes.busy(row.id)}
-              @click=${(event: MouseEvent) => this.toggle(row, event.currentTarget as HTMLButtonElement)}
-            >
-              ${row.enabled ? 'Pause' : 'Resume'}
-            </button>
-            <a href=${href + '?edit=true'}>Edit</a>`
-        : nothing,
-    };
-  }
-
-  render(): unknown {
-    if (!this.allowed)
-      return html`<p role="alert">Access to flows is unavailable.</p>`;
+  notice(): unknown {
     const pager = this.pager;
-    const shape = flowsRoute(this.session);
-    const empty = pager.ready && !pager.rows.length;
     const failed = pager.pageFailed || pager.countFailed;
     const age = pager.staleSince;
-    return html`<console-route-skeleton
-      .shape=${shape}
-      .busy=${!pager.ready && !pager.pageFailed}
-      .empty=${empty}
-      .count=${pager.count}
-    >
+    return html`
       ${
         failed || this.message
           ? html`<div slot="notice" role="alert">
@@ -367,24 +449,6 @@ export class PagedFlows {
             </div>`
           : nothing
       }
-      ${
-        empty
-          ? html`<p>Flows run agents when an event happens.</p>`
-          : pager.ready
-            ? html`
-                <console-windowed-list
-                  label="Flows"
-                  .columns=${shape.columns}
-                  .count=${pager.count}
-                  .rows=${pager.rows}
-                  .present=${(row: FlowRow, i: number) => this.row(row, i)}
-                  .more=${pager.hasMore}
-                  .fetching=${pager.loading}
-                  @load-more=${() => pager.loadMore()}
-                ></console-windowed-list>
-              `
-            : nothing
-      }
-    </console-route-skeleton>`;
+    `;
   }
 }

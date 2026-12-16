@@ -453,6 +453,9 @@ export class ConsoleHeader extends LitElement {
       padding: var(--sl-spacing-x-small) var(--sl-spacing-medium);
       font-size: var(--sl-font-size-small);
     }
+    sl-dropdown[hidden] {
+      display: none;
+    }
     .notification-button {
       position: relative;
     }
@@ -1788,6 +1791,44 @@ export class ConsoleHeader extends LitElement {
     </sl-dropdown>`;
   }
 
+  /** Help in the new frame's person menu: the same links as the bar's menu. */
+  private renderPersonHelp() {
+    let brand;
+    try {
+      brand = getBrandConfig();
+    } catch {
+      return nothing;
+    }
+    const links = [
+      ['Documentation', brand.docs_url],
+      ["What's new", releaseBlogUrl(brand.changelog_url, this.serverVersion)],
+      ['Report an issue', brand.report_issue_url],
+    ].filter(([, url]) => url) as [string, string][];
+    if (!links.length && !this.cloudSupport) return nothing;
+    return html`<sl-menu-item data-testid="person-help">
+      <sl-icon name="question-circle" slot="prefix"></sl-icon>
+      Help
+      <sl-menu
+        slot="submenu"
+        aria-label="Help"
+        @sl-select=${(event: CustomEvent<{ item: { value: string } }>) => {
+          event.stopPropagation();
+          if (event.detail.item.value === 'cloud-support') {
+            window.dispatchEvent(new Event('preloop-open-support'));
+            return;
+          }
+          window.open(event.detail.item.value, '_blank', 'noopener');
+        }}
+      >
+        ${this.cloudSupport ? html`<sl-menu-item value="cloud-support">Ask Preloop support</sl-menu-item>` : nothing}
+        ${links.map(
+          ([label, url]) =>
+            html`<sl-menu-item value=${url}>${label}</sl-menu-item>`
+        )}
+      </sl-menu>
+    </sl-menu-item>`;
+  }
+
   render() {
     const pending = this.unexpiredPendingApprovals().length;
     const attention = this.liveAttentionSummary();
@@ -1836,9 +1877,11 @@ export class ConsoleHeader extends LitElement {
                operator's current work, not to the notification history. -->
           <talking-indicator></talking-indicator>
 
-          ${this.renderHelpMenu()}
+          <!-- The new frame's bar is account, Find, Add and person: Inbox
+               carries the waiting count and Help lives in the person menu. -->
+          ${this.newFrame ? nothing : this.renderHelpMenu()}
           ${
-            attentionCount > 0
+            !this.newFrame && attentionCount > 0
               ? html`<a
                   class="attention-link"
                   href="/console/attention"
@@ -1853,6 +1896,7 @@ export class ConsoleHeader extends LitElement {
           <sl-dropdown
             distance="8"
             placement="bottom-end"
+            ?hidden=${this.newFrame}
             @sl-show=${this.openBell}
           >
             <div
@@ -1910,7 +1954,7 @@ export class ConsoleHeader extends LitElement {
                 .image=${this._user?.avatar_url || ''}
                 .label=${this._user?.full_name || this._user?.username || ''}
                 .seed=${this._user?.username || ''}
-                .size=${32}
+                .size=${this.newFrame ? 28 : 32}
               ></user-avatar>
             </button>
             <sl-menu>
@@ -1950,8 +1994,9 @@ export class ConsoleHeader extends LitElement {
                   Router.go('/console/settings/notification-preferences')}
               >
                 <sl-icon name="bell" slot="prefix"></sl-icon>
-                Notification preferences
+                ${this.newFrame ? 'Notifications' : 'Notification preferences'}
               </sl-menu-item>
+              ${this.newFrame ? this.renderPersonHelp() : nothing}
               <sl-divider></sl-divider>
               <console-frame-switch
                 data-testid="console-frame-switch"

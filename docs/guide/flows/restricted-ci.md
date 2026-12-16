@@ -1609,6 +1609,12 @@ succeed, the API returns HTTP 409 with its execution ID.
 This action applies to a finished, failed hosted App review without a captured
 result. A run whose container started and then died (a failed setup command,
 a crash, an out-of-memory kill) has no review result and qualifies as well.
+An operator can also recover an original review when the agent explicitly
+reported failure with a schema-valid error verdict for the exact head and
+base commits. Fix the cause first, such as a missing inspection tool.
+Preloop preserves the original evidence and never automatically retries
+that error. A completed review requesting changes remains ineligible.
+
 The PR must still be open in the original repository, with the original head,
 base commit, base branch and draft state. The flow may have been edited since
 the failed run, such as a project added to or removed from a shared flow. The

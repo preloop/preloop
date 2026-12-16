@@ -221,6 +221,32 @@ phone panes. Toolbar actions use a separate slot from the live result count.
 
 Every console background comes from one surface ladder declared per theme at document level: `--console-page`, `--console-surface`, `--console-surface-raised`, and `--console-hairline`. Declaring them on the document matters because Shoelace's dark theme is a class on `<html>` that shadow-scoped CSS cannot select, while custom properties inherit into every shadow root. In dark mode the ladder gets lighter with elevation (cards carry no border or shadow; the lightness step is the elevation); in light mode cards keep a hairline and the smallest shadow. Two rules follow from it and are enforced across the views: a depth limit of two (page, then surface: nothing inside a card gets a filled box of its own; rows separate by hairline), and states are tints, not paint (status chips are a 16% tint of their tone with dark ink; solid fills survive only on section count badges and the danger pill of a failed run). Link text and meta text are tested for WCAG AA contrast on all three rungs in both themes (`console-surfaces.test.ts`).
 
+### New console frame (opt-in, `src/views/authed/console-shell.ts`, `src/utils/console-preferences.ts`)
+
+Each person can switch to the new console frame from the person menu
+(`console-frame-switch`). The choice is stored per person, never per browser,
+and the old frame stays the default. Phase 1 moves today's page bodies into
+the new frame: a grouped sidebar (`console-navigation`), a top bar where the
+Inbox link carries the waiting count and help sits in the person menu, and
+the new page titles from `consolePage()`. The new page designs arrive in
+phase 2.
+
+- `GET /api/v1/console/me` reads the frame choice, the revealed sidebar
+  entries and Show everything. `PATCH /api/v1/console/me` saves sparse
+  changes. Writes made while impersonating are refused, and those changes
+  last only for the session.
+- `GET /api/v1/console/navigation` returns a scoped mask of which permitted
+  sidebar entries have anything in them. The sidebar grows from it, and empty
+  places wait under More.
+- New paths (`/console/inbox`, `/console/runs`, ...) are aliases of today's
+  routes (`src/console-route-aliases.ts`). Old URLs keep working in both
+  frames.
+- In the new frame the shell publishes a `ConsoleSession`
+  (`src/console-session.ts`) with a `ConsoleReadCache` scoped to the person,
+  account, scope, impersonation and permissions. Changing any of these
+  replaces the cache. A token refresh only drops its saved reads. Sign-out or
+  a new identity disposes it.
+
 ### Tools Page (`src/views/authed/tools-view.ts`)
 
 The Tools page has three tabs. MCP and Native use a summary strip of filterable counts and the shared `list-toolbar`.

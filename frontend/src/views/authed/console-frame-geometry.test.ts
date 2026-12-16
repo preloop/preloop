@@ -92,6 +92,9 @@ function consoleApi(url: string, init?: RequestInit): Response | null {
       home_tab: null,
     });
   }
+  if (url.endsWith('/api/v1/account/details')) {
+    return json({ id: 'account-1', organization_name: 'Example Org' });
+  }
   if (url.endsWith('/api/v1/console/navigation')) {
     return json({
       scope: 'synthetic-scope',
@@ -935,6 +938,21 @@ describe('console frame in the shell', () => {
     expect(currentConsoleSession()).to.equal(null);
   });
 
+  it('keeps the new frame and its cache through a token refresh', async () => {
+    choice = true;
+    const el = await mount();
+    await waitUntil(() => currentConsoleSession()?.enabled, 'session');
+    const session = currentConsoleSession()!;
+    window.dispatchEvent(
+      new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
+    );
+    await el.updateComplete;
+    expect(session.cache.disposed).to.equal(false);
+    expect(currentConsoleSession()?.cache).to.equal(session.cache);
+    expect(isNewConsole()).to.equal(true);
+    expect(el.shadowRoot!.querySelector('console-navigation')).to.exist;
+  });
+
   it('cross-fades a newly routed page only in the new frame', async () => {
     choice = true;
     const el = await mount();
@@ -972,5 +990,22 @@ describe('console frame in the shell', () => {
           ),
       'first page warmed'
     );
+  });
+
+  it('shows the account name in the new top bar with a single membership', async () => {
+    choice = true;
+    const el = await mount();
+    await waitUntil(
+      () =>
+        el
+          .shadowRoot!.querySelector('[data-testid="frame-account"]')
+          ?.textContent?.includes('Example Org'),
+      'account name'
+    );
+    await setNewConsole(false);
+    await el.updateComplete;
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="frame-account"]')
+    ).to.equal(null);
   });
 });

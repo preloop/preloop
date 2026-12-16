@@ -2,7 +2,7 @@ import asyncio
 import secrets
 from hmac import compare_digest
 import uuid
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Dict, List, Literal, NoReturn, Optional, cast
 
 from fastapi import (
@@ -23,6 +23,7 @@ from preloop.plugins.account_hooks import AuthorizationContext
 
 from preloop.api.auth import get_current_active_user
 from preloop.api.auth.ci import get_current_actor
+from preloop.api.auth.permissions import has_permission
 from preloop.api.flow_preconditions import (
     CONDITIONAL_RESPONSES,
     IF_MATCH_DESCRIPTION,
@@ -55,6 +56,7 @@ from preloop.models.crud import (
 )
 from preloop.models.crud.ci_principal import CiAuthorizationContext
 from preloop.models.crud.flow import CRUDFlow, FlowDeleteBlockers
+from preloop.models.crud.flow_list import FlowListQuery
 from preloop.models.crud.flow_execution import CRUDFlowExecution
 from preloop.models.crud.flow_execution_log import crud_flow_execution_log
 from preloop.models.db.session import get_db_session as get_db
@@ -888,6 +890,7 @@ def _page_viewable_flows(
     skip: int,
     limit: int,
     lightweight: bool,
+    catalogue: FlowListQuery | None = None,
     lookup: Literal["ci", "chat"] | None = None,
     include_retired: bool = False,
 ) -> list[Any]:
@@ -905,13 +908,17 @@ def _page_viewable_flows(
         limit: Maximum number of flows to return.
         lightweight: Load only the summary columns.
         lookup: Load only selector inputs.
+        catalogue: Optional interactive summary filters and order.
         include_retired: Also list retired flows (left out by default).
 
     Returns:
-        The requested page of visible flows, in creation order.
+        The requested page of visible flows, in creation order by default.
     """
     projection: dict[str, Any] = {"lookup": lookup} if lookup else {}
     projection["include_retired"] = include_retired
+    # Retired flows stay out under the catalogue filters too: the
+    # retirement predicate is applied beside ``catalogue.apply``.
+    scope: dict[str, Any] = {"catalogue": catalogue} if catalogue else {}
     if get_authorizer() is None:
         # Nothing is hidden per row, so page and count in SQL.
         response.headers["X-Total-Count"] = str(
@@ -920,8 +927,11 @@ def _page_viewable_flows(
                 account_id=current_user.account_id,
                 include_shared=True,
                 include_retired=include_retired,
+                **scope,
             )
         )
+        if limit == 0:
+            return []
         return list(
             crud_flow.get_multi(
                 db,
@@ -931,6 +941,7 @@ def _page_viewable_flows(
                 include_shared=True,
                 lightweight=lightweight,
                 **projection,
+                **scope,
             )
         )
     visible = filter_viewable(
@@ -945,6 +956,7 @@ def _page_viewable_flows(
             include_shared=True,
             lightweight=lightweight,
             **projection,
+            **scope,
         ),
     )
     response.headers["X-Total-Count"] = str(len(visible))
@@ -1090,13 +1102,51 @@ def read_flow_choices(
     return [_flow_choice(row, purpose, current_user.account_id) for row in rows]
 
 
+def _trigger_labels(db: Session, user: User) -> dict[uuid.UUID, str]:
+    """Match the visible trigger wording, including humanized events and schedules."""
+    names = {}
+    if has_permission(user, "view_trackers", db):
+        names = {
+            str(t.id): str(t.name)
+            for t in crud.crud_tracker.get_for_account(
+                db, account_id=str(user.account_id)
+            )
+        }
+    labels = {}
+    for row in crud_flow.get_multi(
+        db,
+        account_id=str(user.account_id),
+        include_shared=True,
+        lookup="trigger",
+        limit=None,
+    ):
+        source = cast(str | None, row.trigger_event_source)
+        if source == "schedule":
+            schedule = flow_schedule_state(
+                source, cast(dict[str, Any] | None, row.schedule_config), False
+            )
+            label = schedule["description"] if schedule else "Schedule"
+        elif not source or source == "manual":
+            label = "Manual"
+        else:
+            events = ", ".join(
+                event.replace("_", " ").replace("-", " ").strip()
+                for event in cast(list[str] | None, row.trigger_event_types) or []
+                if event.lower() != source.lower()
+            )
+            name = "Webhook" if source == "webhook" else names.get(source)
+            label = " · ".join(filter(None, (name, events))) or "Tracker"
+        labels[row.id] = label
+    return labels
+
+
 @router.get("/flows/summary", response_model=List[FlowSummaryResponse])
 @require_permission("view_flows")
 def read_flow_summaries(
     response: Response,
     db: Session = Depends(get_db),
     skip: int = Query(0, ge=0),
-    limit: int = Query(100, ge=1, le=500),
+    limit: int = Query(100, ge=0, le=500),
     include_stats: bool = False,
     stats_since: Optional[datetime] = None,
     include_retired: Annotated[
@@ -1104,14 +1154,60 @@ def read_flow_summaries(
         Query(description="Also list retired flows, which are left out by default."),
     ] = False,
     current_user: User = Depends(get_current_active_user),
+    search: str = "",
+    types: Annotated[
+        list[uuid.UUID | Literal["custom"]] | None, Query(alias="type")
+    ] = None,
+    statuses: Annotated[
+        list[Literal["enabled", "paused", "draft", "failing"]] | None,
+        Query(alias="status"),
+    ] = None,
+    sort: Annotated[
+        list[
+            Annotated[
+                str,
+                Field(
+                    pattern=r"^-?(flow|trigger|status|last_run|runs|failed|tokens|cost)$"
+                ),
+            ]
+        ]
+        | None,
+        Query(max_length=8),
+    ] = None,
 ) -> List[FlowSummaryResponse]:
     """List flow metadata, optionally including the stated window's statistics.
 
     Name selectors can omit execution aggregates; lists that show run counts
     request them explicitly. The full ``/flows`` response stays unchanged.
     Visibility is applied before paging and ``X-Total-Count`` carries how many
-    flows the caller can see.
+    matching flows the caller can see. Use limit=0 for the independent count.
+    Repeat sort for secondary keys and prefix a key with - for descending.
     """
+    catalogue = None
+    if search.strip() or types or statuses or sort:
+        if stats_since is None:
+            stats_since = datetime.now(UTC) - timedelta(days=30)
+        triggers: dict[uuid.UUID, str] = {}
+        presets: dict[uuid.UUID, str] = {}
+        if search.strip() or any(key.lstrip("-") == "trigger" for key in sort or []):
+            triggers = _trigger_labels(db, current_user)
+        if search.strip():
+            presets = {
+                row.id: str(row.name)
+                for row in crud_flow.get_presets_for_account(
+                    db, account_id=current_user.account_id, summary=True
+                )
+            }
+        catalogue = FlowListQuery(
+            account_id=current_user.account_id,
+            since=stats_since,
+            search=search.strip(),
+            types=[str(value) for value in types or []],
+            statuses=list(statuses or []),
+            sort=sort or [],
+            triggers=triggers,
+            presets=presets,
+        )
     rows = _page_viewable_flows(
         db,
         current_user,
@@ -1119,6 +1215,7 @@ def read_flow_summaries(
         skip=skip,
         limit=limit,
         lightweight=True,
+        catalogue=catalogue,
         include_retired=include_retired,
     )
     if include_stats:
@@ -2195,7 +2292,8 @@ def read_flow_execution(
     execution.native_review_recoverable = (
         execution.flow is not None
         and execution.flow.runner_pool == "server"
-        and native_review_recovery_source(execution) is not None
+        and native_review_recovery_source(execution, operator_requested=True)
+        is not None
     )
     from preloop.services.execution_refinalize import refinalization_mark
 
@@ -4983,7 +5081,7 @@ def recover_native_review_execution(
     execution_id: uuid.UUID,
     current_user: User = Depends(get_current_active_user),
 ) -> Dict[str, Any]:
-    """Recover a failed, resultless GitHub App review on its original candidate."""
+    """Recover an eligible failed GitHub App review on its original candidate."""
     from preloop.services.event_review import (
         EventReviewDeniedError,
         EventReviewUnavailableError,

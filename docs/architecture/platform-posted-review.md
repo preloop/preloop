@@ -14,7 +14,9 @@ Operator recovery records a separate source on the App binding, with the
 original execution as retry lineage and the operator account user as
 requester. A transactional reservation admits one recovery at a time per
 originating execution; a further attempt is admitted only after the previous
-one ended without a result. The runner's own failures (`runner_unavailable`, `runner_error`)
+one ended without a result. For the original execution only, an operator
+may also recover a validated agent failure with an explicit error verdict
+bound to the original head and base commits. The runner's own failures (`runner_unavailable`, `runner_error`)
 start the same recovery without an operator, bounded by
 `native_review_automatic_recoveries` and marked `recovery_automatic` on the
 binding in place of a requester. Recovery does not depend on the flow revision of

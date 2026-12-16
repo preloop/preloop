@@ -12,6 +12,7 @@ from sqlalchemy.orm import Query, Session, joinedload, load_only
 
 from .. import models, schemas
 from .base import CRUDBase
+from .flow_list import FlowListQuery
 
 
 @dataclass(frozen=True)
@@ -442,7 +443,8 @@ class CRUDFlow(CRUDBase[models.Flow]):
         account_id: Optional[str] = None,
         include_shared: bool = False,
         lightweight: bool = False,
-        lookup: Literal["ci", "chat"] | None = None,
+        lookup: Literal["ci", "chat", "trigger"] | None = None,
+        catalogue: FlowListQuery | None = None,
         include_retired: bool = True,
         **filters: Any,
     ) -> List[models.Flow]:
@@ -455,7 +457,17 @@ class CRUDFlow(CRUDBase[models.Flow]):
         ``limit=None`` returns every matching row, for callers that must
         filter visibility before paging.
         """
-        if lookup:
+        if lookup == "trigger":
+            query = db.query(self.model).options(
+                load_only(
+                    self.model.id,
+                    self.model.trigger_event_source,
+                    self.model.trigger_event_types,
+                    self.model.schedule_config,
+                    raiseload=True,
+                )
+            )
+        elif lookup:
             # Load binding inputs together, without model joins or prompt bodies.
             fields = (
                 [
@@ -550,7 +562,10 @@ class CRUDFlow(CRUDBase[models.Flow]):
             if hasattr(self.model, key):
                 query = query.filter(getattr(self.model, key) == value)
         # A stable order keeps consecutive pages from repeating or skipping rows.
-        query = query.order_by(self.model.created_at, self.model.id)
+        if catalogue:
+            query = catalogue.apply(query)
+        else:
+            query = query.order_by(self.model.created_at, self.model.id)
         return query.offset(skip).limit(limit).all()
 
     def count_multi(
@@ -559,6 +574,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
         *,
         account_id: str,
         include_shared: bool = False,
+        catalogue: FlowListQuery | None = None,
         include_retired: bool = True,
     ) -> int:
         """How many rows ``get_multi`` pages over for the same account scope.
@@ -567,11 +583,13 @@ class CRUDFlow(CRUDBase[models.Flow]):
             db: Database session.
             account_id: Account whose flows are counted.
             include_shared: Also count flows shared with the account.
+            catalogue: Apply the same predicates as the interactive page.
+            include_retired: Also count retired flows.
 
         Returns:
             The number of matching flows before authorizer filtering.
         """
-        query = db.query(func.count(self.model.id))
+        query: Query = db.query(func.count(self.model.id))
         shared_ids: list[Any] = []
         if include_shared:
             from preloop.plugins.account_hooks import (
@@ -591,6 +609,8 @@ class CRUDFlow(CRUDBase[models.Flow]):
             query = query.filter(self.model.account_id == account_id)
         if not include_retired:
             query = query.filter(self.model.retired_at.is_(None))
+        if catalogue:
+            query = catalogue.apply(query, count=True)
         return int(query.scalar() or 0)
 
     # -- Grouping, retirement and dependencies (console work-02) ------------

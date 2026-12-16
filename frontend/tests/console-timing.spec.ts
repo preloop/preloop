@@ -12,6 +12,7 @@ import { writeFile } from 'node:fs/promises';
 import { arch, cpus, totalmem } from 'node:os';
 import {
   assess,
+  readSize,
   observe,
   presentation,
   type Destination,
@@ -270,7 +271,11 @@ async function control(page: Page, journey: Journey): Promise<Locator> {
     !journey.source &&
     !(await links
       .first()
-      .evaluate((el) => !el.closest('[inert]'), undefined, { timeout: 1000 })
+      .evaluate(
+        (el) => el.getClientRects().length > 0 && !el.closest('[inert]'),
+        undefined,
+        { timeout: 1000 }
+      )
       .catch(() => false))
   ) {
     await page
@@ -353,10 +358,7 @@ async function measure(
     if (journey.api.test(resource))
       reads.push({
         at,
-        size:
-          url.searchParams.get('limit') ??
-          url.searchParams.get('page_size') ??
-          'unbounded',
+        size: readSize(resource, url, response.headers()['x-total-count']),
       });
     if (
       journey.api.test(resource.replace(/\/counts?$/, '')) &&
