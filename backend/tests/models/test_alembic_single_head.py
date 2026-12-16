@@ -876,11 +876,15 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert set_rules.down_revision == codex_managed_scope.revision
     proposals = script.get_revision("20270218_policy_proposals")
     assert proposals.down_revision == set_rules.revision
+    set_presets = script.get_revision("20270219_set_presets")
+    assert set_presets.down_revision == proposals.revision
     # protects=per-person console preferences extend the published chain;
     # fails_when=the new revision forks the graph or has the wrong parent;
     # no_claim=revision graph only, PostgreSQL DDL is tested separately.
     console_preference = script.get_revision("20270218_console_preference")
-    assert console_preference.down_revision == proposals.revision
+    assert console_preference.down_revision == set_presets.revision
     repair = script.get_revision("20270218_console_policy_repair")
     assert repair.down_revision == console_preference.revision
-    assert script.get_heads() == [repair.revision]
+    set_repair = script.get_revision("20270219_console_set_repair")
+    assert set_repair.down_revision == repair.revision
+    assert script.get_heads() == [set_repair.revision]

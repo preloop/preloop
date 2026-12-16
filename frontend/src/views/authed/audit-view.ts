@@ -952,6 +952,27 @@ export class AuditView extends AuthedElement {
     return u ? u.full_name || u.username : userId.slice(0, 8);
   }
 
+  private _upstreamLabel(details: Record<string, unknown> | null): string {
+    const identity = details?.upstream_identity as
+      Record<string, unknown> | undefined;
+    if (!identity) return '';
+    if (identity.mode === 'member' && typeof identity.user_id === 'string')
+      return this._getUserDisplay(identity.user_id);
+    if (
+      identity.mode === 'service' &&
+      typeof identity.connection_id === 'string'
+    )
+      return 'Service ' + identity.connection_id.slice(0, 8);
+    if (identity.mode === 'per_member')
+      return (
+        'None' +
+        (typeof identity.state === 'string'
+          ? ' · ' + identity.state.replace(/_/g, ' ')
+          : '')
+      );
+    return '';
+  }
+
   private _formatTimestamp(ts: string): string {
     const d = parseUTCDate(ts);
     const now = new Date();
@@ -1217,6 +1238,7 @@ export class AuditView extends AuthedElement {
 
   private _renderEventDetails(details: Record<string, any> | null) {
     if (!details || !this._hasExpandableDetails(details)) return nothing;
+    const upstream = this._upstreamLabel(details);
     const preferredKeys = [
       'api_key_name',
       'api_key_id',
@@ -1323,6 +1345,7 @@ export class AuditView extends AuthedElement {
 
     return html`
       <div class="event-details">
+        ${upstream ? this._renderDetailItem('Upstream identity', upstream) : nothing}
         ${
           details.runtime_session_id
             ? html`
@@ -2192,6 +2215,11 @@ export class AuditView extends AuthedElement {
     const isToolCall = event.action === 'tool_call';
     const hasAmountSummary = Boolean(event.amount_summary?.length);
     const actor = this._formatActorLabel(event);
+    const upstream =
+      this._upstreamLabel(event.details) ||
+      group.sub_events
+        .map((sub) => this._upstreamLabel(sub.details))
+        .find(Boolean);
     const argsSummary = isToolCall
       ? event.amount_summary?.join(', ') || this._getArgsSummary(event.details)
       : '';
@@ -2215,6 +2243,7 @@ export class AuditView extends AuthedElement {
               class="action-icon"
             ></sl-icon>
             <span class="primary-label">${this._getPrimaryLabel(event)}</span>
+            ${upstream ? html`<span class="upstream" title=${upstream}>Upstream · ${upstream}</span>` : nothing}
             ${
               isToolCall && this._approvalPhrase(group)
                 ? html`<span class="approval-phrase"
@@ -2832,6 +2861,13 @@ export class AuditView extends AuthedElement {
         font-size: 0.75rem;
         color: var(--sl-color-neutral-600);
         max-width: 100px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .upstream {
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;

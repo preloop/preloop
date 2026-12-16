@@ -59,6 +59,8 @@ export async function permissionErrorFromResponse(
       const match = body.detail.match(/Required(?: one of)?: (.+)$/i);
       if (match) {
         requiredPermission = match[1];
+        const words = match[1].replace(/_/g, ' ').replace(/\bmcp\b/gi, 'MCP');
+        detail = 'You need permission to ' + words + '.';
       }
     }
   } catch {

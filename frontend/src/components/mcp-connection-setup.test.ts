@@ -197,6 +197,11 @@ describe('MCP connection setup', () => {
     expect(el.shadowRoot!.querySelector('code')?.textContent).to.equal(
       location.origin + '/mcp/v1'
     );
+    Object.assign(el, { assignedSlug: 'support' });
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('code')?.textContent).to.equal(
+      location.origin + '/mcp/v1/sets/support'
+    );
     const disconnect = await openPersonalDialog();
     [...disconnect.querySelectorAll('sl-button')]
       .find((item) => item.textContent?.trim() === 'Disconnect')!

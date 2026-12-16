@@ -33,6 +33,7 @@ class ToolSet(Base):
     description: Mapped[str] = mapped_column(Text, default="")
     enabled: Mapped[bool] = mapped_column(server_default=true())
     include_builtins: Mapped[bool] = mapped_column(server_default=true())
+    approve_changes: Mapped[bool] = mapped_column(server_default=false())
     read_only: Mapped[bool] = mapped_column(server_default=false())
     rules: Mapped[list["ToolSetRule"]] = relationship(
         cascade="all, delete-orphan", passive_deletes=True, lazy="selectin"
@@ -74,4 +75,5 @@ class ToolSetRule(Base):
         ForeignKey("mcp_server.id", ondelete="CASCADE")
     )
     tool_name: Mapped[str] = mapped_column(String(255))
+    preset: Mapped[str | None] = mapped_column(String(32))
     decision: Mapped[str] = mapped_column(String(20))

@@ -36,6 +36,7 @@ export class McpConnectionSetup extends LitElement {
   @property({ attribute: false }) tools: ToolWithRules[] = [];
   @property({ type: Boolean }) inventoryReady = false;
   @property({ type: Boolean }) loading = false;
+  @property() assignedSlug = '';
   @property() serverId = '';
   @state() private connections: MemberConnection[] | null = null;
   @state() private sets: ToolSet[] | null = null;
@@ -228,7 +229,9 @@ export class McpConnectionSetup extends LitElement {
         ) &&
         tools.some(
           (tool) =>
-            (!set.read_only || tool.read_only_hint === true) &&
+            (!set.read_only ||
+              tool.read_only_hint === true ||
+              tool.code_inspection) &&
             set.members.some(
               (member) =>
                 member.mcp_server_id === tool.source_id &&
@@ -394,7 +397,9 @@ export class McpConnectionSetup extends LitElement {
   }
 
   private renderScope(tools: ToolWithRules[], sets: ToolSet[]) {
-    const noHints = tools.filter((tool) => tool.read_only_hint !== true).length;
+    const noHints = tools.filter(
+      (tool) => tool.read_only_hint !== true && !tool.code_inspection
+    ).length;
     return html`
       <li>
         <h3>Limit tool access</h3>
@@ -414,8 +419,8 @@ export class McpConnectionSetup extends LitElement {
         ${
           this.setStatus === 'ready'
             ? html`<p>
-                  In Tool sets, create an empty set, then select individual
-                  tools. Choose <strong>Read-only</strong> or set
+                  In Tool sets, select individual tools when creating the set.
+                  Choose <strong>Read-only</strong> or set
                   <strong>Require approval</strong> on tools that can make
                   changes. Approval requires a working approval workflow. Assign
                   the set to the caller to restrict access across endpoints.
@@ -446,7 +451,9 @@ export class McpConnectionSetup extends LitElement {
             : html`<p role="status">
                 ${
                   this.setStatus === 'denied'
-                    ? 'An account administrator can grant individual tools or assign a restricted tool set. The account endpoint uses your current access, which may include other tools.'
+                    ? this.assignedSlug
+                      ? 'Your assigned tool sets limit access through this endpoint.'
+                      : 'An account administrator can grant individual tools or assign a restricted tool set. The account endpoint uses your current access, which may include other tools.'
                     : this.setStatus === 'error'
                       ? 'Blocked: tool sets could not be loaded. Refresh setup status to retry.'
                       : 'Checking tool set access…'
@@ -487,10 +494,11 @@ export class McpConnectionSetup extends LitElement {
   }
 
   private renderClient(set: ToolSet | undefined, blocker: string) {
+    const slug = set?.slug || this.assignedSlug;
     const url =
       window.location.origin +
       '/mcp/v1' +
-      (set ? '/sets/' + encodeURIComponent(set.slug) : '');
+      (slug ? '/sets/' + encodeURIComponent(slug) : '');
     const config =
       this.client === 'other'
         ? {

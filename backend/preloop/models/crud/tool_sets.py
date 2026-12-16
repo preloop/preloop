@@ -14,6 +14,7 @@ from preloop.models.crud import crud_account, crud_role, oauth_mcp_connection
 
 if TYPE_CHECKING:
     from preloop.services.policy.schema import PolicyToolSet
+    from preloop.services.code_call_inspection import Profile
 
 Member = tuple[UUID | None, str | None]
 
@@ -48,9 +49,24 @@ class ToolSurface:
     rules: dict[Member, str] = field(default_factory=dict)
     inherited: tuple["ToolSurface", ...] = ()
 
-    def decision(self, server_id: UUID | None, name: str) -> tuple[str, str, str]:
+    approve_changes: bool = False
+    presets: dict[Member, str] = field(default_factory=dict)
+    profiles: dict[Member, "Profile"] = field(default_factory=dict)
+
+    def decision(
+        self, server_id: UUID | None, name: str, arguments: dict[str, Any] | None = None
+    ) -> tuple[str, str, str]:
         """Return the strictest decision, its set, and the matching rule."""
         identity = (server_id, name)
+        # Polling is part of the original invocation. _can_poll_approval
+        # verifies its owner before reading state, and replay checks the
+        # original route again. Never exempt a same-named proxy or a disabled set.
+        if identity == (None, "get_approval_status") and self.enabled:
+            for other in self.inherited:
+                match = other.decision(server_id, name, arguments)
+                if match[0] == "deny":
+                    return match
+            return "allow", self.name, "Own approval status"
         selected = identity in self.members or (
             self.include_builtins
             if server_id is None
@@ -62,12 +78,42 @@ class ToolSurface:
                 self.name,
                 "Tool set disabled" if not self.enabled else "Outside selection",
             )
-        if self.read_only_tools is not None and identity not in self.read_only_tools:
-            return "deny", self.name, "Read-only"
+        from preloop.services.code_call_profiles import inspect_arguments
+
         action = self.rules.get(identity, "allow")
+        preset = self.presets.get(identity)
+        profile = self.profiles.get(identity)
+        # Discovery has no arguments. Callers must supply the actual argument
+        # map, including an empty one, before holding or executing a call.
+        if profile and arguments is not None:
+            reading = (
+                inspect_arguments(profile, arguments)
+                if set(arguments) == {profile.argument}
+                else None
+            )
+            read = bool(reading and reading["read_only"])
+            if (
+                preset == "code_no_delete"
+                and reading
+                and any(
+                    request["method"] == "DELETE" for request in reading["requests"]
+                )
+            ):
+                return "deny", self.name, "Delete request"
+        else:
+            read = bool(profile) or (
+                self.read_only_tools is not None and identity in self.read_only_tools
+            )
+        if self.read_only_tools is not None and not read:
+            if not self.approve_changes:
+                return "deny", self.name, "Read-only"
+            if action != "deny":
+                action = "require_approval"
+        elif preset and profile and read and action == "require_approval":
+            action = "allow"
         result = (action, self.name, name if identity in self.rules else "Selection")
         for other in self.inherited:
-            match = other.decision(server_id, name)
+            match = other.decision(server_id, name, arguments)
             if match[0] == "deny":
                 return match
             if match[0] == "require_approval" and result[0] == "allow":
@@ -85,20 +131,62 @@ def _snapshot(db: Session, row: models.ToolSet) -> ToolSurface:
 
     members = frozenset((m.mcp_server_id, m.tool_name) for m in row.members)
     reads: set[Member] | None = None
-    if row.read_only:
+    presets: dict[Member, str] = {
+        (r.mcp_server_id, r.tool_name): r.preset for r in row.rules if r.preset
+    }
+    profiles: dict[Member, Profile] = {}
+    server_ids = {server for server, _ in members if server}
+    if row.read_only or row.approve_changes:
         reads = {
             (None, name)
             for name, hints in BUILTIN_TOOL_ANNOTATIONS.items()
             if hints.get("readOnlyHint") is True
         }
         tool = models.MCPTool
-        for server, name, hints in db.execute(
+        for server_id, name, hints in db.execute(
             select(tool.mcp_server_id, tool.name, tool.annotations).where(
-                tool.mcp_server_id.in_({server for server, _ in members if server})
+                tool.mcp_server_id.in_(server_ids)
             )
         ):
             if isinstance(hints, dict) and hints.get("readOnlyHint") is True:
-                reads.add((server, name))
+                reads.add((server_id, name))
+    if reads is not None or presets:
+        from preloop.services.code_call_profiles import EXECUTOR_NAMES, resolve_profile
+
+        tool, server, config = (
+            models.MCPTool,
+            models.MCPServer,
+            models.ToolConfiguration,
+        )
+        settings = {
+            (sid, name): custom.get("code_inspection")
+            for sid, name, custom in db.execute(
+                select(
+                    config.mcp_server_id, config.upstream_name, config.custom_config
+                ).where(
+                    config.account_id == row.account_id,
+                    config.managed_agent_id.is_(None),
+                    config.mcp_server_id.in_(server_ids),
+                    config.upstream_name.in_(EXECUTOR_NAMES),
+                )
+            )
+            if isinstance(custom, dict)
+        }
+        for sid, url, name, schema in db.execute(
+            select(server.id, server.url, tool.name, tool.input_schema)
+            .join(tool, tool.mcp_server_id == server.id)
+            .where(
+                server.account_id == row.account_id,
+                server.id.in_(server_ids),
+                tool.name.in_(EXECUTOR_NAMES),
+            )
+        ):
+            identity = (sid, name)
+            if reads is None and identity not in presets:
+                continue
+            profile = resolve_profile(url, name, schema, settings.get(identity))
+            if profile:
+                profiles[identity] = profile
     return ToolSurface(
         row.enabled,
         row.include_builtins,
@@ -106,7 +194,62 @@ def _snapshot(db: Session, row: models.ToolSet) -> ToolSurface:
         row.name,
         frozenset(reads) if reads is not None else None,
         {(r.mcp_server_id, r.tool_name): r.decision for r in row.rules},
+        approve_changes=row.approve_changes and not row.read_only,
+        presets=presets,
+        profiles=profiles,
     )
+
+
+@dataclass(frozen=True)
+class AssignmentSource:
+    """One assignment that contributes a set to a caller's ceiling."""
+
+    source: Literal["member", "team", "agent", "client"]
+    label: str
+    tool_set_id: UUID
+
+
+def member_assignment_sources(
+    db: Session, account_id: UUID, user_ids: set[UUID]
+) -> dict[UUID, list[AssignmentSource]]:
+    """Member and team sources for many members in two queries.
+
+    Args:
+        db: Database session, read only.
+        account_id: Account that owns every returned row.
+        user_ids: Members to look up.
+
+    Returns:
+        Direct membership followed by teams in stable order.
+    """
+    found: dict[UUID, list[AssignmentSource]] = {user: [] for user in user_ids}
+    if not user_ids:
+        return found
+    user = models.User
+    for user_id, name, set_id in db.execute(
+        select(user.id, user.username, user.tool_set_id).where(
+            user.account_id == account_id,
+            user.id.in_(user_ids),
+            user.tool_set_id.is_not(None),
+        )
+    ):
+        if set_id:
+            found[user_id].append(AssignmentSource("member", name, set_id))
+    team = models.Team
+    membership = models.TeamMembership
+    for user_id, name, set_id in db.execute(
+        select(membership.user_id, team.name, team.tool_set_id)
+        .join(membership, membership.team_id == team.id)
+        .where(
+            team.account_id == account_id,
+            membership.user_id.in_(user_ids),
+            team.tool_set_id.is_not(None),
+        )
+        .order_by(team.name, team.id)
+    ):
+        if set_id:
+            found[user_id].append(AssignmentSource("team", name, set_id))
+    return found
 
 
 def resolve(
@@ -121,19 +264,8 @@ def resolve(
     """Intersect the credential, endpoint, member, teams and agent assignments."""
     ids = {bound_id} if bound_id else set()
     if user_id:
-        member = models.User
-        team = models.Team
-        membership = models.TeamMembership
-        assignments = (
-            select(member.tool_set_id)
-            .where(member.account_id == account_id, member.id == user_id)
-            .union(
-                select(team.tool_set_id)
-                .join(membership, membership.team_id == team.id)
-                .where(team.account_id == account_id, membership.user_id == user_id)
-            )
-        )
-        ids.update(value for value in db.scalars(assignments) if value)
+        sources = member_assignment_sources(db, account_id, {user_id})
+        ids.update(source.tool_set_id for source in sources[user_id])
     if agent_id:
         value = db.scalar(
             select(models.ManagedAgent.tool_set_id).where(
@@ -278,6 +410,8 @@ def save(
     include_builtins: bool,
     members: set[Member],
     read_only: bool = False,
+    approve_changes: bool = False,
+    presets: dict[Member, str] | None = None,
     rules: dict[Member, str] | None = None,
     commit: bool = True,
     validate_inventory: bool = True,
@@ -316,9 +450,12 @@ def save(
         raise LookupError("Upstream tool unavailable")
     row.name, row.slug, row.description = name, slug, description
     row.enabled, row.include_builtins = enabled, include_builtins
+    row.approve_changes = approve_changes and not read_only
     row.read_only = read_only
     row.rules = [
-        models.ToolSetRule(mcp_server_id=s, tool_name=t, decision=d)
+        models.ToolSetRule(
+            mcp_server_id=s, tool_name=t, decision=d, preset=(presets or {}).get((s, t))
+        )
         for (s, t), d in rules.items()
     ]
     row.members = [
@@ -490,6 +627,7 @@ def export_policy_sets(db: Session, account_id: UUID) -> list[dict[str, Any]]:
             enabled=row.enabled,
             include_builtins=row.include_builtins,
             read_only=row.read_only,
+            approve_changes=row.approve_changes,
             members=[
                 dict(server=names.get(m.mcp_server_id), tool_name=m.tool_name)
                 for m in row.members
@@ -499,6 +637,7 @@ def export_policy_sets(db: Session, account_id: UUID) -> list[dict[str, Any]]:
                     server=names.get(r.mcp_server_id),
                     tool_name=r.tool_name,
                     decision=r.decision,
+                    **({"preset": r.preset} if r.preset else {}),
                 )
                 for r in row.rules
             ],
@@ -529,6 +668,11 @@ def apply_policy_sets(
             members={
                 (servers[m.server] if m.server else None, m.tool_name)
                 for m in item.members
+            },
+            presets={
+                (servers[r.server] if r.server else None, r.tool_name): r.preset
+                for r in item.rules
+                if r.preset
             },
             rules={
                 (servers[r.server] if r.server else None, r.tool_name): r.decision

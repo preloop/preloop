@@ -167,6 +167,11 @@ export class ToolRulePage extends LitElement {
     void Promise.all([getUserProfile(), getFeatures()])
       .then(([profile, result]) => {
         if (this.loadVersion === version)
+          this.canWorkflows = hasPermission(
+            profile.permissions,
+            'manage_approval_workflows'
+          );
+        if (this.loadVersion === version)
           this.canSimulate =
             result.features?.policy_simulation === true &&
             hasPermission(profile.permissions, 'view_policies');
@@ -235,6 +240,7 @@ export class ToolRulePage extends LitElement {
   }
 
   private models: ModelIORule[] = [];
+  @state() private canWorkflows = false;
   private canTools = false;
   private canModels = false;
   private mcpDefault: McpDefault | null = null;
@@ -395,6 +401,10 @@ export class ToolRulePage extends LitElement {
       this.canSimulate =
         features?.features?.policy_simulation === true &&
         hasPermission(profile.permissions, 'view_policies');
+      this.canWorkflows = hasPermission(
+        profile.permissions,
+        'manage_approval_workflows'
+      );
       this.canTools = hasPermission(profile.permissions, 'manage_tools');
       this.canModels =
         hasPermission(profile.permissions, 'manage_policies') &&
@@ -409,7 +419,11 @@ export class ToolRulePage extends LitElement {
         (!this.canTools &&
           (name || approvalId || activityId || !this.canModels))
       )
-        throw new Error('You do not have permission to edit these rules.');
+        throw new Error(
+          modelId
+            ? 'You need permission to view and manage policies.'
+            : 'You need permission to manage tools.'
+        );
       const [tools, servers, flows, defaults, request, models] =
         await Promise.all([
           this.canTools && !modelId ? (getTools() as Promise<Tool[]>) : [],
@@ -1810,15 +1824,19 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
               >
               ${facts ? html`<p class="help">${facts.people} · ${facts.channel} · ${facts.limit}</p>` : nothing}
               ${!this.model ? html`<approval-intent-setting></approval-intent-setting>` : nothing}
-              <button class="link" @click=${this.openWorkflow}>
-                Create workflow
-              </button>
-              <a
-                href=${consoleHref('/console/tools?tab=workflows' + (this.workflow ? '&edit_workflow=' + encodeURIComponent(this.workflow.id) : ''))}
-                target="_blank"
-                rel="noopener"
-                >Manage workflows ↗</a
-              >`
+              ${
+                this.canWorkflows
+                  ? html`<button class="link" @click=${this.openWorkflow}>
+                        Create workflow
+                      </button>
+                      <a
+                        href=${consoleHref('/console/tools?tab=workflows' + (this.workflow ? '&edit_workflow=' + encodeURIComponent(this.workflow.id) : ''))}
+                        target="_blank"
+                        rel="noopener"
+                        >Manage workflows ↗</a
+                      >`
+                  : nothing
+              }`
           : nothing
       }`;
   }
@@ -2119,7 +2137,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
         </section>
         ${showPreview ? this.preview() : nothing}
         ${
-          this.createWorkflow
+          this.canWorkflows && this.createWorkflow
             ? html`<approval-workflow-dialog
                 open
                 .existingPolicies=${this.workflows}

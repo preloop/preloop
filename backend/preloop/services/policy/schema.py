@@ -1555,6 +1555,16 @@ class PolicySetRule(PolicySetMember):
 
     tool_name: str = Field(min_length=1, max_length=255)
     decision: Literal["allow", "deny", "require_approval"]
+    preset: Literal["code_writes", "code_no_delete"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def check_preset(self) -> "PolicySetRule":
+        """Conditional presets always fall back to requiring approval."""
+        if self.preset and self.decision != "require_approval":
+            raise ValueError("A code preset requires an approval fallback")
+        return self
 
 
 class PolicyToolSet(BaseModel):
@@ -1566,6 +1576,7 @@ class PolicyToolSet(BaseModel):
     enabled: bool = True
     include_builtins: bool = True
     read_only: bool = False
+    approve_changes: bool = False
     members: list[PolicySetMember] = Field(default_factory=list)
     rules: list[PolicySetRule] = Field(default_factory=list)
 
