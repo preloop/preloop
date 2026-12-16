@@ -39,7 +39,7 @@ import {
 } from '../../components/session-case-optimization';
 import '../../components/session-case-blocks';
 import '../../components/session-new-dialog';
-import type { CaseLink } from '../../work-case-api';
+import { formatEstimate, type CaseLink } from '../../work-case-api';
 import type { ChipTone, CaseTab } from '../../components/work-case';
 import {
   consoleSessionReady,
@@ -226,7 +226,10 @@ export { duration as caseDuration };
  * The header facts, most useful first. Missing values are named; an unknown
  * controller is left out, since no one can hold such a session.
  */
-export function sessionFacts(row: SessionRow): string[] {
+export function sessionFacts(
+  row: SessionRow,
+  cost?: SessionCase['cost'] | null
+): string[] {
   const facts: string[] = [];
   if (row.agent_name) facts.push(row.agent_name);
   facts.push(row.model || 'Model not reported');
@@ -235,11 +238,16 @@ export function sessionFacts(row: SessionRow): string[] {
   facts.push(
     row.turn_count === 1 ? '1 turn' : row.turn_count.toLocaleString() + ' turns'
   );
-  facts.push(
-    row.estimated_cost === null
-      ? 'Cost not metered'
-      : 'Est. $' + row.estimated_cost.toFixed(row.estimated_cost < 1 ? 4 : 2)
-  );
+  // The case read prices the whole session; prefer it so the header and the
+  // Cost block show the same figure.
+  if (cost?.visible && cost.metered && cost.estimated_cost !== null)
+    facts.push('Est. ' + formatEstimate(cost.estimated_cost, cost.currency));
+  else
+    facts.push(
+      row.estimated_cost === null
+        ? 'Cost not metered'
+        : 'Est. ' + formatEstimate(row.estimated_cost, 'USD')
+    );
   const controller = controllerLabel(row);
   if (controller) facts.push(controller);
   return facts;
@@ -442,12 +450,30 @@ export class SessionCaseView extends LitElement {
         color: var(--sl-color-danger-600);
         font-size: var(--console-text-meta);
       }
+      /* A secondary button, like its neighbours, though it stays a link
+         so new-tab gestures keep working. */
       a.window-link {
         display: inline-flex;
         align-items: center;
         gap: 6px;
         min-height: 32px;
-        font-size: var(--console-text-meta);
+        box-sizing: border-box;
+        padding: 0 12px;
+        border: 1px solid var(--sl-input-border-color);
+        border-radius: var(--sl-input-border-radius-small);
+        background: var(--sl-input-background-color);
+        color: var(--sl-input-color);
+        font-size: var(--sl-button-font-size-small);
+        font-weight: var(--sl-font-weight-semibold);
+        text-decoration: none;
+      }
+      a.window-link:hover {
+        border-color: var(--sl-color-primary-300);
+        color: var(--sl-color-primary-700);
+      }
+      a.window-link:focus-visible {
+        outline: var(--sl-focus-ring);
+        outline-offset: var(--sl-focus-ring-offset);
       }
       @media (max-width: 767px), (pointer: coarse) {
         .actions sl-button {
@@ -1017,24 +1043,6 @@ export class SessionCaseView extends LitElement {
     );
     const writable = !!row && !this.reason;
     return html`<div class="actions" slot="actions">
-      ${this.optimize && row && this.query.mode === 'optimize' ? this.analysis.primary() : nothing}
-      ${
-        this.query.mode === 'replay'
-          ? html`<sl-button
-              variant="primary"
-              size="small"
-              data-testid="case-play"
-              @click=${() => {
-                this.playing = this.observer?.toggleReplayPlayback() ?? false;
-              }}
-              ><sl-icon
-                slot="prefix"
-                name=${this.playing ? 'pause-fill' : 'play-fill'}
-              ></sl-icon
-              >${this.playing ? 'Pause' : 'Play'}</sl-button
-            >`
-          : nothing
-      }
       ${
         writable && turnRunning && this.query.mode === 'live'
           ? html`<sl-button
@@ -1132,6 +1140,25 @@ export class SessionCaseView extends LitElement {
           }
         </sl-menu>
       </sl-dropdown>
+      <!-- The primary action sits last, after the secondary buttons. -->
+      ${this.optimize && row && this.query.mode === 'optimize' ? this.analysis.primary() : nothing}
+      ${
+        this.query.mode === 'replay'
+          ? html`<sl-button
+              variant="primary"
+              size="small"
+              data-testid="case-play"
+              @click=${() => {
+                this.playing = this.observer?.toggleReplayPlayback() ?? false;
+              }}
+              ><sl-icon
+                slot="prefix"
+                name=${this.playing ? 'pause-fill' : 'play-fill'}
+              ></sl-icon
+              >${this.playing ? 'Pause' : 'Play'}</sl-button
+            >`
+          : nothing
+      }
     </div>`;
   }
 
@@ -1378,13 +1405,13 @@ export class SessionCaseView extends LitElement {
               ? [
                   // The thread's turn budget replaces the turn count, and
                   // there is no controller to name without takeover.
-                  ...sessionFacts(row).filter(
+                  ...sessionFacts(row, this.caseData?.cost).filter(
                     (fact) =>
                       !/ turns?$/.test(fact) && fact !== controllerLabel(row)
                   ),
                   ...hostedFacts(row, this.thread),
                 ]
-              : sessionFacts(row)
+              : sessionFacts(row, this.caseData?.cost)
             : []
         }
         .links=${row ? sessionLinks(row) : []}
