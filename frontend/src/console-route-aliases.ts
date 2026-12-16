@@ -149,6 +149,12 @@ export const CONSOLE_ROUTE_ALIASES: readonly ConsoleRouteAlias[] = [
     component: 'compliance-device-view',
   },
   // May use
+  {
+    legacy: 'ai-models',
+    path: 'models/providers',
+    component: 'ai-models-view',
+    panel: 'providers',
+  },
   { legacy: 'ai-models', path: 'models', component: 'ai-models-view' },
   {
     legacy: 'ai-models/:modelId',

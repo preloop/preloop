@@ -4751,16 +4751,29 @@ export class AgentDetailView extends LitElement {
                                 monthly spend limits per model.
                               </div>
                             </div>
-                            <sl-button
-                              size="small"
-                              @click=${() => {
-                                this.budgetsDialogJson = this.modelBudgetsText;
-                                this.updateBudgetsDialogOpen = true;
-                              }}
-                            >
-                              <sl-icon slot="prefix" name="pencil"></sl-icon>
-                              Edit Budgets
-                            </sl-button>
+                            ${
+                              isNewConsole() && currentConsoleSession()?.enabled
+                                ? html`<sl-button
+                                    size="small"
+                                    ?disabled=${!hasPermission(currentConsoleSession()?.permissions, 'manage_budgets')}
+                                    href=${'/console/spend/budgets?dialog=set&subject_type=managed_agent&subject_id=' + encodeURIComponent(this.agentId)}
+                                    >Set a budget</sl-button
+                                  >`
+                                : html` <sl-button
+                                    size="small"
+                                    @click=${() => {
+                                      this.budgetsDialogJson =
+                                        this.modelBudgetsText;
+                                      this.updateBudgetsDialogOpen = true;
+                                    }}
+                                  >
+                                    <sl-icon
+                                      slot="prefix"
+                                      name="pencil"
+                                    ></sl-icon>
+                                    Edit Budgets
+                                  </sl-button>`
+                            }
                           </div>
                         </div>
                         <div
@@ -5060,32 +5073,37 @@ export class AgentDetailView extends LitElement {
         </div>
       </sl-dialog>
 
-      <!-- Update Budgets Dialog -->
-      <sl-dialog
-        class="budgets-dialog"
-        label="Update Budgets"
-        ?open=${this.updateBudgetsDialogOpen}
-        @sl-after-hide=${(e: Event) => {
-          if (e.target === e.currentTarget) {
-            this.updateBudgetsDialogOpen = false;
-          }
-        }}
-        style="--width: 600px;"
-      >
-        <budget-policy-editor
-          subjectType="managed_agent"
-          .subjectId=${this.agentId || ''}
-        ></budget-policy-editor>
-        <div slot="footer">
-          <sl-button
-            @click=${() => {
-              this.updateBudgetsDialogOpen = false;
-            }}
-            >Close</sl-button
-          >
-        </div>
-      </sl-dialog>
-
+      ${
+        isNewConsole() && currentConsoleSession()?.enabled
+          ? nothing
+          : html`
+              <!-- Update Budgets Dialog -->
+              <sl-dialog
+                class="budgets-dialog"
+                label="Update Budgets"
+                ?open=${this.updateBudgetsDialogOpen}
+                @sl-after-hide=${(e: Event) => {
+                  if (e.target === e.currentTarget) {
+                    this.updateBudgetsDialogOpen = false;
+                  }
+                }}
+                style="--width: 600px;"
+              >
+                <budget-policy-editor
+                  subjectType="managed_agent"
+                  .subjectId=${this.agentId || ''}
+                ></budget-policy-editor>
+                <div slot="footer">
+                  <sl-button
+                    @click=${() => {
+                      this.updateBudgetsDialogOpen = false;
+                    }}
+                    >Close</sl-button
+                  >
+                </div>
+              </sl-dialog>
+            `
+      }
       ${this.renderTagsDialog()}
     `;
   }

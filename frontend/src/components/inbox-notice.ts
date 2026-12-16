@@ -215,11 +215,16 @@ export class InboxNotice extends LitElement {
         ['Period', String(e.period ?? '')],
       ])}
       <div class="actions">
-        <a href="/console/cost">Open Spend</a>
+        <a href="/console/spend">Open Spend</a>
         ${
-          e.can_edit
-            ? html`<a href="/console/settings/budgets">Edit limit</a>`
-            : nothing
+          e.policy_id
+            ? html`<a
+                href=${'/console/spend/budgets?policy=' + encodeURIComponent(String(e.policy_id))}
+                >${e.can_edit ? 'Edit budget' : 'Open budget'}</a
+              >`
+            : e.can_edit
+              ? html`<a href="/console/settings/budgets">Edit limit</a>`
+              : nothing
         }
         ${this.renderDismiss()}
       </div>`;

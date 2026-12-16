@@ -5339,12 +5339,19 @@ export async function getAIModel(modelId: string): Promise<AIModel> {
   return response.json();
 }
 
-export async function createAIModel(model: any) {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/ai-models', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(model),
-  });
+export async function createAIModel(model: any, connectionId?: string) {
+  const response = await fetchWithAuth(
+    REST_API_PREFIX +
+      '/ai-models' +
+      (connectionId
+        ? '?connection_id=' + encodeURIComponent(connectionId)
+        : ''),
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(model),
+    }
+  );
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
     throw new Error(
@@ -5354,9 +5361,13 @@ export async function createAIModel(model: any) {
   return response.json();
 }
 
-export async function updateAIModel(modelId: string, model: any) {
+export async function updateAIModel(
+  modelId: string,
+  model: any,
+  modelOnly = false
+) {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/ai-models/${modelId}`,
+    `${REST_API_PREFIX}/ai-models/${modelId}${modelOnly ? '?model_only=true' : ''}`,
     {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -10346,6 +10357,7 @@ export async function generatePolicyFromAudit(options?: {
 }
 
 export interface BudgetPolicy {
+  crossing?: string | null;
   id: string;
   subject_type: string;
   subject_id: string | null;

@@ -1742,3 +1742,9 @@
   find_people_api_v1_console_plan_people_get
 - R POST /api/v1/console/search
   search_names_api_v1_console_search_post
+- R POST /api/v1/ai-models/catalog-price
+  preview_catalog_price_api_v1_ai_models_catalog_price_post
+- R GET /api/v1/ai-models/directory
+  get_model_directory_api_v1_ai_models_directory_get
+- R GET /api/v1/budget/directory
+  budget_directory_api_v1_budget_directory_get

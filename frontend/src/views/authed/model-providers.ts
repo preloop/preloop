@@ -1,0 +1,1025 @@
+import '../../components/add-ai-model-modal';
+import type { FormRequest } from '../../services/console-form';
+import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
+import { customElement, property, state } from 'lit/decorators.js';
+import { keyed } from 'lit/directives/keyed.js';
+import {
+  getAIModel,
+  deleteAIModel,
+  updateAIModel,
+  fetchWithAuth,
+  getFeatures,
+  ModelInUseError,
+} from '../../api';
+import { consolePanel } from '../../console-route-aliases';
+import {
+  currentConsoleSession,
+  isHistoryTraversal,
+} from '../../console-session';
+import { ConsolePager } from '../../console-paging';
+import { warmOnIntent } from '../../console-intent';
+import { consoleRouteLoaders } from '../../components/console-route-loaders';
+import {
+  ConsoleWindowedList,
+  type ConsoleRow,
+  type ListAnchor,
+} from '../../components/console-windowed-list';
+import '../../components/console-windowed-list';
+import '../../components/view-header';
+import '../../components/add-model';
+import { modelAccess } from '../../components/model-access';
+import { hasPermission } from '../../permissions';
+import type { AIModel, AIModelUsedByResponse } from '../../types';
+import { sharedResourceHref } from './hierarchy/shared-badge';
+import { replaceListFilters } from '../../utils/list-filter-url';
+import { normalizeTimeRangeKey } from '../../utils/time-range';
+import { formatUsd } from '../../utils/money';
+import { formatCount } from '../../utils/count-format';
+import { formatLocalDateTime } from '../../utils/date';
+import { loadViewMode, saveViewMode } from '../../utils/view-mode';
+import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
+import { consoleDialogStyles } from '../../styles/console-dialog';
+import { modelStyles } from '../../styles/model-console';
+import consoleStyles from '../../styles/console-styles.css?inline';
+import {
+  invalidateModels,
+  modelSource,
+  modelsPath,
+  priceLabels,
+  priceQuery,
+  readModel,
+  readPrice,
+  returnToCase,
+  type ModelCount,
+  type ModelRow,
+} from './model-data';
+import type { ConsoleReadCache } from '../../console-read-cache';
+
+const anchors = new WeakMap<ConsoleReadCache, ListAnchor>();
+const viewKey = 'preloop.models.view_mode';
+const filterKeys = [
+  'q',
+  'provider',
+  'health',
+  'gateway',
+  'credential',
+  'unpriced',
+  'default_only',
+  'connection',
+];
+const controls = ['last-24h', 'last-7', 'last-30', 'last-90', 'last-365'];
+const names = ['24 hours', '7 days', '30 days', '90 days', '1 year'];
+const number = (n: number | null): string =>
+  n == null ? 'Unknown' : formatCount(n);
+const money = (n: number | null): string =>
+  n == null ? 'Unknown' : formatUsd(n);
+type Action =
+  | 'Set default'
+  | 'Delete'
+  | 'Rotate credential'
+  | 'Remove credential'
+  | 'Edit model';
+type Review = {
+  action: Action;
+  rows: ModelRow[];
+  impact?: AIModelUsedByResponse[];
+  error?: string;
+};
+
+@customElement('model-directory')
+export class ModelDirectory extends LitElement {
+  @property({ attribute: false }) connection = '';
+  @property({ attribute: false }) initialFilters: Record<string, string> = {};
+  @property() period = '';
+  @state() private providers = false;
+  private readonly narrow = matchMedia('(max-width: 767px)');
+  @state() private filters: Record<string, string> = {};
+  @state() private range = 'last-30';
+  @state() private sort = 'name';
+  @state() private cards = loadViewMode(viewKey) === 'cards';
+  @state() private dense = false;
+  @state() private columns = ['provider', 'tokens', 'cost'];
+  @state() private choosing = false;
+  @state() private selected = new Set<string>();
+  @state() private adding = false;
+  private startingConnection?: ModelRow;
+  @state() private editing?: AIModel;
+  @state() private review?: Review;
+  @state() private busy = false;
+  @state() private message = '';
+  @state() private prices = false;
+  private replacement = '';
+  private session = currentConsoleSession();
+  private pager?: ConsolePager<ModelRow>;
+  private cleanup: Array<() => void> = [];
+  private debounce?: number;
+  private live?: number;
+  private launch?: AbortSignal;
+  private origin?: HTMLElement;
+  private get embedded(): boolean {
+    return !!this.connection;
+  }
+  private can(permission: string): boolean {
+    return (
+      !!this.session?.enabled &&
+      !this.session.cache.disposed &&
+      hasPermission(this.session.permissions, permission)
+    );
+  }
+  private get list(): ConsoleWindowedList<ModelRow> | null {
+    return this.renderRoot.querySelector('console-windowed-list');
+  }
+  connectedCallback(): void {
+    super.connectedCallback();
+    if (!this.can('view_ai_models')) return;
+    this.cleanup.push(
+      this.session!.cache.onDispose(() => {
+        this.close();
+        this.pager?.disconnect();
+        this.requestUpdate();
+      })
+    );
+    const resize = (): void => this.requestUpdate();
+    this.narrow.addEventListener('change', resize);
+    this.cleanup.push(() => this.narrow.removeEventListener('change', resize));
+    this.route();
+    void getFeatures()
+      .then((r) => (this.prices = r.features?.model_price_overrides === true))
+      .catch(() => {});
+    if (!this.embedded)
+      for (const topic of [
+        'gateway_activity',
+        'budget_health',
+        'runtime_sessions',
+        'managed_agents',
+      ]) {
+        this.cleanup.push(
+          unifiedWebSocketManager.subscribe(topic, () => {
+            if (this.live) return;
+            this.live = window.setTimeout(() => {
+              this.live = undefined;
+              this.refresh();
+            }, 1000);
+          })
+        );
+      }
+  }
+  disconnectedCallback(): void {
+    const anchor = this.list?.anchor();
+    if (this.session && anchor && !this.embedded)
+      anchors.set(this.session.cache, anchor);
+    this.cleanup.splice(0).forEach((f) => f());
+    clearTimeout(this.debounce);
+    clearTimeout(this.live);
+    this.pager?.disconnect();
+    this.replacement = '';
+    this.review = undefined;
+    this.editing = undefined;
+    this.adding = false;
+    super.disconnectedCallback();
+  }
+  route(): void {
+    const query = new URLSearchParams(location.search);
+    this.providers =
+      !this.embedded && consolePanel(location.pathname, query) === 'providers';
+    this.filters = this.embedded
+      ? { ...this.initialFilters, connection: this.connection }
+      : Object.fromEntries(
+          filterKeys.filter((k) => query.get(k)).map((k) => [k, query.get(k)!])
+        );
+    this.range =
+      normalizeTimeRangeKey(this.period || query.get('range')) || 'last-30';
+    if (!controls.includes(this.range)) this.range = 'last-30';
+    this.sort = this.embedded ? 'name' : query.get('sort') || 'name';
+    if (!this.pager || this.currentRoute !== location.href) this.load();
+    if (!this.embedded && query.get('dialog') === 'add') void this.openAdd();
+  }
+  private currentRoute = '';
+  private load(): void {
+    this.currentRoute = location.href;
+    if (!this.can('view_ai_models')) return;
+    this.selected = new Set();
+    this.pager?.disconnect();
+    const cache = this.session!.cache;
+    const filters = { ...this.filters, group: String(this.providers) };
+    const query = {
+      resource: 'models',
+      filters,
+      range: this.range,
+      sort: this.sort,
+    };
+    const pager = new ConsolePager(
+      cache,
+      query,
+      modelSource(filters, this.range, this.sort),
+      () => this.requestUpdate()
+    );
+    this.pager = pager;
+    const back = !this.embedded && isHistoryTraversal();
+    void pager.refresh(back);
+    const anchor = back && anchors.get(cache);
+    if (anchor) void this.updateComplete.then(() => this.list?.restore(anchor));
+  }
+  private refresh(): void {
+    if (!this.session || this.session.cache.disposed) return;
+    invalidateModels(this.session.cache);
+    void this.pager?.refresh();
+  }
+  private change(key: string, value: string): void {
+    if (key === 'range') this.range = value;
+    else if (key === 'sort') this.sort = value;
+    else {
+      this.filters = { ...this.filters, [key]: value };
+      if (!value) delete this.filters[key];
+    }
+    if (!this.embedded) replaceListFilters({ [key]: value });
+    clearTimeout(this.debounce);
+    if (key === 'q') this.debounce = window.setTimeout(() => this.load(), 200);
+    else this.load();
+  }
+  private clear(): void {
+    replaceListFilters(Object.fromEntries(filterKeys.map((k) => [k, null])));
+    this.filters = {};
+    this.load();
+  }
+  private href(row: ModelRow, extra: Record<string, string> = {}): string {
+    if (row.ownership === 'Shared')
+      return sharedResourceHref('ai_model', row.id);
+    const back = location.pathname + location.search + location.hash;
+    return (
+      '/console/models/' +
+      encodeURIComponent(row.id) +
+      '?' +
+      new URLSearchParams({ range: this.range, back, ...extra })
+    );
+  }
+  private warm(row: ModelRow): () => void {
+    return warmOnIntent({
+      cache: this.session!.cache,
+      allowed: () => this.can('view_ai_models') && row.ownership !== 'Shared',
+      load: consoleRouteLoaders['ai-model-detail-view'],
+      query: priceQuery(row.id),
+      summary: (signal) => readPrice(row.id, signal),
+    });
+  }
+  async openAdd(request?: FormRequest): Promise<void> {
+    if (request && (request.id !== 'model.add' || request.signal.aborted))
+      return;
+    if (!this.can('create_ai_models')) {
+      this.message =
+        'You cannot add a model here. An account admin can review your access.';
+      return;
+    }
+    this.launch = request?.signal;
+    request?.signal.addEventListener(
+      'abort',
+      () => {
+        if (this.launch === request.signal) this.close();
+      },
+      { once: true }
+    );
+    this.adding = true;
+    await this.updateComplete;
+    await this.renderRoot.querySelector<LitElement>('add-model')
+      ?.updateComplete;
+  }
+  private close(): void {
+    this.startingConnection = undefined;
+    this.adding = false;
+    this.editing = undefined;
+    this.review = undefined;
+    this.replacement = '';
+    this.launch = undefined;
+    if (
+      !this.embedded &&
+      new URLSearchParams(location.search).get('dialog') === 'add'
+    )
+      replaceListFilters({ dialog: null });
+    this.origin?.focus({ preventScroll: true });
+  }
+  private async prepare(action: Action, rows: ModelRow[]): Promise<void> {
+    if (
+      this.busy ||
+      !rows.length ||
+      rows.some((r) => r.ownership !== 'Account')
+    )
+      return;
+    this.replacement = '';
+    const review: Review = { action, rows };
+    this.review = review;
+    this.message = '';
+    try {
+      const impact: AIModelUsedByResponse[] = [];
+      for (let i = 0; i < rows.length; i += 5) {
+        if (this.review !== review) return;
+        impact.push(
+          ...(await Promise.all(
+            rows
+              .slice(i, i + 5)
+              .map((r) =>
+                readModel<AIModelUsedByResponse>(
+                  '/' +
+                    encodeURIComponent(r.id) +
+                    '/used-by' +
+                    (action === 'Set default' ? '?following_default=true' : ''),
+                  new AbortController().signal
+                )
+              )
+          ))
+        );
+      }
+      if (this.review === review) this.review = { ...review, impact };
+    } catch {
+      if (this.review === review)
+        this.review = {
+          ...review,
+          error: 'Could not check the affected models. Try again.',
+        };
+    }
+  }
+  private async apply(): Promise<void> {
+    const review = this.review;
+    if (!review?.impact || this.busy) return;
+    const { action, rows } = review;
+    if (!this.can(action === 'Delete' ? 'delete_ai_models' : 'edit_ai_models'))
+      return;
+    const row = rows[0];
+    const replacement = this.replacement.trim();
+    if (action === 'Rotate credential' && !replacement) {
+      this.review = { ...review, error: 'Enter a replacement key.' };
+      return;
+    }
+    this.busy = true;
+    let removed = 0;
+    try {
+      if (action === 'Edit model') {
+        const model = await getAIModel(row.id);
+        if (this.review === review) {
+          this.review = undefined;
+          this.editing = model;
+        }
+        return;
+      }
+      if (action === 'Delete') {
+        for (const target of rows) {
+          if (this.review !== review) break;
+          await deleteAIModel(target.id);
+          removed++;
+          this.selected.delete(target.id);
+        }
+        this.message =
+          removed === 1 ? 'Model deleted.' : removed + ' models deleted.';
+      } else if (action === 'Set default') {
+        await updateAIModel(row.id, { is_default: true }, true);
+        if (!(await getAIModel(row.id)).is_default) throw new Error();
+        const affected = await readModel<AIModelUsedByResponse>(
+          '/' + encodeURIComponent(row.id) + '/used-by?following_default=true',
+          new AbortController().signal
+        );
+        this.message =
+          row.name +
+          ' is the default. ' +
+          affected.flows.length +
+          ' visible flows follow it.';
+      } else {
+        const before = await getAIModel(row.id);
+        if (this.review !== review) return;
+        if (action === 'Remove credential') {
+          const response = await fetchWithAuth(
+            modelsPath + '/' + encodeURIComponent(row.id) + '/credentials',
+            { method: 'DELETE' }
+          );
+          if (!response.ok) throw new Error();
+        } else await updateAIModel(row.id, { api_key: replacement }, true);
+        const saved = await getAIModel(row.id);
+        if (
+          action === 'Remove credential'
+            ? saved.has_api_key
+            : !saved.has_api_key ||
+              saved.credentials_secret_id === before.credentials_secret_id
+        )
+          throw new Error();
+        this.message =
+          action === 'Remove credential'
+            ? 'Credential removed from ' + row.name + '.'
+            : 'Replacement saved for ' +
+              row.name +
+              '. Connection not yet verified.';
+      }
+      this.close();
+    } catch (error) {
+      if (this.review === review)
+        this.review = {
+          ...review,
+          rows: rows.slice(removed),
+          impact: review.impact.slice(removed),
+          error:
+            (removed ? removed + ' deleted. ' : '') +
+            (error instanceof ModelInUseError
+              ? 'An enabled flow still uses this model. Change its model before deleting.'
+              : 'Could not confirm the change. Check the current state and try again.'),
+        };
+    } finally {
+      this.busy = false;
+      if (action !== 'Edit model') {
+        this.refresh();
+        if (this.embedded)
+          this.dispatchEvent(
+            new CustomEvent('model-directory-change', {
+              bubbles: true,
+              composed: true,
+            })
+          );
+      }
+    }
+  }
+  private renderReview(review: Review): unknown {
+    const { action, rows, impact } = review;
+    const credential = action.endsWith('credential');
+    const danger = action === 'Delete' || action === 'Remove credential';
+    return html`<sl-dialog
+      class="console-form"
+      open
+      label=${action}
+      @sl-request-close=${(e: Event) => {
+        if (this.busy) e.preventDefault();
+        else this.close();
+      }}
+    >
+      ${rows.map(
+        (row, i) =>
+          html`<p>
+              <strong>${row.name}</strong> · ${row.alias || row.identifier}
+            </p>
+            ${
+              impact
+                ? html`<p>
+                    ${action === 'Set default' ? 'Visible flows without a pinned model' : 'Visible flows and agents'}
+                    ·
+                    ${[...impact[i].flows, ...impact[i].agents].map((f) => f.name).join(', ') || 'None listed'}${impact[i].truncated ? ' · More may be affected' : ''}
+                  </p>`
+                : nothing
+            }`
+      )}
+      ${
+        impact && rows.length === 1
+          ? html` ${
+              credential
+                ? html`<p>Model ID · ${rows[0].id}</p>
+                    ${impact[0].shared_credential_models?.length ? html`<p>Other models that keep this sign-in · ${impact[0].shared_credential_models.map((m) => m.name).join(', ')}</p>` : nothing}`
+                : nothing
+            }
+            ${modelAccess(rows[0].alias || rows[0].identifier, !!rows[0].alias && !danger)}`
+          : nothing
+      }
+      ${!impact && !review.error ? html`<p class="sketch" aria-label="Checking consumers"></p>` : nothing}
+      ${
+        credential
+          ? html`<p>
+                ${danger ? 'Only this model loses its sign-in. Calls that need it will stop.' : 'Only this model will use the replacement sign-in.'}
+                Other models keep their own sign-in.
+              </p>
+              ${!danger ? html`<sl-input label="Replacement API key" type="password" autocomplete="new-password" @sl-input=${(e: Event) => (this.replacement = (e.target as HTMLInputElement).value)}></sl-input>` : nothing}`
+          : nothing
+      }
+      ${action === 'Set default' ? html`<p>Flows that follow the account default will use ${rows[0].name} on their next run. Pinned flows keep their model.</p>` : nothing}
+      ${action === 'Delete' ? html`<p>Disabled flows will lose this model. This cannot be undone.</p>` : nothing}
+      ${review.error ? html`<p role="alert">${review.error}</p>` : nothing}
+      <sl-button
+        slot="footer"
+        ?disabled=${this.busy}
+        @click=${() => this.close()}
+        >Cancel</sl-button
+      >
+      <sl-button
+        slot="footer"
+        variant=${danger ? 'danger' : 'primary'}
+        ?disabled=${this.busy || (!impact && !review.error)}
+        @click=${() => (impact ? this.apply() : this.prepare(action, rows))}
+        >${this.busy ? 'Checking…' : !impact && review.error ? 'Try again' : action}</sl-button
+      >
+    </sl-dialog>`;
+  }
+  private toggle(id: string): void {
+    const next = new Set(this.selected);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    this.selected = next;
+  }
+  private actions(row: ModelRow): unknown {
+    const own = row.ownership === 'Account';
+    const edit = own && this.can('edit_ai_models');
+    const button = (action: Action) =>
+      html`<sl-button
+        size="small"
+        variant=${action === 'Delete' || action === 'Remove credential' ? 'danger' : 'default'}
+        outline
+        @click=${(e: Event) => {
+          this.origin = e.currentTarget as HTMLElement;
+          void this.prepare(action, [row]);
+        }}
+        >${action}</sl-button
+      >`;
+    return html`<p>
+        ${row.alias || row.identifier} · ${row.ownership} ·
+        ${row.kind === 'tts' ? 'Text to speech' : row.kind === 'stt' ? 'Speech to text' : 'Inference'}
+        · ${row.alias ? 'Gateway enabled' : 'Gateway off'} · Sign-in
+        ${row.credentials.toLowerCase()}
+      </p>
+      ${
+        row.requests != null
+          ? html`<p>
+              ${number(row.requests)} requests · ${number(row.failures)} failed
+              · ${number(row.unpriced)} unpriced · ${number(row.sessions)}
+              active sessions
+              ${row.last_request ? ' · Last request ' + formatLocalDateTime(row.last_request) : ''}${row.last_failure ? ' · Last failure ' + formatLocalDateTime(row.last_failure) : ''}
+            </p>`
+          : nothing
+      }
+      <div
+        style="display:flex;flex-wrap:wrap;gap:var(--sl-spacing-small);align-items:center"
+      >
+        <a href=${this.href(row)}>Open model</a>
+        ${row.failures || row.unpriced || row.credentials === 'Repair' ? html`<a href=${this.href(row, { tab: 'usage' })}>Review alerts</a>` : nothing}
+        ${edit && this.prices ? html`<a href=${this.href(row, { pricing: 'edit' })}>Edit price</a>` : nothing}
+        ${edit ? button('Edit model') : nothing}
+        ${edit && !row.default ? button('Set default') : nothing}
+        ${
+          row.reusable && this.can('create_ai_models')
+            ? html`<sl-button
+                size="small"
+                @click=${(e: Event) => {
+                  this.origin = e.currentTarget as HTMLElement;
+                  this.startingConnection = row;
+                  void this.openAdd();
+                }}
+                >Refresh catalog</sl-button
+              >`
+            : nothing
+        }
+        ${edit && row.configured && row.rotatable ? button('Rotate credential') : nothing}
+        ${edit && row.configured ? button('Remove credential') : nothing}
+        ${own && this.can('delete_ai_models') ? button('Delete') : nothing}
+      </div>`;
+  }
+  private row(row: ModelRow): ConsoleRow {
+    const status =
+      row.health === 'Failing'
+        ? 'Failing'
+        : row.unpriced || (row.price === 'none' && !this.providers)
+          ? 'Unpriced'
+          : row.health;
+    const chip =
+      status === 'Healthy'
+        ? html`<sl-badge class="chip" pill variant="success">Healthy</sl-badge>`
+        : status === 'Failing'
+          ? html`<sl-badge class="chip" pill variant="danger"
+              >Failing</sl-badge
+            >`
+          : status === 'Unpriced'
+            ? html`<sl-badge class="chip" pill variant="warning"
+                >Unpriced</sl-badge
+              >`
+            : html`<sl-badge class="chip" pill variant="neutral"
+                >${status}</sl-badge
+              >`;
+    if (this.providers) {
+      const params = new URLSearchParams({
+        ...this.filters,
+        connection: row.connection,
+        range: this.range,
+      });
+      return {
+        id: row.id,
+        name: row.name,
+        href: '/console/models?' + params,
+        facts: [
+          chip,
+          formatCount(row.models),
+          row.credentials + ' · ' + row.configured + ' stored',
+          row.quote ? 'Available' : 'Manual',
+        ],
+        actions: html`<p>
+            ${row.ownership} · ${row.failures} failing · ${row.unpriced}
+            unpriced. Each model has its own sign-in settings.
+          </p>
+          ${row.verified ? 'Last successful request ' + formatLocalDateTime(row.verified) : ''}
+          ${row.last_failure ? 'Last failure ' + formatLocalDateTime(row.last_failure) : ''}
+          <model-directory
+            nested
+            @model-directory-change=${() => this.refresh()}
+            .connection=${row.connection}
+            .period=${this.range}
+            .initialFilters=${this.filters}
+          ></model-directory>`,
+      };
+    }
+    const facts: Record<string, string> = {
+      provider: row.provider,
+      tokens: number(row.tokens),
+      cost: money(row.cost),
+    };
+    const actions = this.actions(row);
+    const name =
+      row.name +
+      (row.default ? ' · Default' : '') +
+      (row.ownership !== 'Account' ? ' · ' + row.ownership : '');
+    const selector =
+      this.choosing && row.ownership === 'Account'
+        ? html`<sl-button
+            size="small"
+            @click=${() => this.toggle(row.id)}
+            aria-pressed=${String(this.selected.has(row.id))}
+            >${this.selected.has(row.id) ? 'Selected' : 'Select'}</sl-button
+          >`
+        : nothing;
+    const warm = this.warm(row);
+    const href = this.href(row);
+    const price = priceLabels[row.price] || 'Unknown';
+    return {
+      id: row.id,
+      name,
+      href,
+      warm,
+      annotation: selector,
+      facts: [chip, price, ...this.columns.map((key) => facts[key])],
+      actions,
+      content:
+        this.cards && !this.embedded
+          ? html`<div
+              style="padding:var(--sl-spacing-medium);line-height:1.75;overflow-wrap:anywhere"
+            >
+              <a href=${href} @pointerenter=${warm} @focus=${warm}>${name}</a>
+              ${chip} ${selector}
+              <div>
+                ${price} · ${row.provider} · ${number(row.tokens)} tokens ·
+                ${money(row.cost)} est.
+              </div>
+              <details>
+                <summary>Details and actions</summary>
+                ${actions}
+              </details>
+            </div>`
+          : undefined,
+    };
+  }
+  private picker(
+    key: string,
+    label: string,
+    values: string[],
+    labels = values
+  ): unknown {
+    const value = key === 'range' ? this.range : this.filters[key] || '';
+    return html`<select
+      aria-label=${label}
+      @change=${(e: Event) => this.change(key, (e.target as HTMLSelectElement).value)}
+    >
+      ${key !== 'range' ? html`<option value="" ?selected=${!value}>${label}</option>` : nothing}
+      ${values.map((v, i) => html`<option value=${v} ?selected=${v === value}>${labels[i]}</option>`)}
+    </select>`;
+  }
+  private additionalFilters(count?: ModelCount): unknown {
+    return html`
+      ${this.providers ? this.picker('credential', 'All sign-ins', ['Stored', 'Missing', 'Repair', 'Ambient', 'Managed']) : this.picker('provider', 'All providers', count?.providers || [])}
+      ${this.picker('range', 'Usage period', controls, names)}
+      <button
+        aria-pressed=${String(!!this.filters.unpriced)}
+        @click=${() => this.change('unpriced', this.filters.unpriced ? '' : 'true')}
+      >
+        ${count ? 'Unpriced · ' + count.unpriced : html`<span>Unpriced</span>`}
+      </button>
+    `;
+  }
+  private options(count?: ModelCount): unknown {
+    return html`<details
+      @keydown=${(e: KeyboardEvent) => {
+        if (e.key === 'Escape')
+          (e.currentTarget as HTMLDetailsElement).open = false;
+      }}
+    >
+      <summary>
+        More${this.narrow.matches ? ' · ' + names[controls.indexOf(this.range)] : ''}
+      </summary>
+      <div class="tools">
+        ${this.narrow.matches ? this.additionalFilters(count) : nothing}
+        ${
+          !this.providers
+            ? html`
+                ${this.picker('gateway', 'All gateways', ['enabled', 'disabled'], ['Enabled', 'Disabled'])}
+                <button
+                  aria-pressed=${String(!!this.filters.default_only)}
+                  @click=${() => this.change('default_only', this.filters.default_only ? '' : 'true')}
+                >
+                  Default
+                </button>
+                <button
+                  @click=${() => {
+                    this.cards = !this.cards;
+                    saveViewMode(viewKey, this.cards ? 'cards' : 'list');
+                  }}
+                >
+                  ${this.cards ? 'List view' : 'Cards view'}
+                </button>
+                <button @click=${() => (this.dense = !this.dense)}>
+                  ${this.dense ? 'Comfortable rows' : 'Compact rows'}
+                </button>
+                ${['provider', 'tokens', 'cost'].map(
+                  (c) =>
+                    html`<label
+                      ><input
+                        type="checkbox"
+                        .checked=${this.columns.includes(c)}
+                        @change=${() => {
+                          this.columns = this.columns.includes(c)
+                            ? this.columns.filter((v) => v !== c)
+                            : [...this.columns, c];
+                        }}
+                      />${c}</label
+                    >`
+                )}
+                ${
+                  this.can('delete_ai_models')
+                    ? html`<button
+                        @click=${() => {
+                          this.choosing = !this.choosing;
+                          this.selected = new Set();
+                        }}
+                      >
+                        ${this.choosing ? 'Finish selection' : 'Select models'}
+                      </button>`
+                    : nothing
+                }
+              `
+            : html`<a href="/console/settings/account/subscriptions"
+                >Subscriptions</a
+              >`
+        }
+        <button @click=${() => this.refresh()}>Refresh</button>
+      </div>
+    </details>`;
+  }
+  private toolbar(count?: ModelCount): unknown {
+    return html`<div class="bar filters">
+        <input
+          type="search"
+          maxlength="256"
+          placeholder=${this.providers ? 'Search providers' : 'Search models'}
+          aria-label=${this.providers ? 'Search providers' : 'Search models'}
+          .value=${this.filters.q || ''}
+          @input=${(e: Event) => this.change('q', (e.target as HTMLInputElement).value)}
+        />
+        ${this.picker('health', 'All states', ['Healthy', 'Failing', 'Pending', 'Unknown'])}
+        ${this.narrow.matches ? nothing : this.additionalFilters(count)}
+        ${this.options(count)}
+        <span class="count" role="status" ?data-skeleton-count=${!count}
+          >${count ? count.matched.toLocaleString() + ' of ' + count.total.toLocaleString() + ' ' + (this.providers ? 'providers' : 'models') : ''}</span
+        >
+      </div>
+      <div class="bar secondary">
+        ${Object.keys(this.filters).length ? html`<button @click=${this.clear}>Clear filters</button>` : nothing}
+        ${count ? html`<span class="count">${count.health.Failing || 0} failing · ${number(count.requests)} requests · ${money(count.cost)} ${count.cost == null ? 'cost' : 'est.'}${count.prior_cost != null ? ' · ' + money(count.prior_cost) + ' prior period' : ''}</span>` : nothing}
+      </div>
+      ${
+        this.choosing && !this.providers
+          ? html`<div class="bar">
+              <button
+                @click=${() => (this.selected = new Set(this.pager!.rows.filter((r) => r.ownership === 'Account').map((r) => r.id)))}
+              >
+                Select loaded
+              </button>
+              <button @click=${() => (this.selected = new Set())}>
+                Clear selection
+              </button>
+              <button
+                ?disabled=${!this.selected.size}
+                @click=${() =>
+                  this.prepare(
+                    'Delete',
+                    this.pager!.rows.filter((r) => this.selected.has(r.id))
+                  )}
+              >
+                Review deletion (${this.selected.size})
+              </button>
+            </div>`
+          : nothing
+      }`;
+  }
+  render(): unknown {
+    if (!this.can('view_ai_models') || !this.pager)
+      return html`<p>
+        You cannot view models here. <a href="/console">Go Home</a>
+      </p>`;
+    const pager = this.pager;
+    const count = pager.count as ModelCount | undefined;
+    const label = this.providers ? 'Providers' : 'Models';
+    const back = !this.embedded && returnToCase();
+    const cols = this.providers
+      ? ['Provider', 'Health', 'Models', 'Sign-in', 'Price catalog']
+      : [
+          'Model',
+          'Health',
+          'Price',
+          ...this.columns.map((v) => v[0].toUpperCase() + v.slice(1)),
+        ];
+    const sorts = this.providers
+      ? ['name', 'health', 'models', 'credentials', 'quote']
+      : ['name', 'health', 'price', ...this.columns];
+    const empty = pager.ready && !pager.rows.length && count?.total === 0;
+    const partial =
+      !this.providers &&
+      pager.rows.some(
+        (row) => row.ownership !== 'Shared' && row.requests === null
+      );
+    const saved = () => {
+      this.editing = undefined;
+      this.dispatchEvent(
+        new CustomEvent('model-directory-change', {
+          bubbles: true,
+          composed: true,
+        })
+      );
+      this.refresh();
+    };
+    return html`${
+      this.embedded
+        ? nothing
+        : html`<view-header
+              .headerText=${label}
+              .description=${this.providers ? 'Check connections without revealing stored credentials.' : 'Check which models have a price and a working connection.'}
+            >
+              ${back ? html`<a slot="top" href=${back}>Back to case</a>` : nothing}
+              ${
+                this.can('create_ai_models')
+                  ? html`<sl-button
+                      size="small"
+                      variant="primary"
+                      slot="main-column"
+                      @click=${(e: Event) => {
+                        this.origin = e.currentTarget as HTMLElement;
+                        void this.openAdd();
+                      }}
+                      >Add a model</sl-button
+                    >`
+                  : nothing
+              }
+            </view-header>
+            <nav class="model-tabs" aria-label="Page tabs">
+              <a
+                aria-current=${this.providers ? nothing : 'page'}
+                href=${'/console/models?range=' + this.range}
+                >Models</a
+              >
+              <a
+                aria-current=${this.providers ? 'page' : nothing}
+                href=${'/console/models/providers?range=' + this.range}
+                >Providers</a
+              >
+            </nav>`
+    }
+    ${!this.embedded && !empty ? this.toolbar(count) : nothing}
+    ${this.message ? html`<p role="status">${this.message}</p>` : nothing}
+    ${
+      pager.pageFailed || pager.countFailed || partial
+        ? html`<p role="alert">
+            Could not load
+            ${partial ? 'usage' : pager.pageFailed ? label.toLowerCase() : 'counts'}.
+            ${pager.staleSince ? 'Showing results from ' + formatLocalDateTime(new Date(pager.staleSince).toISOString()) + '.' : ''}
+            <sl-button size="small" @click=${() => this.load()}
+              >Retry</sl-button
+            >
+          </p>`
+        : nothing
+    }
+    ${
+      empty
+        ? html`<p>
+            ${this.can('create_ai_models') ? (this.providers ? 'Add a model to connect its provider.' : 'Add a model to route and price model calls.') : 'You cannot add a model here. An account admin can review your access.'}
+          </p>`
+        : pager.ready && !pager.rows.length
+          ? html`<p>
+              No matching ${label.toLowerCase()}.
+              ${!this.embedded ? html`<button @click=${this.clear}>Clear filters</button>` : nothing}
+            </p>`
+          : keyed(
+              pager,
+              html`<console-windowed-list
+                records
+                ?compact=${this.dense}
+                .columns=${!this.providers && this.cards && !this.embedded ? [] : cols.map((label, i) => ({ label, sort: sorts[i], numeric: ['Cost', 'Tokens', 'Models'].includes(label) }))}
+                .label=${label}
+                .rows=${pager.rows}
+                .present=${(r: ModelRow) => this.row(r)}
+                .loading=${!pager.ready && !pager.pageFailed}
+                .fetching=${pager.loading}
+                .more=${pager.hasMore}
+                .sort=${this.sort}
+                .count=${count}
+                @sort-change=${(e: CustomEvent<string>) => this.change('sort', e.detail)}
+                @load-more=${() => pager.loadMore()}
+              ></console-windowed-list>`
+            )
+    }
+    ${this.adding ? html`<add-model open .startingConnection=${this.startingConnection} @close-modal=${() => this.close()} @model-created=${saved}></add-model>` : nothing}
+    ${this.editing ? html`<add-ai-model-modal open model-only .model=${this.editing} @close-modal=${() => this.close()} @model-updated=${saved}></add-ai-model-modal>` : nothing}
+    ${this.review ? this.renderReview(this.review) : nothing}`;
+  }
+  static styles = [
+    unsafeCSS(consoleStyles),
+    consoleDialogStyles,
+    modelStyles,
+    css`
+      console-windowed-list {
+        --console-list-height: calc(100dvh - 21rem);
+      }
+      :host([nested]) console-windowed-list {
+        --console-list-height: 40dvh;
+      }
+      .filters > select {
+        width: 8rem;
+      }
+      .filters > button {
+        width: 9rem;
+      }
+      .filters > .count {
+        min-width: 9rem;
+        text-align: right;
+        min-height: 1rem;
+      }
+      .bar.secondary {
+        min-height: 1rem;
+        margin-block: var(--sl-spacing-small);
+      }
+      .tools input[type='checkbox'] {
+        width: auto;
+        height: auto;
+      }
+      .tools label {
+        gap: var(--sl-spacing-2x-small);
+      }
+      .bar select {
+        max-width: 14rem;
+      }
+      .bar [aria-pressed='true'] {
+        background: var(--sl-color-primary-50);
+        color: var(--sl-color-primary-700);
+        border-color: var(--console-action);
+      }
+      .bar summary,
+      .tools label {
+        min-height: var(--target);
+        display: flex;
+        align-items: center;
+        cursor: pointer;
+      }
+      .bar summary::after {
+        content: '⌄';
+        margin-left: var(--sl-spacing-small);
+      }
+      .bar details[open] {
+        flex-basis: 100%;
+      }
+      @media (max-width: 767px) {
+        .bar {
+          margin-block: var(--sl-spacing-small);
+        }
+        .filters {
+          display: grid;
+          grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        }
+        .filters > details[open] {
+          grid-column: 1/-1;
+        }
+        .bar.filters > select,
+        .filters > button {
+          width: 100%;
+          max-width: none;
+        }
+        .filters > .count {
+          min-width: 0;
+          text-align: right;
+          margin-inline-start: 0;
+        }
+        .filters > details[open] .tools {
+          padding-block: var(--sl-spacing-small);
+        }
+        .filters > details[open] + .count {
+          grid-column: 2;
+        }
+        .bar.secondary {
+          min-height: 2.1rem;
+          align-items: flex-start;
+        }
+        .bar .count {
+          margin-left: 0;
+        }
+        .bar select {
+          flex: auto;
+          max-width: 49%;
+        }
+        console-windowed-list {
+          --console-list-height: 55dvh;
+        }
+      }
+    `,
+  ];
+}

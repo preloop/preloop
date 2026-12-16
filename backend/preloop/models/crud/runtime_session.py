@@ -1363,7 +1363,8 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             )
 
         use_model_page = (
-            workspace_id is None
+            limit != 0
+            and workspace_id is None
             and sort == "last_activity"
             and bool(ai_model_id)
             and self._model_page_is_bounded(
@@ -1519,6 +1520,8 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             page_ids = model_page_ids or []
         else:
             total = session_query.count()
+            if limit == 0:
+                return {"total": total, "has_more": False, "items": []}
             if total == 0:
                 return {"total": 0, "has_more": False, "items": []}
             page_ids = None

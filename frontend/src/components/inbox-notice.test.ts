@@ -60,6 +60,20 @@ describe('inbox-notice', () => {
     ).to.equal('/console/plan#controls');
   });
 
+  it('opens the exact budget policy for both viewers and editors', async () => {
+    for (const can_edit of [false, true]) {
+      const element = await mount(
+        row('limits', { policy_id: 'limit-1', can_edit })
+      );
+      const link = element.shadowRoot!.querySelector(
+        'a[href="/console/spend/budgets?policy=limit-1"]'
+      );
+      expect(link?.textContent?.trim()).to.equal(
+        can_edit ? 'Edit budget' : 'Open budget'
+      );
+    }
+  });
+
   it('names the source of core and registered rows', () => {
     expect(noticeSource(row('failures', { flow_id: 'f' }))).to.equal('flow');
     expect(noticeSource(row('limits', { price_gap: true }))).to.equal(

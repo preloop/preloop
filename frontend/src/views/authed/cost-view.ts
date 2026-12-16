@@ -5087,7 +5087,9 @@ export class CostView extends AuthedElement {
       return html`<div class="page">
         <view-header headerText="Budgets"></view-header>
         ${keyed(
-          scoped ? type + '/' + id : 'all',
+          (scoped ? type + '/' + id : 'all') +
+            (params.get('dialog') || '') +
+            (params.get('policy') || ''),
           html`<budget-policy-editor
             .subjectType=${scoped ? type : undefined}
             .subjectId=${scoped ? id : undefined}
@@ -5282,7 +5284,7 @@ export class CostView extends AuthedElement {
           <sl-button
             slot="main-column"
             variant="primary"
-            href=${consoleHref('/console/spend/budgets')}
+            href=${consoleHref('/console/spend/budgets?dialog=set')}
             ?disabled=${!canBudget}
             title=${canBudget ? '' : 'Requires manage_budgets'}
             >Set a budget</sl-button
