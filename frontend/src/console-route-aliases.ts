@@ -515,6 +515,13 @@ export function withConsoleAliases(children: readonly Route[]): Route[] {
     if (legacy) {
       const { children: _children, ...route } = legacy;
       aliases.push({ ...route, path: alias.path });
+    } else if (alias.path === 'people/access') {
+      // The hierarchy adapter is optional. Refused calls always have a return path.
+      aliases.push({
+        path: alias.path,
+        component: alias.component,
+        load: () => import('./views/authed/hierarchy/access-grants-view'),
+      });
     } else if (alias.capability) {
       // Without the capability, keep the address from being read as a
       // parameter of a sibling (people/access as a person id): it is a page

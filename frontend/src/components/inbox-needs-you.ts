@@ -11,6 +11,7 @@ import {
 } from '../console-inbox-item';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { currentConsoleSession } from '../console-session';
+import { Router } from '../router';
 import './inbox-access';
 import './inbox-decision';
 import './inbox-discovery';
@@ -222,7 +223,18 @@ export class InboxNeedsYou extends LitElement {
       case 'questions':
         return html`<inbox-decision compact .row=${row}></inbox-decision>`;
       case 'access':
-        return html`<inbox-access .row=${row}></inbox-access>`;
+        return html`<inbox-access
+          .row=${row}
+          @inbox-access-decide=${(
+            event: CustomEvent<{ requestId: string; approved: boolean }>
+          ) => {
+            Router.go(
+              '/console/people/access?request=' +
+                encodeURIComponent(event.detail.requestId) +
+                (event.detail.approved ? '' : '&decline=1')
+            );
+          }}
+        ></inbox-access>`;
       case 'discoveries':
         return html`<inbox-discovery .row=${row}></inbox-discovery>`;
       default:

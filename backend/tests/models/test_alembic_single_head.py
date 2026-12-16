@@ -900,16 +900,19 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     sessions = script.get_revision("work_16")
     assert sessions.down_revision == set_rules.revision
     console_merge = script.get_revision("20270218_console_merge")
-    assert set(console_merge.down_revision) == {
-        console_preference.revision,
-        holds.revision,
-        sessions.revision,
-    }
-    # protects=grouped work reads, selections and retirement extend the chain
-    # linearly; fails_when=a work revision forks the graph or skips a parent;
-    # no_claim=revision graph only, PostgreSQL DDL is tested separately.
-    parent = console_merge.revision
-    for name in ("work_09", "work_36", "work_37", "work_39"):
-        assert script.get_revision(name).down_revision == parent
-        parent = name
-    assert script.get_heads() == [parent]
+    assert console_merge.down_revision == sessions.revision
+    reader_revisions = script.get_revision("20270219_reader_revisions")
+    assert reader_revisions.down_revision == console_merge.revision
+    invitation_exact_scope = script.get_revision("20270219_invitation_exact_scope")
+    assert invitation_exact_scope.down_revision == reader_revisions.revision
+    work_07 = script.get_revision("work_07")
+    assert work_07.down_revision == invitation_exact_scope.revision
+    work_28 = script.get_revision("work_28")
+    assert work_28.down_revision == work_07.revision
+    action_receipts = script.get_revision("action_receipts")
+    assert action_receipts.down_revision == work_28.revision
+    evidence_job = script.get_revision("evidence_job")
+    assert evidence_job.down_revision == action_receipts.revision
+    requests = script.get_revision("20270220_access_request")
+    assert requests.down_revision == evidence_job.revision
+    assert script.get_heads() == [requests.revision]

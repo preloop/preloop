@@ -165,6 +165,7 @@ from .team import Team, TeamMembership
 from .user import User, UserSource
 from .person import Person
 from .account_access_grant import AccountAccessGrant, account_access_grant_target
+from .access_request import AccessNotice, AccessRequest
 from .access_rule import AccessRule
 from .resource_share import ResourceShare, ResourceShareRecipient
 from .runner_share import RunnerShareGrant, RunnerSharingPolicy
@@ -483,6 +484,8 @@ __all__ = [
     "AccountAccessGrant",
     "account_access_grant_target",
     "AccessRule",
+    "AccessNotice",
+    "AccessRequest",
     "ResourceShare",
     "ResourceShareRecipient",
     "RunnerShareGrant",

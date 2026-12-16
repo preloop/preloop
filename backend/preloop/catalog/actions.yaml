@@ -309,7 +309,8 @@ actions:
   held_for_agent: false
   addable: false
   apply: POST /api/v1/access-requests
-  status: new
+  status: existing
+  operation_id: ask_api_v1_access_requests_post
   body_fields: [target, reason]
 
 - id: agent.add

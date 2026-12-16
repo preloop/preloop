@@ -1,5 +1,10 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { Router } from '../router';
+import {
+  setNewConsoleForTest,
+  resetConsolePreferencesForTest,
+} from '../utils/console-preferences';
 import { ToolSetsPanel } from './tool-sets-panel';
 import './tool-sets-panel';
 import { ToolSetBinding } from './tool-set-binding';
@@ -10,50 +15,100 @@ describe('Tool set membership', () => {
     sinon.restore();
     localStorage.removeItem('accessToken');
   });
-  it('copies discovery URLs for saved sets without modifying the draft', async () => {
+  it('opens Assign with only the selected set in the new console', async () => {
     localStorage.setItem('accessToken', 'test');
-    const fetch = sinon.stub(window, 'fetch').callsFake(async () =>
-      Response.json(
-        ['support', 'reports'].map((slug) => ({
-          id: slug,
-          name: slug,
-          slug,
-          enabled: true,
-          members: [],
-        }))
-      )
-    );
-    const el = await fixture<ToolSetsPanel>(
-      html`<tool-sets-panel></tool-sets-panel>`
-    );
-    const root = el.shadowRoot!;
-    await waitUntil(() => !!root.querySelector('option[value="reports"]'));
-    const select = root.querySelector<HTMLSelectElement>(
-      'select[aria-label="Tool set"]'
-    )!;
-    for (const slug of ['support', 'reports']) {
-      select.value = slug;
-      select.dispatchEvent(new Event('change'));
-      await el.updateComplete;
-      const toggle = root.querySelector<HTMLInputElement>('sl-switch')!;
-      expect(toggle).to.exist;
-      expect(toggle.checked).to.equal(false);
-      const copy = root.querySelector<HTMLInputElement>('sl-copy-button')!;
-      const url = location.origin + '/mcp/v1/sets/' + slug;
-      expect(copy.value).to.equal(url);
-      toggle.checked = true;
-      toggle.dispatchEvent(new Event('sl-change'));
-      await el.updateComplete;
-      expect(copy.value).to.equal(url + '/discovery');
+    const set = {
+      id: 's',
+      name: 'Lookup',
+      slug: 'lookup',
+      enabled: true,
+      members: [],
+      rules: [],
+      bound_callers: [],
+    };
+    sinon
+      .stub(window, 'fetch')
+      .callsFake(async () => new Response(JSON.stringify([set])));
+    setNewConsoleForTest(true);
+    try {
+      const el = await fixture<ToolSetsPanel>(
+        html`<tool-sets-panel></tool-sets-panel>`
+      );
+      const root = el.shadowRoot!;
+      root.querySelector('summary')!.click();
+      const row = () =>
+        root
+          .querySelector('console-windowed-list')
+          ?.shadowRoot?.querySelector('tr.data');
+      await waitUntil(() => row()?.querySelector('sl-button[href]'));
+      expect(row()?.textContent).to.contain('Lookup');
       expect(
-        root.querySelector<HTMLButtonElement>('sl-button[type=submit]')!
-          .disabled
-      ).to.be.true;
+        row()?.querySelector('sl-button[href]')?.getAttribute('href')
+      ).to.equal('/console/people/access?give=&set=s');
+      row()?.querySelector('sl-button')?.click();
+      await el.updateComplete;
+      expect(
+        root.querySelector('.actions sl-button[href]')?.getAttribute('href')
+      ).to.equal('/console/people/access?give=&set=s');
+      setNewConsoleForTest(false);
+      el.requestUpdate();
+      await el.updateComplete;
+      expect(root.querySelector('.actions sl-button[href]')).not.to.exist;
+    } finally {
+      resetConsolePreferencesForTest();
     }
-    const requests = fetch
-      .getCalls()
-      .filter((c) => String(c.args[0]).endsWith('/tool-sets'));
-    expect(requests.map((c) => c.args[1]?.method)).to.eql(['GET']);
+  });
+
+  it('routes removing an existing member limit to review without clearing it', async () => {
+    localStorage.setItem('accessToken', 'test');
+    const go = sinon.stub(Router, 'go');
+    const reads = sinon.stub(window, 'fetch').callsFake(
+      async (url) =>
+        new Response(
+          JSON.stringify(
+            String(url).endsWith('/callers')
+              ? [{ kind: 'users', id: 'u', name: 'Member', tool_set_id: 's' }]
+              : [
+                  {
+                    id: 's',
+                    name: 'Tools',
+                    slug: 'tools',
+                    enabled: true,
+                    members: [],
+                    rules: [],
+                    bound_callers: [],
+                  },
+                ]
+          )
+        )
+    );
+    setNewConsoleForTest(true);
+    try {
+      const el = await fixture<ToolSetsPanel>(
+        html`<tool-sets-panel></tool-sets-panel>`
+      );
+      const root = el.shadowRoot!;
+      root.querySelector('summary')!.click();
+      const pick = () =>
+        root
+          .querySelector('console-windowed-list')
+          ?.shadowRoot?.querySelector('tr.data sl-button');
+      await waitUntil(() => pick());
+      pick()!.click();
+      await waitUntil(() =>
+        root.querySelector('.actions sl-button:not([href])')
+      );
+      root.querySelector('.actions sl-button:not([href])')!.click();
+      await waitUntil(() => root.querySelector('sl-dialog tbody sl-button'));
+      root.querySelector('sl-dialog tbody sl-button')!.click();
+      expect(
+        go.calledWith('/console/people/access?give=u&kind=users&set=clear')
+      ).to.be.true;
+      expect(reads.getCalls().some((c) => c.args[1]?.method === 'PUT')).to.be
+        .false;
+    } finally {
+      resetConsolePreferencesForTest();
+    }
   });
 
   it('searches and saves the upstream identity of the last of 450 tools', async () => {
