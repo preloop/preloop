@@ -2,7 +2,16 @@ import {
   focusConsoleHeading,
   navigateConsoleOutlet,
 } from '../console-transition';
-import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
+import {
+  adoptStyles,
+  css,
+  html,
+  LitElement,
+  nothing,
+  unsafeCSS,
+  type CSSResult,
+  type TemplateResult,
+} from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import type { LoadingRenderer } from '../router';
 import type { ConsoleCount } from '../console-paging';
@@ -32,6 +41,8 @@ export interface ConsoleRouteShape {
   noun?: string;
   chain?: readonly string[];
   reader?: boolean;
+  /** A page with its own grid can share that layout before its module loads. */
+  pending?: { styles: CSSResult[]; content: TemplateResult };
 }
 
 export function skeletonStroke(): unknown {
@@ -47,12 +58,28 @@ export class ConsoleRouteSkeleton extends LitElement {
   @property({ type: Boolean }) busy = true;
   @property({ type: Boolean }) empty = false;
 
+  protected createRenderRoot(): HTMLElement | DocumentFragment {
+    const layout = this.shape.pending;
+    if (!layout || this.retry) return super.createRenderRoot();
+    const root = this.attachShadow({ mode: 'open' });
+    adoptStyles(root, [
+      unsafeCSS(consoleStyles),
+      ...layout.styles,
+      reducedMotionStyles,
+    ]);
+    return root;
+  }
+
   focusHeading(): void {
     const heading = this.renderRoot.querySelector('h1');
     if (heading) focusConsoleHeading(heading);
   }
 
   render(): unknown {
+    if (this.shape.pending && !this.retry)
+      return html`<section aria-busy="true">
+        ${this.shape.pending.content}
+      </section>`;
     const { heading, state, action, tabs, filters, columns, tools, more } =
       this.shape;
     const current = this.shape.current ?? heading;

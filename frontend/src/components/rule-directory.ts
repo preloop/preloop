@@ -1,3 +1,9 @@
+import {
+  directoryColumns,
+  rulesTabs,
+  ruleDirectoryLayout,
+} from './tools-route';
+import './policy-proposals';
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
@@ -8,7 +14,6 @@ import {
 } from '../api';
 import { hasCapability } from '../capabilities';
 import type { ConsoleSession } from '../console-session';
-import { pressConsoleLink } from '../console-transition';
 import { Router } from '../router';
 import { hasPermission } from '../permissions';
 import { formatRelativeTime } from '../utils/date';
@@ -79,21 +84,8 @@ const columns: Record<Kind, ConsoleColumn[]> = {
     { label: 'Order', sort: 'order', numeric: true },
     { label: 'Last match' },
   ],
-  workflows: [
-    { label: 'Workflow', sort: 'name' },
-    { label: 'State', sort: 'state' },
-    { label: 'Who decides', sort: 'reviewers' },
-    { label: 'Where', sort: 'channel' },
-    { label: 'If unanswered', sort: 'timeout' },
-    { label: 'Used by', sort: 'used', numeric: true },
-  ],
-  native: [
-    { label: 'Tool', sort: 'name' },
-    { label: 'Mode', sort: 'state' },
-    { label: 'Agent kind' },
-    { label: 'Rule' },
-    { label: 'Workflow' },
-  ],
+  workflows: directoryColumns.workflows,
+  native: directoryColumns.native,
 };
 const nativeFilters: Record<string, string> = {
   with_rules: 'With rules',
@@ -118,33 +110,14 @@ const result = (action: Action): string =>
 export class RuleDirectory extends LitElement {
   static styles = [
     ...ruleStyles,
+    ruleDirectoryLayout,
     css`
-      .bar .search {
-        width: clamp(12rem, 23vw, 22rem);
-      }
-      .bar .more {
-        width: 11rem;
-      }
-      .bar .fine {
-        width: 10rem;
-      }
       .surface h2 {
         margin: 0;
       }
       tool-directory-list[label='Rules'] {
         --console-columns: minmax(0, 2.6fr) minmax(0, 0.75fr) minmax(0, 1.8fr)
           minmax(0, 1fr) minmax(0, 1.55fr) 4.5rem 7rem 5rem;
-      }
-      tool-directory-list[label='Approval workflows'] {
-        --console-columns: minmax(0, 2fr) minmax(0, 1.15fr) minmax(0, 1.7fr)
-          minmax(0, 1.35fr) minmax(0, 1.65fr) 6rem 5rem;
-      }
-      .count {
-        display: inline-flex;
-        align-items: center;
-        justify-content: flex-end;
-        min-height: var(--target);
-        width: 6rem;
       }
       .count sl-skeleton {
         width: 100%;
@@ -170,19 +143,6 @@ export class RuleDirectory extends LitElement {
       }
       .actions sl-button {
         max-width: 100%;
-      }
-      @media (max-width: 767px) {
-        .bar .search,
-        .bar .more,
-        .bar .fine {
-          width: 100%;
-        }
-        .bar .count {
-          margin: 0;
-        }
-        nav {
-          gap: 0 var(--sl-spacing-medium);
-        }
       }
     `,
   ];
@@ -745,27 +705,7 @@ export class RuleDirectory extends LitElement {
   };
   private navigation(): unknown {
     if (this.native) return tabs('Native tools');
-    return html`<nav aria-label="Rules">
-      ${[
-        ['Rules', '/console/rules'],
-        ['Approval workflows', workflowPage],
-        ['Sensitive data', root + '/sensitive-data'],
-        ['Policy file', root + '/policy-file'],
-      ].map(([label, href]) =>
-        (
-          href === workflowPage
-            ? this.can('view_approvals')
-            : this.can('view_policies')
-        )
-          ? html`<a
-              href=${href}
-              @pointerdown=${pressConsoleLink}
-              aria-current=${label === this.heading ? 'page' : 'false'}
-              >${label}</a
-            >`
-          : nothing
-      )}
-    </nav>`;
+    return rulesTabs(this.heading, this.session.permissions);
   }
   private more(): unknown {
     if (this.workflows) return nothing;
