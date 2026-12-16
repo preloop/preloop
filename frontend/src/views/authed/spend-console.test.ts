@@ -334,6 +334,22 @@ describe('spend-console', () => {
     ).to.equal('agent');
   });
 
+  it('sorts from the narrow toggle as well as the header', async () => {
+    const element = await mount();
+    const toggle =
+      element.shadowRoot!.querySelector<HTMLButtonElement>(
+        'button.sort-toggle'
+      )!;
+    expect(toggle.textContent!.trim()).to.equal('Highest first');
+    toggle.click();
+    await element.updateComplete;
+    expect(toggle.textContent!.trim()).to.equal('A to Z');
+    expect(new URLSearchParams(location.search).get('sort')).to.equal('name');
+    expect(
+      calls('/cost/spend/groups').at(-1)!.searchParams.get('sort')
+    ).to.equal('name');
+  });
+
   it('restores the selection from the URL', async () => {
     history.replaceState(
       {},
@@ -397,7 +413,9 @@ describe('spend-console', () => {
     );
     expect(links).to.include('/console/runs/run-1');
     expect(links).to.include('/console/runs/run-1#cost');
-    expect(work.textContent).to.contain('1 retries');
+    expect(work.textContent!.replace(/\s+/g, ' ')).to.contain(
+      '3 requests · 1 retry'
+    );
     expect(calls('/cost/spend/work')[0].searchParams.get('key')).to.equal(
       'user-0'
     );
