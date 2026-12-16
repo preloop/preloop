@@ -17,6 +17,7 @@ from preloop.models import models
 from preloop.models.crud import console_inbox
 from preloop.models.db.session import get_db_session
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
+from preloop.plugins.base import get_plugin_manager
 from preloop.utils.permissions import members_have_full_access
 
 router = APIRouter()
@@ -97,6 +98,11 @@ def inbox_access(db: Session, user: models.User) -> console_inbox.InboxAccess:
         view_cost=can("view_cost"),
         manage_budgets=can("manage_budgets"),
         view_policies=can("view_policies"),
+        view_mcp_findings=(
+            get_plugin_manager().get_enabled_features()["features"].get("mcp_findings")
+            is True
+            and can("view_mcp_findings")
+        ),
     )
 
 

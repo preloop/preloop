@@ -140,6 +140,7 @@ class InboxAccess:
     private_approvals: bool = True
     view_owner_consent: bool = False
     decide_owner_consent: bool = False
+    view_mcp_findings: bool = False
 
 
 def _aware(value: datetime | None) -> datetime | None:

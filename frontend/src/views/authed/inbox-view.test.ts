@@ -290,7 +290,30 @@ describe('Inbox, the routed queue', () => {
     expect(root(view).textContent).not.to.contain('Nothing is waiting');
   });
 
-  it('offers the full approvals list from the Inbox', async () => {
+  it('labels capped matches without deriving totals from the visible page', async () => {
+    counts = {
+      ...counts,
+      waiting: 500,
+      partial: true,
+      by_kind: { failures: 500 },
+    };
+    pages = () => json({ items: [failure], next_cursor: null });
+    const view = await mount('/console/inbox', '?kind=failures');
+    await ready(view);
+    expect(root(view).querySelector('.state')!.textContent).to.include(
+      'At least 500'
+    );
+    expect(root(view).querySelector('.count')!.textContent).to.include(
+      '1 of at least 500'
+    );
+    expect(
+      requests.filter((url) => url.pathname.endsWith('/inbox/count'))
+    ).to.have.length(1);
+  });
+
+  it('offers the full approvals list even with nothing waiting', async () => {
+    counts = { waiting: 0, decided: 0, mine: 0, by_kind: {} };
+    pages = () => json({ items: [], next_cursor: null });
     const view = await mount();
     await ready(view);
     expect(
