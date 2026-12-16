@@ -452,7 +452,12 @@ export class SessionCaseView extends LitElement {
     if (read.hit) this.apply(read.hit.value);
     read.refresh.then(
       (row) => {
-        if (generation !== this.generation || reads.signal.aborted) return;
+        if (
+          generation !== this.generation ||
+          reads.signal.aborted ||
+          session.cache.disposed
+        )
+          return;
         this.apply(row);
       },
       (error: unknown) => {

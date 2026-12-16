@@ -442,6 +442,7 @@ class WebSocketManager:
         self.active_connections: Dict[str, WebSocket] = {}
         self.connection_accounts: Dict[str, str] = {}  # connection_id -> account_id
         self.approval_visibility: Dict[str, bool] = {}
+        self.approval_recipients: Dict[str, str] = {}
         # connection_id -> may see other people's presence (view_users)
         self.presence_visibility: Dict[str, bool] = {}
         # connection_id -> authenticated user id, for the own-row exception
@@ -697,6 +698,7 @@ class WebSocketManager:
         if connection_id in self.connection_accounts:
             del self.connection_accounts[connection_id]
         self.approval_visibility.pop(connection_id, None)
+        self.approval_recipients.pop(connection_id, None)
         self.presence_visibility.pop(connection_id, None)
         self.connection_users.pop(connection_id, None)
         self.connection_topics.pop(connection_id, None)
@@ -808,10 +810,16 @@ class WebSocketManager:
                 conn_account = self.connection_accounts.get(connection_id)
                 if conn_account != account_id:
                     continue
-            if topic == "approvals" and not self.approval_visibility.get(
-                connection_id, False
-            ):
-                continue
+            if topic == "approvals":
+                if not self.approval_visibility.get(connection_id, False):
+                    continue
+                owner = data.get("consent_owner_id")
+                if owner is not None or data.get("tool_name") == "owner_consent":
+                    if (
+                        not owner
+                        or self.approval_recipients.get(connection_id) != owner
+                    ):
+                        continue
             if topic == ACCOUNT_TOPIC_PRESENCE and not self._accepts_presence(
                 connection_id, data
             ):

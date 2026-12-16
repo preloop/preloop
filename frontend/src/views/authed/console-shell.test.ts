@@ -124,6 +124,29 @@ describe('ConsoleShell', () => {
     invalidateApiCaches();
   });
 
+  it('clears the document title synchronously when replacing the identity', async () => {
+    const el = await fixture<ConsoleShell>(
+      html`<console-shell></console-shell>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('console-header'));
+    const previous = document.title;
+    try {
+      document.title = 'Session label';
+      window.dispatchEvent(
+        new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
+      );
+      expect(document.title).to.equal('Session label');
+      window.dispatchEvent(new Event('auth-change'));
+      expect(document.title).to.equal('Console · Preloop');
+      document.title = 'Another session';
+      localStorage.removeItem('accessToken');
+      window.dispatchEvent(new Event('auth-change'));
+      expect(document.title).to.equal('Console · Preloop');
+    } finally {
+      document.title = previous;
+    }
+  });
+
   it('gives Overview sole ownership of Attention and restores header links elsewhere', async () => {
     const el = await fixture<ConsoleShell>(
       html`<console-shell></console-shell>`

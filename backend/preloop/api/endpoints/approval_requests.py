@@ -318,6 +318,26 @@ def check_global_approval_permission(
     ensure_permission_in_oss(db, current_user, permission)
 
 
+def _consent_viewer(user: User) -> uuid.UUID | None:
+    """Only a human credential may read requests bound to this membership."""
+    return None if _managed_execution_credential(user) else user.id
+
+
+def _visible_request(
+    db: Session, request_id: uuid.UUID, current_user: User
+) -> ApprovalRequest:
+    """Check the account and binding before recording views or reading details."""
+    row = crud_approval_request.get_visible(
+        db,
+        request_id=request_id,
+        account_id=current_user.account_id,
+        viewer_id=_consent_viewer(current_user),
+    )
+    if row is None:
+        raise HTTPException(404, "Approval request not found")
+    return row
+
+
 def _check_approval_permission(
     permission: str,
     *,
@@ -523,17 +543,19 @@ def get_approval_request_stats(
 ) -> ApprovalRequestStats:
     """Counts by status, human approval inputs and mean response time.
 
-    Computed over every request of the account, so the page no longer has
-    to load the whole history to count it.
+    Computed over the requests visible to this viewer in the account,
+    before paging.
     """
     ensure_permission_in_oss(db, current_user, "view_approvals")
     crud_approval_request.expire_stale_pending(db, account_id=current_user.account_id)
     return ApprovalRequestStats(
         **crud_approval_request.stats_by_account(
-            db, account_id=current_user.account_id
+            db,
+            account_id=current_user.account_id,
+            viewer_id=_consent_viewer(current_user),
         ),
         chat_delivery_failures=crud_approval_request.pending_chat_failures(
-            db, current_user.account_id
+            db, current_user.account_id, viewer_id=_consent_viewer(current_user)
         ),
     )
 
@@ -606,13 +628,7 @@ def get_approval_request(
     Raises:
         HTTPException: If request not found or unauthorized
     """
-    # Use CRUD layer with account_id filtering
-    approval_request = crud_approval_request.get(
-        db, id=str(request_id), account_id=current_user.account_id
-    )
-
-    if not approval_request:
-        raise HTTPException(status_code=404, detail="Approval request not found")
+    approval_request = _visible_request(db, request_id, current_user)
 
     # Track who opened the request (one timeline entry per viewer).
     _record_viewed_event(db, approval_request, current_user.id)
@@ -655,11 +671,7 @@ def get_approval_original_args(
     from preloop.models.crud import crud_chat
     from preloop.services.approval_review import pending_original
 
-    approval_request = crud_approval_request.get(
-        db, id=str(request_id), account_id=current_user.account_id
-    )
-    if not approval_request:
-        raise HTTPException(status_code=404, detail="Approval request not found")
+    approval_request = _visible_request(db, request_id, current_user)
     if not crud_chat.eligible_approver(db, current_user, request_id):
         raise HTTPException(404, "No original arguments are available for this request")
     require_decision_credential(db, current_user, approval_request)
@@ -697,11 +709,7 @@ def get_approval_request_history(
     Raises:
         HTTPException: If request not found or unauthorized
     """
-    approval_request = crud_approval_request.get(
-        db, id=str(request_id), account_id=current_user.account_id
-    )
-    if not approval_request:
-        raise HTTPException(status_code=404, detail="Approval request not found")
+    approval_request = _visible_request(db, request_id, current_user)
 
     events = crud_approval_event.get_by_request(
         db, approval_request_id=approval_request.id
@@ -927,6 +935,7 @@ def list_approval_requests(
     # from another account yields no rows rather than that account's approvals.
     filters: dict[str, Any] = {
         "account_id": current_user.account_id,
+        "viewer_id": _consent_viewer(current_user),
         "execution_id": execution_id,
         "status": status,
         "runtime_session_id": runtime_session_id,
@@ -1547,11 +1556,7 @@ def get_pending_approval_route(
     db: Session = Depends(get_db_session),
 ) -> ApprovalReadiness:
     """Read the request's current workflow, including a completed escalation."""
-    row = crud_approval_request.get(
-        db, id=str(request_id), account_id=current_user.account_id
-    )
-    if row is None:
-        raise HTTPException(404, "Approval request not found")
+    row = _visible_request(db, request_id, current_user)
     account = crud_account.get(db, id=current_user.account_id)
     workflow = crud_approval_workflow.get(
         db, id=row.approval_workflow_id, account_id=str(current_user.account_id)

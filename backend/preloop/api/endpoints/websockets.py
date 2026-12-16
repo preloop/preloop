@@ -17,6 +17,7 @@ from nats.aio.msg import Msg
 
 from preloop.api.auth.jwt import get_user_from_token_if_valid_sync
 from preloop.api.auth.key_scopes import api_key_allowed_on_channel
+from preloop.api.managed_credentials import is_managed_execution_credential
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.models.db.session import (
     _safe_close_db_session,
@@ -156,12 +157,15 @@ async def _run_execution_command(
 async def _set_approval_visibility(connection_id: str, user: models.User) -> None:
     """Fail closed before sending any approval payload, including legacy sockets."""
     manager.approval_visibility[connection_id] = False
+    manager.approval_recipients.pop(connection_id, None)
 
     def check(db: Session) -> bool:
         return _approval_visibility(current_user=user, db=db)
 
     try:
         manager.approval_visibility[connection_id] = await run_db_async(check)
+        if not is_managed_execution_credential(user):
+            manager.approval_recipients[connection_id] = str(user.id)
     except HTTPException as exc:
         if exc.status_code != 403:
             logger.warning("Approval websocket authorization unavailable")

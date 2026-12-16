@@ -50,6 +50,7 @@ import {
 import { debugLog } from '../utils/debug';
 import { isNewConsole } from '../utils/console-preferences';
 import { readInboxCounts } from '../console-inbox-item';
+import { currentConsoleSession } from '../console-session';
 import { showToast } from './confirm-dialog';
 
 /** The sentence for a failed bell decision: the server's words when it sent any. */
@@ -73,6 +74,7 @@ export const PENDING_APPROVALS_EVENT = 'preloop-pending-approvals';
 export const INITIAL_LIVE_COUNTS_FALLBACK_MS = 3000;
 
 interface UserDetails {
+  account_id: string;
   username: string;
   email: string;
   full_name?: string | null;
@@ -223,6 +225,7 @@ export class ConsoleHeader extends LitElement {
       this.runsRequest++;
       this._attentionSummary = null;
       this.resolvedApprovals.clear();
+      this.closeApprovalNotifications();
       this._user = null;
       this._userNotifications = [];
       this.notificationPage = 0;
@@ -355,6 +358,17 @@ export class ConsoleHeader extends LitElement {
   // Track notification IDs to prevent duplicates
   private shownExecutionNotifications: Set<string> = new Set();
   private shownApprovalNotifications = new Map<string, Notification>();
+  private resolvedNotifications = new Set<Notification>();
+
+  private closeApprovalNotifications(): void {
+    for (const notice of this.shownApprovalNotifications.values()) {
+      notice.onclick = null;
+      notice.close();
+    }
+    this.shownApprovalNotifications.clear();
+    for (const notice of this.resolvedNotifications) notice.close();
+    this.resolvedNotifications.clear();
+  }
 
   /**
    * Approvals known to be resolved, each stamped with the number of pending
@@ -875,6 +889,7 @@ export class ConsoleHeader extends LitElement {
   disconnectedCallback() {
     this.cancelCount();
     this.closeReview();
+    this.closeApprovalNotifications();
     super.disconnectedCallback();
     this.userRequestVersion += 1;
     this.runnerNoticeGeneration += 1;
@@ -1285,6 +1300,11 @@ export class ConsoleHeader extends LitElement {
       'approvals',
       (message) => {
         if (this.newFrame && !this.inboxScope) return;
+        const account =
+          currentConsoleSession()?.cache.scope.account ??
+          this._user?.account_id;
+        if (message.account_id != null && message.account_id !== account)
+          return;
         debugLog('Console header received approval update:', message);
         // An event can affect any page, including a request never in the bell.
         if (this.newFrame) this.schedulePendingApprovalsRefresh();
@@ -1604,8 +1624,11 @@ export class ConsoleHeader extends LitElement {
         notification.close();
       };
 
-      // Auto-close after 8 seconds
-      setTimeout(() => notification.close(), 8000);
+      this.resolvedNotifications.add(notification);
+      setTimeout(() => {
+        if (this.resolvedNotifications.delete(notification))
+          notification.close();
+      }, 8000);
     } catch (error) {
       console.error('Failed to show approval resolved notification:', error);
     }
