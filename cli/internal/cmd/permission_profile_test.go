@@ -56,7 +56,7 @@ func TestPermissionHookCredentialFile(t *testing.T) {
 	path := filepath.Join(home, "selected.json")
 	write := func(c permissionHookCredential) {
 		b, _ := json.Marshal(c)
-		if err := os.WriteFile(path, b, 0600); err != nil {
+		if err := writePrivateHookFile(path, b); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -117,7 +117,7 @@ func TestProfileNoteSurvivesTokenRotation(t *testing.T) {
 	path := filepath.Join(home, "profile.json")
 	route := func(token string) permissionRoute {
 		b, _ := json.Marshal(permissionHookCredential{Token: token, Source: permissionSourceCodexCLI, BaseURL: "https://localhost"})
-		if err := os.WriteFile(path, b, 0600); err != nil {
+		if err := writePrivateHookFile(path, b); err != nil {
 			t.Fatal(err)
 		}
 		r, err := pinnedPermissionRoute(path, permissionSourceCodexCLI)
