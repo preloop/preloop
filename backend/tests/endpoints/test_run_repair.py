@@ -471,10 +471,12 @@ def test_repair_rechecks_remote_target_before_saving(
 
         config = crud_tool_configuration.create(
             db_session,
-            config_in=schemas.ToolConfigurationCreate(
-                account_id=str(test_user.account_id),
-                tool_name="update_pull_request",
-                tool_source="builtin",
+            config_in=schemas.ToolConfigurationCreate.model_validate(
+                {
+                    "account_id": str(test_user.account_id),
+                    "tool_name": "update_pull_request",
+                    "tool_source": "builtin",
+                }
             ),
         )
         crud_tool_access_rule.create(
@@ -583,7 +585,8 @@ async def test_metadata_only_adapters_read_no_comments_or_diff() -> None:
     from preloop.sync.trackers.gitlab import GitLabTracker
 
     sha = "a" * 40
-    github = SimpleNamespace(
+    github = MagicMock(
+        spec=GitHubTracker,
         connection_details={"owner": "example", "repo": "api"},
         _request=AsyncMock(
             return_value={

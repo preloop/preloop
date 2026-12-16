@@ -639,10 +639,12 @@ def test_setup_uses_gateway_denial_and_rechecks_role(
         )
     config = crud_tool_configuration.create(
         db_session,
-        config_in=schemas.ToolConfigurationCreate(
-            account_id=str(test_user.account_id),
-            tool_name="update_pull_request",
-            tool_source="builtin",
+        config_in=schemas.ToolConfigurationCreate.model_validate(
+            {
+                "account_id": str(test_user.account_id),
+                "tool_name": "update_pull_request",
+                "tool_source": "builtin",
+            }
         ),
     )
     crud_tool_access_rule.create(
