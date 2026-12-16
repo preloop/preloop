@@ -2,8 +2,8 @@ import { compilePath, normalizePath } from './router';
 import type { Route, RouterLocation, RouterCommands } from './router';
 import type { CapabilityRoute } from './lazy-routes';
 import type { Capability } from './capabilities';
-import { isNewConsole } from './utils/console-preferences';
-import { runtimeSessionPathRedirect } from './utils/runtime-session-route';
+import { consoleSwitchState, isNewConsole } from './utils/console-preferences';
+import { legacySessionReader } from './utils/runtime-session-route';
 
 /**
  * One page of today's console at its path in the new navigation.
@@ -439,16 +439,22 @@ export function consoleHref(href: string): string {
 function redirectAliases(): Route[] {
   return [
     {
-      // Select the session in the existing reader, keeping its position.
+      // The session case. With the new console off it hands the address to
+      // today's reader, keeping the position and the fragment.
       path: 'sessions/:sessionId',
+      component: 'session-case-view',
+      // Redirect at once only when the person's choice is known to be the
+      // old frame. On a cold load the case waits for the choice itself.
       action: (context: RouterLocation, commands: RouterCommands) =>
-        commands.redirect(
-          runtimeSessionPathRedirect(
-            String(context.params.sessionId),
-            context.search,
-            context.hash
-          )
-        ),
+        isNewConsole() || consoleSwitchState() === 'hidden'
+          ? undefined
+          : commands.redirect(
+              legacySessionReader(
+                String(context.params.sessionId),
+                context.search,
+                context.hash
+              )
+            ),
     },
   ];
 }

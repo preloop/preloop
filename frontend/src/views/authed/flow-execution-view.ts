@@ -1,3 +1,6 @@
+import { runtimeSessionPathRedirect } from '../../utils/runtime-session-route';
+import { openSessionWindow, sessionHref } from '../../utils/session-window';
+import { currentConsoleSession } from '../../console-session';
 import { isNewConsole } from '../../utils/console-preferences';
 import '../../components/work-case';
 import type { CaseStep, CaseTab, ChipTone } from '../../components/work-case';
@@ -4466,10 +4469,10 @@ ${execution.resolved_input_prompt}</pre>
           ${
             this.canViewSessions && session.runtime_session_id
               ? html`<a
-                  class="strip-link"
-                  href=${consoleHref('/console/runtime-sessions?sessionId=' + encodeURIComponent(session.runtime_session_id))}
-                  >${shortenIdentifier(id)}</a
-                >`
+                    class="strip-link"
+                    href=${runtimeSessionPathRedirect(session.runtime_session_id)}
+                    >${shortenIdentifier(id)}</a
+                  >${this.sessionWindowLink(session.runtime_session_id, id)}`
               : shortenIdentifier(id)
           }
           <span class="strip-note"
@@ -4993,6 +4996,22 @@ ${execution.resolved_input_prompt}</pre>
     } catch (error) {
       console.error('Failed to copy to clipboard:', error);
     }
+  }
+
+  /** Open in window beside a linked session, in the new console only. */
+  private sessionWindowLink(id: string, name: string) {
+    const frame = currentConsoleSession();
+    if (!frame?.enabled) return nothing;
+    return html` <a
+      class="strip-link"
+      data-session-window
+      href=${sessionHref(id, null, true)}
+      aria-label=${'Open session ' + shortenIdentifier(name) + ' in window'}
+      title="Open in window"
+      @click=${(event: MouseEvent) =>
+        openSessionWindow(event, frame.cache.scope.account, id)}
+      ><sl-icon name="window-plus" aria-hidden="true"></sl-icon
+    ></a>`;
   }
 
   render() {

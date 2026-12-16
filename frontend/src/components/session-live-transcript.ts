@@ -1,0 +1,601 @@
+/**
+ * Live, the session case's transcript.
+ *
+ * Reads a bounded window of turn summaries (50 at a time) from the session
+ * reader, never the whole history: the latest window on entry, or the window
+ * around a requested turn. Earlier turns load on request with the reader's
+ * position kept. New turns arrive through watermark deltas while the page is
+ * visible; a reset refetches the window.
+ *
+ * Following: at the bottom the transcript follows new turns. Scrolling up or
+ * focusing an older turn pauses it. New turns then only raise the unread
+ * count, and "Jump to latest" (or reaching the bottom) resumes. Arrivals never
+ * move the reader or take focus; completed replies are announced politely.
+ */
+import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
+import { customElement, property, state } from 'lit/decorators.js';
+import { repeat } from 'lit/directives/repeat.js';
+import '@shoelace-style/shoelace/dist/components/badge/badge.js';
+import '@shoelace-style/shoelace/dist/components/icon/icon.js';
+import consoleStyles from '../styles/console-styles.css?inline';
+import { currentConsoleSession } from '../console-session';
+import {
+  readSessionTurns,
+  SessionReadError,
+  type ReaderTurn,
+  type TurnPosition,
+  type TurnWindow,
+} from '../session-reader-api';
+
+/** How often a visible transcript asks for changed turns. */
+export const LIVE_POLL_MS = 4000;
+
+/** Turns kept mounted; older ones are dropped and reload on request. */
+export const MAX_MOUNTED_TURNS = 200;
+
+const DECISION_LABEL: Record<ReaderTurn['tools'][number]['decision'], string> =
+  {
+    allowed: 'Allowed',
+    held: 'Held',
+    denied: 'Denied',
+    unknown: 'Not decided yet',
+  };
+
+/** Decision chip; literal variants keep the chip palette reviewable. */
+function decisionChip(decision: ReaderTurn['tools'][number]['decision']) {
+  const label = DECISION_LABEL[decision];
+  if (decision === 'allowed')
+    return html`<sl-badge pill variant="success">${label}</sl-badge>`;
+  if (decision === 'held')
+    return html`<sl-badge pill variant="warning">${label}</sl-badge>`;
+  return html`<sl-badge pill variant="neutral">${label}</sl-badge>`;
+}
+
+/** "10:24:01 · example-model · 46 tokens", naming what is missing. */
+export function turnFacts(turn: ReaderTurn): string {
+  const time = new Date(turn.timestamp).toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+  const metered =
+    turn.estimated_cost !== null
+      ? 'est. $' + turn.estimated_cost.toFixed(4)
+      : turn.total_tokens !== null
+        ? turn.total_tokens.toLocaleString() + ' tokens'
+        : 'Not metered';
+  return [time, turn.model || 'Model not reported', metered].join(' · ');
+}
+
+/** Merge a delta into the window by id, keeping time order. */
+export function mergeTurns(
+  current: readonly ReaderTurn[],
+  changed: readonly ReaderTurn[]
+): { turns: ReaderTurn[]; added: number } {
+  const byId = new Map(current.map((turn) => [turn.id, turn]));
+  let added = 0;
+  for (const turn of changed) {
+    if (!byId.has(turn.id)) added++;
+    byId.set(turn.id, turn);
+  }
+  const turns = [...byId.values()].sort(
+    (a, b) =>
+      Date.parse(a.timestamp) - Date.parse(b.timestamp) ||
+      a.id.localeCompare(b.id)
+  );
+  return { turns, added };
+}
+
+@customElement('session-live-transcript')
+export class SessionLiveTranscript extends LitElement {
+  /** Runtime session id whose turns are read. */
+  @property() sessionId = '';
+  /** Open around this turn instead of at the latest reply. */
+  @property() turnId: string | null = null;
+  @property() agentName = '';
+  /** The case asks for Requests granularity; the transcript offers it. */
+  @property({ type: Boolean }) requests = false;
+
+  @state() private turns: ReaderTurn[] = [];
+  @state() private total = 0;
+  @state() private loading = true;
+  @state() private failed = false;
+  @state() private missingTurn = false;
+  @state() private following = true;
+  @state() private unread = 0;
+  @state() private nextBefore: string | null = null;
+  @state() private loadingEarlier = false;
+  @state() private announcement = '';
+
+  private watermark = 0;
+  /** Scrolls we made ourselves never change the follow state. */
+  private settling = false;
+  private timer: number | null = null;
+  private reads: AbortController | null = null;
+  private generation = 0;
+  private readonly onVisibility = (): void => {
+    if (document.visibilityState === 'visible') this.poll();
+    else this.stopPolling();
+  };
+
+  static styles = [
+    unsafeCSS(consoleStyles),
+    css`
+      :host {
+        display: block;
+        min-width: 0;
+      }
+      .bar {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 8px 0;
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+        border-bottom: var(--console-card-border);
+      }
+      .bar .grow {
+        flex: 1;
+      }
+      .bar button,
+      .jump {
+        font: inherit;
+        color: var(--sl-color-primary-600);
+        background: none;
+        border: none;
+        cursor: pointer;
+        min-height: 32px;
+        padding: 0 4px;
+      }
+      .scroller {
+        max-height: calc(100dvh - var(--session-chrome, 360px));
+        min-height: 240px;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        position: relative;
+      }
+      ol {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+      }
+      li.row {
+        padding: 12px 0;
+        border-bottom: var(--console-card-border);
+      }
+      li.row:focus-visible {
+        outline: 2px solid var(--sl-color-primary-600);
+        outline-offset: -2px;
+      }
+      .head {
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .who {
+        font-weight: 600;
+      }
+      .facts {
+        margin-left: auto;
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+        white-space: nowrap;
+      }
+      .text {
+        margin: 4px 0 0;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      .missing {
+        color: var(--console-meta-color);
+        font-style: italic;
+      }
+      .tool {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 6px;
+      }
+      .tool sl-icon {
+        color: var(--console-meta-color);
+      }
+      .jump {
+        position: sticky;
+        bottom: 8px;
+        margin-left: auto;
+        display: block;
+        background: var(--console-surface);
+        border: var(--console-card-border);
+        border-radius: 999px;
+        padding: 4px 12px;
+      }
+      .notice {
+        padding: 16px 0;
+        color: var(--console-meta-color);
+      }
+      .skeleton {
+        height: 44px;
+        margin: 12px 0;
+        border-radius: 6px;
+        background: var(--console-skeleton, rgba(127, 127, 127, 0.12));
+      }
+      .sr {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+      }
+      @media (max-width: 767px) {
+        .facts {
+          margin-left: 0;
+          width: 100%;
+          white-space: normal;
+        }
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        .bar button,
+        .jump {
+          min-height: 44px;
+        }
+      }
+    `,
+  ];
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    document.addEventListener('visibilitychange', this.onVisibility);
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    document.removeEventListener('visibilitychange', this.onVisibility);
+    this.stopPolling();
+    this.reads?.abort();
+  }
+
+  protected willUpdate(changed: Map<string, unknown>): void {
+    if (changed.has('sessionId') || changed.has('turnId')) void this.load();
+  }
+
+  private get scroller(): HTMLElement | null {
+    return this.renderRoot.querySelector('.scroller');
+  }
+
+  private target(): { runtime_session_id: string } {
+    return { runtime_session_id: this.sessionId };
+  }
+
+  /** The window on entry: cached first, then the server's answer. */
+  private async load(): Promise<void> {
+    if (!this.sessionId) return;
+    this.stopPolling();
+    this.reads?.abort();
+    const reads = new AbortController();
+    this.reads = reads;
+    const generation = ++this.generation;
+    this.failed = false;
+    if (this.turnId) this.missingTurn = false;
+    const position: TurnPosition | undefined = this.turnId
+      ? { around: this.turnId }
+      : undefined;
+    const cache = currentConsoleSession()?.cache;
+    const read = (signal: AbortSignal) =>
+      readSessionTurns(this.target(), position, signal);
+    let refresh: Promise<TurnWindow>;
+    if (cache && !cache.disposed && !position) {
+      const hit = cache.read<TurnWindow>(
+        { resource: 'session.turns', filters: { id: this.sessionId } },
+        read,
+        reads.signal
+      );
+      if (hit.hit) this.apply(hit.hit.value, true);
+      refresh = hit.refresh;
+    } else refresh = read(reads.signal);
+    try {
+      const window = await refresh;
+      if (generation !== this.generation) return;
+      this.apply(window, true);
+    } catch (error) {
+      if (generation !== this.generation || reads.signal.aborted) return;
+      if (
+        error instanceof SessionReadError &&
+        error.status === 404 &&
+        position
+      ) {
+        // A missing turn opens at the latest reply and says so.
+        this.missingTurn = true;
+        this.turnId = null;
+        return;
+      }
+      this.failed = true;
+      this.loading = false;
+    }
+  }
+
+  private apply(window: TurnWindow, replace: boolean): void {
+    this.turns = window.items.slice(-MAX_MOUNTED_TURNS);
+    this.total = window.total;
+    this.watermark = window.watermark;
+    this.nextBefore = window.next_before;
+    this.loading = false;
+    if (replace && this.turnId) this.following = false;
+    void this.updateComplete.then(() =>
+      this.settle(() => {
+        if (this.turnId) this.revealTurn(this.turnId);
+        else if (this.following) this.toBottom();
+      })
+    );
+    this.poll();
+  }
+
+  private revealTurn(id: string): void {
+    const row = this.renderRoot.querySelector<HTMLElement>(
+      `li[data-turn="${CSS.escape(id)}"]`
+    );
+    row?.scrollIntoView({ block: 'center' });
+  }
+
+  /** Run a programmatic scroll, ignoring the scroll events it causes. */
+  private settle(move: () => void): void {
+    this.settling = true;
+    move();
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        this.settling = false;
+      })
+    );
+  }
+
+  private toBottom(): void {
+    const scroller = this.scroller;
+    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+  }
+
+  private poll(): void {
+    this.stopPolling();
+    if (document.visibilityState !== 'visible' || !this.sessionId) return;
+    this.timer = window.setTimeout(() => void this.delta(), LIVE_POLL_MS);
+  }
+
+  private stopPolling(): void {
+    if (this.timer !== null) window.clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  /** Changed turns since the watermark; a reset refetches the window. */
+  public async delta(): Promise<void> {
+    const generation = this.generation;
+    try {
+      const window = await readSessionTurns(this.target(), {
+        changed_since: this.watermark,
+      });
+      if (generation !== this.generation) return;
+      if (window.reset) {
+        currentConsoleSession()?.cache.invalidate('session.turns');
+        await this.load();
+        return;
+      }
+      this.watermark = window.watermark;
+      this.total = window.total;
+      if (window.items.length) this.arrive(window.items);
+    } catch {
+      // Keep what is on screen; the next visible tick tries again.
+    }
+    if (generation === this.generation) this.poll();
+  }
+
+  /** New and updated turns: patch in place, never move the reader. */
+  public arrive(items: readonly ReaderTurn[]): void {
+    const { turns, added } = mergeTurns(this.turns, items);
+    this.turns = turns.slice(-MAX_MOUNTED_TURNS);
+    const replies = items.filter((turn) => turn.answer).length;
+    if (replies)
+      this.announcement =
+        replies === 1 ? 'A reply arrived.' : replies + ' replies arrived.';
+    if (this.following)
+      void this.updateComplete.then(() => this.settle(() => this.toBottom()));
+    else this.unread += added;
+  }
+
+  private async earlier(): Promise<void> {
+    if (!this.nextBefore || this.loadingEarlier) return;
+    this.loadingEarlier = true;
+    const scroller = this.scroller;
+    const before = scroller ? scroller.scrollHeight - scroller.scrollTop : 0;
+    try {
+      const window = await readSessionTurns(this.target(), {
+        before: this.nextBefore,
+      });
+      const { turns } = mergeTurns(this.turns, window.items);
+      // Keep the oldest page the reader asked for; drop the newest instead.
+      this.turns = turns.slice(0, MAX_MOUNTED_TURNS);
+      this.nextBefore = window.next_before;
+      await this.updateComplete;
+      // Compensate the prepended height so the reader stays where they were.
+      if (scroller)
+        this.settle(() => {
+          scroller.scrollTop = scroller.scrollHeight - before;
+        });
+    } catch {
+      this.failed = true;
+    } finally {
+      this.loadingEarlier = false;
+    }
+  }
+
+  private onScroll(): void {
+    const scroller = this.scroller;
+    if (!scroller || this.settling) return;
+    const atBottom =
+      scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 24;
+    if (atBottom && !this.following) {
+      this.following = true;
+      this.unread = 0;
+    } else if (!atBottom && this.following) this.following = false;
+  }
+
+  /** Resume following at the latest reply. */
+  public jumpToLatest(): void {
+    this.following = true;
+    this.unread = 0;
+    if (this.turnId) {
+      this.turnId = null;
+      return;
+    }
+    this.settle(() => this.toBottom());
+  }
+
+  private onKey(event: KeyboardEvent): void {
+    if (event.key === 'End' && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      this.jumpToLatest();
+    }
+  }
+
+  private renderTurn(turn: ReaderTurn): unknown {
+    return html`<li
+      class="row"
+      data-turn=${turn.id}
+      tabindex="-1"
+      @focusin=${() => {
+        this.following = false;
+      }}
+    >
+      ${
+        turn.prompt !== null
+          ? html`<div class="head">
+                <span class="who">Prompt</span>
+                <span class="facts">${turnFacts(turn)}</span>
+              </div>
+              <p class="text">${turn.prompt}</p>`
+          : nothing
+      }
+      ${turn.tools.map(
+        (tool) =>
+          html`<div class="tool">
+            <sl-icon name="wrench" aria-hidden="true"></sl-icon>
+            <span class="who">${tool.name ?? 'Tool call'}</span>
+            ${decisionChip(tool.decision)}
+          </div>`
+      )}
+      ${
+        turn.tool_count > turn.tools.length
+          ? html`<p class="text missing">
+              ${turn.tool_count - turn.tools.length} more tool calls in Requests
+            </p>`
+          : nothing
+      }
+      <div class="head" style="margin-top:6px">
+        <span class="who">${this.agentName || 'Agent'}</span>
+        ${turn.prompt === null ? html`<span class="facts">${turnFacts(turn)}</span>` : nothing}
+      </div>
+      ${
+        turn.answer !== null
+          ? html`<p class="text">${turn.answer}${turn.truncated ? '…' : ''}</p>`
+          : html`<p class="text missing">
+              Reply text was not captured for this turn.
+            </p>`
+      }
+    </li>`;
+  }
+
+  render(): unknown {
+    const count = this.total === 1 ? '1 turn' : this.total + ' turns';
+    return html`<div class="bar" @keydown=${this.onKey}>
+        <span class="grow">${this.loading ? '' : count}</span>
+        <span data-testid="follow-state"
+          >${this.following ? 'Following live' : 'Paused'}</span
+        >
+        ${
+          this.nextBefore
+            ? html`<button
+                type="button"
+                data-testid="earlier-turns"
+                ?disabled=${this.loadingEarlier}
+                @click=${() => void this.earlier()}
+              >
+                Earlier turns
+              </button>`
+            : nothing
+        }
+        <button
+          type="button"
+          data-testid="follow-toggle"
+          aria-pressed=${String(!this.following)}
+          @click=${() =>
+            this.following ? (this.following = false) : this.jumpToLatest()}
+        >
+          ${this.following ? 'Pause follow' : 'Follow live'}
+        </button>
+        <slot name="tools"></slot>
+      </div>
+      ${
+        this.missingTurn
+          ? html`<p class="notice" role="status">
+              That turn is no longer retained. Showing the latest reply.
+            </p>`
+          : nothing
+      }
+      <div
+        class="scroller"
+        tabindex="0"
+        role="log"
+        aria-label="Transcript"
+        aria-busy=${String(this.loading)}
+        @scroll=${this.onScroll}
+        @keydown=${this.onKey}
+      >
+        ${
+          this.loading && !this.turns.length
+            ? [0, 1, 2, 3].map(
+                () => html`<div class="skeleton" data-skeleton-row></div>`
+              )
+            : this.failed && !this.turns.length
+              ? html`<p class="notice" role="alert">
+                  Updates stopped. Showing the last received turn.
+                  <button
+                    type="button"
+                    class="jump"
+                    @click=${() => void this.load()}
+                  >
+                    Retry
+                  </button>
+                </p>`
+              : !this.turns.length
+                ? html`<p class="notice">
+                    This session has no recorded turns yet.
+                  </p>`
+                : html`<ol>
+                    ${repeat(
+                      this.turns,
+                      (turn) => turn.id,
+                      (turn) => this.renderTurn(turn)
+                    )}
+                  </ol>`
+        }
+        ${
+          !this.following
+            ? html`<button
+                type="button"
+                class="jump"
+                data-testid="jump-latest"
+                @click=${() => this.jumpToLatest()}
+              >
+                Jump to latest${this.unread ? ' · ' + this.unread + ' new' : ''}
+              </button>`
+            : nothing
+        }
+      </div>
+      <span class="sr" role="status" aria-live="polite"
+        >${this.announcement}</span
+      >`;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'session-live-transcript': SessionLiveTranscript;
+  }
+}

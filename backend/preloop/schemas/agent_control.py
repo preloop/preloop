@@ -56,6 +56,10 @@ class AgentControlSendMessageRequest(BaseModel):
 
     #: Alias of ``target_session_id`` used by the remote control contract.
     runtime_session_id: Optional[UUID] = None
+    #: Chosen by the client before it sends. A retry with the same id returns
+    #: the first receipt instead of a second prompt; a different message or
+    #: target under the same id is a conflict.
+    client_request_id: Optional[UUID] = None
 
     @model_validator(mode="after")
     def validate_session_target(self) -> "AgentControlSendMessageRequest":
@@ -152,6 +156,8 @@ class AgentControlCommandResponse(BaseModel):
     queue_position: Optional[int] = None
     #: Why the agent is offline, when the prompt waits for a reconnect.
     control_offline_reason: Optional[str] = None
+    #: True when this answers a retry of an already admitted client request.
+    deduplicated: bool = False
 
 
 AgentControlDeliveryState = Literal[

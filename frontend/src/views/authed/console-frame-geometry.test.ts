@@ -945,7 +945,32 @@ describe('console frame in the shell', () => {
     expect(matches).to.have.length(2);
     expect(matches[0].textContent).not.to.equal(matches[1].textContent);
     expect(root.textContent).not.to.contain('No matches.');
-    find.close();
+    const link = root.querySelector<HTMLAnchorElement>('.session-window')!;
+    const id = new URL(link.href).pathname.split('/').pop();
+    expect(id).to.match(/^session-(first|second)$/);
+    expect(find.account).not.to.equal('');
+    const popup = sinon.stub(window, 'open').returns(null);
+    try {
+      const focus = sinon.spy();
+      const media = sinon
+        .stub(window, 'matchMedia')
+        .returns({ matches: false } as MediaQueryList);
+      try {
+        popup.returns({ focus, closed: true } as unknown as Window);
+        link.click();
+        expect(popup.firstCall.args.slice(0, 2)).to.eql([
+          '/console/sessions/' + id + '?window=1&mode=live',
+          'preloop-session-' + find.account + '-' + id,
+        ]);
+        expect(focus.calledOnce).to.equal(true);
+        expect(find.isOpen).to.equal(false);
+      } finally {
+        media.restore();
+      }
+    } finally {
+      popup.restore();
+      find.close();
+    }
   });
 
   it('limits Find to scoped session titles and cancels reads on permission changes', async () => {
@@ -989,8 +1014,8 @@ describe('console frame in the shell', () => {
     expect(links()[1].textContent).to.contain('Session · Checks · ');
     expect(links()[1].textContent).to.contain(' · Idle');
     expect(links().map((row) => row.dataset.href)).to.eql([
-      '/console/sessions?sessionId=thread-2',
-      '/console/sessions?sessionId=runtime-1',
+      '/console/flow-conversations/2/talk',
+      '/console/sessions/runtime-1?mode=live',
     ]);
     expect(JSON.parse(sessions.firstCall.args[1].body)).to.include({
       query: 'build',

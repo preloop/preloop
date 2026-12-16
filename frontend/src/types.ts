@@ -983,6 +983,8 @@ export interface AgentControlCommandRequest {
   spawn_worktree?: boolean;
   /** Uploaded attachment ids sent with this prompt. */
   attachment_ids?: string[];
+  /** Chosen before sending; a retry under the same id is deduplicated. */
+  client_request_id?: string;
 }
 
 export interface AgentControlVoiceTranscriptRequest {
@@ -995,6 +997,8 @@ export interface AgentControlVoiceTranscriptRequest {
 }
 
 export interface AgentControlCommandResponse {
+  /** The server answered a retry with the first receipt. */
+  deduplicated?: boolean;
   id?: string;
   command_id?: string;
   status?: string;

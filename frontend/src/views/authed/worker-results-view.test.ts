@@ -59,14 +59,11 @@ describe('Worker results', () => {
   });
 
   it('selects only the requested unregistered child, never a sibling or another parent', async () => {
+    // One worker by spawn id: the server never returns a sibling, and the
+    // view still checks the parent before showing it.
     const fetch = sinon
       .stub(window, 'fetch')
-      .callsFake(async () =>
-        Response.json([
-          { ...child, id: 'parent', spawn_id: 'other', outcome: null },
-          child,
-        ])
-      );
+      .callsFake(async () => Response.json(child));
     const view = await fixture<WorkerResultsView>(
       html`<worker-results-view
         sessionId="parent"
@@ -76,7 +73,7 @@ describe('Worker results', () => {
     const root = view.shadowRoot!;
     await waitUntil(() => !!root.querySelector('article'));
     expect(String(fetch.firstCall.args[0])).to.equal(
-      '/api/v1/runtime-sessions/parent/tree'
+      '/api/v1/runtime-sessions/workers/spawns/run'
     );
     expect(root.textContent).to.include('Which branch?');
     view.sessionId = 'another';

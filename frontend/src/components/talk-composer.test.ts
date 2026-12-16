@@ -750,6 +750,67 @@ describe('talk-composer per-session routing', () => {
     expect(buttons(el)).to.not.include('Interrupt');
     expect(buttons(el)).to.not.include('Release');
   });
+
+  it('binds one client request id at Enter and resends it on Retry', async () => {
+    let fail = true;
+    fetchStub.callsFake(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/control') && url.includes('/runtime-sessions/'))
+        return json({
+          ...terminalControl(),
+          mode: 'command',
+          reason_code: null,
+        });
+      if (url.endsWith('/control/prompts')) {
+        if (fail) return json({ detail: 'Delivery unknown' }, 503);
+        return json({ status: 'delivered', published: true, command_id: 'c1' });
+      }
+      return new Response('', { status: 200 });
+    });
+    const el = await mountRouted();
+    await type(el, 'retry me');
+    await waitUntil(() => el.pendingMessages[0]?.state === 'failed');
+    fail = false;
+    await el.retry(el.pendingMessages[0].id);
+    await waitUntil(() => el.pendingMessages[0]?.state === 'sent');
+    const ids = promptCalls().map(
+      (call) => JSON.parse(String(call.args[1].body)).client_request_id
+    );
+    expect(ids).to.have.length(2);
+    expect(ids[0]).to.match(/^[\da-f]{8}-[\da-f]{4}-4/);
+    expect(ids[1]).to.equal(ids[0]);
+  });
+
+  it('docked under a case: no Stop or Release in the row, and acknowledged release is reported', async () => {
+    route({ ...terminalControl(), mode: 'command', reason_code: null });
+    const el = await fixture<TalkComposer>(
+      html`<talk-composer
+        docked
+        .agent=${agent({
+          control_capabilities: ['send_text_prompt', 'release'],
+          supports_interrupt: true,
+        } as Partial<ManagedAgentSummary>)}
+        sessionId="sess-1"
+      ></talk-composer>`
+    );
+    await waitUntil(() =>
+      el.shadowRoot!.querySelector('[data-testid="composer-mode"]')
+    );
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="composer-stop"]')
+    ).to.equal(null);
+    expect(buttons(el)).not.to.include('Release');
+    const changes: string[] = [];
+    el.addEventListener('talk-control-changed', (event) =>
+      changes.push((event as CustomEvent).detail.kind)
+    );
+    expect(await el.release()).to.equal(true);
+    expect(changes).to.deep.equal(['release']);
+    fetchStub.callsFake(async () => json({ detail: 'Release failed' }, 500));
+    expect(await el.release()).to.equal(false);
+    expect(el.lastControlError).to.be.a('string');
+    expect(changes).to.deep.equal(['release']);
+  });
 });
 
 describe('talk-composer keyboard and slash commands', () => {

@@ -1518,7 +1518,10 @@ export class ConsoleShell extends LitElement {
     )
       return;
     const find = (root: Element | DocumentFragment): HTMLElement | null => {
-      if (root instanceof Element && root.tagName === 'VIEW-HEADER') {
+      if (
+        root instanceof Element &&
+        (root.tagName === 'VIEW-HEADER' || root.tagName === 'WORK-CASE')
+      ) {
         return root.shadowRoot?.querySelector<HTMLElement>('h1') ?? null;
       }
       for (const child of root.children) {
@@ -1585,7 +1588,7 @@ export class ConsoleShell extends LitElement {
       void reader.focusSelectedDetail();
       return;
     }
-    if (path !== this._lastNavigationPath) {
+    if (path !== this._lastNavigationPath || fromFind) {
       this._lastNavigationPath = path;
       this._pendingFocusPath = path;
       void this._focusNewView();
@@ -2501,6 +2504,7 @@ export class ConsoleShell extends LitElement {
       </button>
       <console-find-dialog
         slot="find"
+        .account=${currentConsoleSession()?.cache.scope.account ?? ''}
         @find-open=${(event: CustomEvent<string>) => {
           this._findTarget = event.detail;
         }}

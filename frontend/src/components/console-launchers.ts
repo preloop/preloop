@@ -12,7 +12,7 @@ import {
 } from '../services/action-catalogue';
 import type { SessionReads } from '../session-reader-data';
 import { consolePage } from './console-page';
-import { runtimeSessionPathRedirect } from '../utils/runtime-session-route';
+import { openSessionWindow, sessionHref } from '../utils/session-window';
 import type { Membership } from '../hierarchy-api';
 import type { NavAccess, NavEntry } from './console-navigation';
 
@@ -77,6 +77,7 @@ export interface FindResult {
   detail: string;
   icon: string;
   href: string;
+  runtimeSessionId?: string;
   /** Leading phrases that select an action (`invite`). */
   phrases?: readonly string[];
   /** Other authorized names, e.g. a person's username. */
@@ -569,9 +570,11 @@ export async function searchSessions(
     }).fresh;
     const matches = page.items.flatMap((row) => {
       const href = row.runtime_session_id
-        ? runtimeSessionPathRedirect(row.runtime_session_id)
+        ? sessionHref(row.runtime_session_id)
         : row.conversation_id &&
-          runtimeSessionPathRedirect('thread-' + row.conversation_id);
+          '/console/flow-conversations/' +
+            encodeURIComponent(row.conversation_id) +
+            '/talk';
       if (!href) return [];
       const date = new Date(row.last_activity_at || row.started_at);
       const time = Number.isFinite(date.valueOf())
@@ -595,6 +598,7 @@ export async function searchSessions(
         {
           kind: 'object' as const,
           id: 'session:' + row.id,
+          runtimeSessionId: row.runtime_session_id || undefined,
           label: row.display_title,
           detail,
           aliases: row.agent_name ? [row.agent_name] : [],
@@ -820,6 +824,7 @@ export class ConsoleFindDialog extends LitElement {
   @property({ attribute: false }) actions: FindResult[] = [];
   /** Server name search for this person, or none. */
   @property({ attribute: false }) search: ObjectSearch | null = null;
+  @property() account = '';
   /** Account and identity; a change drops matches of the previous one. */
   @property() scope = '';
 
@@ -965,6 +970,7 @@ export class ConsoleFindDialog extends LitElement {
         :host {
           width: auto;
         }
+        .session-window,
         .trigger {
           display: none;
         }
@@ -1213,6 +1219,7 @@ export class ConsoleFindDialog extends LitElement {
       : [];
     const flat = this._flat(groups);
     const active = flat[Math.min(this._active, flat.length - 1)];
+    const sessionId = active?.runtimeSessionId;
     const hasQuery = !!normalizeFindText(this._query);
     let index = 0;
     const listId = `${this._uid}-list`;
@@ -1365,6 +1372,31 @@ export class ConsoleFindDialog extends LitElement {
                   >
                     Cancel
                   </button>
+                  ${
+                    sessionId && this.account
+                      ? html`<a
+                          class="button session-window"
+                          href=${sessionHref(sessionId)}
+                          @click=${(event: MouseEvent) => {
+                            const outcome = openSessionWindow(
+                              event,
+                              this.account,
+                              sessionId
+                            );
+                            if (outcome === 'window' || outcome === 'tab')
+                              this.close();
+                            else if (
+                              outcome === 'link' ||
+                              outcome === 'narrow'
+                            ) {
+                              event.preventDefault();
+                              this._choose(active);
+                            }
+                          }}
+                          >Open in window</a
+                        >`
+                      : nothing
+                  }
                   <button
                     class="button primary"
                     type="button"

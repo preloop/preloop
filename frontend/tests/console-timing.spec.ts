@@ -154,9 +154,11 @@ const journeys = (frame: Frame): Journey[] => {
       name: 'Session detail',
       source: '/runtime-sessions',
       link: modern ? 'session-table .subject' : '.session-select',
-      leaf: 'runtime-sessions-view',
-      useful: '.session-heading .session-id,.session-facts',
-      inline: true,
+      leaf: modern ? 'session-case-view' : 'runtime-sessions-view',
+      useful: modern
+        ? '[data-testid=case-chip]'
+        : '.session-heading .session-id,.session-facts',
+      inline: !modern,
     },
     {
       name: 'Tools',

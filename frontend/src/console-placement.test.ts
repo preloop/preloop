@@ -596,7 +596,14 @@ describe('console placement', () => {
   for (const enabled of [false, true]) {
     it(`walks both path sets in the ${enabled ? 'new' : 'old'} frame`, async () => {
       setNewConsoleForTest(enabled);
-      for (const [oldPath, newPath, component, owner, tab] of cases) {
+      for (const [oldPath, newPath, legacyComponent, owner, tab] of cases) {
+        // The new frame opens a named session as its case, in Live.
+        const component =
+          enabled &&
+          (oldPath.startsWith('agents/a/talk') ||
+            oldPath.startsWith('runtime-sessions/s'))
+            ? 'session-case-view'
+            : legacyComponent;
         for (const target of new Set([oldPath, newPath])) {
           await router.render(
             '/console/' +
@@ -631,6 +638,17 @@ describe('console placement', () => {
             expect(loc.searchParams.get('window')).to.equal('1');
             expect(loc.searchParams.get('turn')).to.equal('2');
           }
+          if (component === 'session-case-view') {
+            // The path wins over ?sessionId=; no mode means Live.
+            expect(loc.pathname).to.equal('/console/sessions/s');
+            expect(loc.searchParams.get('mode') ?? 'live').to.equal('live');
+            if (oldPath.startsWith('runtime-sessions/s')) {
+              expect(loc.searchParams.get('window')).to.equal('1');
+              expect(loc.searchParams.get('turn')).to.equal('2');
+              if (target === oldPath)
+                expect(loc.searchParams.has('sessionId')).to.equal(false);
+            } else expect(loc.searchParams.get('compose')).to.equal('1');
+          }
           if (oldPath === 'cost/by-issue' || oldPath === 'cost/work-items')
             expect(loc.searchParams.get('tab')).to.equal(
               oldPath === 'cost/by-issue' ? 'issues' : 'work-items'
@@ -639,7 +657,11 @@ describe('console placement', () => {
             '/console/' + target,
             location.origin
           ).searchParams) {
-            if (key !== 'sessionId')
+            // The case moves the pinned session into its path.
+            if (
+              key !== 'sessionId' &&
+              !(component === 'session-case-view' && key === 'session')
+            )
               expect(loc.searchParams.get(key), target).to.equal(value);
           }
           if (component === 'extension-detail-view')
