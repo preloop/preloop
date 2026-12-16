@@ -231,6 +231,10 @@ describe('Flows shared list behind the personal switch', () => {
     const root = list(view)!.shadowRoot!;
     const link = root.querySelector<HTMLAnchorElement>('.name a')!;
     link.dispatchEvent(new PointerEvent('pointerenter'));
+    link.dispatchEvent(new PointerEvent('pointerdown'));
+    expect(link.classList.contains('pending')).to.be.true;
+    link.dispatchEvent(new PointerEvent('pointercancel'));
+    expect(link.classList.contains('pending')).to.be.false;
     link.focus();
     await nextFrame();
     expect(load.calledOnce).to.be.true;

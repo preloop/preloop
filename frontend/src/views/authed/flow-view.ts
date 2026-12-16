@@ -479,6 +479,7 @@ export class FlowView extends LitElement {
         .flow-head h1 {
           margin: 0;
           font-size: var(--console-text-h1);
+          line-height: 1.2;
           font-weight: 600;
           overflow-wrap: anywhere;
         }
@@ -486,6 +487,7 @@ export class FlowView extends LitElement {
           outline: none;
         }
         .flow-sentence {
+          min-height: 1.5em;
           margin: var(--sl-spacing-x-small) 0 0;
           color: var(--console-meta-color);
           font-size: var(--console-text-body);
@@ -556,6 +558,7 @@ export class FlowView extends LitElement {
         }
         .flow-facts > div {
           display: grid;
+          grid-template-columns: minmax(0, 1fr);
           gap: var(--sl-spacing-2x-small);
           min-width: 0;
           overflow-wrap: anywhere;
@@ -706,8 +709,19 @@ export class FlowView extends LitElement {
           vertical-align: middle;
         }
         h1 .stroke {
-          width: min(14em, 60vw);
-          height: 1em;
+          width: min(10em, 45vw);
+        }
+        .flow-facts .stroke {
+          width: min(8em, 80%);
+        }
+        .case-row[data-skeleton-row] > .stroke:nth-child(2) {
+          width: 5em;
+        }
+        .cases .first-placeholder {
+          width: 4em;
+        }
+        .case-row[data-skeleton-row] {
+          min-height: calc(2 * var(--sl-spacing-medium));
         }
         @media (max-width: 1099px) {
           .flow-grid {
@@ -717,6 +731,9 @@ export class FlowView extends LitElement {
         @media (max-width: 767px) {
           .flow-head {
             flex-direction: column;
+          }
+          .flow-sentence {
+            min-height: 3em;
           }
           .flow-actions {
             justify-content: flex-start;
@@ -1934,7 +1951,7 @@ export class FlowView extends LitElement {
       <div class="flow-title">
         ${this.renderCrumb('Flow')}
         <h1 tabindex="-1" data-testid="flow-title">
-          ${loading ? stroke : this.flow.name}
+          ${loading ? html`Flow ${stroke}` : this.flow.name}
         </h1>
         <p class="flow-sentence" data-testid="flow-sentence">
           ${
@@ -1982,7 +1999,9 @@ export class FlowView extends LitElement {
         }
         ${
           loading
-            ? nothing
+            ? html`<sl-button disabled aria-hidden="true">
+                <sl-icon name="three-dots-vertical"></sl-icon>
+              </sl-button>`
             : html`<resource-actions
                 menu-only
                 data-testid="flow-more"
@@ -2085,7 +2104,11 @@ export class FlowView extends LitElement {
     const runs = stats?.runs;
     const failed = stats?.failed;
     const hasRate = runs != null && runs > 0 && failed != null;
-    return html`<section class="flow-facts" data-testid="flow-facts">
+    return html`<section
+      class="flow-facts"
+      data-testid="flow-facts"
+      ?data-skeleton-facts=${loading}
+    >
       <div>
         <span class="fact-label">Trigger</span>
         <strong title=${loading ? nothing : this.getTriggerSummary().title}
@@ -2152,8 +2175,9 @@ export class FlowView extends LitElement {
     </section>`;
   }
 
-  private renderCases() {
-    const rows = this.cases;
+  private renderCases(loading = false) {
+    const rows = loading ? null : this.cases;
+    const failed = !loading && this.casesFailed;
     const filter = CASE_FILTERS.find((f) => f.id === this.casesFilter)!;
     const total = this.casesTotal;
     const hasNext =
@@ -2164,21 +2188,26 @@ export class FlowView extends LitElement {
     return html`<section
       class="flow-card cases"
       aria-labelledby="cases-title"
-      aria-busy=${rows === null && !this.casesFailed ? 'true' : 'false'}
+      aria-busy=${rows === null && !failed ? 'true' : 'false'}
       data-testid="recent-cases"
     >
       <div class="cases-head">
         <div>
           <h2 id="cases-title">Recent cases</h2>
           ${
-            this.flow.execution_stats?.first_execution_id
-              ? html`<a
-                  class="fact-link"
-                  data-first-case
-                  href=${consoleHref(`/console/flows/executions/${encodeURIComponent(this.flow.execution_stats.first_execution_id)}`)}
-                  >First run</a
-                >`
-              : nothing
+            loading
+              ? html`<span
+                  class="stroke first-placeholder"
+                  aria-hidden="true"
+                ></span>`
+              : this.flow.execution_stats?.first_execution_id
+                ? html`<a
+                    class="fact-link"
+                    data-first-case
+                    href=${consoleHref(`/console/flows/executions/${encodeURIComponent(this.flow.execution_stats.first_execution_id)}`)}
+                    >First run</a
+                  >`
+                : nothing
           }
         </div>
         <div class="case-filters" role="group" aria-label="Filter by result">
@@ -2186,6 +2215,7 @@ export class FlowView extends LitElement {
             (f) =>
               html`<button
                 type="button"
+                ?disabled=${loading}
                 data-case-filter=${f.id}
                 aria-pressed=${f.id === this.casesFilter ? 'true' : 'false'}
                 @click=${() => this.setCasesFilter(f.id)}
@@ -2196,7 +2226,7 @@ export class FlowView extends LitElement {
         </div>
       </div>
       ${
-        this.casesFailed
+        failed
           ? html`<p class="case-note" role="alert">
               Could not read the cases.
               <sl-button size="small" @click=${() => void this.loadCases()}
@@ -2204,10 +2234,17 @@ export class FlowView extends LitElement {
               >
             </p>`
           : rows === null
-            ? [1, 2, 3].map(
+            ? Array.from(
+                { length: 12 },
                 () =>
-                  html`<div class="case-row" data-skeleton-row>
-                    <span class="stroke" aria-hidden="true"></span>
+                  html` <div
+                    class="case-row"
+                    data-skeleton-row
+                    aria-hidden="true"
+                  >
+                    <span class="stroke"></span>
+                    <span class="stroke"></span>
+                    <span class="case-time"><span class="stroke"></span></span>
                   </div>`
               )
             : rows.length === 0
@@ -2479,16 +2516,7 @@ export class FlowView extends LitElement {
             }
             ${
               loading
-                ? html`${this.renderFacts(true)}
-                    <section class="flow-card cases" aria-busy="true">
-                      <h2>Recent cases</h2>
-                      ${[1, 2, 3].map(
-                        () =>
-                          html`<div class="case-row" data-skeleton-row>
-                            <span class="stroke" aria-hidden="true"></span>
-                          </div>`
-                      )}
-                    </section>`
+                ? html`${this.renderFacts(true)}${this.renderCases(true)}`
                 : tab === 'setup'
                   ? this.renderSetupTab()
                   : tab === 'access'

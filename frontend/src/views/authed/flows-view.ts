@@ -28,6 +28,7 @@ import {
 } from './flows-route';
 import type { FormRequest } from '../../services/console-form';
 import { consoleHref } from '../../console-route-aliases';
+import { pressConsoleLink } from '../../console-transition';
 import { isNewConsole } from '../../utils/console-preferences';
 import {
   getConsoleSnapshotScope,
@@ -2737,6 +2738,7 @@ export class FlowsView extends LitElement {
                 <a
                   href=${row.detailUrl}
                   title=${row.name}
+                  @pointerdown=${pressConsoleLink}
                   @pointerenter=${paged.warmRow}
                   @focus=${paged.warmRow}
                   >${row.name}</a

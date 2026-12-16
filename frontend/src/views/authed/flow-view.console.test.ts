@@ -154,9 +154,15 @@ describe('FlowView in the new console', () => {
     expect(q(el, '[data-testid="flow-title"] .stroke')).to.exist;
     expect(el.shadowRoot!.querySelectorAll('[role="tab"]')).to.have.length(4);
     expect(q(el, '.flow-related [data-skeleton-row]')).to.exist;
-    expect(q(el, '.cases [data-skeleton-row]')).to.exist;
+    expect(q(el, '[data-skeleton-facts]')).to.exist;
+    expect(text(q(el, '[data-testid="flow-title"]'))).to.equal('Flow');
+    expect(q(el, '.cases [data-case-filter]')!.hasAttribute('disabled')).to.be
+      .true;
+    expect(
+      el.shadowRoot!.querySelectorAll('.cases [data-skeleton-row]').length
+    ).to.be.at.least(10);
     release();
-    await waitUntil(() => text(q(el, '[data-testid="flow-title"]')) !== '');
+    await waitUntil(() => !!q(el, '.flow-page[aria-busy="false"]'));
     expect(text(q(el, '[data-testid="flow-title"]'))).to.equal(
       'Review every pull request'
     );
@@ -386,7 +392,7 @@ describe('FlowView in the new console', () => {
     expect(text(box)).to.contain('Could not read the flow.');
     fail = false;
     (box.querySelector('sl-button') as HTMLElement).click();
-    await waitUntil(() => text(q(el, '[data-testid="flow-title"]')) !== '');
+    await waitUntil(() => !!q(el, '.flow-page[aria-busy="false"]'));
     expect(q(el, '[data-flow-load-error]')).to.equal(null);
   });
 
