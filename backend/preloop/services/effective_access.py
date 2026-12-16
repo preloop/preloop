@@ -41,7 +41,9 @@ from preloop.models.crud.tool_configuration import get_tool_config_for_route
 
 Outcome = Literal["allowed", "approval_required", "blocked", "indeterminate"]
 StageOutcome = Literal["pass", "approval", "block", "unknown"]
-SubjectKind = Literal["member", "agent", "client", "invitee"]
+# Only the verified consent endpoint may supply the unsaved client subject.
+SubjectKind = Literal["member", "agent", "client", "invitee", "consent"]
+DraftScope = Literal["key", "recovery"]
 
 UPSTREAM_LIMIT = (
     "The upstream service applies its own permissions when the call runs; "
@@ -51,6 +53,14 @@ UPSTREAM_LIMIT = (
 
 class PreviewNotFoundError(LookupError):
     """A referenced subject, tool or set is not in the caller's account."""
+
+
+@dataclass(frozen=True)
+class IssuedKey:
+    """Verified binding without any authentication material."""
+
+    id: UUID
+    tool_set_id: UUID | None
 
 
 @dataclass(frozen=True)
@@ -216,7 +226,7 @@ def _resolve_subject(
     owner = crud_user.get(db, id=user_id)
     if owner is None or owner.account_id != account_id:
         raise PreviewNotFoundError("Client not found")
-    signed_in = oauth_mcp_connection.has_usable_grant(
+    signed_in = kind == "consent" or oauth_mcp_connection.has_usable_grant(
         db, account_id=account_id, user_id=user_id, client_id=client_id
     )
     caller = _Caller(account, str(user_id), oauth_client_id=client_id)
@@ -225,6 +235,8 @@ def _resolve_subject(
         stage = Stage(
             "membership", "Membership", "block", "Membership revoked or inactive"
         )
+    elif kind == "consent":
+        stage = Stage("membership", "Client", "pass", "If you allow this sign-in")
     elif not signed_in:
         stage = Stage(
             "membership", "Client", "block", "Client sign-in revoked or expired"
@@ -242,7 +254,7 @@ def _assign(
     if proposal.key_binding:
         return [tool_sets.AssignmentSource("client", "Proposed key", set_id), *sources]
     direct: Literal["member", "agent", "client"] = (
-        "member" if kind == "invitee" else kind
+        "member" if kind == "invitee" else "client" if kind == "consent" else kind
     )
     return [s for s in sources if s.source != direct] + [
         tool_sets.AssignmentSource(direct, "Proposed assignment", set_id)
@@ -401,18 +413,22 @@ def preview_access(
     assign_proposal: bool = False,
     private_copy: bool = False,
     invitee: Invitee | None = None,
+    draft_scope: DraftScope | None = None,
+    issued_key: IssuedKey | None = None,
 ) -> Preview:
     """Explain the decision a live call would get, without side effects.
 
     Args:
         db: Database session. Nothing is added, flushed or committed.
         account_id: The operator's account; every reference must belong to it.
-        subject_kind: ``member``, ``agent`` or ``client``.
+        subject_kind: Member, agent, client, invitee or verified consent draft.
         subject_id: Member id, agent id, or ``<member id>:<client id>``.
         tool_id: ``builtin/<name>`` or ``<server id>/<upstream tool name>``.
         arguments: Sample arguments; used for conditions, never returned.
         proposal: Unsaved settings for one of the account's sets.
         assign_proposal: Treat the proposed set as also assigned to the subject.
+        draft_scope: Proposed key or staged recovery for the verified caller.
+        issued_key: An existing key verified for the owner and caller.
         private_copy: Evaluate a server-created copy without modifying a shared set.
         invitee: Planned access of a person who is not a member yet; used when
             ``subject_kind`` is ``invitee``. Nothing about them is stored.
@@ -448,6 +464,9 @@ def preview_access(
         caller, membership, user_id, agent_id, bound = _resolve_subject(
             db, account_id, subject_kind, subject_id
         )
+    if issued_key:
+        bound = issued_key.tool_set_id
+        caller.api_key_id = str(issued_key.id)
     if (
         proposal is not None
         and not private_copy
@@ -503,7 +522,7 @@ def preview_access(
             "Rules that name a specific person apply once they have joined."
         )
     direct_kind = "member" if subject_kind == "invitee" else subject_kind
-    if proposal and proposal.key_binding:
+    if issued_key or subject_kind == "consent" or proposal and proposal.key_binding:
         direct_kind = "client"
     has_direct = any(s.source == direct_kind for s in sources)
     assignments = [
@@ -531,7 +550,7 @@ def preview_access(
     else:
         set_action, set_name, set_rule = surface.decision(server_id, tool_name)
         source = "direct assignment" if has_direct else "inherited assignment"
-        if proposal and proposal.key_binding:
+        if issued_key or proposal and proposal.key_binding:
             source = "key and caller limits"
         stages.append(
             Stage(
@@ -553,6 +572,7 @@ def preview_access(
         runtime_principal_id=caller.runtime_principal_id,
         runtime_principal_name=caller.runtime_principal_name,
         managed_agent_id=caller.managed_agent_id,
+        api_key_id=caller.api_key_id,
         oauth_client_id=caller.oauth_client_id,
     )
     if server is None:
@@ -580,11 +600,42 @@ def preview_access(
             "member": "Member sign-in or personal key",
             "agent": "Agent credential",
             "client": "Client sign-in (OAuth)",
+            "consent": "Your sign-in through the requesting app",
             "invitee": "Their own sign-in after joining",
         }[subject_kind]
     }
+    draft = draft_scope is not None or subject_kind == "consent"
+    if draft_scope == "key" or issued_key:
+        credential["preloop"] = (
+            "Issued tool-call key" if issued_key else "Proposed tool-call key"
+        )
+        from preloop.services.kill_switch import tools_halted
+
+        if tools_halted(db, account_id):
+            stages.append(
+                Stage("halt", "Emergency stop", "block", "Tool calls are stopped")
+            )
     if server is not None:
         stage, upstream = _credential_stage(db, server, caller)
+        if (draft or issued_key) and upstream.get("missing") == "own_sign_in":
+            stage = Stage("credential", "Sign-in", "unknown", "Provider sign-in needed")
+        elif (draft or issued_key) and upstream["mode"] == "shared":
+            field = {
+                "bearer": "token",
+                "api_key": "api_key",
+                "oauth": "access_token",
+            }.get(server.auth_type)
+            if (
+                not field
+                or not isinstance(server.auth_config, dict)
+                or not server.auth_config.get(field)
+            ):
+                stage = Stage(
+                    "credential",
+                    "Sign-in",
+                    "unknown",
+                    "Shared sign-in could not be verified",
+                )
         stages.append(stage)
         credential["upstream"] = upstream
         if isinstance(server.auth_config, dict) and server.auth_config.get(
@@ -602,7 +653,7 @@ def preview_access(
         credential["upstream"] = {"mode": "none", "auth_type": "none"}
 
     subject_context = {
-        "api_key_id": None,
+        "api_key_id": caller.api_key_id,
         "flow_id": None,
         "managed_agent_id": caller.managed_agent_id,
         "runtime_session_id": None,
@@ -702,6 +753,8 @@ def preview_access(
     signin, if_signed_in = _signin(
         stages, server, credential.get("upstream", {}).get("missing") == "own_sign_in"
     )
+    if draft or issued_key:
+        if_signed_in = None
     route = None
     if (
         outcome == "approval_required"
@@ -714,7 +767,7 @@ def preview_access(
         route = _workflow_route(db, account_id, workflow_id)
     return Preview(
         outcome=outcome,
-        scope="proposed" if applied or invitee_sources is not None else "saved",
+        scope="proposed" if draft or applied or subject_kind == "invitee" else "saved",
         controlling=controlling,
         stages=stages,
         assignments=assignments,
@@ -885,7 +938,11 @@ def preview_samples(
     proposal: ProposedSet | None = None,
     assign_proposal: bool = False,
     invitee: Invitee | None = None,
+    draft_scope: DraftScope | None = None,
+    issued_key: IssuedKey | None = None,
     now: datetime | None = None,
+    limit: int = MAX_SAMPLES,
+    include_client_history: bool = False,
 ) -> list[Sample]:
     """Preview up to five example calls for one subject, without side effects.
 
@@ -899,28 +956,43 @@ def preview_samples(
     from preloop.models.crud import access_samples
 
     now = now or datetime.now(timezone.utc)
+    since = now - timedelta(days=HISTORY_DAYS)
+    recent: list[access_samples.RecentCall] = []
     if subject_kind == "invitee":
         sources = _invitee_sources(db, account_id, invitee or Invitee())
-        principals: list[str] = []
     else:
-        _, _, user_id, agent_id, bound = _resolve_subject(
+        caller, _, user_id, agent_id, bound = _resolve_subject(
             db, account_id, subject_kind, subject_id
         )
+        if issued_key:
+            bound = issued_key.tool_set_id
         sources = tool_sets.assignment_sources(
             db, account_id, user_id=user_id, agent_id=agent_id, bound_id=bound
         )
-        principals = [subject_id.partition(":")[0]]
+        if subject_kind in {"client", "consent"}:
+            if include_client_history and user_id and caller.oauth_client_id:
+                recent = access_samples.recent_client_calls(
+                    db, account_id, user_id, caller.oauth_client_id, since
+                )
+        else:
+            recent = access_samples.recent_calls(
+                db,
+                account_id,
+                [subject_id],
+                since,
+                principal_type="managed_agent" if subject_kind == "agent" else "user",
+                key_id=issued_key.id if issued_key else None,
+            )
     if proposal is not None and assign_proposal:
         sources = _assign(sources, subject_kind, proposal)
     surface = _surface(db, account_id, sources, proposal)
     inventory = access_samples.inventory(db, account_id)
     picks = choose_samples(
-        access_samples.recent_calls(
-            db, account_id, principals, now - timedelta(days=HISTORY_DAYS)
-        ),
+        recent,
         access_samples.rule_targets(db, account_id),
         inventory,
         lambda t: surface is None or surface.allows(t.server_id, t.tool_name),
+        limit=min(MAX_SAMPLES, limit),
     )
     return [
         Sample(
@@ -936,6 +1008,8 @@ def preview_samples(
                 subject_id=subject_id,
                 tool_id=f"{tool.server_id}/{tool.tool_name}",
                 arguments={},
+                draft_scope=draft_scope,
+                issued_key=issued_key,
                 proposal=proposal,
                 assign_proposal=assign_proposal,
                 invitee=invitee,

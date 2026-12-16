@@ -7,21 +7,31 @@ from dataclasses import asdict
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from jsonschema import Draft202012Validator
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.orm import Session
 
+from preloop.api.auth.key_scopes import enforce_runtime_api_key_scope
 from preloop.api.auth.permissions import has_permission
 from preloop.api.endpoints.tool_sets import SetInput, admin
 from preloop.api.endpoints.tools import BUILTIN_TOOLS
 from preloop.models import models
-from preloop.models.crud import access_samples, crud_tool_access_rule, tool_sets
+from preloop.models.crud import (
+    access_samples,
+    crud_api_key,
+    crud_tool_access_rule,
+    managed_agent_auth,
+    tool_sets,
+)
 from preloop.models.db.session import get_db_session
 from preloop.services.agent_guard import secret_field
+from preloop.services.draft_access import Example
 from preloop.services.effective_access import (
     MAX_SAMPLES,
     Invitee,
+    IssuedKey,
+    Outcome,
     Preview,
     PreviewNotFoundError,
     ProposedSet,
@@ -29,6 +39,7 @@ from preloop.services.effective_access import (
     preview_access,
     preview_samples,
 )
+from preloop.services.key_reveal import require_person
 
 router = APIRouter(prefix="/effective-access", tags=["Tool sets"])
 
@@ -46,6 +57,14 @@ class Subject(BaseModel):
     id: str = Field(min_length=1, max_length=600)
 
 
+class KeySubject(BaseModel):
+    """Only the key's public identifier. The server resolves its owner and set."""
+
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["key"]
+    id: UUID
+
+
 class InviteeInput(BaseModel):
     """Planned access of an unsaved, account-scoped member."""
 
@@ -58,7 +77,31 @@ class InviteeInput(BaseModel):
         return Invitee(self.tool_set_id, self.no_tools, tuple(self.team_ids))
 
 
-class PreviewRequest(BaseModel):
+class CallInput(BaseModel):
+    """Bounded sample inputs, never persisted or included in results."""
+
+    tool_id: str = Field(min_length=3, max_length=600)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def check_arguments(self) -> "CallInput":
+        """Bound the encoded size of a custom call."""
+        encoded = json.dumps(
+            self.arguments, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+        ).encode("utf-8")
+        if len(encoded) > MAX_ARGUMENT_BYTES:
+            raise ValueError("Arguments are too large to preview")
+        return self
+
+
+class DraftCall(CallInput):
+    """A custom call cannot replace the verified subject or the draft."""
+
+    model_config = ConfigDict(extra="forbid")
+    schema_revision: str = Field(min_length=64, max_length=64)
+
+
+class PreviewRequest(CallInput):
     """One caller, one tool, sample arguments and an optional proposal.
 
     ``proposed`` replaces the saved settings of ``tool_set_id`` for this
@@ -67,9 +110,7 @@ class PreviewRequest(BaseModel):
     With ``key_binding`` a saved set further limits the caller instead.
     """
 
-    subject: Subject
-    tool_id: str = Field(min_length=3, max_length=600)
-    arguments: dict[str, Any] = Field(default_factory=dict)
+    subject: Subject | KeySubject
     schema_revision: str | None = Field(default=None, max_length=64)
     tool_set_id: UUID | None = None
     proposed: SetInput | None = None
@@ -84,11 +125,6 @@ class PreviewRequest(BaseModel):
             raise ValueError("A proposed change needs tool_set_id")
         if (self.subject.kind == "invitee") != (self.invitee is not None):
             raise ValueError("An invitee subject needs its planned access")
-        encoded = json.dumps(
-            self.arguments, ensure_ascii=False, separators=(",", ":"), allow_nan=False
-        ).encode("utf-8")
-        if len(encoded) > MAX_ARGUMENT_BYTES:
-            raise ValueError("Arguments are too large to preview")
         return self
 
 
@@ -131,7 +167,7 @@ class PreviewView(BaseModel):
 class SamplesRequest(BaseModel):
     """One subject and the same optional proposal as a preview."""
 
-    subject: Subject
+    subject: Subject | KeySubject
     tool_set_id: UUID | None = None
     proposed: SetInput | None = None
     assign: bool = False
@@ -163,6 +199,22 @@ class SamplesView(BaseModel):
     """At most five example calls in the shared order."""
 
     samples: list[SampleView] = Field(max_length=MAX_SAMPLES)
+
+
+class DraftSample(BaseModel):
+    """The same request evaluated against the current and proposed stops."""
+
+    label: str
+    reason: str
+    preview: PreviewView
+    before: Outcome | None = None
+
+
+class DraftView(BaseModel):
+    """Only administrators can receive tool data or edit examples."""
+
+    samples: list[DraftSample] = Field(max_length=MAX_SAMPLES)
+    can_test_tools: bool
 
 
 class Choice(BaseModel):
@@ -331,6 +383,69 @@ def sample_schema(
     return _sample_schema(db, user.account_id, tool_id)
 
 
+def _check_key_agent(db: Session, user: models.User, agent_id: UUID) -> None:
+    """Apply the same management checks to both proposed and existing keys."""
+    from preloop.api.auth.router import _resolve_user_permissions
+    from preloop.services.member_scope import ensure_can_manage_agent
+    from preloop.utils.permissions import ensure_permission_in_oss
+
+    allowed = _resolve_user_permissions(user, db)
+    if allowed is not None and "manage_own_agents" not in allowed:
+        raise HTTPException(403, "Choose an allowed scope.")
+    ensure_permission_in_oss(db, user, "manage_own_agents")
+    ensure_can_manage_agent(db, user, agent_id)
+
+
+def _subject(
+    db: Session,
+    user: models.User,
+    request: Request,
+    payload: PreviewRequest | SamplesRequest,
+) -> tuple[Subject, IssuedKey | None]:
+    """Resolve the saved key from the signed-in person's own active inventory."""
+    if not isinstance(payload.subject, KeySubject):
+        return payload.subject, None
+    require_person(request, user)
+    if payload.tool_set_id or payload.assign or payload.key_binding or payload.proposed:
+        raise HTTPException(422, "An issued key has its own tool set.")
+    key = crud_api_key.get_by_id_and_user(
+        db,
+        key_id=payload.subject.id,
+        username=user.username,
+        account_id=str(user.account_id),
+    )
+    if key is None or key.account_id != user.account_id or key.user_id != user.id:
+        raise HTTPException(404, "API key not found")
+    context = key.context_data or {}
+    if (
+        not key.is_valid()
+        or key.requires_machine_authorization
+        or "mcp:write" not in key.scopes
+        or not isinstance(context, dict)
+        or context.get("runtime_session_id")
+        or context.get("flow_execution_id")
+        or context.get("allowed_mcp_tools") is not None
+    ):
+        raise HTTPException(403, "Choose an active tool-call key.")
+    enforce_runtime_api_key_scope(key)
+    binding = IssuedKey(key.id, key.tool_set_id)
+    if context.get("managed_agent_id"):
+        agent = managed_agent_auth.authenticate(
+            db,
+            account_id=user.account_id,
+            key_id=key.id,
+            agent_id=context["managed_agent_id"],
+            touch=False,
+        )
+        if agent is None:
+            raise HTTPException(403, "Choose an active agent credential.")
+        _check_key_agent(db, user, agent.principal_id)
+        return Subject(kind="agent", id=str(agent.principal_id)), binding
+    if context.get("credential_kind") or context.get("runtime_principal"):
+        raise HTTPException(403, "Choose a personal tool-call key.")
+    return Subject(kind="member", id=str(user.id)), binding
+
+
 def _proposal(
     db: Session, user: models.User, payload: "PreviewRequest | SamplesRequest"
 ) -> ProposedSet | None:
@@ -338,24 +453,17 @@ def _proposal(
     account_id = user.account_id
     if payload.key_binding:
         if (
-            not payload.assign
+            payload.assign != (payload.tool_set_id is not None)
             or payload.proposed
             or payload.subject.kind not in {"member", "agent"}
+            or (payload.subject.kind == "agent" and not payload.tool_set_id)
         ):
             raise ValueError("A key can only bind a saved set to a member or agent")
         if payload.subject.kind == "member":
             if payload.subject.id != str(user.id):
                 raise HTTPException(403, "Choose your own membership.")
         else:
-            from preloop.api.auth.router import _resolve_user_permissions
-            from preloop.services.member_scope import ensure_can_manage_agent
-            from preloop.utils.permissions import ensure_permission_in_oss
-
-            allowed = _resolve_user_permissions(user, db)
-            if allowed is not None and "manage_own_agents" not in allowed:
-                raise HTTPException(403, "Choose an allowed scope.")
-            ensure_permission_in_oss(db, user, "manage_own_agents")
-            ensure_can_manage_agent(db, user, UUID(payload.subject.id))
+            _check_key_agent(db, user, UUID(str(payload.subject.id)))
     if payload.tool_set_id is None:
         return None
     if payload.proposed is not None:
@@ -380,6 +488,8 @@ def _proposal(
     row = tool_sets.get_set(db, account_id, payload.tool_set_id)
     if row is None:
         raise PreviewNotFoundError("Tool set not found")
+    if payload.key_binding and not row.enabled:
+        raise HTTPException(403, "Choose an enabled tool set.")
     return ProposedSet(
         row.id,
         row.name,
@@ -392,16 +502,15 @@ def _proposal(
     )
 
 
-@router.post("/preview")
-def preview(
-    payload: PreviewRequest,
-    user: models.User = Depends(admin),
-    db: Session = Depends(get_db_session),
-) -> PreviewView:
-    """Explain the runtime decision for a caller and tool. Writes nothing."""
+def validate_call(
+    db: Session, user: models.User, payload: PreviewRequest | DraftCall
+) -> None:
+    """Validate a custom sample against the current safe schema."""
     if payload.schema_revision is not None:
         current = _sample_schema(db, user.account_id, payload.tool_id)
         if current.revision != payload.schema_revision:
+            if isinstance(payload, DraftCall):
+                raise HTTPException(409, {"code": "schema_changed"})
             raise HTTPException(
                 409, "Tool inputs changed. Review the fields and retry."
             )
@@ -409,17 +518,31 @@ def preview(
             raise HTTPException(
                 422, "Supply the missing arguments and check their types."
             )
+
+
+@router.post("/preview")
+def preview(
+    payload: PreviewRequest,
+    request: Request,
+    user: models.User = Depends(admin),
+    db: Session = Depends(get_db_session),
+) -> PreviewView:
+    """Explain the runtime decision for a caller and tool. Writes nothing."""
+    subject, issued_key = _subject(db, user, request, payload)
+    validate_call(db, user, payload)
     try:
         proposal = _proposal(db, user, payload)
         result = preview_access(
             db,
             account_id=user.account_id,
-            subject_kind=payload.subject.kind,
-            subject_id=payload.subject.id,
+            subject_kind=subject.kind,
+            subject_id=subject.id,
+            issued_key=issued_key,
             tool_id=payload.tool_id,
             arguments=payload.arguments,
             proposal=proposal,
             assign_proposal=payload.assign,
+            draft_scope="key" if payload.key_binding else None,
             invitee=payload.invitee.to_invitee() if payload.invitee else None,
         )
     except LookupError as exc:
@@ -445,9 +568,40 @@ def _view(db: Session, user: models.User, result: Preview) -> PreviewView:
     return view
 
 
+def draft_call(
+    db: Session, user: models.User, call: DraftCall | None, can_test: bool
+) -> tuple[str, dict[str, Any]] | None:
+    """Retain the same tool authorization for custom calls and examples."""
+    if call is None:
+        return None
+    if not can_test:
+        raise HTTPException(403, "Account administrator required")
+    validate_call(db, user, call)
+    return call.tool_id, call.arguments
+
+
+def draft_view(
+    db: Session, user: models.User, examples: list[Example], can_test: bool
+) -> DraftView:
+    """Apply the shared rule visibility check to every result."""
+    return DraftView(
+        can_test_tools=can_test,
+        samples=[
+            DraftSample(
+                label=row.label,
+                reason=row.reason,
+                before=row.before,
+                preview=_view(db, user, row.preview),
+            )
+            for row in examples
+        ],
+    )
+
+
 @router.post("/samples")
 def samples(
     payload: SamplesRequest,
+    request: Request,
     user: models.User = Depends(admin),
     db: Session = Depends(get_db_session),
 ) -> SamplesView:
@@ -457,15 +611,20 @@ def samples(
     account's tool rules and its inventory. Only tool names leave the
     service; past argument values never do.
     """
+    subject, issued_key = _subject(db, user, request, payload)
     try:
         proposal = _proposal(db, user, payload)
         rows = preview_samples(
             db,
+            include_client_history=payload.subject.kind == "client"
+            and has_permission(user, "view_approvals", db),
             account_id=user.account_id,
-            subject_kind=payload.subject.kind,
-            subject_id=payload.subject.id,
+            subject_kind=subject.kind,
+            subject_id=subject.id,
+            issued_key=issued_key,
             proposal=proposal,
             assign_proposal=payload.assign,
+            draft_scope="key" if payload.key_binding else None,
             invitee=payload.invitee.to_invitee() if payload.invitee else None,
         )
     except LookupError as exc:
@@ -489,12 +648,14 @@ def samples(
 
 @router.get("/choices")
 def choices(
-    user: models.User = Depends(admin), db: Session = Depends(get_db_session)
+    user: models.User = Depends(admin),
+    db: Session = Depends(get_db_session),
+    tools_only: bool = False,
 ) -> Choices:
     """List the account's members, agents, clients and discovered tools."""
     kinds = {"users": "member", "agents": "agent", "clients": "client"}
     subjects = []
-    for row in tool_sets.assignment_choices(db, user.account_id):
+    for row in [] if tools_only else tool_sets.assignment_choices(db, user.account_id):
         kind = kinds.get(row["kind"])
         if kind is None:
             continue
