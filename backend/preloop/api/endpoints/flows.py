@@ -23,6 +23,7 @@ from preloop.plugins.account_hooks import AuthorizationContext
 
 from preloop.api.auth import get_current_active_user
 from preloop.api.auth.ci import get_current_actor
+from preloop.api.webhook_payload import parse_webhook_payload
 from preloop.api.flow_preconditions import (
     CONDITIONAL_RESPONSES,
     IF_MATCH_DESCRIPTION,
@@ -6189,6 +6190,14 @@ def dismiss_preset_update(
                 "the webhook."
             )
         },
+        400: {
+            "description": (
+                "Body is not valid JSON, including invalid UTF-8 or nesting "
+                "too deep to parse. An empty body is accepted as {}. No "
+                "execution is created. Also returned when the flow is "
+                "disabled or is not a webhook trigger."
+            )
+        },
         422: {
             "description": (
                 "Payload does not match the flow's trigger_config; no "
@@ -6261,11 +6270,8 @@ async def trigger_flow_via_webhook(
     configured_admission = native_ci or webhook_config.get("concurrency") is not None
     webhook_revision = flow.config_revision if configured_admission else None
 
-    # Parse webhook payload
-    try:
-        payload = await request.json()
-    except Exception:
-        payload = {}
+    # Parse webhook payload: empty is {}, malformed is a 400
+    payload = parse_webhook_payload(await request.body())
 
     # Trigger flow execution with webhook payload
     import logging
