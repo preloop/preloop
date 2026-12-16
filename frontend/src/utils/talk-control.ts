@@ -363,9 +363,9 @@ export function askedByArgumentRule(request: {
   if (!context) return false;
   if ((context.referenced_args ?? []).length > 0) return true;
   const expression = (context.expression ?? '').trim().toLowerCase();
-  return (
-    expression !== '' && expression !== 'true' && /\bargs\b/.test(expression)
-  );
+  // Older approvals can lack referenced_args. Keep inspection decisions
+  // single-use even for negated, grouped and indexed expressions.
+  return /\b(?:args|code|sql)\b/.test(expression);
 }
 
 /** Tools the server decides one call at a time (it refuses any scope). */

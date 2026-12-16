@@ -88,7 +88,10 @@ def _detect_condition_type(expression: str) -> str:
 
     from preloop.services.policy_evaluator import references_code
 
-    if references_code(expression, members_only=True):
+    if any(
+        references_code(expression, members_only=True, name=name)
+        for name in ("code", "sql")
+    ):
         return "cel"
     expression_lower = expression.lower()
 

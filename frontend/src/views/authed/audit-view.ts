@@ -21,6 +21,7 @@ import { customElement, state } from 'lit/decorators.js';
 import { AuthedElement, fetchWithAuth, PermissionError } from '../../api';
 import { permissionErrorFromResponse } from '../../permissions';
 import { parseUTCDate } from '../../utils/date';
+import { sqlStatements } from '../../utils/sql-inspection';
 import { formatCallDuration } from '../../utils/duration';
 import { withoutApprovalMetadata } from '../../utils/approval-identity';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
@@ -1361,6 +1362,14 @@ export class AuditView extends AuthedElement {
             : nothing
         }
         ${preferredItems} ${remainingItems} ${recipientChips}
+        ${
+          Array.isArray(details.sql_inspection?.statements)
+            ? html`<div class="detail-block">
+                <span class="detail-label">Statements</span>
+                ${sqlStatements(details.sql_inspection)}
+              </div>`
+            : nothing
+        }
         ${
           Array.isArray(details.code_inspection?.requests)
             ? html`<div class="detail-block">

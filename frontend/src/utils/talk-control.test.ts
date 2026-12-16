@@ -225,6 +225,20 @@ describe('scopesForRequest', () => {
     ).to.deep.equal(['always']);
   });
 
+  it('never remembers inspected calls even without stored argument hints', () => {
+    for (const expression of [
+      '!sql.strict_read_only',
+      'sql.writes',
+      '!code.writes',
+      '!(sql["read_only"])',
+      'false || (code.read_only)',
+    ]) {
+      expect(
+        scopesForRequest({ ...base, rule_context: { expression } }, both)
+      ).to.deep.equal([]);
+    }
+  });
+
   it('offers nothing when an argument rule asked', () => {
     expect(
       scopesForRequest(

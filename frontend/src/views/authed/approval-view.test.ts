@@ -68,6 +68,33 @@ describe('ApprovalView', () => {
     };
   }
 
+  it('shows SQL statement evidence above the held arguments', async () => {
+    fetchStub = createFetchStub({
+      request: pendingRequest({
+        tool_name: 'execute_sql',
+        tool_args: { query: 'DELETE FROM sales.orders' },
+        rule_context: {
+          sql_inspection: {
+            statements: [{ kind: 'DELETE', relations: ['sales.orders'] }],
+            complete: true,
+          },
+        },
+      }),
+    });
+    const el = await fixture<ApprovalView>(
+      html`<approval-view requestId="req-1"></approval-view>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('approval-request-content'));
+    const evidence = root.querySelector('section.content-section code');
+    expect(evidence?.textContent).to.equal('DELETE sales.orders');
+    expect(
+      evidence!.compareDocumentPosition(
+        root.querySelector('approval-request-content')!
+      )
+    ).to.equal(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
   it('shows a saved decline and the remaining approver on reload', async () => {
     fetchStub = createFetchStub({
       request: pendingRequest({

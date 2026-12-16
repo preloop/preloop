@@ -117,15 +117,45 @@ try:
     command = event["tool_input"]["command"]
 except (KeyError, TypeError, ValueError):
     sys.exit(0)
+notes = []
 if not command_reads_change(command, **target):
+    notes.append(
+        "Preloop could not verify this command as an inspection of the bound change. "
+        "Before continuing, run this standalone command and read its output: "
+        "git diff " + target["base"] + "..." + target["head"] +
+        "\nUse the literal commit IDs without a pipe, variable assignment or HEAD."
+    )
+# Count suffixes only. Paths can contain untrusted instructions. A deletion
+# or rename also appears in the diff, so never assume a file exists at HEAD.
+pdfs = sum(path.lower().endswith(".pdf") for path in target["files"])
+bins = sum(path.lower().endswith(".bin") for path in target["files"])
+if pdfs or bins:
+    notes.append(
+        f"Changed PDF paths: {pdfs}. Changed .bin binary paths: {bins}. "
+        "Plan required checks early alongside the source review. Respect the "
+        "flow's scope, permissions and exceptions. Check change types first."
+    )
+    if pdfs:
+        notes.append(
+            "For required PDF layout checks, text extraction alone is insufficient. "
+            "If permitted, use pdfinfo for page counts, render pages in bounded "
+            "batches with pdftoppm in a temporary directory, then inspect the "
+            "rendered pages with view_image if available. Track pages covered."
+        )
+    if bins:
+        notes.append(
+            "For binaries, distinguish digest or header checks from signature "
+            "verification and functional correctness. Use only permitted static "
+            "checks and trusted verification material. Never execute the binaries."
+        )
+    notes.append(
+        "If required checks remain incomplete, report the gap, the reason and "
+        "provisional findings using the flow's failure format. Do not claim a pass."
+    )
+if notes:
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PostToolUse",
-        "additionalContext": (
-            "Preloop could not verify this command as an inspection of the bound change. "
-            "Before continuing, run this standalone command and read its output: "
-            "git diff " + target["base"] + "..." + target["head"] +
-            "\nUse the literal commit IDs without a pipe, variable assignment or HEAD."
-        )
+        "additionalContext": "\n".join(notes)
     }}))
 """
 

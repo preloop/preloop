@@ -822,7 +822,7 @@ export class ToolRulePage extends LitElement {
         !this.scoped &&
         !['every', 'call'].includes(d.mode)
       )
-        return 'Use a code inspection preset or choose Every call.';
+        return 'Use an inspection preset or choose Every call.';
       try {
         if ((this.expression?.length || 0) > 10000)
           return 'Shorten the expression to 10,000 characters.';
@@ -1638,11 +1638,11 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
                 !this.editing &&
                 !this.scoped &&
                 this.tools.length === 1
-                  ? html`<h3>Code inspection presets</h3>
+                  ? html`<h3>Inspection presets</h3>
                       <code-rule-presets
                         .serverId=${code.source_id}
                         .toolName=${code.name}
-                        @code-rules-added=${() => this.finish('Code rules added.')}
+                        @code-rules-added=${() => this.finish('Inspection rules added.')}
                       ></code-rule-presets>`
                   : nothing
               }`

@@ -46,6 +46,28 @@ describe('AuditView', () => {
       expect(container.textContent).to.contain(label);
     }
   });
+
+  it('shows the statement list before the query', () => {
+    const view = document.createElement('audit-view') as any;
+    const container = document.createElement('div');
+    render(
+      view._renderEventDetails({
+        tool_args: { query: 'UPDATE t SET x = 1' },
+        sql_inspection: {
+          complete: true,
+          statements: [{ kind: 'UPDATE', relations: ['t'] }],
+        },
+      }),
+      container
+    );
+    const text = container.textContent || '';
+    expect(text).to.contain('Statements');
+    expect(container.querySelector('code')?.textContent).to.equal('UPDATE t');
+    expect(text.indexOf('Statements')).to.be.lessThan(
+      text.indexOf('Arguments')
+    );
+  });
+
   it('shows visible inspected requests above the stored arguments', () => {
     const view = document.createElement('audit-view') as any;
     const container = document.createElement('div');

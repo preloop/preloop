@@ -1051,7 +1051,11 @@ def _list_tools(account: Account, db: Session) -> List[Dict]:
                     )
                     is not None,
                     "free_form_code": takes_free_form_code(
-                        mcp_tool.name, mcp_tool.input_schema
+                        mcp_tool.name,
+                        mcp_tool.input_schema,
+                        (getattr(config, "custom_config", None) or {}).get(
+                            "sql_inspection"
+                        ),
                     ),
                     "is_enabled": config.is_enabled if config else True,
                     "requires_tracker": False,

@@ -264,6 +264,35 @@ async def test_inspected_set_ceiling(stack: Stack) -> None:
     assert len(stack.fake.calls) == 1
 
 
+async def test_05_sql(stack: Stack) -> None:
+    """Only complete reads reach the fake database tool without review."""
+    await stack.add("u3")
+    assert "execute_sql" in await stack.names()
+    await stack.rule("u3", "execute_sql", expression="sql.writes")
+    await stack.allowed(
+        "u3",
+        "execute_sql",
+        {"query": "/* report */ WITH x AS (TABLE sales.orders) SELECT count(*) FROM x"},
+        "none",
+    )
+    for query in ["SELECT 1; DELETE FROM sales.orders", "SELECT ???"]:
+        args = {"query": query}
+        rid, task = await stack.held("execute_sql", args)
+        request = await stack.api("approval-requests/" + rid)
+        inspection = request["rule_context"]["sql_inspection"]
+        if "DELETE" in query:
+            assert inspection["statements"][-1] == {
+                "kind": "DELETE",
+                "relations": ["sales.orders"],
+            }
+        else:
+            assert not inspection["complete"]
+        await stack.decide(rid, False)
+        await task
+        await stack.audit("execute_sql", "declined", args=args)
+    assert len(stack.fake.calls) == 1
+
+
 async def test_06_query(stack: Stack) -> None:
     """Two URLs on the same host must retain separate catalogues."""
     await stack.require_editor()
