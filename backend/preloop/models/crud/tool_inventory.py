@@ -4,7 +4,7 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import String, and_, case, func, literal, or_, select, tuple_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from preloop.models import models
 from preloop.models.crud.extension_approval import decode_cursor, encode_cursor
@@ -71,7 +71,9 @@ def _visible(db: Session, user: models.User) -> Any:
     visible = or_(owned, server.id.in_(shared)) if shared else owned
     if get_authorizer() is None:
         return visible
-    candidates = db.scalars(select(server).where(visible)).all()
+    candidates = db.scalars(
+        select(server).options(defer(server.auth_config)).where(visible)
+    ).all()
     allowed = filter_viewable(db, user, VISIBLE_MCP_SERVER, candidates)
     return server.id.in_([s.id for s in allowed])
 

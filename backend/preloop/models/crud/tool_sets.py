@@ -56,6 +56,9 @@ class ToolSurface:
     presets: dict[Member, str] = field(default_factory=dict)
     profiles: dict[Member, "Profile"] = field(default_factory=dict)
 
+    # A private agent rule is additive. A policy refusal or hold still wins.
+    write_workflows: dict[Member, UUID] = field(default_factory=dict)
+
     def decision(
         self, server_id: UUID | None, name: str, arguments: dict[str, Any] | None = None
     ) -> tuple[str, str, str]:
@@ -355,6 +358,84 @@ def validate_proposal(
         raise LookupError("Upstream tool unavailable")
 
 
+def agent_limit(
+    db: Session,
+    account_id: UUID,
+    agent_id: UUID | str,
+    *,
+    owner_id: UUID | None = None,
+) -> ToolSurface | None:
+    """Apply a private allow list and the current owner's limits to a machine.
+
+    A managed principal does not carry a user id. Never authenticate the
+    owner or the issuer as the caller to obtain these additional limits.
+    """
+    access, agent = models.AgentAccess, models.ManagedAgent
+    pair = db.execute(
+        select(access, agent.owner_user_id, agent.tool_set_id)
+        .join(agent, agent.id == access.agent_id)
+        .where(
+            access.account_id == account_id,
+            access.agent_id == agent_id,
+            agent.account_id == account_id,
+        )
+    ).first()
+    if not pair:
+        return None
+    receipt, current_owner, set_id = pair
+    owner_id = owner_id or current_owner
+    selection = receipt.selection or {}
+    if not owner_id or not selection or not set_id or set_id != receipt.tool_set_id:
+        raise LookupError("Agent selection unavailable")
+    if not db.scalar(
+        select(models.User.id).where(
+            models.User.account_id == account_id,
+            models.User.id == owner_id,
+            models.User.is_active,
+        )
+    ):
+        raise LookupError("Agent owner unavailable")
+    reads = {(UUID(s), t) for s, t in selection["reads"]}
+    writes = {(UUID(s), t) for s, t in selection["writes"]}
+    workflows: dict[Member, UUID] = {}
+    if writes:
+        workflow_id = UUID(selection["workflow_id"])
+        workflow = models.ApprovalWorkflow
+        if not db.scalar(
+            select(workflow.id).where(
+                workflow.account_id == account_id,
+                workflow.id == workflow_id,
+                workflow.timeout_decision == "decline",
+            )
+        ):
+            raise LookupError("Approval workflow unavailable")
+        workflows = {identity: workflow_id for identity in writes}
+    # A disappearing hint can never turn a reviewed read into a write.
+    tool = models.MCPTool
+    hinted = set(
+        db.execute(
+            select(tool.mcp_server_id, tool.name)
+            .join(models.MCPServer, models.MCPServer.id == tool.mcp_server_id)
+            .where(
+                models.MCPServer.account_id == account_id,
+                tool.mcp_server_id.in_({s for s, _ in reads}),
+                tool.annotations.contains({"readOnlyHint": True}),
+                ~tool.shadowed,
+            )
+        ).tuples()
+    )
+    inherited = resolve(db, account_id, None, None, user_id=owner_id)
+    return ToolSurface(
+        True,
+        False,
+        frozenset((reads & hinted) | writes),
+        "Agent selection",
+        rules={identity: "require_approval" for identity in writes},
+        write_workflows=workflows,
+        inherited=(inherited,) if inherited else (),
+    )
+
+
 def resolve(
     db: Session,
     account_id: UUID,
@@ -369,6 +450,7 @@ def resolve(
     if user_id:
         sources = member_assignment_sources(db, account_id, {user_id})
         ids.update(source.tool_set_id for source in sources[user_id])
+    limit = agent_limit(db, account_id, agent_id) if agent_id else None
     if agent_id:
         value = db.scalar(
             select(models.ManagedAgent.tool_set_id).where(
@@ -391,7 +473,17 @@ def resolve(
     )
     if len(rows) != len(ids):
         raise LookupError("Tool set unavailable")
+    access = models.AgentAccess
+    private = db.scalars(
+        select(access.agent_id).where(
+            access.account_id == account_id, access.tool_set_id.in_(ids)
+        )
+    )
+    if any(str(owner) != str(agent_id) for owner in private):
+        raise LookupError("Private tool set unavailable")
     first, *others = [snapshot(db, row) for row in rows]
+    if limit:
+        return replace(limit, inherited=(*limit.inherited, first, *others))
     return replace(first, inherited=tuple(others))
 
 

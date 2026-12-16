@@ -1189,6 +1189,7 @@ class OffboardFlowChoice(BaseModel):
 class ManagedAgentUpdateRequest(BaseModel):
     """Operator-driven updates for one managed agent."""
 
+    access_revision: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     offboard_flows: OffboardFlowChoice | None = None
 
     owner_user_id: Optional[str] = None

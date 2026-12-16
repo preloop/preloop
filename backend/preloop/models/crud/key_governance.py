@@ -175,6 +175,7 @@ def issue_reviewed(
     scopes: list[str],
     tool_set_id: UUID | None,
     resolved: ResolvedScope,
+    commit: bool = True,
 ) -> tuple[models.ApiKey, str]:
     """Consume the grant once, even after key deletion or a lost response.
 
@@ -233,5 +234,8 @@ def issue_reviewed(
         details={"scopes": scopes},
         commit=False,
     )
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     return key, secret

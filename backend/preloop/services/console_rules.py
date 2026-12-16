@@ -119,11 +119,14 @@ class Routing:
         account: models.Account,
         *,
         lock: bool = False,
+        workflows: list[models.ApprovalWorkflow] | None = None,
     ) -> None:
         self.db = db
         self.user = user
         self.account = account
-        self.flows = {w.id: w for w in store.workflows(db, account.id, lock=lock)}
+        if workflows is None:
+            workflows = store.workflows(db, account.id, lock=lock)
+        self.flows = {w.id: w for w in workflows}
         self.named = can_view_others_work(db, user) and user_holds_permission(
             db, user, "view_users"
         )

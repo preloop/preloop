@@ -95,6 +95,7 @@ from .webhook_endpoint import WebhookDelivery, WebhookEndpoint
 from .tracker_hook_receipt import TrackerHookReceipt
 from .review_scope import ReviewScope
 from .flow_creation import FlowCreation
+from .agent_access import AgentAccess
 from .run_repair import RunRepair
 from .tracker_scope_rule import TrackerScopeRule
 from .issue_compliance_result import IssueComplianceResult
@@ -437,6 +438,7 @@ __all__ = [
     "TrackerHookReceipt",
     "ReviewScope",
     "FlowCreation",
+    "AgentAccess",
     "RunRepair",
     "TrackerScopeRule",
     "IssueComplianceResult",
