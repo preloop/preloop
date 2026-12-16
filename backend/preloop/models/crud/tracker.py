@@ -784,7 +784,21 @@ def tracker_work(
                 t.url,
                 t.is_valid,
                 t.last_validation,
+                t.created_at,
                 t.oauth_installation_id,
+                (
+                    case(
+                        (
+                            t.tracker_type == "jira",
+                            t.connection_details["cloud_id"].as_string(),
+                        ),
+                        else_=t.connection_details["workspace"].as_string(),
+                    )
+                    != ""
+                ).label("managed_bound"),
+                (
+                    t.connection_details["managed_state"].as_string() == "disconnected"
+                ).label("managed_disconnected"),
                 t.connection_details["token_expires_at"]
                 .as_string()
                 .label("token_expires_at"),
@@ -827,6 +841,7 @@ def tracker_work(
             "projects": s.projects,
             "provider": t.tracker_type,
             "checked": t.last_validation,
+            "validation": t.is_valid,
         }
     if state:
         query = query.filter(status == state)

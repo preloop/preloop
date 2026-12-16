@@ -128,6 +128,32 @@ describe('Tracker work in the new console', () => {
     );
   });
 
+  it('offers reconnect if sign-in failed even after verified hook delivery', async () => {
+    request.callsFake(async (url: string) =>
+      String(url).includes('count=true')
+        ? json({ total: 1, matched: 1 })
+        : json({
+            items: [
+              {
+                ...rows[0],
+                state: 'verified',
+                is_valid: false,
+                last_validation: '2026-01-01',
+                authorization_state: 'reconnect_required',
+                auth_type: 'managed_oauth',
+              },
+            ],
+          })
+    );
+    const page = await fixture<TrackerWork>(
+      html`<tracker-work tracker="example" page="tracker"></tracker-work>`
+    );
+    await waitUntil(() => !!button(page, 'Reconnect'));
+    expect(page.shadowRoot!.textContent).to.contain('Last check failed');
+    expect(page.shadowRoot!.textContent).to.contain('Verified');
+    expect(button(page, 'Sync now')).to.be.undefined;
+  });
+
   it('updates reused leaves for tabs and restores Projects on Back', async () => {
     history.replaceState({}, '', root + '/example');
     const view = await fixture<HTMLElement & { onAfterEnter(): void }>(
