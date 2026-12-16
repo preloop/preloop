@@ -489,7 +489,12 @@ export class RunRepair extends LitElement {
           }
         </dd>
         <dt>Cost</dt>
-        <dd>${cost} <span class="meta">${plan.cost_basis}</span></dd>
+        <dd>
+          ${cost}
+          <span class="meta"
+            >${plan.cost_basis.replace(/^Estimate unavailable: /, '')}</span
+          >
+        </dd>
       </dl>
       ${plan.effects.map((effect) => html`<p class="meta">${effect}</p>`)}
       ${

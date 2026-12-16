@@ -849,7 +849,9 @@ export class ReviewSetup extends LitElement {
               : 'Estimate unavailable'
           }</b
         >
-        <span class="meta">${coverage.estimate.basis}</span>
+        <span class="meta"
+          >${coverage.estimate.basis.replace(/^Estimate unavailable: /, '')}</span
+        >
       </div>
       <ul>
         ${coverage.repositories.map((row) => {
