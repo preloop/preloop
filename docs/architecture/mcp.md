@@ -92,6 +92,14 @@ and calls the built-in under that name. Add a prefix to the external server
 to expose both. When the built-in is disabled, an available external tool
 can use the bare name and retains its own rules and approval workflow.
 
+## Policy proposals and replay
+
+[Management tools](../guide/tools/management.md) use the governed MCP dispatcher.
+Proposal diffs and replay evidence live separately from executable tool approvals.
+Only the console decision routes can commit a reviewed change. They lock the
+account policy, compare the export fingerprint, repeat validation and commit the
+policy, status and audit entry together. Delivery links carry no decision token.
+
 ## Blocking and async approval
 
 With blocking approval the tool call waits while the workflow runs and

@@ -777,3 +777,69 @@ async def test_11_chat(stack: Stack) -> None:
         assert stack.fake.calls == [
             dict(server="u1", identity="echo", name="echo", args=args)
         ]
+
+
+async def test_policy_proposal(stack: Stack) -> None:
+    """An MCP key can propose but only the console session can apply."""
+    await stack.require("policies/proposals")
+    names = {
+        "propose_policy_change",
+        "simulate_policy",
+        "get_policy_proposal",
+        "list_policy_proposals",
+    }
+    assert not names.intersection(await stack.names())
+    for name in sorted(names):
+        await stack.api(
+            "tool-configurations",
+            dict(
+                account_id=stack.owner.account,
+                tool_name=name,
+                tool_source="builtin",
+                is_enabled=True,
+            ),
+        )
+    await stack.api(
+        "tool-sets",
+        dict(
+            name="Policy assistant",
+            slug="policy-assistant",
+            include_builtins=False,
+            members=[{"tool_name": n} for n in sorted(names)],
+        ),
+    )
+    endpoint = "/sets/policy-assistant"
+    assert names.issubset(await stack.names(endpoint=endpoint))
+    async with stack.client(endpoint=endpoint) as client:
+        change = {
+            "operations": [{"op": "set_default", "defaults": {"unknown_tools": "deny"}}]
+        }
+        await client.call_tool("simulate_policy", change)
+        result = await client.call_tool("propose_policy_change", change)
+        proposal = json.loads(result.content[0].text)
+        assert proposal["status"] == "pending"
+        pid = proposal["id"]
+        path = f"policies/proposals/{pid}"
+        for suffix in ("apply", "decline"):
+            await stack.api(
+                f"{path}/{suffix}", {}, token=stack.owner.key, expected=(401, 403)
+            )
+        for verb in ("approve", "decline", "decide"):
+            await stack.api(
+                f"approval-requests/{pid}/{verb}",
+                {"approved": True},
+                token=stack.owner.key,
+                expected=(401, 403, 404),
+            )
+        batch = await stack.api(
+            "approval-requests/decide-batch",
+            {"ids": [pid], "approved": True},
+            token=stack.owner.key,
+            expected=(200, 401, 403, 404),
+        )
+        assert not batch.get("succeeded")
+        queue = await stack.api("policies/proposals")
+        assert any(row["id"] == pid and row["status"] == "pending" for row in queue)
+        assert (await stack.api(f"{path}/apply", {}))["status"] == "applied"
+        result = await client.call_tool("get_policy_proposal", {"proposal_id": pid})
+        assert json.loads(result.content[0].text)["status"] == "applied"

@@ -89,6 +89,7 @@ import '@shoelace-style/shoelace/dist/components/divider/divider.js';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { debugLog } from '../../utils/debug';
 import '../../components/view-header';
+import '../../components/policy-proposals';
 import '../../table/table-pagination';
 
 /**
@@ -1863,6 +1864,7 @@ export class ApprovalsView extends AuthedElement {
       </view-header>
       <div class="column-layout wide">
         <div class="main-column">
+          <policy-proposals></policy-proposals>
           ${this.renderChatDeliveryFailures()}
           ${
             this.serverStats?.has_native_delivery_warning ||

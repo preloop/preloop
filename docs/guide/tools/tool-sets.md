@@ -68,11 +68,9 @@ A bound key or sign-in client sees the same tool set at the account endpoint. Se
 
 Disabling a tool set leaves its callers bound and gives them an empty tool list. A newly discovered tool joins a whole-server selection automatically. Removing a server removes its memberships. A successful rescan removes individual selections for tools that vanished. To delete a tool set, remove all its assignments first.
 
-## Read audit records and policies over MCP
+## Policy assistant
 
-An administrator can enable the built-in tools **search_audit_log** and **export_policy** on the Tools page. Both start disabled. Their calls use the usual tool rules, approval checks, and tool set membership, and require an administrator identity.
-
-`search_audit_log` accepts a `filters` object with optional `start` and `end` timestamps, `tool`, `decision`, and `caller` (an exact caller ID). Use `offset` and `limit` to page through stored audit records. `export_policy` returns the same credential-redacted YAML as the policy export in the console.
+See [Manage policy over remote MCP](management.md) for all six opt-in management tools, credential binding, audit search, simulation and human review.
 
 ## Who signs in to an upstream server?
 
