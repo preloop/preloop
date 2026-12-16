@@ -47,6 +47,8 @@ interface ModeChange {
 
 @customElement('mcp-server-form')
 export class MCPServerForm extends LitElement {
+  @property({ type: Boolean }) focusTitle = false;
+
   @property({ type: Object })
   server: any = null;
 
@@ -306,15 +308,7 @@ export class MCPServerForm extends LitElement {
   }
 
   updated(changedProperties: Map<string, unknown>) {
-    if (
-      changedProperties.has('server') &&
-      (this.editingId !== this.server?.id ||
-        this.editingRevision !== this.server?.grant_revision)
-    ) {
-      this.closeModal();
-      return;
-    }
-    if (changedProperties.has('opened') && this.opened) {
+    if (changedProperties.has('opened') && this.opened && !this.focusTitle) {
       requestAnimationFrame(() => {
         const input = this.shadowRoot?.querySelector<SlInput>('sl-input');
         input?.focus();

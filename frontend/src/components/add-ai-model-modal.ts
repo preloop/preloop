@@ -244,6 +244,11 @@ export class AddAIModelModal extends LitElement {
         grid-template-columns: 1fr 1fr;
         gap: 1rem;
       }
+      @media (max-width: 767px) {
+        sl-dialog[data-console-form] .form-grid {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
       .full-width {
         grid-column: 1 / -1;
       }

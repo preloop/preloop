@@ -1,6 +1,8 @@
 import { isNewConsole } from '../../../utils/console-preferences';
-import '../members-view';
-import { keyed } from 'lit/directives/keyed.js';
+import {
+  focusFormTitle,
+  type FormRequest,
+} from '../../../services/console-form';
 import { consoleHref } from '../../../console-route-aliases';
 import '../../../components/preloop-invite-dialog';
 import './invitation-management-view';
@@ -298,35 +300,28 @@ export class UserManagementView extends LitElement {
   @state()
   private subaccounts: Subaccount[] = [];
 
-  private get combinedDirectory(): boolean {
-    const params = new URLSearchParams(location.search);
-    return (
-      isNewConsole() && params.get('classic') !== '1' && !params.has('user')
-    );
-  }
+  private initialEmail = '';
 
-  private directoryLocation = '';
-
-  connectedCallback(): void {
-    super.connectedCallback();
-    this.directoryLocation = '';
-    this.onAfterEnter();
-  }
-
-  /** Back and same-page actions reuse this route host. */
-  onAfterEnter(): void {
-    const next = location.pathname + location.search;
+  async openConsoleForm({ id, email, signal }: FormRequest): Promise<void> {
     if (
-      this.directoryLocation === next ||
-      (this.directoryLocation && !isNewConsole())
+      id !== 'person.invite' ||
+      signal.aborted ||
+      !this.editPermissions.allows('invite_users')
     )
       return;
-    this.directoryLocation = next;
-    this.requestUpdate();
-    if (!this.combinedDirectory) void this.loadClassic();
+    this.initialEmail = email ?? '';
+    this.inviting = true;
+    signal.addEventListener('abort', this.closeInvitation, { once: true });
+    await focusFormTitle(this, signal, 'preloop-invite-dialog');
   }
 
-  private async loadClassic(): Promise<void> {
+  private closeInvitation = (): void => {
+    this.initialEmail = '';
+    this.inviting = false;
+  };
+
+  async connectedCallback() {
+    super.connectedCallback();
     try {
       const featuresResponse = await getFeatures();
       if (!featuresResponse.features?.['user_management']) {
@@ -845,10 +840,7 @@ export class UserManagementView extends LitElement {
   }
 
   render() {
-    // The new console folds members and invitations into one People list.
-    if (this.combinedDirectory)
-      return keyed(this.directoryLocation, html`<members-view></members-view>`);
-    if (this.isLoading) {
+    if (this.isLoading && !(isNewConsole() && this.inviting)) {
       return html`
         <div class="loading">
           <sl-spinner style="font-size: 3rem;"></sl-spinner>
@@ -971,6 +963,13 @@ export class UserManagementView extends LitElement {
             </section>`
           : nothing
       }
+
+      <preloop-invite-dialog
+        .initialEmail=${this.initialEmail}
+        ?open=${this.inviting}
+        @close=${this.closeInvitation}
+      ></preloop-invite-dialog>
+
       ${
         this.editPermissions.allows('manage_users')
           ? html` <details class="people-options">

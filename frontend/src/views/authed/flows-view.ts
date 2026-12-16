@@ -1,24 +1,6 @@
-import type SlDialog from '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
-import { PagedFlows, rangeStartDate, type FlowQuery } from './paged-flows';
-import './flow-windowed-list';
-import { FLOW_GROUP_RESOURCES, FLOW_GROUPINGS } from './grouped-flows';
-import './grouped-flows';
-import type {
-  FlowFilters as GroupedFlowFilters,
-  FlowGroupBy,
-  FlowItem,
-  WorkAction,
-} from '../../run-groups-api';
-import type { ConsoleCount } from '../../console-paging';
-import type { WorkSelectionDialog } from '../../components/work-selection';
-import '../../components/work-selection';
-import { renderHeaderColumnPicker, renderListHeaders } from '../../table';
-import {
-  flowListSession,
-  flowsRoute,
-  resolvedFlowListSession,
-  type FlowListSession,
-} from './flows-route';
+import type { FormRequest } from '../../services/console-form';
+import { PagedFlows } from './paged-flows';
+import { resolvedFlowListSession, type FlowListSession } from './flows-route';
 import { consoleHref } from '../../console-route-aliases';
 import { isNewConsole } from '../../utils/console-preferences';
 import {
@@ -1169,24 +1151,11 @@ export class FlowsView extends LitElement {
   consoleSession?: FlowListSession;
   private paged?: PagedFlows;
 
-  private attached = false;
-  private injected = false;
-  private connection = 0;
-  private pageRows: FlowListRow[] = [];
-  private selectionQuery?: FlowQuery;
-  private sortedOffPage = new Set<string>();
-  private searchTimer?: number;
-  private observer?: ResizeObserver;
-  @state() private paneWidth = 0;
-  @state() private filterPanel = false;
-  @state() private phoneCards = false;
-  @state() private detailId?: string;
-  @state() private presetDialog = false;
-  /** Grouping of the new console's list; empty for the ungrouped table. */
-  @state() private groupBy: FlowGroupBy | '' = readGrouping();
-  @state() private groupCount?: ConsoleCount;
+  async openConsoleForm(request: FormRequest): Promise<void> {
+    await this.paged?.openConsoleForm(request);
+  }
 
-  async connectedCallback(): Promise<void> {
+  async connectedCallback() {
     super.connectedCallback();
     const connection = ++this.connection;
     this.injected = !!this.consoleSession;

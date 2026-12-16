@@ -1,3 +1,7 @@
+import { focusFormTitle, type FormRequest } from '../../services/console-form';
+import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
+import '@shoelace-style/shoelace/dist/components/select/select.js';
+import '@shoelace-style/shoelace/dist/components/option/option.js';
 import { html, nothing, type LitElement } from 'lit';
 import { withSafeIcon } from '../../utils/icon-name';
 import type {
@@ -345,15 +349,82 @@ export class PagedFlows {
     });
   };
 
-  pendingState(id: string): boolean | undefined {
-    return this.pending.get(id);
+  private pauseSelection: string | null = null;
+
+  async openConsoleForm({ id, signal }: FormRequest): Promise<void> {
+    if (
+      id !== 'flow.pause' ||
+      signal.aborted ||
+      !this.allowed ||
+      !hasPermission(this.session.permissions, 'edit_flows')
+    )
+      return;
+    this.pauseSelection = '';
+    signal.addEventListener('abort', this.closePause, { once: true });
+    this.host.requestUpdate();
+    await focusFormTitle(this.host, signal);
   }
 
-  busy(id: string): boolean {
-    return this.writes.busy(id);
+  private closePause = (): void => {
+    this.pauseSelection = null;
+    this.host.requestUpdate();
+  };
+
+  /** Find never chooses or changes a flow on the person's behalf. */
+  private renderPause(): unknown {
+    if (this.pauseSelection === null) return nothing;
+    const pager = this.pager;
+    const enabled = pager.rows.filter((row) => row.enabled);
+    const selected = enabled.find((row) => row.id === this.pauseSelection);
+    return html`<sl-dialog
+      label="Pause flow"
+      open
+      @sl-request-close=${this.closePause}
+    >
+      <p>Active runs will finish. No new runs will start.</p>
+      <sl-select
+        label="Flow"
+        placeholder="Choose a flow"
+        .value=${this.pauseSelection}
+        @sl-change=${(event: Event) => {
+          this.pauseSelection = (event.target as HTMLSelectElement).value;
+          this.host.requestUpdate();
+        }}
+      >
+        ${enabled.map((row) => html`<sl-option value=${row.id}>${row.name} · ${row.trigger}</sl-option>`)}
+      </sl-select>
+      ${
+        pager.pageFailed
+          ? html`<p role="alert">
+              Could not load flows.
+              <button @click=${() => pager.retry()}>Retry</button>
+            </p>`
+          : pager.loading
+            ? html`<p role="status">Loading flows…</p>`
+            : pager.hasMore
+              ? html`<sl-button @click=${() => pager.loadMore()}
+                  >Load more</sl-button
+                >`
+              : !enabled.length
+                ? html`<p>No enabled flows.</p>`
+                : nothing
+      }
+      <sl-button slot="footer" @click=${this.closePause}>Cancel</sl-button>
+      <sl-button
+        slot="footer"
+        variant="primary"
+        ?disabled=${!selected || pager.pageFailed || !!pager.staleSince || this.writes.busy(selected.id)}
+        @click=${(event: MouseEvent) => {
+          if (!selected?.enabled || this.pauseSelection !== selected.id) return;
+          this.closePause();
+          void this.toggle(selected, event.currentTarget as HTMLButtonElement);
+        }}
+        >Pause flow</sl-button
+      >
+    </sl-dialog>`;
   }
 
-  async toggle(row: FlowListRow): Promise<void> {
+  private async toggle(row: FlowRow, button: HTMLButtonElement): Promise<void> {
     if (
       !this.connected ||
       !this.allowed ||
@@ -430,26 +501,50 @@ export class PagedFlows {
     const pager = this.pager;
     const failed = pager.pageFailed || pager.countFailed;
     const age = pager.staleSince;
-    return html`
-      ${
-        failed || this.message
-          ? html`<div slot="notice" role="alert">
-              ${this.message || (pager.pageFailed ? 'Could not load flows.' : 'Could not load the flow count.')}
-              ${age ? 'Showing results saved ' + formatRelativeTime(new Date(age).toISOString()) + '.' : nothing}
-              <sl-button
-                size="small"
-                @click=${async () => {
-                  this.message = '';
-                  await pager.retry();
-                  if (!pager.pageFailed)
-                    for (const row of pager.rows) this.writes.verified(row.id);
-                  this.host.requestUpdate();
-                }}
-                >Retry</sl-button
-              >
-            </div>`
-          : nothing
-      }
-    `;
+    return html`<console-route-skeleton
+        .shape=${shape}
+        .busy=${!pager.ready && !pager.pageFailed}
+        .empty=${empty}
+        .count=${pager.count}
+      >
+        ${
+          failed || this.message
+            ? html`<div slot="notice" role="alert">
+                ${this.message || (pager.pageFailed ? 'Could not load flows.' : 'Could not load the flow count.')}
+                ${age ? 'Showing results saved ' + formatRelativeTime(new Date(age).toISOString()) + '.' : nothing}
+                <sl-button
+                  size="small"
+                  @click=${async () => {
+                    this.message = '';
+                    await pager.retry();
+                    if (!pager.pageFailed)
+                      for (const row of pager.rows)
+                        this.writes.verified(row.id);
+                    this.host.requestUpdate();
+                  }}
+                  >Retry</sl-button
+                >
+              </div>`
+            : nothing
+        }
+        ${
+          empty
+            ? html`<p>Flows run agents when an event happens.</p>`
+            : pager.ready
+              ? html`
+                  <console-windowed-list
+                    label="Flows"
+                    .columns=${shape.columns}
+                    .count=${pager.count}
+                    .rows=${pager.rows}
+                    .present=${(row: FlowRow, i: number) => this.row(row, i)}
+                    .more=${pager.hasMore}
+                    .fetching=${pager.loading}
+                    @load-more=${() => pager.loadMore()}
+                  ></console-windowed-list>
+                `
+              : nothing
+        } </console-route-skeleton
+      >${this.renderPause()}`;
   }
 }

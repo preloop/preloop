@@ -4,14 +4,19 @@ from hashlib import sha256
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
 from preloop.api.auth.permissions import get_user_permissions
 from preloop.api.endpoints.features import policies_console_enabled
 from preloop.models import models
-from preloop.models.crud import console_navigation, console_preference
+from preloop.models.crud import (
+    console_navigation,
+    console_preference,
+    console_search,
+    tool_sets,
+)
 from preloop.models.db.session import get_db_session
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.plugins.base import get_plugin_manager
@@ -26,6 +31,7 @@ class ConsoleNavigation(BaseModel):
 
     scope: str
     permission_revision: str
+    preview_access: bool
     children: dict[str, list[str]]
     exists: dict[str, bool]
     sections: list[str]
@@ -136,12 +142,56 @@ def read_navigation(
     children = permitted_children(db, user)
     scope = console_preference.scope_key(user, operator)
     owner = own_work_user_id(db, user)
-    revision = sha256(f"{scope}:{owner}:{children}".encode()).hexdigest()
+    preview = "tools" in children and tool_sets.can_manage(db, user)
+    revision = sha256(f"{scope}:{owner}:{children}:{preview}".encode()).hexdigest()
     bits, sections = console_navigation.existence(db, user, children, owner)
     return ConsoleNavigation(
         scope=scope,
         permission_revision=revision,
+        preview_access=preview,
         children=children,
         exists=bits,
         sections=sections,
     )
+
+
+class ConsoleNameQuery(BaseModel):
+    """Keep typed words in the request body and bind them to the active scope."""
+
+    scope: str = Field(min_length=64, max_length=64)
+    query: str = Field(min_length=1, max_length=256)
+    kinds: set[console_search.Kind] = Field(
+        default_factory=lambda: set[console_search.Kind](
+            ("agent", "flow", "server", "model", "person")
+        )
+    )
+
+
+@router.post("/search")
+def search_names(
+    query: ConsoleNameQuery,
+    user: models.User = Depends(get_current_active_user),
+    operator: UUID | None = Depends(operator_id),
+    db: Session = Depends(get_db_session),
+) -> list[console_search.NameMatch]:
+    """Read only permitted names in the effective membership's current account."""
+    if query.scope != console_preference.scope_key(user, operator):
+        raise HTTPException(403, "The active account changed.")
+    children = permitted_children(db, user)
+    kinds: set[console_search.Kind] = set()
+    if "agents" in children.get("agents", []):
+        kinds.add("agent")
+    if "flows" in children.get("flows", []):
+        kinds.add("flow")
+    if "models" in children.get("models", []):
+        kinds.add("model")
+    if "members" in children.get("people", []):
+        kinds.add("person")
+    if "tools" in children and "server" in query.kinds:
+        context = AuthorizationContext(db=db, user=user, account_id=user.account_id)
+        if (
+            members_have_full_access()
+            or "view_mcp_servers" in get_user_permissions(user, db)
+        ) and authorize(context, "view_mcp_servers").allowed:
+            kinds.add("server")
+    return console_search.find_names(db, user, query.kinds & kinds, query.query)

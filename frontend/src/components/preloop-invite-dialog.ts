@@ -112,6 +112,9 @@ export class PreloopInviteDialog extends LitElement {
   @property({ type: Boolean })
   open = false;
 
+  /** A suggestion for this opening only. The person chooses every role. */
+  @property({ attribute: false }) initialEmail = '';
+
   @state()
   private advancedRolesEnabled = false;
 
@@ -313,6 +316,8 @@ export class PreloopInviteDialog extends LitElement {
       this.unsentInvites = [];
       this.createdCount = 0;
     }
+    if (changed.has('open') && this.open && this.initialEmail)
+      this.emailsText = this.initialEmail;
     if (changed.has('open') && this.open && !this.dataRequested) {
       void this.loadData();
     }

@@ -1746,7 +1746,7 @@ export class RuntimeSessionsView extends LitElement {
       if (value) url.searchParams.set(key, value);
       else url.searchParams.delete(key);
     }
-    const target = `${url.pathname}${url.search}${url.hash}`;
+    const target = consoleHref(`${url.pathname}${url.search}${url.hash}`);
     if (options.push) {
       window.history.pushState(
         { ...historyStateForNavigation('push'), sessionQuery: query },
@@ -2225,7 +2225,7 @@ export class RuntimeSessionsView extends LitElement {
     if (turn) url.searchParams.set('turn', turn);
     else url.searchParams.delete('turn');
     url.searchParams.delete('artifact');
-    return `${url.pathname}${url.search}`;
+    return this.sessionLink(url);
   }
 
   private searchSessionHref(id: string): string {
@@ -2234,7 +2234,15 @@ export class RuntimeSessionsView extends LitElement {
     url.searchParams.delete('spawn_id');
     url.searchParams.delete('turn');
     url.searchParams.delete('artifact');
-    return `${url.pathname}${url.search}`;
+    return this.sessionLink(url);
+  }
+
+  private sessionLink(url: URL): string {
+    if (isNewConsole()) {
+      url.searchParams.delete('q');
+      url.searchParams.delete('searchRef');
+    }
+    return consoleHref(`${url.pathname}${url.search}`);
   }
 
   private openSearchSession(event: MouseEvent, id: string): void {

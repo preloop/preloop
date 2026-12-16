@@ -4,7 +4,7 @@ import { setViewport } from '@web/test-runner-commands';
 
 import { invalidateApiCaches } from '../../api';
 import { PENDING_APPROVALS_EVENT } from '../../components/console-header';
-import { LOCATION_CHANGED } from '../../router';
+import { router, LOCATION_CHANGED } from '../../router';
 import {
   navOwner,
   navigationFoot,
@@ -798,6 +798,214 @@ describe('console frame in the shell', () => {
     window.history.replaceState({}, '', '/console/agents');
     window.dispatchEvent(new Event(LOCATION_CHANGED));
     await waitUntil(() => el.shadowRoot!.querySelector('slot:not([name])'));
+  });
+
+  it('uses the same permitted forms in Find and Add and drops them on access loss', async () => {
+    const catalogue = fetchStub.withArgs('/api/v1/actions');
+    catalogue.callsFake(async () =>
+      json({
+        version: 2,
+        visibility_revision: 'v1',
+        actions: [
+          {
+            id: 'model.add',
+            title: 'Add a model',
+            aliases: ['model.create'],
+            phrases: ['connect a model'],
+            addable: true,
+          },
+          {
+            id: 'flow.create',
+            title: 'New flow',
+            aliases: [],
+            phrases: [],
+            addable: false,
+          },
+        ],
+      })
+    );
+    const el = await mount();
+    expect(catalogue.called).to.be.false;
+    await setNewConsole(true);
+    const add = () => el.shadowRoot!.querySelector('console-add-menu')!;
+    const find = () => el.shadowRoot!.querySelector('console-find-dialog')!;
+    await waitUntil(() => add()?.actions.length === 1);
+    expect(add().actions[0]).to.include({
+      id: 'model.add',
+      href: '/console/models',
+    });
+    expect(find().actions[0].phrases).to.include('connect a model');
+    window.dispatchEvent(
+      new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
+    );
+    await el.updateComplete;
+    expect(add().actions.map((row) => row.id)).to.eql(['model.add']);
+    expect(find().actions.map((row) => row.id)).to.eql(['model.add']);
+    catalogue.callsFake(async () => new Response(null, { status: 403 }));
+    await find().open();
+    await waitUntil(() => add().actions.length === 0);
+    expect(find().actions).to.be.empty;
+    await setNewConsole(false);
+    expect(find()).to.equal(null);
+  });
+
+  it('rechecks the catalogue before routing, including offline and late decisions', async () => {
+    choice = true;
+    const actions = fetchStub.withArgs('/api/v1/actions');
+    const allowed = {
+      version: 2,
+      visibility_revision: 'a',
+      actions: [
+        {
+          id: 'model.add',
+          title: 'Add a model',
+          aliases: ['model.create'],
+          phrases: [],
+          addable: true,
+        },
+      ],
+    };
+    actions.callsFake(async () => json(allowed));
+    const el = await mount();
+    const add = el.shadowRoot!.querySelector('console-add-menu')!;
+    await waitUntil(() => add.actions.length === 1);
+    const navigate = sinon.stub(router, 'render').resolves();
+    try {
+      actions.callsFake(async () => new Response(null, { status: 503 }));
+      await add.launch!('model.add');
+      expect(navigate.called).to.be.false;
+      actions.callsFake(async () => json({ ...allowed, actions: [] }));
+      await add.launch!('model.add');
+      expect(navigate.called).to.be.false;
+      await waitUntil(() => add.actions.length === 0);
+      actions.callsFake(async () => json(allowed));
+      await el['_refreshActions']();
+      let resolve!: (value: Response) => void;
+      actions.callsFake(
+        () => new Promise<Response>((done) => (resolve = done))
+      );
+      const pending = add.launch!('model.add');
+      await waitUntil(() => !!resolve);
+      await setNewConsole(false);
+      resolve(json(allowed));
+      await pending;
+      expect(navigate.called).to.be.false;
+    } finally {
+      navigate.restore();
+    }
+  });
+
+  it('keeps equally named sessions distinct during a partial search failure', async () => {
+    choice = true;
+    fetchStub.withArgs('/api/v1/sessions/query').callsFake(async () =>
+      json({
+        items: ['first', 'second'].map((id) => ({
+          id: 'session-' + id,
+          runtime_session_id: 'session-' + id,
+          display_title: 'Same title',
+          agent_name: 'Checks',
+          state: 'idle',
+          last_activity_at: '2026-10-12T08:03:00Z',
+        })),
+      })
+    );
+    fetchStub
+      .withArgs('/api/v1/console/search')
+      .callsFake(async () => new Response(null, { status: 503 }));
+    const shell = await mount();
+    const find = shell.shadowRoot!.querySelector('console-find-dialog')!;
+    await find.open();
+    const root = find.shadowRoot!;
+    const input = root.querySelector('input')!;
+    input.value = 'Same title';
+    input.dispatchEvent(new Event('input'));
+    await waitUntil(() =>
+      root.querySelector('[data-testid=find-server-error]')
+    );
+    const matches = [...root.querySelectorAll('[data-kind=object]')];
+    expect(matches).to.have.length(2);
+    expect(matches[0].textContent).not.to.equal(matches[1].textContent);
+    expect(root.textContent).not.to.contain('No matches.');
+    find.close();
+  });
+
+  it('limits Find to scoped session titles and cancels reads on permission changes', async () => {
+    choice = true;
+    const sessions = fetchStub.withArgs('/api/v1/sessions/query');
+    sessions.callsFake(async () =>
+      json({
+        items: [
+          {
+            id: 'runtime-1',
+            runtime_session_id: 'runtime-1',
+            title: 'Build',
+            display_title: 'Tab · Build',
+            agent_name: 'Checks',
+            last_activity_at: '2026-10-12T08:03:00Z',
+            state: 'idle',
+          },
+          {
+            id: 'thread-2',
+            conversation_id: '2',
+            title: 'Build logs',
+            display_title: 'Build logs',
+          },
+        ],
+      })
+    );
+    fetchStub
+      .withArgs('/api/v1/console/search')
+      .callsFake(async () => json([]));
+    const el = await mount();
+    const find = el.shadowRoot!.querySelector('console-find-dialog')!;
+    await find.open();
+    const input = find.shadowRoot!.querySelector('input')!;
+    input.value = 'build';
+    input.dispatchEvent(new Event('input'));
+    const links = () => [
+      ...find.shadowRoot!.querySelectorAll<HTMLElement>('[data-kind="object"]'),
+    ];
+    await waitUntil(() => links().length === 2);
+    expect(links()[1].textContent).to.contain('Tab · Build');
+    expect(links()[1].textContent).to.contain('Session · Checks · ');
+    expect(links()[1].textContent).to.contain(' · Idle');
+    expect(links().map((row) => row.dataset.href)).to.eql([
+      '/console/flow-conversations/2/talk',
+      '/console/sessions?sessionId=runtime-1',
+    ]);
+    expect(JSON.parse(sessions.firstCall.args[1].body)).to.include({
+      query: 'build',
+      limit: 8,
+      include_snippet_text: false,
+    });
+    sessions.callsFake(
+      (_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) =>
+          init.signal?.addEventListener('abort', () =>
+            reject(new DOMException('Cancelled', 'AbortError'))
+          )
+        )
+    );
+    input.value = 'builds';
+    input.dispatchEvent(new Event('input'));
+    await waitUntil(() => sessions.callCount === 2);
+    const signal = sessions.lastCall.args[1].signal;
+    fetchStub.withArgs('/api/v1/console/navigation').callsFake(async () =>
+      json({
+        scope: 'synthetic-scope',
+        permission_revision: 'p2',
+        children: { home: ['briefing'] },
+        exists: {},
+        sections: [],
+      })
+    );
+    await loadNavigation();
+    await waitUntil(() => signal.aborted);
+    expect(find.search).to.equal(null);
+    expect(find.pages.map((row) => row.href)).not.to.include(
+      '/console/sessions'
+    );
+    expect(links()).to.be.empty;
   });
 
   it('publishes a scoped session for the new frame and disposes it on leave', async () => {

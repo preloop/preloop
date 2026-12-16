@@ -1,6 +1,8 @@
 import { isNewConsole } from '../../../utils/console-preferences';
-import '../members-view';
-import { keyed } from 'lit/directives/keyed.js';
+import {
+  focusFormTitle,
+  type FormRequest,
+} from '../../../services/console-form';
 import { consoleHref } from '../../../console-route-aliases';
 import { relativeTime } from '../../../utils/relative-time';
 import {
@@ -156,41 +158,56 @@ export class InvitationManagementView extends LitElement {
 
   private requestId = 0;
 
+  // The router reuses this view for query-only navigation and history traversal.
+  onAfterEnter(): void {
+    const tab = this.tabFromUrl();
+    if (this.activeTab === tab) return;
+    this.activeTab = tab;
+    if (this.featureEnabled && this.requestId) void this.fetchInvitations();
+  }
+
+  private initialEmail = '';
+
+  async openConsoleForm({ id, email, signal }: FormRequest): Promise<void> {
+    if (
+      id !== 'person.invite' ||
+      signal.aborted ||
+      !this.editPermissions.allows('invite_users')
+    )
+      return;
+    this.initialEmail = email ?? '';
+    this.isCreateModalOpen = true;
+    signal.addEventListener(
+      'abort',
+      () => {
+        this.initialEmail = '';
+        this.isCreateModalOpen = false;
+      },
+      { once: true }
+    );
+    await focusFormTitle(this, signal, 'preloop-invite-dialog');
+  }
+
   private tabFromUrl(): 'pending' | 'accepted' | 'all' {
     if (this.directory) return 'pending';
     const tab = new URLSearchParams(window.location.search).get('tab');
     return tab === 'accepted' || tab === 'all' ? tab : 'pending';
   }
 
-  private get combinedDirectory(): boolean {
-    const params = new URLSearchParams(location.search);
-    return (
-      isNewConsole() && params.get('classic') !== '1' && !params.has('tab')
-    );
-  }
-
-  private directoryLocation = '';
-
-  connectedCallback(): void {
-    super.connectedCallback();
-    this.directoryLocation = '';
-    this.onAfterEnter();
-  }
-
-  /** Back and same-page actions reuse this route host. */
-  onAfterEnter(): void {
-    const next = location.pathname + location.search;
-    if (this.directoryLocation === next) return;
-    const previous = this.directoryLocation;
-    this.directoryLocation = next;
-    this.requestUpdate();
-    if (previous && !isNewConsole()) {
-      const tab = this.tabFromUrl();
-      if (this.activeTab !== tab) {
-        this.activeTab = tab;
-        if (this.featureEnabled && this.requestId) void this.fetchInvitations();
+  private loadDirectory(features?: FeaturesResponse): void {
+    this.activeTab = this.tabFromUrl();
+    try {
+      const featuresResponse = await getFeatures();
+      if (
+        !featuresResponse.features?.['user_management'] &&
+        !(isNewConsole() && featuresResponse.features?.['team_management'])
+      ) {
+        this.featureEnabled = false;
+        this.isLoading = false;
+        return;
       }
-      return;
+    } catch {
+      // If features endpoint fails, proceed optimistically
     }
     if (!this.combinedDirectory) void this.loadClassic();
   }
@@ -349,10 +366,7 @@ export class InvitationManagementView extends LitElement {
   }
 
   render() {
-    // The new console folds members and invitations into one People list.
-    if (this.combinedDirectory)
-      return keyed(this.directoryLocation, html`<members-view></members-view>`);
-    if (this.isLoading) {
+    if (this.isLoading && !(isNewConsole() && this.isCreateModalOpen)) {
       return html`
         ${this.error ? html`<div class="error" role="alert">${this.error}</div>` : nothing}
         ${
@@ -463,6 +477,23 @@ export class InvitationManagementView extends LitElement {
         </sl-tab-panel>
         <sl-tab-panel name="all"> ${this.renderInvitations()} </sl-tab-panel>
       </sl-tab-group>
+
+      <!-- Create Invitation Modal -->
+      <preloop-invite-dialog
+        .initialEmail=${this.initialEmail}
+        ?open=${this.isCreateModalOpen}
+        @close=${() => {
+          this.initialEmail = '';
+          this.isCreateModalOpen = false;
+        }}
+        @invitations-sent=${(e: CustomEvent) => {
+          if (!e.detail?.partial) {
+            this.initialEmail = '';
+            this.isCreateModalOpen = false;
+          }
+          this.fetchInvitations();
+        }}
+      ></preloop-invite-dialog>
     `;
   }
 

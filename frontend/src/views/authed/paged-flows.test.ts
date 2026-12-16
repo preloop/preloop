@@ -90,16 +90,24 @@ describe('Flows shared list behind the personal switch', () => {
     invalidateApiCaches();
   });
 
-  it('distinguishes an empty account from a list still loading', async () => {
-    page = async () => response([]);
-    const view = await mount(cache);
-    await waitUntil(
-      () => view.shadowRoot!.querySelector('h2')?.textContent === 'No flows yet'
-    );
-    expect(list(view)).to.equal(null);
-    expect(view.shadowRoot!.textContent).to.contain(
-      'Flows run agents when an event happens.'
-    );
+  it('opens Pause without selecting a target or sending a write', async () => {
+    const view = await mount(cache, ['view_flows', 'edit_flows']);
+    await waitUntil(() => !!list(view)?.rows.length);
+    const request = new AbortController();
+    await view.openConsoleForm({ id: 'flow.pause', signal: request.signal });
+    const dialog = view.shadowRoot!.querySelector('sl-dialog')!;
+    expect(dialog.open).to.be.true;
+    expect(dialog.querySelector('sl-select')!.value).to.equal('');
+    expect(
+      dialog
+        .querySelector('sl-button[variant=primary]')!
+        .hasAttribute('disabled')
+    ).to.be.true;
+    expect(fetchStub.getCalls().some((c) => c.args[1]?.method === 'PUT')).to.be
+      .false;
+    request.abort();
+    await view.updateComplete;
+    expect(dialog.isConnected).to.be.false;
   });
 
   for (const width of [360, 390, 820, 1280, 1440]) {

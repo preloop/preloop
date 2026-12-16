@@ -48,6 +48,7 @@ export type ConsolePreferenceUpdate = Partial<
 export interface ConsoleNavigation {
   scope: string;
   permission_revision: string;
+  preview_access?: boolean;
   children: Partial<Record<NavigationEntry, string[]>>;
   exists: Partial<Record<NavigationEntry, boolean>>;
   sections: ConsoleSection[];

@@ -613,6 +613,7 @@
   "POST /api/v1/claude-org/devices/plugin-missing": "deny",
   "POST /api/v1/claude-org/devices/report": "deny",
   "POST /api/v1/claude-org/devices/status": "deny",
+  "POST /api/v1/console/search": "deny",
   "POST /api/v1/cost/by-issue/rebuild": "deny",
   "POST /api/v1/cost/copilot/connection/sync": "deny",
   "POST /api/v1/cost/ledger-backfill/csv": "deny",
