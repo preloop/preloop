@@ -103,7 +103,7 @@ def _agent_map(account: UUID) -> Any:
         select(keys)
         .distinct(keys.c.kind, keys.c.key)
         .order_by(keys.c.kind, keys.c.key, keys.c.priority)
-        .cte("agent_keys")
+        .cte()
     )
 
 
@@ -458,16 +458,14 @@ def _metered(
     return union_all(runtime, hosted).subquery()
 
 
-def collection(
-    db: Session,
+def _filtered_sessions(
     scope: ReaderScope,
     request: SessionQuery,
     snapshot: datetime,
     now: datetime,
-    position: tuple[int, float, str] | None,
     subject: str | None,
-) -> tuple[list[Any], int]:
-    """Use one predicate for count and page, including rechecks on continuation."""
+) -> tuple[Any, Any, Any]:
+    """Share the exact visibility and criteria predicate with draft previews."""
     filters = request.filters
     sessions = union_all(
         _runtime(scope, snapshot, subject), _hosted(scope, snapshot, now, subject)
@@ -546,6 +544,71 @@ def collection(
                 )
             )
         )
+    return query, sessions, target
+
+
+def preview_target(
+    db: Session,
+    scope: ReaderScope,
+    viewer: ReaderScope,
+    request: SessionQuery,
+    now: datetime,
+) -> str | None:
+    """Prefer recent examples and the edge of the member's visibility.
+
+    Only the author's matches are candidates. The second scope orders them,
+    without applying the author's search words to the member's work.
+    """
+    query, sessions, target = _filtered_sessions(scope, request, now, now, None)
+    s = sessions.c
+    message = models.FlowConversationMessage
+    hosted = select(message.id).where(message.conversation_id == s.conversation_id)
+    runtime = select(Event.id).where(
+        Event.account_id == scope.account,
+        Event.runtime_session_id == s.runtime_id,
+        prompt_boundary(),
+    )
+    order = [(s.activity >= now - timedelta(days=30)).desc()]
+    if viewer.own_only or viewer.agent_ids is not None or viewer.flow_ids is not None:
+        visible, _, identity = _filtered_sessions(
+            viewer, SessionQuery.model_validate({}), now, now, None
+        )
+        order.append(target.in_(visible.with_only_columns(identity)).asc())
+    result = db.scalar(
+        query.with_only_columns(target)
+        .where(
+            or_(
+                hosted.exists(),
+                and_(s.conversation_id.is_(None), runtime.exists()),
+            )
+        )
+        .order_by(*order, s.activity.desc(), s.id.desc())
+        .limit(1)
+    )
+    return str(result) if result is not None else None
+
+
+def visible_target(db: Session, scope: ReaderScope, target: str, now: datetime) -> bool:
+    """Resolve that exact turn route under a fresh reader's resource scope."""
+    query, _, identity = _filtered_sessions(
+        scope, SessionQuery.model_validate({}), now, now, target
+    )
+    return bool(db.scalar(select(query.where(identity == target).exists())))
+
+
+def collection(
+    db: Session,
+    scope: ReaderScope,
+    request: SessionQuery,
+    snapshot: datetime,
+    now: datetime,
+    position: tuple[int, float, str] | None,
+    subject: str | None,
+) -> tuple[list[Any], int]:
+    """Use one predicate for count and page, including rechecks on continuation."""
+    filters = request.filters
+    query, sessions, target = _filtered_sessions(scope, request, snapshot, now, subject)
+    s = sessions.c
     total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
     if not total or request.count_only:
         return [], total

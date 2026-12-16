@@ -1814,3 +1814,7 @@
   count_findings_api_v1_weekly_findings_count_post
 - R POST /api/v1/weekly-findings/page
   findings_api_v1_weekly_findings_page_post
+- R GET /api/v1/runtime-sessions/search/saved/preview/members
+  session_view_preview_members_api_v1_runtime_sessions_search_saved_preview_members_get
+- R POST /api/v1/runtime-sessions/search/saved/preview
+  preview_session_view_api_v1_runtime_sessions_search_saved_preview_post

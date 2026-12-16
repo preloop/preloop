@@ -43660,6 +43660,79 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/runtime-sessions/search/saved/preview/members:
+    get:
+      tags:
+      - Runtime Sessions
+      summary: Session View Preview Members
+      description: List selectable peers for an authorized sharing preview.
+      operationId: session_view_preview_members_api_v1_runtime_sessions_search_saved_preview_members_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionViewMembers'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/runtime-sessions/search/saved/preview:
+    post:
+      tags:
+      - Runtime Sessions
+      summary: Preview Session View
+      description: Check a draft share without saving, rerunning or contacting anyone.
+      operationId: preview_session_view_api_v1_runtime_sessions_search_saved_preview_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SessionViewPreviewRequest'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionViewPreview'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/runtime-sessions/search/saved/{saved_search_id}:
     get:
       tags:
@@ -93653,6 +93726,82 @@ components:
       - version
       title: SessionViewFilters
       description: Portable criteria. A saved view never includes a cursor or selection.
+    SessionViewMember:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          type: string
+          title: Name
+      type: object
+      required:
+      - id
+      - name
+      title: SessionViewMember
+      description: Only the fields needed to identify a permitted preview subject.
+    SessionViewMembers:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/SessionViewMember'
+          type: array
+          title: Items
+        next_offset:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Next Offset
+      type: object
+      required:
+      - items
+      - next_offset
+      title: SessionViewMembers
+      description: A bounded page of active peers, without invitations or role data.
+    SessionViewPreview:
+      properties:
+        definition:
+          type: string
+          enum:
+          - allowed
+          - blocked
+          - indeterminate
+          title: Definition
+        turn:
+          type: string
+          enum:
+          - allowed
+          - blocked
+          - indeterminate
+          title: Turn
+      type: object
+      required:
+      - definition
+      - turn
+      title: SessionViewPreview
+      description: Independent results for opening the definition and reading a sample.
+    SessionViewPreviewRequest:
+      properties:
+        member_id:
+          type: string
+          format: uuid
+          title: Member Id
+        saved_search_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Saved Search Id
+        draft:
+          $ref: '#/components/schemas/SessionSavedSearchCreate'
+      additionalProperties: false
+      type: object
+      required:
+      - member_id
+      - draft
+      title: SessionViewPreviewRequest
+      description: The proposed definition and one existing account membership.
     SetInput:
       properties:
         name:

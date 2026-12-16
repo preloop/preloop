@@ -1,4 +1,11 @@
-import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
+import {
+  LitElement,
+  css,
+  html,
+  nothing,
+  unsafeCSS,
+  type PropertyValues,
+} from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import { findRuntimeSessions, getAccountAgents, getEntitlements } from '../api';
@@ -24,6 +31,7 @@ import {
   viewCriteria,
   type Criteria,
 } from '../views/authed/session-criteria';
+import { SessionViewAccess } from './session-view-access';
 import { filterFields } from './session-filters';
 import { rankedMatches, sessionFacts } from './session-facts';
 import consoleStyles from '../styles/console-styles.css?inline';
@@ -72,6 +80,41 @@ export class SessionViews extends LitElement {
   private editing?: SavedSessionView;
   private row?: SessionRow;
   private read?: AbortController;
+  private readonly access = new SessionViewAccess(() => this.requestUpdate());
+
+  protected willUpdate(changed: PropertyValues): void {
+    const previous = changed.get('session') as ConsoleSession | undefined;
+    if (previous && previous.cache !== this.session.cache) {
+      this.dialog.close();
+      this.clear();
+    }
+    const editing = this.panel === 'edit' ? this.editing : undefined;
+    const preview =
+      this.shared &&
+      (this.panel === 'save' ||
+        this.panel === 'update' ||
+        this.panel === 'edit') &&
+      this.session.enabled &&
+      this.can('view_runtime_sessions') &&
+      this.can('share_session_searches') &&
+      this.can('view_users') &&
+      (!this.editing || this.editing.owned_by_caller);
+    this.access.update(
+      this.session.cache,
+      preview
+        ? {
+            saved_search_id: this.editing?.id,
+            draft: {
+              name: this.name.trim(),
+              query: this.definition.query.trim(),
+              filters: { ...this.definition.filters },
+              mode: editing?.mode,
+              visibility: 'account',
+            },
+          }
+        : undefined
+    );
+  }
 
   private get dialog(): HTMLDialogElement {
     return this.renderRoot.querySelector('dialog')!;
@@ -90,6 +133,7 @@ export class SessionViews extends LitElement {
   }
 
   private clear(): void {
+    this.access.clear();
     this.read?.abort();
     this.editing = undefined;
     this.panel = undefined;
@@ -328,7 +372,12 @@ export class SessionViews extends LitElement {
   private async commit(): Promise<void> {
     const view = this.editing;
     const cache = this.session.cache;
-    if (this.writing || cache.disposed || (view && !view.owned_by_caller))
+    if (
+      this.writing ||
+      this.access.pending ||
+      cache.disposed ||
+      (view && !view.owned_by_caller)
+    )
       return;
     const name = this.name.trim();
     const visibility = this.shared ? 'account' : 'private';
@@ -393,6 +442,10 @@ export class SessionViews extends LitElement {
     } catch (error) {
       if (!this.isConnected || cache.disposed) return;
       cache.invalidate('session.views');
+      if (this.shared && [401, 403].includes(readStatus(error) ?? 0)) {
+        cache.dispose();
+        return;
+      }
       this.error =
         readStatus(error) === 409
           ? 'Use a different view name.'
@@ -457,24 +510,7 @@ export class SessionViews extends LitElement {
       }
       ${
         this.shared
-          ? html`<div class="stack">
-              <strong>What this allows</strong>
-              <span
-                >The account can read this search text. Each person sees only
-                their own permitted results.</span
-              >
-              <span class="meta"
-                >Open this view · Members sign in with their own account.
-                Session visibility rules apply.</span
-              >
-              <span class="meta"
-                >Read a restricted turn · Refused without access. Sharing cannot
-                grant access or request approval.</span
-              >
-              <span class="meta"
-                >Individual member access · Cannot tell yet.</span
-              >
-            </div>`
+          ? this.access.render(this.writing)
           : html`<span class="meta">Only you can see this view.</span>`
       }
       ${this.panel === 'edit' && view ? html`<button class="link" @click=${() => this.show('delete', undefined, view)}>Delete view</button>` : nothing}`;
@@ -612,7 +648,7 @@ export class SessionViews extends LitElement {
       case 'update':
         return html`<button
           class="primary"
-          ?disabled=${this.writing}
+          ?disabled=${this.writing || this.access.pending}
           @click=${this.commit}
         >
           ${this.writing ? 'Saving…' : this.panel === 'edit' ? 'Save changes' : titles[this.panel]}
@@ -761,6 +797,33 @@ export class SessionViews extends LitElement {
       }
       .words {
         white-space: pre-wrap;
+      }
+      .access label {
+        margin-block: var(--sl-spacing-x-small);
+      }
+      .access .link {
+        justify-self: start;
+      }
+      .access-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: var(--sl-spacing-2x-small) var(--sl-spacing-small);
+        padding-block: var(--sl-spacing-x-small);
+        border-top: 1px solid var(--console-hairline);
+        align-items: baseline;
+      }
+      .access-row .meta:last-child {
+        grid-column: 1 / -1;
+      }
+      .access-row .placeholder {
+        height: 1.45em;
+        border-radius: var(--sl-border-radius-small);
+        background: var(--console-hover-tint);
+      }
+      @media (max-width: 767px) {
+        .access-row .placeholder {
+          height: 2.9em;
+        }
       }
       .states {
         display: flex;
