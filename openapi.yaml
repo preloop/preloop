@@ -28477,6 +28477,162 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/flows/review-setup/coverage:
+    get:
+      tags:
+      - Flows
+      summary: Read Review Coverage
+      description: "Read existing reviewer coverage and the price estimate for setup.\n\
+        \nCoverage is guidance: the enable call reserves events atomically and is\
+        \ the\nonly authority. Reviewers the caller cannot see are counted, not named.\n\
+        \nArgs:\n    db: Database session.\n    tracker_id: Tracker of the repositories.\n\
+        \    project_id: Repositories to check, at most 100.\n    trigger: ``opened``\
+        \ or ``updates`` (opened and later changes).\n    current_user: Caller.\n\n\
+        Returns:\n    ``repositories`` with their coverage and an ``estimate``."
+      operationId: read_review_coverage_api_v1_flows_review_setup_coverage_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: tracker_id
+        in: query
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Tracker Id
+      - name: project_id
+        in: query
+        required: false
+        schema:
+          type: array
+          items:
+            type: string
+            format: uuid
+          title: Project Id
+      - name: trigger
+        in: query
+        required: false
+        schema:
+          enum:
+          - opened
+          - updates
+          type: string
+          default: opened
+          title: Trigger
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Read Review Coverage Api V1 Flows Review Setup Coverage
+                  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/flows/review-setup/enable:
+    post:
+      tags:
+      - Flows
+      summary: Enable Review
+      description: "Create one hosted reviewer for one repository and reserve its\
+        \ events.\n\nThe reviewer and its event reservations are written in one transaction.\n\
+        If another reviewer, reserved or created before reservations existed,\nalready\
+        \ handles one of the events on this repository, nothing is written\nand the\
+        \ conflict names that reviewer when the caller may see it. Sending\nthe same\
+        \ ``request_id`` again returns the reviewer it created.\n\nArgs:\n    db:\
+        \ Database session.\n    body: Repository, model, trigger and rights confirmation.\n\
+        \    current_user: Caller.\n\nReturns:\n    ``state`` (``created`` or ``existing``)\
+        \ and ``flow_id``.\n\nRaises:\n    HTTPException: 409 on overlap, 422 on invalid\
+        \ choices."
+      operationId: enable_review_api_v1_flows_review_setup_enable_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewEnableRequest'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Enable Review Api V1 Flows Review Setup Enable Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/flows/review-setup/receipts:
+    get:
+      tags:
+      - Flows
+      summary: Read Review Receipts
+      description: "Return the first and latest attempts and the first posted review.\n\
+        \nOnly a publication receipt from the reviewer's provider that carries the\n\
+        provider's review id counts as posted. A finished run does not.\n\nArgs:\n\
+        \    db: Database session.\n    flow_id: Reviewer flow.\n    current_user:\
+        \ Caller.\n\nReturns:\n    ``first_attempt``, ``latest_attempt`` and ``first_posted``,\
+        \ each or None."
+      operationId: read_review_receipts_api_v1_flows_review_setup_receipts_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: flow_id
+        in: query
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Flow Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Read Review Receipts Api V1 Flows Review Setup Receipts
+                  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/flows/presets:
     get:
       tags:
@@ -30686,6 +30842,171 @@ paths:
                 additionalProperties: true
                 title: Response Retry Flow Execution Api V1 Flows Executions  Execution
                   Id  Retry Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/flows/executions/{execution_id}/repair-preview:
+    post:
+      tags:
+      - Flows
+      summary: Preview Run Repair
+      description: "Preview Fix and run again without writing anything.\n\nThe preview\
+        \ names the failed call, the exact fields that change against\nthe current\
+        \ flow revision, the original trigger and what a new attempt\nmay repeat.\
+        \ Its ``plan_digest`` and ``revision`` bind the later apply:\nany change to\
+        \ the flow, its scope or the draft makes the apply refuse.\n\nArgs:\n    db:\
+        \ Database session.\n    execution_id: The failed run.\n    body: Draft edit.\n\
+        \    current_user: Caller.\n\nReturns:\n    The plan, its blockers and earlier\
+        \ repairs of this run.\n\nRaises:\n    HTTPException: 404 when the run or\
+        \ flow is outside the caller's scope."
+      operationId: preview_run_repair_api_v1_flows_executions__execution_id__repair_preview_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: execution_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Execution Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RepairPreviewRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Preview Run Repair Api V1 Flows Executions  Execution
+                  Id  Repair Preview Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/flows/executions/{execution_id}/repairs/{request_id}:
+    get:
+      tags:
+      - Flows
+      summary: Read Run Repair
+      description: "Reconcile a repair after a lost response, by the caller's request\
+        \ id.\n\nArgs:\n    db: Database session.\n    execution_id: The original\
+        \ run.\n    request_id: The request id the caller submitted.\n    current_user:\
+        \ Caller. Only the caller's own receipts are visible.\n\nReturns:\n    The\
+        \ receipt.\n\nRaises:\n    HTTPException: 404 when this caller never submitted\
+        \ the id for the run."
+      operationId: read_run_repair_api_v1_flows_executions__execution_id__repairs__request_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: execution_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Execution Id
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Read Run Repair Api V1 Flows Executions  Execution
+                  Id  Repairs  Request Id  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/flows/executions/{execution_id}/repair:
+    post:
+      tags:
+      - Flows
+      summary: Apply Run Repair
+      description: "Save a previewed change, then start one new attempt of the run.\n\
+        \nEvery check of the preview runs again here, with the caller's current\n\
+        rights: access revoked after the preview refuses the apply. The plan is\n\
+        stored once per caller and ``request_id``. A resubmitted id returns the\n\
+        stored receipt instead of saving or starting another run. The save is\nconditional\
+        \ on the previewed revision; a failed save never enqueues a run,\nand a failed\
+        \ start leaves the saved revision in place, reported as\n``retry_failed``\
+        \ so the caller can retry the run alone.\n\nArgs:\n    db: Database session.\n\
+        \    execution_id: The failed run.\n    body: Confirmed plan.\n    current_user:\
+        \ Caller.\n\nReturns:\n    The receipt, with ``child_execution_id`` once the\
+        \ attempt started.\n\nRaises:\n    HTTPException: 403 without the rights at\
+        \ apply time, 404 outside scope,\n        409 for a reused id, a blocked retry\
+        \ or a changed plan, 412 when\n        the flow changed since the preview,\
+        \ 422 for an invalid edit."
+      operationId: apply_run_repair_api_v1_flows_executions__execution_id__repair_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: execution_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Execution Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RepairApplyRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Apply Run Repair Api V1 Flows Executions  Execution
+                  Id  Repair Post
         '422':
           description: Validation Error
           content:
@@ -78675,6 +78996,53 @@ components:
       title: RenderedOverlay
       description: Exact UTF-8 artifact plus review metadata, suitable for offline
         CLI export.
+    RepairApplyRequest:
+      properties:
+        request_id:
+          type: string
+          format: uuid
+          title: Request Id
+        plan_digest:
+          type: string
+          maxLength: 64
+          minLength: 64
+          title: Plan Digest
+        revision:
+          type: integer
+          title: Revision
+        changes:
+          $ref: '#/components/schemas/RepairChanges'
+      type: object
+      required:
+      - request_id
+      - plan_digest
+      - revision
+      title: RepairApplyRequest
+      description: A confirmed repair plan, bound to the preview it came from.
+    RepairChanges:
+      properties:
+        prompt_template:
+          anyOf:
+          - type: string
+            maxLength: 200000
+          - type: 'null'
+          title: Prompt Template
+        ai_model_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Ai Model Id
+      type: object
+      title: RepairChanges
+      description: Fields a repair saves to the flow before the new attempt.
+    RepairPreviewRequest:
+      properties:
+        changes:
+          $ref: '#/components/schemas/RepairChanges'
+      type: object
+      title: RepairPreviewRequest
+      description: Draft of a repair, previewed without writing anything.
     ReportPublication:
       properties:
         enabled:
@@ -79364,6 +79732,43 @@ components:
       - request_count
       title: ReviewEffectiveRequest
       description: Aggregated controls recorded from resolved upstream requests.
+    ReviewEnableRequest:
+      properties:
+        request_id:
+          type: string
+          format: uuid
+          title: Request Id
+        tracker_id:
+          type: string
+          format: uuid
+          title: Tracker Id
+        project_id:
+          type: string
+          format: uuid
+          title: Project Id
+        ai_model_id:
+          type: string
+          format: uuid
+          title: Ai Model Id
+        trigger:
+          type: string
+          enum:
+          - opened
+          - updates
+          title: Trigger
+          default: opened
+        rights_confirmed:
+          type: boolean
+          title: Rights Confirmed
+          default: false
+      type: object
+      required:
+      - request_id
+      - tracker_id
+      - project_id
+      - ai_model_id
+      title: ReviewEnableRequest
+      description: Enable one hosted reviewer on one repository.
     ReviewGrant:
       properties:
         mode:
