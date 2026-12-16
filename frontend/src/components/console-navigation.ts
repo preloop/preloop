@@ -704,6 +704,10 @@ export class ConsoleNavigation extends LitElement {
       nav > * {
         flex: none;
       }
+      /* Reserve the locally permitted rows until the scoped links arrive. */
+      .foot-slot {
+        height: var(--frame-row);
+      }
       .foot {
         flex: none;
         max-height: 45%;
@@ -1221,7 +1225,15 @@ export class ConsoleNavigation extends LitElement {
         }
       </nav>
       <nav class="foot" aria-label="Account actions">
-        ${this._actions.visible.map((entry) => this._item(entry, nothing))}
+        ${
+          this._ready
+            ? this._actions.visible.map((entry) => this._item(entry, nothing))
+            : this._loadFailed
+              ? nothing
+              : this.foot.map(
+                  () => html`<div class="foot-slot" aria-hidden="true"></div>`
+                )
+        }
       </nav>
     </aside>`;
   }

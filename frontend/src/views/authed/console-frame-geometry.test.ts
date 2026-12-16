@@ -538,6 +538,27 @@ describe('console frame in the shell', () => {
     });
   }
 
+  it('reserves the account actions without links while navigation is pending', async () => {
+    choice = true;
+    await setViewport({ width: 1440, height: 900 });
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => (finish = resolve));
+    const path = '/api/v1/console/navigation';
+    fetchStub.withArgs(sinon.match(/console\/navigation$/)).returns(pending);
+    const el = await mount();
+    const navigation = nav(el);
+    await navigation.updateComplete;
+    const footer = navigation.shadowRoot!.querySelector('aside.static .foot')!;
+    const before = footer.getBoundingClientRect();
+    expect(footer.querySelector('a,button,[data-entry]')).to.be.null;
+    finish(consoleApi(path)!);
+    await waitUntil(() => footer.querySelector('a'));
+    const after = footer.getBoundingClientRect();
+    expect(after.height).to.be.greaterThan(32);
+    expect(before.height).to.equal(after.height);
+    expect(before.y).to.equal(after.y);
+  });
+
   it('marks the current owner and prints only headed sections', async () => {
     choice = true;
     const el = await mount();

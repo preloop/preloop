@@ -68,7 +68,11 @@ const journeys = (frame: Frame): Journey[] => {
     {
       name: 'Inbox',
       source: modern ? undefined : '/',
-      link: modern ? 'a[href="/console/inbox"]' : '.attention-strip-all',
+      // On the scale seed, classic Home replaces the temporary header link
+      // with the populated strip. Measure the stable link from input onward.
+      link: modern
+        ? 'a[href="/console/inbox"]'
+        : '.attention-strip .attention-strip-all',
       leaf: 'attention-view',
       useful: '.row-title',
       list: '.row-title',
@@ -515,6 +519,20 @@ async function measure(
     await client.detach();
   }
 }
+
+test('classic Inbox uses the populated strip after Home replaces its temporary link', async ({
+  page,
+}) => {
+  const inbox = journeys('old').find((journey) => journey.name === 'Inbox')!;
+  await page.setContent(
+    '<a class="attention-strip-all" href="/console/attention">Attention</a>'
+  );
+  await expect(page.locator(inbox.link)).toHaveCount(0);
+  await page.setContent(
+    '<div class="attention-strip"><a class="attention-strip-all" href="/console/attention">View all</a></div>'
+  );
+  await expect(await control(page, inbox, 'old')).toHaveText('View all');
+});
 
 test('a document replacement fails the shell and useful content checks', async ({
   page,
