@@ -766,7 +766,7 @@ describe('session-case-view', () => {
         : null;
     const el = await mount();
     const blocks = shadow(el, 'session-case-blocks')!;
-    expect(blocks.getAttribute('slot')).to.equal('side');
+    expect(blocks.getAttribute('slot')).to.equal('case-blocks');
     await waitUntil(() =>
       (blocks.shadowRoot?.textContent ?? '').includes('Jane Doe')
     );

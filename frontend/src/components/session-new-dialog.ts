@@ -210,7 +210,6 @@ export class SessionNewDialog extends LitElement {
       ${
         agent
           ? html`<talk-composer
-              docked
               data-testid="new-session-composer"
               .agent=${agent}
               .sessionId=${null}
