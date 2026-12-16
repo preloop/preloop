@@ -11,6 +11,12 @@ import {
   roleText,
 } from './members-view';
 import './members-view';
+import './settings/user-management-view';
+import './settings/invitation-management-view';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
 
 const scope = {
   person: 'p',
@@ -344,5 +350,22 @@ describe('members-view', () => {
     )!;
     expect(search.getBoundingClientRect().height).to.be.at.least(44);
     localStorage.removeItem('accessToken');
+  });
+
+  it('replaces the old lists only in the new console', async () => {
+    sinon.stub(window, 'fetch').callsFake(async () => new Response('{}'));
+    for (const tag of ['user-management-view', 'invitation-management-view']) {
+      setNewConsoleForTest(true);
+      const on = await fixture<HTMLElement>(`<${tag}></${tag}>`);
+      expect(on.shadowRoot!.querySelector('members-view'), tag).to.not.equal(
+        null
+      );
+      on.remove();
+      setNewConsoleForTest(false);
+      const off = await fixture<HTMLElement>(`<${tag}></${tag}>`);
+      expect(off.shadowRoot!.querySelector('members-view'), tag).to.equal(null);
+      off.remove();
+    }
+    resetConsolePreferencesForTest();
   });
 });

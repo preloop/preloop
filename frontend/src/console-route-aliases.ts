@@ -500,26 +500,21 @@ export function capabilityAliasRoutes(
  * last because the aliases are added in front.
  */
 export function withConsoleAliases(children: readonly Route[]): Route[] {
-  // Every route at a legacy path, in order: a path may have a variant for
-  // one frame (matchesSearch) followed by the one for the other.
-  const byPath = new Map<string, Route[]>();
+  const byPath = new Map<string, Route>();
   const index = (routes: readonly Route[], prefix: string): void => {
     for (const route of routes) {
       const full = normalizePath(`${prefix}/${route.path}`).replace(/^\//, '');
       if (route.children?.length) index(route.children, full);
-      else byPath.set(full, [...(byPath.get(full) ?? []), route]);
+      else if (!byPath.has(full)) byPath.set(full, route);
     }
   };
   index(children, '');
   const aliases: Route[] = [];
   for (const alias of CONSOLE_ROUTE_ALIASES) {
     const legacy = byPath.get(alias.legacy);
-    if (legacy?.length) {
-      for (const variant of legacy) {
-        const { children: _children, ...route } = variant;
-        aliases.push({ ...route, path: alias.path });
-        if (!route.matchesSearch) break;
-      }
+    if (legacy) {
+      const { children: _children, ...route } = legacy;
+      aliases.push({ ...route, path: alias.path });
     } else if (alias.capability) {
       // Without the capability, keep the address from being read as a
       // parameter of a sibling (people/access as a person id): it is a page
