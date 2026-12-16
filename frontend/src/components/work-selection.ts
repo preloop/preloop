@@ -157,7 +157,8 @@ export function renderSelectionBar(options: {
           </button>`
     }
     <span class="meta selected-count" role="status"
-      >${selection.size.toLocaleString()} selected${
+      >${selection.size.toLocaleString()}
+      selected${
         selection.excluded.size
           ? ` · ${selection.excluded.size.toLocaleString()} excluded`
           : ''
@@ -560,7 +561,8 @@ export class WorkSelectionDialog extends LitElement {
               <span
                 ><b>${scope.label}</b>
                 <span class="meta"
-                  >${scope.count.toLocaleString()} ${this.word(scope.count)}${
+                  >${scope.count.toLocaleString()}
+                  ${this.word(scope.count)}${
                     scope.names?.length
                       ? ': ' +
                         scope.names.slice(0, 5).join(', ') +
@@ -577,7 +579,8 @@ export class WorkSelectionDialog extends LitElement {
       ${
         options.excluded?.length
           ? html`<p class="meta">
-              Excluded: ${options.excluded.slice(0, 5).join(', ')}${
+              Excluded:
+              ${options.excluded.slice(0, 5).join(', ')}${
                 options.excluded.length > 5
                   ? ` and ${options.excluded.length - 5} more`
                   : ''
@@ -697,10 +700,13 @@ export class WorkSelectionDialog extends LitElement {
       (outcome) => FAILURES.has(outcome) && (counts[outcome] ?? 0) > 0
     );
     const summary = RECEIPT_ORDER.filter((o) => (counts[o] ?? 0) > 0).map(
-      (o) => `${counts[o].toLocaleString()} ${this.outcomeWord(o).toLowerCase()}`
+      (o) =>
+        `${counts[o].toLocaleString()} ${this.outcomeWord(o).toLowerCase()}`
     );
     return html`<h2 class="step-title" tabindex="-1">Receipts</h2>
-      <p class="meta">Step 3 of 3 · ${summary.join(' · ') || 'Nothing changed'}</p>
+      <p class="meta">
+        Step 3 of 3 · ${summary.join(' · ') || 'Nothing changed'}
+      </p>
       ${
         failures.length
           ? html`<p class="error" role="alert">
@@ -750,11 +756,7 @@ export class WorkSelectionDialog extends LitElement {
               </button>`
             : nothing
         }
-        <button
-          type="button"
-          class="btn primary"
-          @click=${() => this.close()}
-        >
+        <button type="button" class="btn primary" @click=${() => this.close()}>
           Done
         </button>
       </div>`;

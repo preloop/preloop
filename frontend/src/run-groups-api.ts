@@ -68,12 +68,7 @@ const seg = encodeURIComponent;
 
 export type RunGroupBy = 'flow' | 'outcome' | 'cause';
 export type RunOutcome =
-  | 'waiting'
-  | 'running'
-  | 'succeeded'
-  | 'failed'
-  | 'cancelled'
-  | 'skipped';
+  'waiting' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'skipped';
 export const RUN_OUTCOMES: readonly RunOutcome[] = [
   'waiting',
   'running',
@@ -258,9 +253,13 @@ export function flowCount(
   filters: FlowFilters,
   signal?: AbortSignal
 ): Promise<{ matched: number; total: number }> {
-  return call('/flows/count' + queryString({ ...filters }), 'Could not count flows.', {
-    signal,
-  });
+  return call(
+    '/flows/count' + queryString({ ...filters }),
+    'Could not count flows.',
+    {
+      signal,
+    }
+  );
 }
 
 export function groupFlows(

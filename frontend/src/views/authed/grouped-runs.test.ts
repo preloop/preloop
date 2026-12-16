@@ -203,7 +203,9 @@ describe('Runs grouped behind the personal switch', () => {
     await waitUntil(() =>
       calls.some((url) => url.searchParams.get('cursor') === '50')
     );
-    const second = calls.find((url) => url.searchParams.get('cursor') === '50')!;
+    const second = calls.find(
+      (url) => url.searchParams.get('cursor') === '50'
+    )!;
     // Every later read of the view repeats the first read's snapshot.
     expect(second.searchParams.get('as_of')).to.equal(AS_OF);
   });
