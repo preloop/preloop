@@ -19,6 +19,7 @@ import { hasPermission } from '../../permissions';
 import { pageTitle } from '../../utils/page-title';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import type { Role } from '../../types';
+import { roleSummary } from '../../components/role-picker';
 import { orderedRoles, roleTitle } from '../../utils/role-label';
 import '../../components/role-assign-dialog';
 
@@ -58,6 +59,19 @@ const LABEL_OF: Record<string, LabelRow['id']> = {
   admin: 'admin',
   executor: 'member',
 };
+
+/** Owner first, then the recommended roles, the rest and custom roles. */
+export function rolesInOrder(roles: Role[]): Role[] {
+  const owner = roles.filter((r) => r.is_system_role && r.name === 'owner');
+  return [...owner, ...orderedRoles(roles.filter((r) => !owner.includes(r)))];
+}
+
+/** The role catalogue's plain sentence, or the count sentence without one. */
+function describeRole(role: Role): string {
+  return Array.isArray(role.permissions) && role.permissions.length
+    ? roleSummary(role)
+    : permissionSentence(role);
+}
 
 /** The People filter for a role, when its label has one. */
 export function roleHref(role: Role): string {
@@ -105,9 +119,9 @@ export function rolesShape(permissions: string[] | null): ConsoleRouteShape {
     filters: ['Search roles'],
     columns: [
       { label: 'Role' },
-      { label: 'Kind' },
+      { label: 'Scope' },
+      { label: 'Meaning' },
       { label: 'Label' },
-      { label: 'What it allows' },
     ],
     noun: 'roles',
   };
@@ -216,7 +230,7 @@ export class RolesView extends LitElement {
     try {
       const features = await getFeatures().catch(() => null);
       this.enforced = features?.features?.rbac === true;
-      this.roles = this.enforced ? orderedRoles((await getRoles()).roles) : [];
+      this.roles = this.enforced ? rolesInOrder((await getRoles()).roles) : [];
     } catch {
       this.error = 'Could not load roles.';
     } finally {
@@ -247,8 +261,8 @@ export class RolesView extends LitElement {
         html`<sl-badge class="chip" pill variant="neutral"
           >${role.is_system_role ? 'Built in' : 'Custom'}</sl-badge
         >`,
+        role.description || describeRole(role),
         label ? LABEL_ROWS.find((r) => r.id === label)!.name : '—',
-        role.description || permissionSentence(role),
       ],
     };
   }
