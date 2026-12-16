@@ -734,6 +734,23 @@ def runner_fleet_summary(
     )
 
 
+def _check_expected_revision(row: FlowRunner, expected: Optional[int]) -> None:
+    """Refuse a change previewed against an older runner revision.
+
+    Raises:
+        HTTPException: 409 ``runner_changed`` when the revision moved.
+    """
+    if expected is not None and int(row.revision or 1) != expected:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "runner_changed",
+                "message": "This runner changed. Review the impact again.",
+                "revision": int(row.revision or 1),
+            },
+        )
+
+
 @router.patch("/runners/{runner_id}/consent", response_model=schemas.RunnerResponse)
 @require_permission("execute_flows")
 def update_runner_consent(
@@ -758,8 +775,11 @@ def update_runner_consent(
         raise HTTPException(
             status_code=403, detail="Only the runner owner can change consent"
         )
+    _check_expected_revision(row, body.expected_revision)
     previous = row.flow_execution_consent
-    row = crud_flow_runner.update(db, db_obj=row, obj_in=body.model_dump())
+    row = crud_flow_runner.update(
+        db, db_obj=row, obj_in=body.model_dump(exclude={"expected_revision"})
+    )
     crud_audit_log.log_action(
         db,
         account_id=current_user.account_id,
@@ -792,7 +812,8 @@ def update_runner_scheduling(
     )
     if not row:
         raise HTTPException(status_code=404, detail="Runner not found")
-    updates = body.model_dump(exclude_none=True)
+    _check_expected_revision(row, body.expected_revision)
+    updates = body.model_dump(exclude_none=True, exclude={"expected_revision"})
     row = crud_flow_runner.update(db, db_obj=row, obj_in=updates)
     emit_runner_updated(row, db)
     return _to_response(row, db, current_user)
@@ -818,6 +839,7 @@ def update_runner_concurrency(
     )
     if not row:
         raise HTTPException(status_code=404, detail="Runner not found")
+    _check_expected_revision(row, body.expected_revision)
     row = crud_flow_runner.set_concurrency(db, runner=row, concurrency=body.concurrency)
     emit_runner_updated(row, db)
     return _to_response(row, db, current_user)

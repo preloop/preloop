@@ -167,6 +167,8 @@ class RunnerConsentUpdate(BaseModel):
     """Owner preference for flow executions on a private runner."""
 
     flow_execution_consent: FlowExecutionConsent
+    #: Runner revision the caller previewed; a newer one is refused (409).
+    expected_revision: Optional[int] = Field(default=None, ge=1)
 
 
 class RunnerRegisterRequest(BaseModel):
@@ -322,12 +324,16 @@ class RunnerSchedulingUpdate(BaseModel):
 
     paused: Optional[bool] = None
     accept_untagged: Optional[bool] = None
+    #: Runner revision the caller previewed; a newer one is refused (409).
+    expected_revision: Optional[int] = Field(default=None, ge=1)
 
 
 class RunnerConcurrencyUpdate(BaseModel):
     """Edit one runner's slot ceiling from the console."""
 
     concurrency: int = Field(ge=1, le=MAX_RUNNER_CONCURRENCY)
+    #: Runner revision the caller previewed; a newer one is refused (409).
+    expected_revision: Optional[int] = Field(default=None, ge=1)
 
 
 class RunnerFleetSummary(BaseModel):

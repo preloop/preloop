@@ -144,6 +144,7 @@ def _query_ids(db: Session, user: Any, kind: str, scope: Any) -> List[Any]:
             pool=filters.get("pool"),
             owner_id=filters.get("owner_id"),
             include_retired=_as_bool(filters.get("include_retired"), False),
+            availability=filters.get("availability"),
         ),
     )
     if group is not None:
@@ -229,9 +230,7 @@ def _run_items(
     return items
 
 
-def _flow_outcome(
-    db: Session, flow: Any, action: str
-) -> Tuple[str, Optional[str]]:
+def _flow_outcome(db: Session, flow: Any, action: str) -> Tuple[str, Optional[str]]:
     retired = flow.retired_at is not None
     if action == "pause":
         if retired:
@@ -255,8 +254,7 @@ def _flow_items(
     db: Session, user: Any, ids: List[Any], action: str, permitted: bool
 ) -> List[Dict[str, Any]]:
     rows = {
-        row.id: row
-        for row in crud_flow.grouping_rows(db, account_id=user.account_id)
+        row.id: row for row in crud_flow.grouping_rows(db, account_id=user.account_id)
     }
     visible = set(
         row.id
@@ -435,9 +433,11 @@ def _audit(
         account_id=user.account_id,
         user_id=user.id,
         action=f"work_selection_{selection.kind}_{selection.action}",
-        resource_type={"run": "flow_execution", "flow": "flow", "runner": "flow_runner"}[
-            selection.kind
-        ],
+        resource_type={
+            "run": "flow_execution",
+            "flow": "flow",
+            "runner": "flow_runner",
+        }[selection.kind],
         resource_id=str(item.target_id),
         status="success" if outcome == "applied" else outcome,
         details={
@@ -453,7 +453,9 @@ def _audit(
 def _apply_flow(
     db: Session, user: Any, selection: Any, item: Any
 ) -> Tuple[str, Optional[str]]:
-    flow = crud_flow.get(db, id=item.target_id, account_id=user.account_id, for_update=True)
+    flow = crud_flow.get(
+        db, id=item.target_id, account_id=user.account_id, for_update=True
+    )
     if flow is None:
         return "failed", "not_found"
     if not console_groups.filter_viewable(
@@ -494,7 +496,9 @@ def _apply_flow(
 def _apply_runner(
     db: Session, user: Any, selection: Any, item: Any, selected: set[str]
 ) -> Tuple[str, Optional[str]]:
-    runner = crud_flow_runner.get(db, id=item.target_id, account_id=str(user.account_id))
+    runner = crud_flow_runner.get(
+        db, id=item.target_id, account_id=str(user.account_id)
+    )
     if runner is None:
         return "failed", "not_found"
     if not console_groups.filter_viewable(

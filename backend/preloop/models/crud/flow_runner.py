@@ -588,6 +588,29 @@ class CRUDFlowRunner(CRUDBase[FlowRunner]):
             db.flush()
         return runner
 
+    def bump_revision(
+        self, db: Session, *, runner_id: Any, commit: bool = False
+    ) -> None:
+        """Move a runner's revision for a change outside its own columns.
+
+        A standing flow grant changes what the runner accepts under "Ask me"
+        without touching a revisioned column, so a consent preview taken
+        before the grant changed must be read again.
+
+        Args:
+            db: Database session.
+            runner_id: Runner whose revision moves.
+            commit: Commit when True, otherwise only flush.
+        """
+        db.query(FlowRunner).filter(FlowRunner.id == runner_id).update(
+            {FlowRunner.revision: FlowRunner.revision + 1},
+            synchronize_session=False,
+        )
+        if commit:
+            db.commit()
+        else:
+            db.flush()
+
     def refuses_connection(self, runner: FlowRunner) -> bool:
         """Whether a retired runner has no assigned work left to finish."""
         retired = getattr(runner, "retired_at", None)
