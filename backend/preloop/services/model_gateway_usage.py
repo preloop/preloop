@@ -668,6 +668,7 @@ class ModelGatewayUsageService:
         limit: int = 20,
         offset: int = 0,
         include_total: bool = True,
+        result: Optional[str] = None,
     ) -> AccountGatewayUsageSearchResponse:
         """Search or list indexed gateway interactions for one account."""
         start_date, end_date = self._normalize_period(start_date, end_date)
@@ -717,6 +718,7 @@ class ModelGatewayUsageService:
                 limit=limit,
                 offset=offset,
                 include_total=include_total,
+                result=result,
             )
         return AccountGatewayUsageSearchResponse(
             period_start=start_date,
@@ -894,6 +896,8 @@ class ModelGatewayUsageService:
                 if meta.get("ws_override_source") in _WS_OVERRIDE_SOURCES
                 else None
             ),
+            rate_source=item.get("rate_source"),
+            unpriced=bool(item.get("unpriced")),
             excerpt=item["excerpt"],
             meta_data=item["meta_data"],
         )

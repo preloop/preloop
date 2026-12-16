@@ -145,6 +145,7 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
         offset: int = 0,
         include_total: bool = True,
         api_usage_ids: Optional[List[Any]] = None,
+        result: Optional[str] = None,
         usage_meta_keys: Optional[Sequence[str]] = None,
     ) -> Dict[str, Any]:
         """Return account-scoped gateway interaction search hits.
@@ -254,6 +255,23 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
             )
         if api_key_id:
             base_query = base_query.filter(ApiUsage.api_key_id == api_key_id)
+        # Result filter of Gateway traffic: rate limited is a 429 whatever its
+        # cost; failed is any other error; no price is a success that used
+        # tokens and has no rate.
+        if result == "rate_limited":
+            base_query = base_query.filter(ApiUsage.status_code == 429)
+        elif result == "failed":
+            base_query = base_query.filter(
+                ApiUsage.status_code >= 400, ApiUsage.status_code != 429
+            )
+        elif result == "unpriced":
+            base_query = base_query.filter(
+                ApiUsage.status_code < 400,
+                ApiUsage.estimated_cost.is_(None),
+                ApiUsage.total_tokens > 0,
+            )
+        elif result == "allowed":
+            base_query = base_query.filter(ApiUsage.status_code < 400)
         if runtime_session_id and flow_execution_id:
             base_query = base_query.filter(
                 or_(
@@ -341,6 +359,9 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
                     "api_key_id": str(usage.api_key_id) if usage.api_key_id else None,
                     "api_key_name": row.api_key_name,
                     "estimated_cost": float(usage.estimated_cost or 0.0),
+                    "rate_source": usage.cost_source,
+                    "unpriced": usage.estimated_cost is None
+                    and int(usage.total_tokens or 0) > 0,
                     "prompt_tokens": int(usage.prompt_tokens or 0),
                     "completion_tokens": int(usage.completion_tokens or 0),
                     "total_tokens": int(usage.total_tokens or 0),

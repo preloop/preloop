@@ -62,7 +62,17 @@ from preloop.services.model_gateway_usage import (
 )
 from preloop.services.usage_repricing import reprice_gateway_usage
 from preloop.schemas.work_item_cost import WorkItemCostReport
-from preloop.services import work_item_cost
+from preloop.schemas.spend import (
+    SpendAttentionResponse,
+    SpendDimension,
+    SpendGroupCount,
+    SpendGroupsResponse,
+    SpendRange,
+    SpendSeriesResponse,
+    SpendWindow,
+    SpendWorkResponse,
+)
+from preloop.services import work_cost, work_item_cost
 from preloop.utils.permissions import (
     ensure_permission_in_oss,
     require_permission,
@@ -658,6 +668,148 @@ def get_work_item_costs(
     )
 
 
+def _spend_window(
+    db: Session,
+    account: models.Account,
+    range_: Optional[SpendRange],
+    month: Optional[str],
+) -> SpendWindow:
+    """Resolve the Spend window or answer 422 for a malformed month."""
+    try:
+        return work_cost.resolve_window(
+            db, account_id=str(account.id), range_=range_, month=month
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+_MONTH = Query(None, pattern=r"^\d{4}-\d{2}$", description="One month, YYYY-MM.")
+_RANGE = Query(
+    None,
+    alias="range",
+    description="period (the budget period, default), 24h, 7d, 30d or 1y.",
+)
+
+
+@router.get("/spend/series", response_model=SpendSeriesResponse)
+@heavy_route
+@require_permission("view_cost")
+def get_spend_series(
+    range_: Optional[SpendRange] = _RANGE,
+    month: Optional[str] = _MONTH,
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> SpendSeriesResponse:
+    """Cumulative daily spend over the window against a matching limit.
+
+    The limit line is the account-wide limit whose period is exactly the
+    window; unlike limits are never added, and with none the response says so.
+    """
+    account = get_account_or_404(db, current_user)
+    window = _spend_window(db, account, range_, month)
+    return work_cost.build_series(db, account_id=str(account.id), window=window)
+
+
+@router.get("/spend/groups", response_model=SpendGroupsResponse)
+@heavy_route
+@require_permission("view_cost")
+def get_spend_groups(
+    dimension: SpendDimension = Query("person"),
+    range_: Optional[SpendRange] = _RANGE,
+    month: Optional[str] = _MONTH,
+    search: Optional[str] = Query(None, max_length=200),
+    sort: Literal["amount", "name"] = Query("amount"),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> SpendGroupsResponse:
+    """Spend per person, agent, flow or model, largest estimate first.
+
+    Each usage id counts once. Unassigned usage is its own group so the
+    groups add up to the total. Groups whose amount is unknown are not ranked.
+    """
+    account = get_account_or_404(db, current_user)
+    window = _spend_window(db, account, range_, month)
+    return work_cost.list_groups(
+        db,
+        account_id=str(account.id),
+        dimension=dimension,
+        window=window,
+        search=search,
+        sort=sort,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/spend/groups/count", response_model=SpendGroupCount)
+@heavy_route
+@require_permission("view_cost")
+def count_spend_groups(
+    dimension: SpendDimension = Query("person"),
+    range_: Optional[SpendRange] = _RANGE,
+    month: Optional[str] = _MONTH,
+    search: Optional[str] = Query(None, max_length=200),
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> SpendGroupCount:
+    """Count the groups of a selection, independently of the page read."""
+    account = get_account_or_404(db, current_user)
+    window = _spend_window(db, account, range_, month)
+    return work_cost.count_groups(
+        db,
+        account_id=str(account.id),
+        dimension=dimension,
+        window=window,
+        search=search,
+    )
+
+
+@router.get("/spend/work", response_model=SpendWorkResponse)
+@heavy_route
+@require_permission("view_cost")
+def get_spend_work(
+    dimension: SpendDimension = Query("person"),
+    key: Optional[str] = Query(
+        None, max_length=255, description="Group id; omit for unassigned work."
+    ),
+    range_: Optional[SpendRange] = _RANGE,
+    month: Optional[str] = _MONTH,
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> SpendWorkResponse:
+    """The runs, sessions and lone requests behind one group."""
+    account = get_account_or_404(db, current_user)
+    window = _spend_window(db, account, range_, month)
+    return work_cost.list_work(
+        db,
+        account_id=str(account.id),
+        dimension=dimension,
+        key=key,
+        window=window,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/spend/attention", response_model=SpendAttentionResponse)
+@heavy_route
+@require_permission("view_cost")
+def get_spend_attention(
+    range_: Optional[SpendRange] = _RANGE,
+    month: Optional[str] = _MONTH,
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> SpendAttentionResponse:
+    """Crossed budget thresholds and price gaps, as one notice."""
+    account = get_account_or_404(db, current_user)
+    window = _spend_window(db, account, range_, month)
+    return work_cost.build_attention(db, account_id=str(account.id), window=window)
+
+
 @router.get("/health", response_model=CostHealthResponse)
 @require_permission("view_cost")
 def get_cost_health(
@@ -766,9 +918,22 @@ def reprice_account_gateway_usage(
                 "backfill into smaller ranges"
             ),
         )
+    repricing_account_id = current_user.account_id
+    token_args = {
+        "account_id": str(repricing_account_id),
+        "start": reprice_in.start_date,
+        "end": reprice_in.end_date,
+        "only_unpriced": reprice_in.only_unpriced,
+    }
+    preview_token = work_cost.reprice_preview_token(db, **token_args)
+    if (
+        not reprice_in.dry_run
+        and reprice_in.preview_token is not None
+        and reprice_in.preview_token != preview_token
+    ):
+        raise HTTPException(status_code=409, detail="Review the change again.")
     # Authorization reads are complete. Release their transaction before the
     # catalog preflight performs provider I/O on detached credentials.
-    repricing_account_id = current_user.account_id
     db.rollback()
     result = reprice_gateway_usage(
         db,
@@ -789,6 +954,7 @@ def reprice_account_gateway_usage(
         cost_after=result.cost_after,
         dry_run=result.dry_run,
         provider_lookup=result.provider_lookup,
+        preview_token=preview_token if reprice_in.dry_run else None,
     )
 
 
