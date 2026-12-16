@@ -83,7 +83,9 @@ const UNVERIFIED_ALLOWANCE = {
   // success/warning/neutral helper, covered by the execution view state matrix.
   'views/authed/flow-execution-view.ts': 4,
   'views/authed/flow-executions-view.ts': 1,
-  'views/authed/flow-view.ts': 3,
+  // +2 on the new console flow page: flowStateVariant (success or neutral)
+  // and Recent cases through executionStatusVariant; neither can be primary.
+  'views/authed/flow-view.ts': 5,
   'views/authed/flows-view.ts': 3,
   'views/authed/governance-view.ts': 3,
   'views/authed/issues-compliance-view.ts': 3,

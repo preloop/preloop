@@ -110,6 +110,29 @@ class Preview:
     matched_rule_id: str | None = None
 
 
+@dataclass(frozen=True)
+class FlowScope:
+    """A flow run as the caller: its id and the tool names it may call.
+
+    ``tools`` holds the names of the flow's allow-list (saved or draft);
+    ``proposed`` marks a draft so the preview reads Proposed.
+    """
+
+    flow_id: str
+    tools: frozenset[str]
+    proposed: bool = False
+
+
+def _flow_tools_stage(flow: FlowScope, exposed: str, upstream: str) -> Stage:
+    """Apply a run's allow-list the way the gateway does, aliases included."""
+    from preloop.services.dynamic_fastmcp import flow_allowed_tool_names
+
+    allowed = flow_allowed_tool_names(sorted(flow.tools))
+    if exposed in allowed or upstream in allowed:
+        return Stage("flow_tools", "Flow tools", "pass", "In this flow's tools")
+    return Stage("flow_tools", "Flow tools", "block", "Not in this flow's tools")
+
+
 @dataclass
 class _Caller:
     """The identity a live call from this subject would carry."""
@@ -401,6 +424,7 @@ def preview_access(
     assign_proposal: bool = False,
     private_copy: bool = False,
     invitee: Invitee | None = None,
+    flow: FlowScope | None = None,
 ) -> Preview:
     """Explain the decision a live call would get, without side effects.
 
@@ -416,6 +440,9 @@ def preview_access(
         private_copy: Evaluate a server-created copy without modifying a shared set.
         invitee: Planned access of a person who is not a member yet; used when
             ``subject_kind`` is ``invitee``. Nothing about them is stored.
+        flow: A run of this flow (saved or draft) makes the call: its tool
+            list is checked as the gateway checks a run's allow-list, and
+            rules that name the flow match.
 
     Returns:
         The combined outcome and every check that contributed to it.
@@ -483,6 +510,8 @@ def preview_access(
             )
         else:
             stages.append(Stage("tool", "Tool", "pass", f"Discovered on {server.name}"))
+    if flow is not None:
+        stages.append(_flow_tools_stage(flow, exposed, tool_name))
 
     sources = (
         invitee_sources
@@ -582,6 +611,8 @@ def preview_access(
             "client": "Client sign-in (OAuth)",
             "invitee": "Their own sign-in after joining",
         }[subject_kind]
+        if flow is None
+        else "The run's own key for this flow"
     }
     if server is not None:
         stage, upstream = _credential_stage(db, server, caller)
@@ -603,7 +634,7 @@ def preview_access(
 
     subject_context = {
         "api_key_id": None,
-        "flow_id": None,
+        "flow_id": flow.flow_id if flow is not None else None,
         "managed_agent_id": caller.managed_agent_id,
         "runtime_session_id": None,
         "runtime_principal_type": caller.runtime_principal_type,
@@ -714,7 +745,13 @@ def preview_access(
         route = _workflow_route(db, account_id, workflow_id)
     return Preview(
         outcome=outcome,
-        scope="proposed" if applied or invitee_sources is not None else "saved",
+        scope=(
+            "proposed"
+            if applied
+            or invitee_sources is not None
+            or (flow is not None and flow.proposed)
+            else "saved"
+        ),
         controlling=controlling,
         stages=stages,
         assignments=assignments,

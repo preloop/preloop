@@ -789,6 +789,12 @@ export class PreloopFlowForm extends LitElement {
   @property({ type: Object })
   flow: any = {};
 
+  /**
+   * The primary button's words. Empty keeps "Save changes" / "Create flow";
+   * a host with a review step after the fields passes "Continue".
+   */
+  @property() submitLabel = '';
+
   /** The Pre-check section was edited, so the save carries `precheck`. */
   @state()
   private precheckTouched = false;
@@ -6961,7 +6967,10 @@ export class PreloopFlowForm extends LitElement {
             ?disabled=${this.loadingPreset}
             ?loading=${this.isSaving}
           >
-            ${this.flow.id ? 'Save changes' : 'Create flow'}
+            ${
+              this.submitLabel ||
+              (this.flow.id ? 'Save changes' : 'Create flow')
+            }
           </sl-button>
         </div>
       </form>

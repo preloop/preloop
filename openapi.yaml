@@ -34525,6 +34525,82 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/flows/{flow_id}/edit-preview:
+    post:
+      tags:
+      - Flows
+      summary: Preview Flow Edit
+      description: "Review an unsaved edit before it is saved. Writes nothing.\n\n\
+        The draft passes the same validation as a save. The response lists the\nchanged\
+        \ settings (secret values hidden, nested keys a save would drop\nshown as\
+        \ removed), the repositories the flow reaches before and after,\nand, when\
+        \ its tools change, up to five sample calls decided as a run of\nthe draft\
+        \ would make them.\n\nArgs:\n    db: Database session; nothing is written.\n\
+        \    flow_id: Flow to edit.\n    body: The draft fields.\n    current_user:\
+        \ Caller; needs ``edit_flows``.\n    if_match: The revision the draft started\
+        \ from. 412 when the flow has\n        moved on, so the person compares again\
+        \ before saving.\n\nReturns:\n    ``revision``, ``changes``, ``repositories``,\
+        \ ``repository_total``,\n    ``access_changed``, ``samples`` and ``unknowns``."
+      operationId: preview_flow_edit_api_v1_flows__flow_id__edit_preview_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: flow_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Flow Id
+      - name: If-Match
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: 'Optional precondition: the flow''s ETag (its revision in quotes,
+            for example "7") or *. A stale value is refused with 412 and nothing is
+            changed. Without the header the request is unconditional.'
+          title: If-Match
+        description: 'Optional precondition: the flow''s ETag (its revision in quotes,
+          for example "7") or *. A stale value is refused with 412 and nothing is
+          changed. Without the header the request is unconditional.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FlowEditPreviewRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Preview Flow Edit Api V1 Flows  Flow Id  Edit Preview
+                  Post
+        '400':
+          description: The If-Match header is malformed.
+        '412':
+          description: 'If-Match named another revision; nothing was changed. The
+            body names current_revision and the ETag header carries it: re-read the
+            flow and reconsider the change.'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/flows/{flow_id}/apply-preset:
     post:
       tags:
@@ -48392,7 +48468,6 @@ components:
           - type: number
             exclusiveMinimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,19}0*$)\d{0,10}\.\d{0,8}0*$)
           - type: 'null'
           title: Daily Usd
         tools:
@@ -53070,6 +53145,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -53105,6 +53181,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -53116,6 +53193,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -53208,6 +53286,7 @@ components:
       properties:
         audio:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -53224,6 +53303,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -53234,6 +53314,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -53244,6 +53325,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -53278,6 +53360,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -58926,11 +59009,9 @@ components:
       properties:
         measured:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           title: Measured
         reserved:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           title: Reserved
         requests:
           type: integer
@@ -62887,20 +62968,24 @@ components:
           title: End
         q:
           type: string
+          maxLength: 500
           title: Q
           default: ''
         group_id:
           anyOf:
           - type: string
+            maxLength: 500
             minLength: 1
           - type: 'null'
           title: Group Id
         actor:
           type: string
+          maxLength: 500
           title: Actor
           default: ''
         agent:
           type: string
+          maxLength: 500
           title: Agent
           default: ''
         user_id:
@@ -62939,25 +63024,30 @@ components:
           default: false
         decision:
           type: string
+          maxLength: 500
           title: Decision
           default: ''
         decider:
           type: string
+          maxLength: 500
           title: Decider
           default: ''
         tool_name:
           type: string
+          maxLength: 500
           title: Tool Name
           default: ''
         tool:
           items:
             type: string
+            maxLength: 500
           type: array
           maxItems: 100
           title: Tool
         outcome:
           items:
             type: string
+            maxLength: 500
           type: array
           maxItems: 20
           title: Outcome
@@ -62971,6 +63061,7 @@ components:
         event_type:
           items:
             type: string
+            maxLength: 500
           type: array
           maxItems: 50
           title: Event Type
@@ -66963,6 +67054,15 @@ components:
       - prompt_template
       - agent_config
       title: FlowCreate
+    FlowEditPreviewRequest:
+      properties:
+        changes:
+          $ref: '#/components/schemas/FlowUpdate'
+      type: object
+      required:
+      - changes
+      title: FlowEditPreviewRequest
+      description: An unsaved edit, exactly as ``PUT /flows/{id}`` would receive it.
     FlowExecutionCommand:
       properties:
         command:
@@ -78826,7 +78926,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -78843,7 +78942,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -97060,7 +97158,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

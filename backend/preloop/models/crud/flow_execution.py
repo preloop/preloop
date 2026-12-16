@@ -879,6 +879,44 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         ).first()
         return first, latest
 
+    def recent_ids(
+        self,
+        db: Session,
+        *,
+        flow_id: Any,
+        account_id: Any,
+        since: datetime,
+        limit: int = 20,
+    ) -> List[str]:
+        """Return ids of a flow's runs started since ``since``, newest first.
+
+        A run's calls carry its execution id as their runtime principal, so
+        these ids find what the flow itself called recently.
+
+        Args:
+            db: Database session; read only.
+            flow_id: Flow id.
+            account_id: Account that must own the flow.
+            since: Oldest start time considered.
+            limit: Most ids returned.
+
+        Returns:
+            Execution ids as strings.
+        """
+        rows = (
+            db.query(FlowExecution.id)
+            .join(Flow, Flow.id == FlowExecution.flow_id)
+            .filter(
+                FlowExecution.flow_id == flow_id,
+                Flow.account_id == account_id,
+                FlowExecution.start_time >= since,
+            )
+            .order_by(FlowExecution.start_time.desc(), FlowExecution.id.desc())
+            .limit(limit)
+            .all()
+        )
+        return [str(row[0]) for row in rows]
+
     def purge_workspace_snapshots(self, db: Session, *, cutoff: Any) -> int:
         """Release terminal and orphaned snapshots; recent active runs retain state."""
         from preloop.models import models
