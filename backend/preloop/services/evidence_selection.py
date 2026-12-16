@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.orm import Session
 
+from preloop.api.managed_credentials import is_managed_execution_credential
 from preloop.models import models
 from preloop.models.crud import audit_events
 from preloop.services import record_expiry, retention_policy
@@ -100,7 +101,7 @@ def describe_event(
     user: models.User,
 ) -> dict[str, Any]:
     """Show an approval alongside the caller, even when the decider is unknown."""
-    entry, log, actor, approval, decider = item
+    entry, log, actor, approval, decider, consent = item
     details = redact(log.details or {}) if log else {}
     if log and log.details:
         # Numeric metering counts are safe even though credential redaction
@@ -120,13 +121,22 @@ def describe_event(
     )
     approval_info = None
     if approval:
+        # Keep the decision in the audit record. The summary and rule can
+        # contain the same workspace snapshot as the private approval.
+        private = consent is not None or approval.tool_name == "owner_consent"
+        show_payload = not private or (
+            consent is not None
+            and consent.account_id == user.account_id == approval.account_id
+            and consent.owner_user_id == user.id
+            and not is_managed_execution_credential(user)
+        )
         approval_info = {
             "id": str(approval.id),
             "status": approval.status,
             "tool": approval.tool_name,
             "execution_id": approval.execution_id,
             "agent": approval.managed_agent_name,
-            "summary": approval.summary,
+            "summary": approval.summary if show_payload else None,
             "decided_by_ai": bool(approval.decided_by_ai),
             "auto_approved_reason": approval.auto_approved_reason,
             "expires_at": record_expiry.utc(approval.expires_at).isoformat()
@@ -137,7 +147,7 @@ def describe_event(
             if approval.runtime_session_id
             else None,
             "workflow": str(approval.approval_workflow_id),
-            "rule": redact(approval.rule_context),
+            "rule": redact(approval.rule_context) if show_payload else None,
             "decider": decider,
             "requested_at": record_expiry.utc(approval.requested_at).isoformat(),
             "resolved_at": record_expiry.utc(approval.resolved_at).isoformat()

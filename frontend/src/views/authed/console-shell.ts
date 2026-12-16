@@ -92,7 +92,7 @@ import {
 } from '../../utils/console-preferences';
 import { consolePage, type ConsolePage } from '../../components/console-page';
 import { legacyConsolePath } from '../../console-route-aliases';
-import { personalAccessRequest } from '../../access-request-route';
+import { pageTitle } from '../../utils/page-title';
 
 /** Nav items that require at least one of the listed permissions when RBAC is on. */
 const NAV_PERMISSIONS: Record<string, string[]> = {
@@ -821,6 +821,9 @@ export class ConsoleShell extends LitElement {
       if (this._permissionsLoaded) void this._recheckPermissions();
       return;
     }
+    // The outlet can disappear before its page gets a chance to retitle
+    // the tab. This runs in every window, even while the next profile waits.
+    document.title = pageTitle('Console');
     this._identityVersion++;
     this._accessRevision = '';
     this._findTarget = undefined;

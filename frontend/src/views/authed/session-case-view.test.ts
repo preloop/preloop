@@ -533,6 +533,17 @@ describe('session-case-view', () => {
     expect(shadow(el, 'preloop-session-observer')).to.equal(null);
   });
 
+  it('ignores a summary resolved just before the shell disposes the identity', async () => {
+    const el = await mount('?window=1&mode=live');
+    const refresh = Promise.resolve(row());
+    sinon.stub(cache, 'read').returns({ refresh });
+    el['refresh']();
+    setConsoleSession(null);
+    document.title = 'Console · Preloop';
+    await refresh;
+    expect(document.title).to.equal('Console · Preloop');
+  });
+
   it('says the session is unavailable and discards it on lost access', async () => {
     summary = () => json({ detail: 'Not found' }, 404);
     const el = await mount();

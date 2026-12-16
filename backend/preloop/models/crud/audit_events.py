@@ -463,8 +463,12 @@ def hydrate(db: Session, account_id: UUID, page: list[Any]) -> list[tuple[Any, .
     decisions: dict[Any, Any] = {}
     if aids or correlations:
         vote = _decisions(account_id)
-        for approval, decider in db.execute(
-            select(Approval, vote.c.decider)
+        for approval, decider, consent in db.execute(
+            select(Approval, vote.c.decider, models.OwnerConsent)
+            .outerjoin(
+                models.OwnerConsent,
+                models.OwnerConsent.approval_request_id == Approval.id,
+            )
             .outerjoin(vote, vote.c.approval_id == Approval.id)
             .where(
                 Approval.account_id == account_id,
@@ -472,9 +476,9 @@ def hydrate(db: Session, account_id: UUID, page: list[Any]) -> list[tuple[Any, .
             )
             .order_by(Approval.requested_at, Approval.id)
         ):
-            decisions[str(approval.id)] = (approval, decider)
+            decisions[str(approval.id)] = (approval, decider, consent)
             if approval.correlation_id:
-                decisions[approval.correlation_id] = (approval, decider)
+                decisions[approval.correlation_id] = (approval, decider, consent)
     result = []
     for r in page:
         row, name = logs.get(r.id, (None, None))
@@ -484,9 +488,9 @@ def hydrate(db: Session, account_id: UUID, page: list[Any]) -> list[tuple[Any, .
             if r.approval
             else details.get("approval_id") or details.get("correlation_id")
         )
-        approval, decider = decisions.get(str(lookup), (None, None))
+        approval, decider, consent = decisions.get(str(lookup), (None, None, None))
         if row or approval:
-            result.append((r, row, name, approval, decider))
+            result.append((r, row, name, approval, decider, consent))
     return result
 
 

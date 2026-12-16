@@ -319,7 +319,7 @@ def check_global_approval_permission(
     ensure_permission_in_oss(db, current_user, permission)
 
 
-def consent_viewer(user: User) -> uuid.UUID | None:
+def _consent_viewer(user: User) -> uuid.UUID | None:
     """Only a human credential may read requests bound to this membership."""
     return None if _managed_execution_credential(user) else user.id
 
@@ -332,27 +332,11 @@ def _visible_request(
         db,
         request_id=request_id,
         account_id=current_user.account_id,
-        viewer_id=consent_viewer(current_user),
+        viewer_id=_consent_viewer(current_user),
     )
     if row is None:
         raise HTTPException(404, "Approval request not found")
     return row
-
-
-def _decision_ids(db: Session, user: User, ids: list[uuid.UUID]) -> set[uuid.UUID]:
-    """Filter a selection before handing any ids to the decision service."""
-    return crud_approval_request.visible_ids(
-        db, ids=ids, account_id=user.account_id, viewer_id=consent_viewer(user)
-    )
-
-
-async def _require_visible_decision(
-    db: Session, user: User, request_id: uuid.UUID
-) -> None:
-    """Reject hidden requests before the service loads status or arguments."""
-    visible = await run_db_off_loop(lambda: _decision_ids(db, user, [request_id]))
-    if request_id not in visible:
-        raise HTTPException(404, "Approval request not found")
 
 
 def _check_approval_permission(
@@ -570,10 +554,12 @@ def get_approval_request_stats(
     )
     return ApprovalRequestStats(
         **crud_approval_request.stats_by_account(
-            db, account_id=current_user.account_id, viewer_id=viewer_id
+            db,
+            account_id=current_user.account_id,
+            viewer_id=_consent_viewer(current_user),
         ),
         chat_delivery_failures=crud_approval_request.pending_chat_failures(
-            db, current_user.account_id, viewer_id=viewer_id
+            db, current_user.account_id, viewer_id=_consent_viewer(current_user)
         ),
     )
 
@@ -954,7 +940,7 @@ def list_approval_requests(
     # from another account yields no rows rather than that account's approvals.
     filters: dict[str, Any] = {
         "account_id": current_user.account_id,
-        "viewer_id": consent_viewer(current_user),
+        "viewer_id": _consent_viewer(current_user),
         "execution_id": execution_id,
         "status": status,
         "runtime_session_id": runtime_session_id,
