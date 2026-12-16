@@ -12,10 +12,11 @@ import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { arch, cpus, totalmem } from 'node:os';
 import {
-  assess,
+  assessTimings,
   readSize,
   observe,
-  presentation,
+  measureFrames,
+  timingTick,
   type Destination,
   type Mode,
   type Sample,
@@ -40,6 +41,7 @@ interface Journey extends Destination {
   source?: string;
   link: string;
   api?: RegExp;
+  serverTools?: boolean;
 }
 
 const journeys = (frame: Frame): Journey[] => {
@@ -56,11 +58,13 @@ const journeys = (frame: Frame): Journey[] => {
       useful: modern
         ? 'article[data-id] .title,.gateway-card .header-action-link,.welcome-content a'
         : '.attention-chip-link,.gateway-card .header-action-link,.welcome-content a',
+      // The scale owner can read these sections. Do not infer this list
+      // from the subset that happened to finish rendering.
       sections: {
         attention: modern ? 'article[data-id] .title' : '.attention-chip-link',
         usage: '.slot-usage > *',
         plan: modern
-          ? 'plan-card a, outcome-rail a, a.start, member-home a, .slot-next > *'
+          ? 'section[aria-label="Your plan"], a.start[href="/console/plan"], .slot-next > *'
           : '.slot-next > *',
         inventory: '.slot-inventory > *',
         gateway: '.slot-gateway .header-action-link',
@@ -177,6 +181,8 @@ const journeys = (frame: Frame): Journey[] => {
     },
     {
       name: 'Server tools',
+      serverTools: modern,
+      api: modern ? /^mcp-servers\/inventory$/ : undefined,
       source: '/tools',
       link: modern ? 'table[aria-label="Servers"] .name a' : '.server-link',
       leaf: 'tools-view',
@@ -444,7 +450,8 @@ async function exercise(page: Page, journey: Journey) {
 function listRead(
   api: RegExp,
   response: Response,
-  started = 0
+  started = 0,
+  server?: string | null
 ): string | undefined {
   if (!response.ok()) return;
   const url = new URL(response.url());
@@ -480,12 +487,34 @@ function listRead(
       ? 'count'
       : readSize(resource, url, response.headers()['x-total-count']);
   if (request.method() !== 'GET') return;
-  if (
-    resource === 'mcp-servers/inventory' &&
-    api.test(resource) &&
-    url.searchParams.get('count') === 'true'
-  )
-    return 'count';
+  if (resource === 'mcp-servers/inventory' && api.test(resource)) {
+    const params = url.searchParams;
+    if (server !== undefined) {
+      // The server detail also reads the server itself in parallel. Only
+      // its unfiltered tools directory may supply this page and count.
+      if (
+        !server ||
+        params.get('server_id') !== server ||
+        params.getAll('server_id').length !== 1 ||
+        params.get('tools') !== 'true' ||
+        params.getAll('tools').length !== 1 ||
+        [...params.keys()].some(
+          (key) =>
+            ![
+              'server_id',
+              'tools',
+              'sort',
+              'limit',
+              'cursor',
+              'count',
+            ].includes(key)
+        )
+      )
+        return;
+    } else if (params.has('server_id') || params.get('tools') === 'true')
+      return;
+    if (params.get('count') === 'true') return 'count';
+  } else if (server !== undefined) return;
   if (
     /\/counts?$/.test(resource) &&
     api.test(resource.replace(/\/counts?$/, ''))
@@ -524,40 +553,45 @@ async function measure(
       .first()
       .tap();
   const reads: { at: number; size: string }[] = [];
-  const started = Date.now();
+  let server: string | null | undefined = journey.serverTools
+    ? null
+    : undefined;
+  let started = Date.now();
   page.on('response', (response) => {
     const at = response.request().timing().startTime;
     if (!journey.api) return;
-    const size = listRead(journey.api, response, started);
+    const size = listRead(journey.api, response, started, server);
     if (size !== undefined) reads.push({ at, size });
   });
   if (mode !== 'cold') await prime(page, journey, frame);
   const link = await control(page, journey, frame);
+  if (journey.serverTools) {
+    // Match the exact activated anchor. Never persist its ID or query.
+    server = new URL(
+      (await link.getAttribute('href')) ?? '',
+      baseURL
+    ).searchParams.get('server');
+    started = Date.now();
+  }
   if (mode === 'pointer') await link.hover();
   if (mode === 'focus') await link.focus();
   if (mode !== 'cold') await page.waitForTimeout(250);
   const client = await page.context().newCDPSession(page);
+  let incomplete = false;
   client.on('Tracing.dataCollected', ({ value }) => {
-    for (const { name, ts, pid, ph, id2 } of value) {
-      if (
-        /^console-(input|paint|feedback|content|plan|attention|usage|inventory|gateway|activity|delivery|compliance)$/.test(
-          name
-        ) ||
-        name === 'AnimationFrame::Render' ||
-        name === 'AnimationFrame::Presentation'
-      )
-        ticks.push({
-          name,
-          ts: Number(ts),
-          pid: Number(pid),
-          ph,
-          id: (id2 as unknown as { local?: string })?.local,
-        });
+    for (const event of value) {
+      const tick = timingTick(event);
+      if (!tick) continue;
+      if (ticks.length >= 50_000) {
+        incomplete = true;
+        break;
+      }
+      ticks.push(tick);
     }
   });
   await client.send('Tracing.start', {
     categories:
-      'blink.user_timing,devtools.timeline,disabled-by-default-devtools.timeline.frame',
+      'blink.user_timing,devtools.timeline,disabled-by-default-devtools.timeline.frame,benchmark,latencyInfo',
   });
   try {
     const { api, ...destination } = journey;
@@ -581,6 +615,11 @@ async function measure(
     await page.waitForTimeout(300);
     const issues: string[] = [];
     if (api) {
+      if (
+        journey.serverTools &&
+        (!server || new URL(page.url()).searchParams.get('server') !== server)
+      )
+        issues.push('missing selected server');
       const sizes = reads.sort((a, b) => a.at - b.at).map((read) => read.size);
       if (sizes.find((x) => x !== 'count') !== '50')
         issues.push('first request did not ask for 50 rows');
@@ -601,7 +640,10 @@ async function measure(
       await exercise(page, journey);
     const state = await page.evaluate(finishObservation);
     const done = new Promise<void>((resolve) =>
-      client.once('Tracing.tracingComplete', () => resolve())
+      client.once('Tracing.tracingComplete', ({ dataLossOccurred }) => {
+        if (dataLossOccurred) incomplete = true;
+        resolve();
+      })
     );
     await client.send('Tracing.end');
     await done;
@@ -610,25 +652,15 @@ async function measure(
         issues: [...issues, 'remounted shell', 'missing first visible fact'],
       };
     }
-    const time = (name: string) =>
-      presentation(ticks, 'console-' + name, state.delay);
-    const sections: Record<string, number> = {};
-    for (const name of Object.keys(journey.sections ?? {})) {
-      const shown = time(name);
-      if (shown !== undefined) sections[name] = shown;
-      else if (ticks.some((t) => t.name === 'console-' + name))
-        issues.push('missing presentation for ' + name);
-    }
-    return {
-      paint: time('paint'),
-      content: time('content'),
-      feedback: time('feedback'),
-      sections,
-      issues: issues.concat(state.issues),
-      longest: state.longest,
-      shift: state.shift,
-      rows: state.rows,
-    };
+    const sample = measureFrames(
+      ticks,
+      state,
+      mode,
+      Object.keys(journey.sections ?? {}),
+      incomplete
+    );
+    sample.issues.push(...issues);
+    return sample;
   } finally {
     await client.detach();
   }
@@ -841,6 +873,137 @@ test('probe separates row reads from independent counts for the same list', asyn
   expect(sessionReads).toEqual(['50', 'count']);
 });
 
+test('Server tools requires a page and independent count for the selected server', async ({
+  page,
+}) => {
+  const journey = journeys('new').find((j) => j.name === 'Server tools')!;
+  expect(journey.serverTools).toBe(true);
+  expect(journeys('old').find((j) => j.name === 'Server tools')?.link).toBe(
+    '.server-link'
+  );
+  await page.route(baseURL + '/**', (route) =>
+    route.fulfill({
+      json: {},
+      status: route.request().url().includes('limit=9&') ? 403 : 200,
+    })
+  );
+  await page.goto(baseURL);
+  const sizes: string[] = [];
+  page.on('response', (response) => {
+    const size = listRead(journey.api!, response, 0, 'selected');
+    if (size) sizes.push(size);
+  });
+  await page.evaluate(async () => {
+    const read = (query: string) =>
+      fetch('/api/v1/mcp-servers/inventory?' + query);
+    for (const scope of [
+      '',
+      'server_id=selected',
+      'server_id=selected&tools=false',
+      'server_id=other&tools=true',
+      'server_id=selected&tools=true&coverage=no_rules',
+      'server_id=selected&server_id=other&tools=true',
+    ]) {
+      await read(scope + '&limit=50');
+      await read(scope + '&count=true');
+    }
+    await read('limit=9&server_id=selected&tools=true');
+  });
+  expect(sizes).toEqual([]);
+  await page.evaluate(async () => {
+    const url =
+      '/api/v1/mcp-servers/inventory?server_id=selected&tools=true&sort=name';
+    await fetch(url + '&limit=100');
+    await fetch(url + '&limit=50');
+    await fetch(url + '&count=true');
+  });
+  expect(sizes).toEqual(['100', '50', 'count']);
+});
+
+test('probe distinguishes native active and hover from a pending tab tint', async ({
+  page,
+}) => {
+  await page.setContent(
+    '<console-shell><view-header></view-header></console-shell>'
+  );
+  await page.evaluate(() => {
+    document
+      .querySelector('view-header')!
+      .attachShadow({ mode: 'open' }).innerHTML =
+      '<style>a:hover { color: red } a:active, a.pending { background: blue }</style><nav class="tabs"><a href="#next">Next</a></nav>';
+  });
+  const link = page.locator('a');
+  await page.evaluate(observe, {
+    target: await link.elementHandle(),
+    destination: { leaf: 'next-page', useful: '.row' },
+    keyboard: false,
+  });
+  await link.hover();
+  await page.mouse.down();
+  await page.waitForFunction(
+    () => performance.getEntriesByName('console-feedback').length
+  );
+  await page.mouse.up();
+  expect(
+    await page.evaluate(() => window.consoleObservation.feedbackSignal)
+  ).toBe('style');
+  expect(
+    await page.evaluate(
+      () => performance.getEntriesByName('console-tab-tint').length
+    )
+  ).toBe(0);
+  await link.evaluate((el) => el.classList.add('pending'));
+  await page.waitForFunction(
+    () => performance.getEntriesByName('console-tab-tint').length
+  );
+  await page.evaluate(finishObservation);
+});
+
+test('Home requires the permitted section itself, excluding unrelated actions and loading shells', async ({
+  page,
+}) => {
+  const home = journeys('new').find((j) => j.name === 'Home')!;
+  const sections = { plan: home.sections!.plan, usage: home.sections!.usage };
+  await page.setContent(`<console-shell>
+    <a href="#home">Home</a>
+    <briefing-view><h1>Home</h1>
+      <a class="start" href="/console/start">Start something new</a>
+      <div class="slot-usage"><div aria-busy="true">Loading</div></div>
+      <plan-card></plan-card>
+    </briefing-view>
+    </console-shell>`);
+  await page.evaluate(observe, {
+    target: await page.locator('a[href="#home"]').elementHandle(),
+    destination: { leaf: home.leaf, useful: home.useful, sections },
+    keyboard: false,
+  });
+  await page.locator('a[href="#home"]').click();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  expect(
+    await page.evaluate(() =>
+      ['plan', 'usage'].map(
+        (s) => performance.getEntriesByName('console-' + s).length
+      )
+    )
+  ).toEqual([0, 0]);
+  await page.evaluate(() => {
+    document
+      .querySelector('plan-card')!
+      .attachShadow({ mode: 'open' }).innerHTML =
+      '<section aria-label="Your plan"><a href="/console/plan">Open plan</a></section>';
+  });
+  await page.waitForFunction(
+    () => performance.getEntriesByName('console-plan').length
+  );
+  const state = await page.evaluate(finishObservation);
+  expect(state?.issues).toContain('missing first visible fact');
+  expect(
+    await page.evaluate(
+      () => performance.getEntriesByName('console-usage').length
+    )
+  ).toBe(0);
+});
+
 test('probe accepts only the shared successful Inbox count from before navigation', async ({
   page,
 }) => {
@@ -1028,7 +1191,7 @@ for (const frame of ['old', 'new'] as const)
                   await context.close();
                 }
               }
-              const result = assess(samples, repetitions, mode);
+              const result = assessTimings(samples, repetitions, mode);
               for (const { issues } of lost)
                 for (const issue of issues)
                   if (!result.issues.includes(issue)) result.issues.push(issue);
