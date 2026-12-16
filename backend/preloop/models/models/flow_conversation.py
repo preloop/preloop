@@ -5,8 +5,8 @@ from uuid import UUID
 
 from sqlalchemy import (
     BigInteger,
-    text,
     DateTime,
+    FetchedValue,
     ForeignKey,
     Integer,
     String,
@@ -63,8 +63,8 @@ class FlowConversationMessage(Base):
     request_id: Mapped[UUID] = mapped_column()
     reader_revision: Mapped[int] = mapped_column(
         BigInteger,
-        server_default=text("nextval('session_reader_revision')"),
-        onupdate=text("nextval('session_reader_revision')"),
+        server_default="0",
+        server_onupdate=FetchedValue(),
         deferred=True,
     )
     turn: Mapped[int] = mapped_column(Integer)

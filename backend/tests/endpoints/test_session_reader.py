@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from preloop.models import models
 from preloop.models.crud import crud_runtime_session
-from sqlalchemy import String, case, cast, func, insert, literal, select
+from sqlalchemy import String, case, cast, func, insert, literal, select, text
 from sqlalchemy.orm import Session
 
 from tests.endpoints.test_agent_control_persistence import _setup_controllable_agent
@@ -138,6 +138,58 @@ def test_hosted_alias_and_delta(
     )
     page = client.post(QUERY, json={}).json()
     assert page["total"] == 1 and page["items"][0]["can_continue"]
+
+
+@pytest.mark.parametrize("hosted", [True, False])
+def test_legacy_writes_advance_reader_watermark(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    thread: models.FlowConversation,
+    hosted: bool,
+) -> None:
+    """Writers predating reader revisions still produce insert and update deltas."""
+    # Use the old column lists to exercise database behavior without ORM defaults.
+    if hosted:
+        target = thread.id
+        url = f"/api/v1/flow-conversations/{target}/turns"
+        create = text("""
+            INSERT INTO flow_conversation_message
+                (id, conversation_id, request_id, turn, text, answer, status)
+            VALUES (:id, :target, :request, 2, 'Question', '', 'pending')
+        """)
+        edit = text("""
+            UPDATE flow_conversation_message SET answer = 'Updated' WHERE id = :id
+        """)
+    else:
+        target = _session(db_session, test_user, prompt=None).id
+        url = f"/api/v1/runtime-sessions/{target}/turns"
+        create = text("""
+            INSERT INTO runtime_session_activity
+                (id, runtime_session_id, account_id, activity_type, timestamp)
+            VALUES (:id, :target, :account, 'user_prompt', now())
+        """)
+        edit = text("""
+            UPDATE runtime_session_activity SET status = 'completed' WHERE id = :id
+        """)
+    watermark = client.get(url).json()["watermark"]
+    row_id = uuid4()
+    params = {
+        "id": row_id,
+        "target": target,
+        "request": uuid4(),
+        "account": test_user.account_id,
+    }
+    for statement in (create, edit):
+        db_session.execute(statement, params)
+        db_session.commit()
+        delta = client.get(url, params={"changed_since": watermark}).json()
+        assert delta["watermark"] > watermark
+        assert [item["id"] for item in delta["items"]] == [str(row_id)]
+        watermark = delta["watermark"]
+    if hosted:
+        assert delta["items"][0]["answer"] == "Updated"
+    assert not client.get(url, params={"changed_since": watermark}).json()["items"]
 
 
 def test_turn_window(
