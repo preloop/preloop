@@ -17809,6 +17809,87 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/console/me:
+    get:
+      tags:
+      - Console
+      summary: Read Preferences
+      description: Read the operator's frame without creating preference rows.
+      operationId: read_preferences_api_v1_console_me_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsolePreferences'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+    patch:
+      tags:
+      - Console
+      summary: Update Preferences
+      description: Save sparse presentation changes, rejecting delegated and stale
+        writes.
+      operationId: update_preferences_api_v1_console_me_patch
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConsolePreferenceUpdate'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsolePreferences'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/console/navigation:
+    get:
+      tags:
+      - Console
+      summary: Read Navigation
+      description: Return one scoped navigation mask without mutating presentation.
+      operationId: read_navigation_api_v1_console_navigation_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsoleNavigation'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/guide/me:
     get:
       tags:
@@ -50130,6 +50211,152 @@ components:
           title: Default Flow Id
       type: object
       title: ConnectionUpdate
+    ConsoleNavigation:
+      properties:
+        scope:
+          type: string
+          title: Scope
+        permission_revision:
+          type: string
+          title: Permission Revision
+        children:
+          additionalProperties:
+            items:
+              type: string
+            type: array
+          type: object
+          title: Children
+        exists:
+          additionalProperties:
+            type: boolean
+          type: object
+          title: Exists
+        sections:
+          items:
+            type: string
+          type: array
+          title: Sections
+      type: object
+      required:
+      - scope
+      - permission_revision
+      - children
+      - exists
+      - sections
+      title: ConsoleNavigation
+      description: Children in display order. Missing entries are unavailable.
+    ConsolePreferenceUpdate:
+      properties:
+        revision:
+          type: string
+          maxLength: 64
+          minLength: 64
+          title: Revision
+        new_console:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: New Console
+        revealed:
+          items:
+            type: string
+            enum:
+            - agents
+            - people
+            - devices
+            - tools
+            - models
+            - rules
+            - flows
+            - runs
+            - sessions
+            - spend
+            - reports
+          type: array
+          maxItems: 11
+          title: Revealed
+        show_everything:
+          type: boolean
+          title: Show Everything
+          default: false
+        sections:
+          additionalProperties:
+            type: boolean
+          propertyNames:
+            enum:
+            - usage
+            - activity
+            - delivery
+            - compliance
+            - gateway
+            - inventory
+          type: object
+          title: Sections
+        home_tab:
+          anyOf:
+          - type: string
+            enum:
+            - briefing
+            - map
+          - type: 'null'
+          title: Home Tab
+      additionalProperties: false
+      type: object
+      required:
+      - revision
+      title: ConsolePreferenceUpdate
+      description: Omitted keys stay untouched, even when another tab has updated
+        them.
+    ConsolePreferences:
+      properties:
+        scope:
+          type: string
+          title: Scope
+        revision:
+          type: string
+          title: Revision
+        impersonating:
+          type: boolean
+          title: Impersonating
+        new_console:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: New Console
+        revealed:
+          items:
+            type: string
+          type: array
+          title: Revealed
+        show_everything:
+          type: boolean
+          title: Show Everything
+        sections:
+          additionalProperties:
+            type: boolean
+          type: object
+          title: Sections
+        home_tab:
+          anyOf:
+          - type: string
+            enum:
+            - briefing
+            - map
+          - type: 'null'
+          title: Home Tab
+      type: object
+      required:
+      - scope
+      - revision
+      - impersonating
+      - new_console
+      - revealed
+      - show_everything
+      - sections
+      - home_tab
+      title: ConsolePreferences
+      description: Nullable choice preserves the difference between unset and explicit
+        old.
     ContentFile:
       properties:
         path:
