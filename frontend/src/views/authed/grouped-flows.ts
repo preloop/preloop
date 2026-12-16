@@ -39,7 +39,7 @@ import {
   type WorkSelectionRequest,
 } from '../../run-groups-api';
 import { formatLocalDateTime, formatRelativeTime } from '../../utils/date';
-import type { FlowListSession } from './flows-route';
+import { rememberFlow, type FlowListSession } from './flows-route';
 import {
   chevron,
   cleanFilters,
@@ -53,6 +53,7 @@ import {
   PlaceMemory,
   readCount,
   rowMenu,
+  scrollerOf,
   type MenuItem,
 } from './grouped-list';
 
@@ -247,6 +248,7 @@ export class ConsoleFlowGroups extends LitElement {
   private readonly menu = new MenuState(this);
   private countAbort?: AbortController;
   private key = '';
+  private openedLink?: { focus: string; scroll: number };
 
   private get cache() {
     return this.session!.cache;
@@ -278,8 +280,8 @@ export class ConsoleFlowGroups extends LitElement {
         state: { key: this.key },
         open: this.open,
         pages: this.members?.pages ?? 1,
-        focus: focusedAnchor(this.shadowRoot),
-        scroll: 0,
+        focus: this.openedLink?.focus ?? focusedAnchor(this.shadowRoot),
+        scroll: this.openedLink?.scroll ?? 0,
       });
     this.groups?.dispose();
     this.members?.dispose();
@@ -324,17 +326,25 @@ export class ConsoleFlowGroups extends LitElement {
     );
     const loaded = this.groups.load();
     this.readCount();
-    if (this.open) this.openMembers(this.open, restoring?.pages ?? 1);
-    if (restoring?.focus)
-      void loaded.then(() =>
-        this.updateComplete.then(() =>
-          this.renderRoot
-            .querySelector<HTMLElement>(
-              `[data-anchor="${CSS.escape(restoring.focus!)}"] a, [data-anchor="${CSS.escape(restoring.focus!)}"] button, a[data-anchor="${CSS.escape(restoring.focus!)}"], button[data-anchor="${CSS.escape(restoring.focus!)}"]`
-            )
-            ?.focus({ preventScroll: false })
-        )
-      );
+    const members = this.open
+      ? this.openMembers(this.open, restoring?.pages ?? 1)
+      : undefined;
+    if (restoring?.focus) {
+      const key = this.key;
+      void Promise.all([loaded, members]).then(async () => {
+        await this.updateComplete;
+        if (!this.isConnected || this.key !== key || this.cache.disposed)
+          return;
+        const id = CSS.escape(restoring.focus!);
+        const row = this.renderRoot.querySelector<HTMLElement>(
+          `[data-anchor="${id}"] a, [data-anchor="${id}"] button, a[data-anchor="${id}"], button[data-anchor="${id}"]`
+        );
+        if (!row) return;
+        scrollerOf(this).scrollTop = restoring.scroll;
+        row.focus({ preventScroll: true });
+        row.scrollIntoView({ block: 'nearest' });
+      });
+    }
   }
 
   private readCount(): void {
@@ -365,7 +375,7 @@ export class ConsoleFlowGroups extends LitElement {
     );
   }
 
-  private openMembers(key: string, pages = 1): void {
+  private openMembers(key: string, pages = 1): Promise<void> {
     this.members?.dispose();
     const by = this.by;
     const filters = this.filters;
@@ -377,7 +387,7 @@ export class ConsoleFlowGroups extends LitElement {
         groupFlows(by, key, filters, cursor, limit, signal),
       () => this.requestUpdate()
     );
-    void this.members.load(pages);
+    return this.members.load(pages);
   }
 
   private expand(key: string): void {
@@ -388,7 +398,7 @@ export class ConsoleFlowGroups extends LitElement {
       return;
     }
     this.open = key;
-    this.openMembers(key);
+    void this.openMembers(key);
   }
 
   /** A removed preset can move its instances into another group. */
@@ -673,6 +683,13 @@ export class ConsoleFlowGroups extends LitElement {
         <a
           class="name"
           href=${href}
+          @click=${(event: MouseEvent) => {
+            this.openedLink = {
+              focus: 'flow:' + flow.id,
+              scroll: scrollerOf(this).scrollTop,
+            };
+            rememberFlow(this.cache, flow.id, event);
+          }}
           @pointerenter=${() =>
             void consoleRouteLoaders['flow-view']().catch(() => undefined)}
           >${flow.name}</a

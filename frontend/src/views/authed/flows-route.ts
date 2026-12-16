@@ -7,6 +7,8 @@ import {
   isHistoryTraversal,
   type ConsoleSession,
 } from '../../console-session';
+import { inAppDepth } from '../../utils/in-app-history';
+import { randomUuid } from '../../utils/random-uuid';
 import { hasPermission } from '../../permissions';
 
 /** Passed by the authenticated host before connection, never read from a URL. */
@@ -50,6 +52,48 @@ export function flowsRoute({
   };
 }
 
+const opened = new WeakMap<
+  ConsoleReadCache,
+  { id: string; visit: string; depth: number }
+>();
+
+/** Only a direct visit from this list can use Back for the breadcrumb. */
+export function rememberFlow(
+  cache: ConsoleReadCache,
+  id: string,
+  event: MouseEvent | KeyboardEvent
+): void {
+  if (
+    cache.disposed ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey ||
+    event.altKey
+  )
+    return;
+  const visit = randomUuid();
+  history.replaceState({ ...history.state, flowsVisit: visit }, '');
+  opened.set(cache, { id, visit, depth: inAppDepth() });
+}
+
+export function backToFlows(event: MouseEvent, id: string): void {
+  const cache = currentConsoleSession()?.cache;
+  const entry = cache && opened.get(cache);
+  if (
+    !entry ||
+    entry.id !== id ||
+    inAppDepth() !== entry.depth + 1 ||
+    event.button !== 0 ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey ||
+    event.altKey
+  )
+    return;
+  event.preventDefault();
+  history.back();
+}
+
 /** The frame's current session for the Flows list, or undefined when signed out. */
 export function flowListSession(
   session: ConsoleSession | null = currentConsoleSession()
@@ -59,7 +103,12 @@ export function flowListSession(
     enabled: session.enabled,
     cache: session.cache,
     permissions: session.permissions,
-    back: isHistoryTraversal(),
+    back:
+      isHistoryTraversal() ||
+      Boolean(
+        history.state?.flowsVisit &&
+        history.state.flowsVisit === opened.get(session.cache)?.visit
+      ),
   };
 }
 

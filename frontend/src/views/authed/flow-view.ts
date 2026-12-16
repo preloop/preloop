@@ -116,14 +116,27 @@ import {
   flowStepsStyles,
   renderFlowSteps,
 } from '../../components/flow-edit-review';
-import { previewFlowEdit, type FlowEditReview } from '../../flow-edit-api';
-import type { ConsoleReadCache } from '../../console-read-cache';
+import {
+  flowEditChanges,
+  sameSetting,
+  previewFlowEdit,
+  type FlowEditReview,
+} from '../../flow-edit-api';
+import { readStatus, type ConsoleReadCache } from '../../console-read-cache';
+import { pageTitle } from '../../utils/page-title';
+import { backToFlows } from './flows-route';
+import { RunWindow } from './run-window';
+import { readCount, scrollerOf } from './grouped-list';
 import { currentConsoleSession } from '../../console-session';
 import {
   CASE_FILTERS,
   CASES_PAGE_SIZE,
   FLOW_TABS,
   casesRangeText,
+  caseLocation,
+  casePlace,
+  rememberCase,
+  type CasePlace,
   flowHeaderSentence,
   flowLoadProblem,
   flowNeighbours,
@@ -476,10 +489,12 @@ export class FlowView extends LitElement {
         /* ── New console flow page (per-person switch) ───────────────── */
         .flow-page {
           display: grid;
+          grid-template-columns: minmax(0, 1fr);
           gap: var(--sl-spacing-large);
         }
         .flow-crumb {
           display: flex;
+          overflow-wrap: anywhere;
           align-items: center;
           gap: var(--sl-spacing-x-small);
           color: var(--console-meta-color);
@@ -493,7 +508,7 @@ export class FlowView extends LitElement {
         .flow-head {
           display: flex;
           gap: var(--sl-spacing-medium);
-          align-items: flex-start;
+          align-items: center;
           justify-content: space-between;
         }
         .flow-title {
@@ -518,11 +533,15 @@ export class FlowView extends LitElement {
         }
         .flow-actions {
           display: flex;
-          flex-wrap: nowrap;
+          flex-wrap: wrap;
+          max-width: 100%;
           flex: none;
           gap: var(--sl-spacing-small);
           align-items: center;
           justify-content: flex-end;
+        }
+        .flow-actions resource-actions {
+          width: max-content;
         }
         .flow-tabs {
           display: flex;
@@ -576,7 +595,7 @@ export class FlowView extends LitElement {
         }
         .flow-facts {
           display: grid;
-          grid-template-columns: repeat(3, minmax(0, 1fr));
+          grid-template-columns: repeat(4, minmax(0, 1fr));
           gap: var(--sl-spacing-medium);
         }
         .flow-facts > div {
@@ -585,6 +604,14 @@ export class FlowView extends LitElement {
           gap: var(--sl-spacing-2x-small);
           min-width: 0;
           overflow-wrap: anywhere;
+        }
+        .flow-facts strong,
+        .case-link,
+        .flow-card {
+          font-size: var(--console-text-body);
+        }
+        .flow-facts strong {
+          font-weight: 600;
         }
         .fact-label {
           color: var(--console-meta-color);
@@ -626,7 +653,17 @@ export class FlowView extends LitElement {
         .case-note {
           padding-inline: var(--sl-spacing-large);
         }
+        #cases-title {
+          scroll-margin-top: var(--sl-spacing-large);
+        }
+        .cases-head .fact-link {
+          font-size: var(--console-text-meta);
+          display: inline-flex;
+          align-items: center;
+          margin-inline-end: var(--sl-spacing-medium);
+        }
         .cases-head {
+          padding-bottom: var(--sl-spacing-small);
           display: flex;
           flex-wrap: wrap;
           gap: var(--sl-spacing-small);
@@ -638,6 +675,7 @@ export class FlowView extends LitElement {
           flex-wrap: wrap;
           gap: var(--sl-spacing-2x-small);
         }
+        .case-note button,
         .case-filters button {
           font: inherit;
           font-size: var(--console-text-meta);
@@ -652,6 +690,10 @@ export class FlowView extends LitElement {
           color: var(--sl-color-neutral-900);
           border-color: var(--sl-color-primary-600);
         }
+        .case-note button {
+          color: var(--console-link-color);
+          margin-inline-start: var(--sl-spacing-small);
+        }
         .case-list {
           list-style: none;
           margin: 0;
@@ -659,7 +701,7 @@ export class FlowView extends LitElement {
         }
         .case-row {
           display: grid;
-          grid-template-columns: minmax(0, 1fr) auto 6rem;
+          grid-template-columns: minmax(0, 1fr) auto minmax(8rem, auto);
           gap: var(--sl-spacing-medium);
           align-items: center;
           padding: var(--sl-spacing-small) var(--sl-spacing-large);
@@ -701,6 +743,21 @@ export class FlowView extends LitElement {
         }
         .case-note {
           color: var(--console-help-color, var(--console-meta-color));
+        }
+        .flow-page .flow-governance-disclosure {
+          min-width: 0;
+        }
+        .flow-page flow-governance-card,
+        .flow-page flow-review-grant {
+          display: block;
+          max-width: 100%;
+          overflow-x: auto;
+          margin-bottom: var(--sl-spacing-medium);
+        }
+        .flow-page .flow-governance-disclosure summary {
+          cursor: pointer;
+          color: var(--console-link-color);
+          padding-block: var(--sl-spacing-medium);
         }
         .flow-revision,
         .flow-card .meta {
@@ -756,10 +813,23 @@ export class FlowView extends LitElement {
         }
         @media (max-width: 767px) {
           .flow-head {
+            align-items: flex-start;
             flex-direction: column;
           }
           .flow-sentence {
-            min-height: 3em;
+            min-height: 1.5em;
+          }
+          .flow-tabs button {
+            padding-inline: var(--sl-spacing-small);
+          }
+          .cases-head,
+          .cases-foot,
+          .case-row,
+          .case-note {
+            padding-inline: var(--sl-spacing-medium);
+          }
+          .case-filters button {
+            padding-inline: var(--sl-spacing-x-small);
           }
           .flow-actions {
             justify-content: flex-start;
@@ -785,14 +855,23 @@ export class FlowView extends LitElement {
           }
         }
         @media (max-width: 767px), (pointer: coarse) {
+          .case-note button,
+          .cases-head .fact-link,
+          .case-subject a,
+          .case-note button,
           .flow-tabs button,
           .related-row,
           .case-filters button,
           .flow-crumb a {
             min-height: 44px;
           }
+          .case-subject a {
+            min-width: 44px;
+          }
           .flow-crumb a,
           .case-filters button {
+            min-width: 44px;
+            justify-content: center;
             display: inline-flex;
             align-items: center;
           }
@@ -854,9 +933,49 @@ export class FlowView extends LitElement {
   protected willUpdate(): void {
     const scope = currentConsoleSession()?.cache;
     if (scope && this.costScope !== scope) {
+      const replaced = this.costScope?.disposed && this.consolePage;
+      if (replaced) {
+        this.permissionsKnown = false;
+        this.readPermissions();
+        void this.loadFlowData();
+      }
       this.removeCostListener?.();
       this.costScope = scope;
-      this.removeCostListener = scope.onDispose(() => this.requestUpdate());
+      this.removeCostListener = scope.onDispose(() => {
+        if (this.consolePage) {
+          this.flowLoadGeneration++;
+          this.casesRead?.abort();
+          this.resetEdit();
+          this.unsubscribe?.();
+          this.editorFlows = undefined;
+          this.cases = null;
+          this.casesTotal = null;
+          this.caseFocus = undefined;
+          this.caseReturn = undefined;
+          this.trackers = [];
+          this.projects = [];
+          this.organizations = [];
+          this.models = [];
+          this.longRunningAgents = [];
+          this.scheduleNextRuns = [];
+          this.showConversationStart = false;
+          this.showTestRunModal = false;
+          this.isAdmin = false;
+          this.conversationsByExecution = new Map();
+          this.recentExecutions = [];
+          this.flow = { name: '', agent_type: 'codex' };
+          this.newWebhookSecret = null;
+          this.canEditFlows = false;
+          this.canDeleteFlows = false;
+          this.canRunFlows = false;
+          this.profileCostAccess = false;
+          this.loadProblem = 'no-access';
+          this.loadError = 'This flow is outside your access.';
+          this.accessibilityStatus.announce(this.loadError);
+          this.flowReady = this.permissionsKnown = true;
+        }
+        this.requestUpdate();
+      });
     }
   }
   @state() private editChanged = false;
@@ -951,7 +1070,14 @@ export class FlowView extends LitElement {
   @state() private casesTotal: number | null = null;
   @state() private casesFailed = false;
   private casesRead?: AbortController;
-  private casesFlowId?: string;
+  private caseWindow = new RunWindow();
+  private caseScroller?: HTMLElement;
+  private caseFrame = 0;
+  private caseResize?: ResizeObserver;
+  private caseReturn?: CasePlace;
+  private caseFocus?: string;
+  private restoringCases = false;
+  @state() private casesStale = false;
   @state() private editStep: 1 | 2 | 3 = 1;
   @state() private editReview: FlowEditReview | null = null;
   @state() private editBusy = false;
@@ -959,6 +1085,7 @@ export class FlowView extends LitElement {
   @state() private editStale = false;
   @state() private editSaving = false;
   @state() private savedRevision: number | null = null;
+  private editOriginal?: Flow;
   private editDraft: Record<string, unknown> | null = null;
   private editMarkSaved?: () => void;
   private editRead?: AbortController;
@@ -1015,6 +1142,12 @@ export class FlowView extends LitElement {
   disconnectedCallback() {
     super.disconnectedCallback();
     this.removeCostListener?.();
+    this.caseScroller?.removeEventListener('scroll', this.measureCases);
+    window.removeEventListener('scroll', this.measureCases);
+    this.caseResize?.disconnect();
+    cancelAnimationFrame(this.caseFrame);
+    if (this.consolePage && document.title === this.flowDocumentTitle)
+      document.title = pageTitle('Console');
     this.costScope = undefined;
     this.profileCostAccess = false;
     this.newWebhookSecret = null;
@@ -1027,36 +1160,12 @@ export class FlowView extends LitElement {
     super.connectedCallback();
     this.stopSummaryAccess = this.watchSummaryAccess();
 
-    void (async () => {
-      try {
-        const currentUser = await getUserProfile();
-        if (!this.isConnected || currentUser !== currentUserProfile()) return;
-        this.verificationReader ??= currentUser;
-        this.requestUpdate();
-        this.isAdmin = currentUser.is_superuser || false;
-        this.canRunFlows = hasPermission(
-          currentUser.permissions,
-          'execute_flows'
-        );
-        this.canDeleteFlows = hasPermission(
-          currentUser.permissions,
-          'delete_flows'
-        );
-        this.profileCostAccess = hasPermission(
-          currentUser.permissions,
-          'view_cost'
-        );
-        this.canEditFlows = hasPermission(
-          currentUser.permissions,
-          'edit_flows'
-        );
-      } catch (error) {
-        console.error('Failed to get current user:', error);
-        this.isAdmin = false;
-      } finally {
-        this.permissionsKnown = true;
-      }
-    })();
+    if (this.consolePage) {
+      this.caseResize = new ResizeObserver(this.measureCases);
+      this.caseResize.observe(this);
+      window.addEventListener('scroll', this.measureCases, { passive: true });
+    }
+    this.readPermissions();
 
     if (!this.initialized) {
       this.initialized = true;
@@ -1065,6 +1174,34 @@ export class FlowView extends LitElement {
       this._routeSearch = window.location.search || '';
       await this.loadFlowData();
     }
+  }
+
+  private readPermissions(): void {
+    const scope = currentConsoleSession()?.cache;
+    const active = () =>
+      this.isConnected &&
+      !scope?.disposed &&
+      scope === currentConsoleSession()?.cache;
+    void (async () => {
+      try {
+        const { getUserProfile } = await import('../../api');
+        const currentUser = await getUserProfile();
+        if (!active()) return;
+        this.isAdmin = currentUser.is_superuser || false;
+        const permissions =
+          currentConsoleSession()?.permissions ?? currentUser.permissions;
+        this.canRunFlows = hasPermission(permissions, 'execute_flows');
+        this.canDeleteFlows = hasPermission(permissions, 'delete_flows');
+        this.profileCostAccess = hasPermission(permissions, 'view_cost');
+        this.canEditFlows = hasPermission(permissions, 'edit_flows');
+      } catch (error) {
+        if (!active()) return;
+        console.error('Failed to get current user:', error);
+        this.isAdmin = false;
+      } finally {
+        if (active()) this.permissionsKnown = true;
+      }
+    })();
   }
 
   private flowLoadGeneration = 0;
@@ -1132,12 +1269,18 @@ export class FlowView extends LitElement {
       this.resetEdit();
       // Cases need only the flow id: read them beside the flow, not after.
       if (this.consolePage && !this.isEditing) {
-        if (this.casesFlowId !== this.flowId) {
-          // Another flow: start from its newest cases, all results.
-          this.casesFlowId = this.flowId;
-          this.casesFilter = 'all';
-          this.casesPage = 0;
-        }
+        const { filter, page } = caseLocation(this._routeSearch);
+        this.casesFilter = filter;
+        this.casesPage = page;
+        this.caseReturn = casePlace(
+          currentConsoleSession()?.cache,
+          this.flowId,
+          filter,
+          page
+        );
+        this.caseWindow = this.caseReturn?.rows ?? new RunWindow();
+        this.caseFocus = this.caseReturn?.id;
+        this.restoringCases = false;
         this.cases = null;
         this.casesTotal = null;
         void this.loadCases(generation);
@@ -1153,13 +1296,34 @@ export class FlowView extends LitElement {
             ? error.message
             : 'The flow could not be loaded.';
         this.loadProblem = flowLoadProblem(error);
+        if (this.consolePage) {
+          this.casesRead?.abort();
+          this.cases = null;
+          if (this.loadProblem === 'no-access') {
+            currentConsoleSession()?.cache.invalidate(
+              'flow',
+              'flow-cases',
+              'flow-cases.count',
+              'flow.cost'
+            );
+            this.flow = { name: '', agent_type: 'codex' };
+          }
+          this.accessibilityStatus.announce(
+            this.loadProblem === 'no-access'
+              ? 'This flow is outside your access.'
+              : 'Could not read the flow.'
+          );
+        }
         this.flowReady = true;
         return;
       }
       if (generation !== this.flowLoadGeneration) return;
-      this.summaryReadRevision = summaryRevision;
-      this.historyUnavailable = flow.execution_stats === null;
-      this.flow = flow;
+      if (this.consolePage && this.isEditing) {
+        // The form binds to a mutable object. Keep both the cache and the
+        // comparison base independent of that working copy.
+        this.editOriginal = flow;
+        this.flow = structuredClone(flow);
+      } else this.flow = flow;
       if (!this.isEditing) this.flowReady = true;
 
       this.triggerType =
@@ -1171,20 +1335,21 @@ export class FlowView extends LitElement {
 
       if (!this.isEditing) {
         void this.loadScheduleNextRuns();
-        void getFlowExecutions({ flowId: this.flowId, limit: 10 })
-          .then((executions) => {
-            if (generation !== this.flowLoadGeneration) return;
-            this.recentExecutions = executions
-              .sort(
-                (a: any, b: any) =>
-                  parseUTCDate(b.start_time).getTime() -
-                  parseUTCDate(a.start_time).getTime()
-              )
-              .slice(0, 10);
+        // Page one already contains the last ten runs. A filtered or deeper
+        // link needs the same unfiltered sample as the classic summary.
+        if (!this.consolePage || this.casesPage || this.casesFilter !== 'all')
+          void getFlowExecutions({
+            flowId: this.flowId,
+            limit: 10,
+            part: this.consolePage ? 'page' : undefined,
           })
-          .catch((error) =>
-            console.error('Failed to load recent flow executions:', error)
-          );
+            .then((executions) => {
+              if (generation !== this.flowLoadGeneration) return;
+              this.setRecentExecutions(executions);
+            })
+            .catch((error) =>
+              console.error('Failed to load recent flow executions:', error)
+            );
         void this.loadExecutionConversations(generation);
 
         this._loadingReferenceData = true;
@@ -1216,7 +1381,14 @@ export class FlowView extends LitElement {
           this._loadingReferenceData = false;
         }
 
-        if (!this.historyUnavailable) this.connectToFlowUpdates();
+        if (generation === this.flowLoadGeneration) this.connectToFlowUpdates();
+      }
+
+      if (
+        !this.consolePage &&
+        !this.flow.allowed_mcp_servers?.includes('preloop-mcp')
+      ) {
+        this.flow.allowed_mcp_servers = ['preloop-mcp'];
       }
     } else {
       this.isNew = true;
@@ -1276,6 +1448,16 @@ export class FlowView extends LitElement {
     return refresh;
   }
 
+  private setRecentExecutions(rows: any[]): void {
+    this.recentExecutions = [...rows]
+      .sort(
+        (a, b) =>
+          parseUTCDate(b.start_time).getTime() -
+          parseUTCDate(a.start_time).getTime()
+      )
+      .slice(0, 10);
+  }
+
   /** One page of this flow's cases, filtered by result on the server. */
   private async loadCases(generation = this.flowLoadGeneration): Promise<void> {
     const flowId = this.flowId;
@@ -1284,59 +1466,197 @@ export class FlowView extends LitElement {
     const controller = (this.casesRead = new AbortController());
     this.casesFailed = false;
     const filter = CASE_FILTERS.find((f) => f.id === this.casesFilter)!;
+    const skip = this.casesPage * CASES_PAGE_SIZE;
+    const options = {
+      flowId,
+      status: filter.statuses.length ? [...filter.statuses] : undefined,
+    };
+    const filters = { flow: flowId, result: filter.id };
+    const show = (rows: any[]) => {
+      this.cases = rows;
+      if (!skip && filter.id === 'all') this.setRecentExecutions(rows);
+    };
     const load = (signal: AbortSignal) =>
       getFlowExecutionsPage({
-        flowId,
+        ...options,
+        part: 'page',
         limit: CASES_PAGE_SIZE,
-        skip: this.casesPage * CASES_PAGE_SIZE,
-        status: filter.statuses.length ? [...filter.statuses] : undefined,
+        skip,
         signal,
       });
+    const count = async (signal: AbortSignal) =>
+      (await getFlowExecutionsPage({ ...options, part: 'count', signal }))
+        .total;
+    const cache = currentConsoleSession()?.cache;
     const stale = () =>
       controller.signal.aborted || generation !== this.flowLoadGeneration;
+    this.casesStale = false;
+    const refused = (error: unknown) =>
+      [401, 403, 404].includes(readStatus(error) ?? 0);
+    const reject = () => {
+      controller.abort();
+      this.cases = this.casesTotal = null;
+      this.recentExecutions = [];
+      this.casesFailed = true;
+      cache?.invalidate('flow-cases', 'flow-cases.count');
+    };
+    const counts = cache
+      ? readCount(cache, 'flow-cases.count', filters, count, controller.signal)
+      : { hit: undefined, refresh: count(controller.signal) };
+    this.casesTotal = counts.hit ?? null;
+    void counts.refresh
+      .then((total) => {
+        if (!stale()) this.casesTotal = total;
+      })
+      .catch((error) => {
+        if (stale()) return;
+        if (refused(error)) reject();
+        else this.casesTotal = null;
+      });
     try {
-      // Recent cases are warm: a saved page paints at once and the server
-      // read replaces it, so a return visit never waits on the count.
-      const cache = currentConsoleSession()?.cache;
-      let page: Awaited<ReturnType<typeof load>>;
-      if (cache) {
-        const { hit, refresh } = cache.read(
-          {
-            resource: 'flow-cases',
-            filters: { flow: flowId, result: filter.id },
-            cursor: String(this.casesPage),
-          },
-          load,
-          controller.signal
-        );
-        if (hit && !stale()) {
-          this.cases = hit.value.rows;
-          this.casesTotal = hit.value.total;
-        }
-        page = await refresh;
-      } else {
-        page = await load(controller.signal);
-      }
+      const read = cache
+        ? cache.read(
+            { resource: 'flow-cases', filters, cursor: String(this.casesPage) },
+            load,
+            controller.signal
+          )
+        : { hit: undefined, refresh: load(controller.signal) };
+      if (read.hit) show(read.hit.value.rows);
+      const page = await read.refresh;
       if (stale()) return;
-      this.cases = page.rows;
-      this.casesTotal = page.total;
-    } catch {
+      show(page.rows);
+    } catch (error) {
       if (stale()) return;
-      if (this.cases === null) this.casesFailed = true;
+      if (refused(error)) reject();
+      else if (this.cases) this.casesStale = true;
+      else this.casesFailed = true;
     }
   }
 
-  private setCasesFilter(filter: CaseFilter): void {
-    if (filter === this.casesFilter) return;
+  private showCases(filter: CaseFilter, page: number): void {
+    const url = new URL(location.href);
+    if (filter === 'all') url.searchParams.delete('state');
+    else url.searchParams.set('state', filter);
+    if (page === 0) url.searchParams.delete('page');
+    else url.searchParams.set('page', String(page + 1));
+    history.replaceState(
+      { ...history.state, flowCasePlace: undefined },
+      '',
+      url
+    );
+    this._routeSearch = url.search;
+    this.caseWindow.clear();
+    this.caseReturn = undefined;
+    this.caseFocus = undefined;
     this.casesFilter = filter;
-    this.casesPage = 0;
+    this.casesPage = page;
     this.cases = null;
     void this.loadCases();
   }
 
+  private setCasesFilter(filter: CaseFilter): void {
+    if (filter !== this.casesFilter || this.casesPage)
+      this.showCases(filter, 0);
+  }
+
   private setCasesPage(page: number): void {
-    this.casesPage = Math.max(0, page);
-    void this.loadCases();
+    this.showCases(this.casesFilter, Math.max(0, page));
+    void this.updateComplete.then(() => {
+      const heading =
+        this.renderRoot.querySelector<HTMLElement>('#cases-title');
+      heading?.focus({ preventScroll: true });
+      heading?.scrollIntoView({ block: 'start' });
+    });
+  }
+
+  private get caseHeight(): number {
+    return window.innerWidth < 768 ? 84 : 56;
+  }
+
+  private readonly measureCases = (): void => {
+    if (this.caseFrame || !this.isConnected || this.consoleTab !== 'activity')
+      return;
+    this.caseFrame = requestAnimationFrame(() => {
+      this.caseFrame = 0;
+      if (!this.isConnected || !this.cases?.length) return;
+      const scroller = scrollerOf(this);
+      if (this.caseScroller !== scroller) {
+        this.caseScroller?.removeEventListener('scroll', this.measureCases);
+        this.caseScroller = scroller;
+        scroller.addEventListener('scroll', this.measureCases, {
+          passive: true,
+        });
+      }
+      if (
+        this.caseWindow.measure(
+          this.renderRoot.querySelector('.case-list'),
+          this.cases.map((row) => row.id),
+          this.caseHeight
+        )
+      )
+        this.requestUpdate();
+    });
+  };
+
+  private rememberCase(event: MouseEvent, id: string): void {
+    const cache = currentConsoleSession()?.cache;
+    if (
+      !cache ||
+      !this.flowId ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.button !== 0
+    )
+      return;
+    const link = (event.target as Element).closest('.case-link');
+    if (!link) return;
+    rememberCase(cache, {
+      flow: this.flowId,
+      filter: this.casesFilter,
+      page: this.casesPage,
+      id,
+      scroll: scrollerOf(this).scrollTop,
+      top: link.getBoundingClientRect().top,
+      rows: this.caseWindow,
+    });
+  }
+
+  private flowDocumentTitle = '';
+
+  protected updated(): void {
+    if (!this.consolePage || !this.isConnected) return;
+    const label = this.flowReady && !this.loadError ? this.flow.name : '';
+    this.flowDocumentTitle = pageTitle(
+      [this.isEditing ? 'Edit flow' : 'Flow', label].filter(Boolean).join(' · ')
+    );
+    if (document.title !== this.flowDocumentTitle)
+      document.title = this.flowDocumentTitle;
+    if (this.consoleTab !== 'activity' || this.isEditing) return;
+    this.measureCases();
+    const place = this.caseReturn;
+    if (!place || !this.flowReady || !this.cases || this.restoringCases) return;
+    this.restoringCases = true;
+    requestAnimationFrame(() => {
+      if (!this.isConnected || this.caseReturn !== place) return;
+      scrollerOf(this).scrollTop = place.scroll;
+      this.measureCases();
+      requestAnimationFrame(() => {
+        if (!this.isConnected || this.caseReturn !== place) return;
+        this.caseReturn = undefined;
+        this.restoringCases = false;
+        const link = this.renderRoot.querySelector<HTMLElement>(
+          `[data-window="${CSS.escape(place.id)}"] .case-link`
+        );
+        if (link) {
+          link.focus({ preventScroll: true });
+          scrollerOf(this).scrollTop +=
+            link.getBoundingClientRect().top - place.top;
+        } else
+          this.renderRoot.querySelector<HTMLElement>('#cases-title')?.focus();
+      });
+    });
   }
 
   private connectToFlowUpdates() {
@@ -1997,7 +2317,9 @@ export class FlowView extends LitElement {
           this.governanceOpened = true;
       }}
     >
-      <summary>Governance</summary>
+      <summary>
+        ${this.consolePage && this.canEditFlows ? 'Governance and review scope' : 'Governance'}
+      </summary>
       ${this.governanceOpened ? this.renderGovernanceCard() : ''}
     </details>`;
   }
@@ -2040,6 +2362,9 @@ export class FlowView extends LitElement {
 
   private selectTab(tab: FlowTab, focus = false): void {
     if (tab === this.consoleTab) return;
+    this.caseReturn = undefined;
+    this.restoringCases = false;
+    this.caseFocus = undefined;
     // The tab is part of the address, so a shared link and a reload keep it.
     // Replace, as the agent page does: a tab switch is not a page in history,
     // and nothing is read again.
@@ -2099,7 +2424,11 @@ export class FlowView extends LitElement {
 
   private renderCrumb(current: string) {
     return html`<nav class="flow-crumb" aria-label="Breadcrumb">
-      <a href=${consoleHref('/console/flows')}>Flows</a>
+      <a
+        href=${consoleHref('/console/flows')}
+        @click=${(event: MouseEvent) => backToFlows(event, this.flowId || '')}
+        >Flows</a
+      >
       <sl-icon name="chevron-right" aria-hidden="true"></sl-icon>
       ${
         current === 'Flow'
@@ -2125,7 +2454,7 @@ export class FlowView extends LitElement {
     const canEdit =
       (this.canEditFlows || !this.permissionsKnown) && !this.flow.retired_at;
     const runsHref = consoleHref(
-      `/console/flows/executions?flow_id=${encodeURIComponent(this.flowId || '')}`
+      `/console/flows/executions?flow_id=${encodeURIComponent(this.flowId || '')}&range=all`
     );
     return html`<header class="flow-head">
       <div class="flow-title">
@@ -2150,11 +2479,6 @@ export class FlowView extends LitElement {
         </p>
       </div>
       <div class="flow-actions">
-        <capability-extension
-          name="resource-access"
-          style="display: contents;"
-          .context=${{ kind: 'flow', resourceId: this.flowId ?? '' }}
-        ></capability-extension>
         ${
           this.isInteractive && !loading
             ? html`<sl-button
@@ -2277,6 +2601,36 @@ export class FlowView extends LitElement {
     </aside>`;
   }
 
+  /** The unfiltered last ten, independent of the page and result filter. */
+  private recentFacts() {
+    const finished = this.recentExecutions.filter((exec: any) =>
+      ['SUCCEEDED', 'FAILED', 'STOPPED', 'CANCELLED', 'TIMEOUT'].includes(
+        String(exec.status || '').toUpperCase()
+      )
+    );
+    const failed = finished.filter((exec: any) =>
+      ['FAILED', 'TIMEOUT'].includes(String(exec.status || '').toUpperCase())
+    ).length;
+    // Only runs that recorded both ends have a duration: parseUTCDate reads
+    // a missing end as now, which would turn a legacy row into days.
+    const durations = finished
+      .filter((exec: any) => exec.start_time && exec.end_time)
+      .map(
+        (exec: any) =>
+          parseUTCDate(exec.end_time).getTime() -
+          parseUTCDate(exec.start_time).getTime()
+      )
+      .filter((ms: number) => Number.isFinite(ms) && ms > 0);
+    const average = durations.length
+      ? durations.reduce((sum: number, ms: number) => sum + ms, 0) /
+        durations.length
+      : null;
+    const lastSuccess = finished.find(
+      (exec: any) => String(exec.status || '').toUpperCase() === 'SUCCEEDED'
+    );
+    return { finished, failed, average, lastSuccess };
+  }
+
   /** Trigger, model and cost per review in one row of facts. */
   private renderFacts(loading: boolean) {
     const stroke = html`<span class="stroke" aria-hidden="true"></span>`;
@@ -2285,6 +2639,7 @@ export class FlowView extends LitElement {
     const cost = stats?.estimated_cost;
     const runs = stats?.runs;
     const failed = stats?.failed;
+    const { average, lastSuccess } = this.recentFacts();
     const hasRate = runs != null && runs > 0 && failed != null;
     return html`<section
       class="flow-facts"
@@ -2341,6 +2696,18 @@ export class FlowView extends LitElement {
           ${loading ? stroke : hasRate ? (failed / runs).toLocaleString(undefined, { style: 'percent', maximumFractionDigits: 1 }) : '—'}
         </strong>
       </div>
+      <div title="Finished cases among the ten most recent runs">
+        <span class="fact-label">Avg duration</span>
+        <strong
+          >${loading ? stroke : average === null ? '—' : flowDurationText(average)}</strong
+        >
+      </div>
+      <div title="Most recent success among the last ten runs">
+        <span class="fact-label">Last success</span>
+        <strong
+          >${loading ? stroke : lastSuccess?.start_time ? html`<time datetime=${lastSuccess.start_time} title=${formatLocalDateTime(lastSuccess.start_time)}>${formatRelativeTime(lastSuccess.start_time)}</time>` : '—'}</strong
+        >
+      </div>
       ${
         !this.permissionsKnown || this.canViewCost
           ? html`<div>
@@ -2392,7 +2759,8 @@ export class FlowView extends LitElement {
     >
       <div class="cases-head">
         <div>
-          <h2 id="cases-title">Recent cases</h2>
+          <h2 id="cases-title" tabindex="-1">Recent cases</h2>
+          ${!loading ? html`<a class="fact-link" href=${consoleHref(`/console/flows/executions?flow_id=${encodeURIComponent(this.flowId || '')}&range=all`)}>Open in Runs</a>` : nothing}
           ${
             loading
               ? html`<span
@@ -2424,6 +2792,7 @@ export class FlowView extends LitElement {
           )}
         </div>
       </div>
+      ${this.casesStale ? html`<p class="case-note" role="status">Showing saved cases. <sl-button size="small" @click=${() => void this.loadCases()}>Retry</sl-button></p>` : nothing}
       ${
         failed
           ? html`<p class="case-note" role="alert">
@@ -2449,25 +2818,58 @@ export class FlowView extends LitElement {
             : rows.length === 0
               ? html`<p class="case-note" data-testid="cases-empty">
                   ${
-                    filter.id === 'all'
-                      ? html`This flow is waiting for its first matching event.
-                          <a
-                            href=${flowTabHref(window.location.pathname, this._routeSearch, 'setup')}
-                            @click=${(event: MouseEvent) => {
-                              event.preventDefault();
-                              this.selectTab('setup');
-                            }}
-                            >Check trigger</a
-                          >`
-                      : `No ${filter.label.toLowerCase()} cases.`
+                    this.casesPage > 0
+                      ? html`No cases on this page.
+                          <button @click=${() => this.setCasesPage(0)}>
+                            First page
+                          </button>`
+                      : filter.id === 'all'
+                        ? html`This flow is waiting for its first matching
+                            event.
+                            <a
+                              href=${flowTabHref(window.location.pathname, this._routeSearch, 'setup')}
+                              @click=${(event: MouseEvent) => {
+                                event.preventDefault();
+                                this.selectTab('setup');
+                              }}
+                              >Check trigger</a
+                            >`
+                        : html`No ${filter.label.toLowerCase()} cases.
+                            <button
+                              @click=${() => {
+                                this.setCasesFilter('all');
+                                this.renderRoot
+                                  .querySelector<HTMLElement>(
+                                    '[data-case-filter=all]'
+                                  )
+                                  ?.focus();
+                              }}
+                            >
+                              Clear filter
+                            </button>`
                   }
                 </p>`
-              : html`<ul class="case-list">
-                  ${repeat(
+              : html`<div class="case-list" role="list">
+                  ${this.caseWindow.render(
                     rows,
                     (exec: any) => exec.id,
-                    (exec: any) =>
-                      html`<li class="case-row">
+                    this.caseHeight,
+                    [this.caseFocus ?? null],
+                    (exec: any, index: number) =>
+                      html`<div
+                        class="case-row"
+                        role="listitem"
+                        data-window=${exec.id}
+                        aria-posinset=${this.casesPage * CASES_PAGE_SIZE + index + 1}
+                        aria-setsize=${total ?? -1}
+                        @focusin=${() => {
+                          this.caseFocus = exec.id;
+                        }}
+                        @focusout=${() => {
+                          this.caseFocus = undefined;
+                        }}
+                        @click=${(event: MouseEvent) => this.rememberCase(event, exec.id)}
+                      >
                         <div class="case-subject">
                           ${renderExecutionSubject(
                             exec,
@@ -2486,7 +2888,9 @@ export class FlowView extends LitElement {
                         <span
                           class="case-time"
                           title=${formatLocalDateTime(exec.start_time)}
-                          >${formatRelativeTime(exec.start_time)}${
+                          ><span
+                            >${formatRelativeTime(exec.start_time)}${executionDurationText(exec) ? html` · ${executionDurationText(exec)}` : nothing}</span
+                          >${
                             !this.permissionsKnown && exec.status !== 'SKIPPED'
                               ? html`<span class="case-cost" aria-hidden="true"
                                   ><span class="stroke"></span
@@ -2502,29 +2906,33 @@ export class FlowView extends LitElement {
                                 : nothing
                           }</span
                         >
-                      </li>`
+                      </div>`
                   )}
-                </ul>`
+                </div>`
       }
-      <footer class="cases-foot">
-        <span class="case-count" data-testid="cases-count"
-          >${rows === null ? '' : casesRangeText(this.casesPage, rows.length, total)}</span
-        >
-        <span class="pager">
-          <sl-button
-            size="small"
-            ?disabled=${this.casesPage === 0 || rows === null}
-            @click=${() => this.setCasesPage(this.casesPage - 1)}
-            >Previous</sl-button
-          >
-          <sl-button
-            size="small"
-            ?disabled=${!hasNext}
-            @click=${() => this.setCasesPage(this.casesPage + 1)}
-            >Next</sl-button
-          >
-        </span>
-      </footer>
+      ${
+        rows?.length
+          ? html`<footer class="cases-foot">
+              <span class="case-count" role="status" data-testid="cases-count"
+                >${rows === null ? '' : casesRangeText(this.casesPage, rows.length, total)}</span
+              >
+              <span class="pager">
+                <sl-button
+                  size="small"
+                  ?disabled=${this.casesPage === 0 || rows === null}
+                  @click=${() => this.setCasesPage(this.casesPage - 1)}
+                  >Previous</sl-button
+                >
+                <sl-button
+                  size="small"
+                  ?disabled=${!hasNext}
+                  @click=${() => this.setCasesPage(this.casesPage + 1)}
+                  >Next</sl-button
+                >
+              </span>
+            </footer>`
+          : nothing
+      }
     </section>`;
   }
 
@@ -2541,7 +2949,13 @@ export class FlowView extends LitElement {
       }
       ${this.renderFailingSince()} ${this.renderCases()}
       ${this.renderSkippedTriggers()}
-      <flow-ci-health-card .flowId=${this.flowId || ''}></flow-ci-health-card>
+      ${
+        this.flow.execution_stats?.has_ci_health
+          ? html`<flow-ci-health-card
+              .flowId=${this.flowId || ''}
+            ></flow-ci-health-card>`
+          : nothing
+      }
     `;
   }
 
@@ -2579,6 +2993,11 @@ export class FlowView extends LitElement {
       typeof tool === 'string' ? tool : tool.tool_name || tool.name || ''
     );
     return html`
+      <capability-extension
+        name="resource-access"
+        style="display: contents;"
+        .context=${{ kind: 'flow', resourceId: this.flowId ?? '' }}
+      ></capability-extension>
       <section class="flow-card" data-testid="flow-tools">
         <h2>Tools</h2>
         ${
@@ -2618,18 +3037,21 @@ export class FlowView extends LitElement {
   private renderCostTab() {
     const stats = this.flow.execution_stats;
     const total = Number(stats?.total_execs || 0);
-    const cost = Number(stats?.estimated_cost || 0);
+    if (!this.permissionsKnown)
+      return html`<section class="flow-card" aria-busy="true">
+        <span class="stroke"></span>
+      </section>`;
+    if (!this.canViewCost || !stats)
+      return html`<p class="meta">Cost is outside your access.</p>`;
+    const cost = stats.estimated_cost;
     return html`
-      ${
-        this.isReviewer
-          ? html`<review-cost
-              ranged
-              .flowId=${this.flowId || ''}
-            ></review-cost>`
-          : nothing
-      }
+      <review-cost
+        class="flow-card"
+        ranged
+        .flowId=${this.flowId || ''}
+      ></review-cost>
       <section class="flow-card" data-testid="flow-run-cost">
-        <h2>All runs</h2>
+        <h2>All runs · lifetime</h2>
         <p>
           ${formatUsd(cost)} est. over ${formatCount(total)}
           run${total === 1 ? '' : 's'}.
@@ -2780,6 +3202,7 @@ export class FlowView extends LitElement {
     this.editSaving = false;
     this.savedRevision = null;
     this.editDraft = null;
+    this.editOriginal = undefined;
     this.editMarkSaved = undefined;
     this.editBaseRevision = undefined;
   }
@@ -2789,7 +3212,11 @@ export class FlowView extends LitElement {
 
   /** Step 1 → 2: keep the draft and ask the server what it changes. */
   private reviewEdit(event: CustomEvent): void {
-    this.editDraft = event.detail.flow;
+    if (!this.canEditFlows || this.editSaving || this.editStep !== 1) return;
+    this.editDraft = flowEditChanges(
+      this.editOriginal ?? this.flow,
+      event.detail.flow
+    );
     this.editMarkSaved = event.detail.markSaved;
     if (this.editBaseRevision === undefined)
       this.editBaseRevision = this.flow?.revision ?? null;
@@ -2841,12 +3268,16 @@ export class FlowView extends LitElement {
   private async compareEdit(): Promise<void> {
     const flowId = this.flowId;
     if (!flowId) return;
+    if (this.editStep !== 2 || this.editSaving) return;
     if (this.editStale) {
+      this.editRead?.abort();
+      const controller = (this.editRead = new AbortController());
       try {
         const fresh = await getFlow(flowId);
-        if (flowId !== this.flowId) return;
+        if (controller.signal.aborted || flowId !== this.flowId) return;
         this.editBaseRevision = fresh?.revision ?? null;
       } catch {
+        if (controller.signal.aborted) return;
         this.editError = 'Could not read the flow. Try again.';
         return;
       }
@@ -2858,6 +3289,8 @@ export class FlowView extends LitElement {
     return Boolean(
       this.editReview &&
       this.editReview.changes.length &&
+      this.editDraft &&
+      Object.keys(this.editDraft).length &&
       !this.editBusy &&
       !this.editStale &&
       !this.editError &&
@@ -2871,15 +3304,37 @@ export class FlowView extends LitElement {
     if (!flowId || !this.editDraft || !this.canSaveEdit) return;
     this.editSaving = true;
     try {
-      const saved = await updateFlow(flowId, this.editDraft as any, {
-        revision: this.editBaseRevision ?? undefined,
+      const freshReview = await previewFlowEdit(
+        flowId,
+        draft,
+        revision,
+        controller.signal
+      );
+      if (
+        controller.signal.aborted ||
+        session !== currentConsoleSession() ||
+        this.editStep !== 2 ||
+        this.editDraft !== draft
+      )
+        return;
+      if (freshReview.revision !== revision) {
+        this.editStale = true;
+        return;
+      }
+      if (!sameSetting(this.editReview, freshReview)) {
+        this.editReview = freshReview;
+        this.editChanged = true;
+        return;
+      }
+      const saved = await updateFlow(flowId, draft, {
+        revision,
       });
       this.editMarkSaved?.();
       currentConsoleSession()?.cache.invalidate('flow', 'flows');
-      const fresh = await getFlow(flowId).catch(() => saved);
-      if (flowId !== this.flowId) return;
+      // Only the conditional PUT receipt identifies our write. A subsequent
+      // GET can already be another editor's revision.
       this.savedRevision =
-        typeof fresh?.revision === 'number' ? fresh.revision : null;
+        typeof saved?.revision === 'number' ? saved.revision : null;
       this.editStep = 3;
       void this.updateComplete.then(() =>
         this.shadowRoot?.querySelector<HTMLElement>('.edit-step-title')?.focus()
@@ -2897,6 +3352,26 @@ export class FlowView extends LitElement {
   }
 
   private renderConsoleEdit() {
+    const loading = !this.permissionsKnown || !this.flowReady;
+    const requested = new URLSearchParams(this._routeSearch).get('revision');
+    if (
+      !loading &&
+      (this.loadError ||
+        (requested !== null && requested !== String(this.flow.revision)))
+    )
+      return this.renderConsolePage();
+    if (
+      !loading &&
+      !this.loadError &&
+      (!this.canEditFlows || this.flow.retired_at)
+    )
+      return html`<p role="alert">
+        This flow cannot be edited.
+        <a
+          href=${consoleHref(`/console/flows/${encodeURIComponent(this.flowId || '')}`)}
+          >Open flow</a
+        >
+      </p>`;
     const step = this.editStep;
     const flowHref = `/console/flows/${encodeURIComponent(this.flowId || '')}`;
     return html`<div class="flow-page flow-edit">
@@ -2908,11 +3383,10 @@ export class FlowView extends LitElement {
       </header>
       ${renderFlowSteps(['Change', 'Review', 'Saved'], step)}
       ${
-        this.loadError
-          ? this.renderConsoleProblem()
+        loading
+          ? html`<console-route-skeleton></console-route-skeleton>`
           : html`<div ?hidden=${step !== 1} data-edit-step="1">
               ${this.renderConfigWarnings()} ${this.renderForm()}
-              ${this.renderGovernanceCard()}
             </div>`
       }
       ${
@@ -2931,6 +3405,14 @@ export class FlowView extends LitElement {
                 <sl-button
                   @click=${() => {
                     this.editStep = 1;
+                    void this.updateComplete.then(() =>
+                      this.renderRoot
+                        .querySelector('preloop-flow-form')
+                        ?.shadowRoot?.querySelector<HTMLElement>(
+                          'sl-button[type=submit]'
+                        )
+                        ?.focus()
+                    );
                   }}
                   >Back</sl-button
                 >
@@ -3608,31 +4090,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
     const total = Number(stats.total_execs || 0);
     const running = Number(stats.running_execs || 0);
     const cost = stats.estimated_cost;
-    const finished = this.recentExecutions.filter((exec: any) =>
-      ['SUCCEEDED', 'FAILED', 'STOPPED', 'CANCELLED', 'TIMEOUT'].includes(
-        String(exec.status || '').toUpperCase()
-      )
-    );
-    const failed = finished.filter((exec: any) =>
-      ['FAILED', 'TIMEOUT'].includes(String(exec.status || '').toUpperCase())
-    ).length;
-    // Only runs that recorded both ends have a duration: parseUTCDate reads
-    // a missing end as now, which would turn a legacy row into days.
-    const durations = finished
-      .filter((exec: any) => exec.start_time && exec.end_time)
-      .map(
-        (exec: any) =>
-          parseUTCDate(exec.end_time).getTime() -
-          parseUTCDate(exec.start_time).getTime()
-      )
-      .filter((ms: number) => Number.isFinite(ms) && ms > 0);
-    const average = durations.length
-      ? durations.reduce((sum: number, ms: number) => sum + ms, 0) /
-        durations.length
-      : null;
-    const lastSuccess = finished.find(
-      (exec: any) => String(exec.status || '').toUpperCase() === 'SUCCEEDED'
-    );
+    const { finished, failed, average, lastSuccess } = this.recentFacts();
     const sep = html`<span class="strip-sep" aria-hidden="true">·</span>`;
     return html`
       <div class="flow-summary-strip" data-testid="flow-summary-strip">
@@ -3733,6 +4191,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
 
   /** Fetch the next few run times for a schedule-triggered flow. */
   private async loadScheduleNextRuns() {
+    const generation = this.flowLoadGeneration;
     if (
       this.flow?.trigger_event_source !== 'schedule' ||
       !this.flow.schedule_config
@@ -3742,8 +4201,10 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
     }
     try {
       const preview = await previewFlowSchedule(this.flow.schedule_config);
+      if (generation !== this.flowLoadGeneration) return;
       this.scheduleNextRuns = preview.next_run_times.slice(0, 3);
     } catch (error) {
+      if (generation !== this.flowLoadGeneration) return;
       console.error('Failed to preview flow schedule:', error);
       this.scheduleNextRuns = [];
     }
@@ -4225,6 +4686,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
       () => html`
         <preloop-flow-form
           .flow=${this.flow}
+          .reviewChanges=${this.consolePage && !this.isNew}
           submitLabel=${this.consolePage && !this.isNew ? 'Continue' : ''}
           .loadFlows=${this.loadEditorFlows}
           .prefetchedAgents=${this.agentsLoaded ? this.longRunningAgents : null}

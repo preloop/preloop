@@ -13,6 +13,7 @@ from typing import Any, Iterable, cast
 from uuid import UUID
 
 from fastapi.encoders import jsonable_encoder
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -22,6 +23,7 @@ from preloop.models.crud import (
     crud_flow_execution,
     crud_project,
 )
+from preloop.models.schemas.flow import GitCloneConfig
 from preloop.services.effective_access import (
     HISTORY_DAYS,
     MAX_SAMPLES,
@@ -33,7 +35,15 @@ from preloop.services.effective_access import (
 
 #: Keys whose values never leave the server, at any depth.
 SECRET_KEYS = frozenset(
-    {"webhook_secret", "secret", "token", "api_key", "password", "private_key"}
+    {
+        "webhook_secret",
+        "employee_secret",
+        "secret",
+        "token",
+        "api_key",
+        "password",
+        "private_key",
+    }
 )
 HIDDEN = "(hidden)"
 #: Most repositories named; the total is always given.
@@ -102,6 +112,21 @@ def _redact(value: Any) -> Any:
     return value
 
 
+def _checkout(value: Any) -> Any:
+    """Compare sparse storage and the expanded editor response on equal terms."""
+    if value is not None and not isinstance(value, dict):
+        return value
+    try:
+        # Keep unknown stored keys visible if replacement would remove them.
+        return {
+            **(value or {}),
+            **GitCloneConfig.model_validate(value or {}).model_dump(mode="json"),
+        }
+    except ValidationError:
+        # A legacy document may no longer pass today's validation.
+        return {**GitCloneConfig().model_dump(mode="json"), **(value or {})}
+
+
 def changed_fields(flow: Any, sent: dict[str, Any]) -> list[FieldChange]:
     """Compare sent fields with the stored flow, one level into objects.
 
@@ -120,6 +145,8 @@ def changed_fields(flow: Any, sent: dict[str, Any]) -> list[FieldChange]:
     for field in sorted(sent):
         after = sent[field]
         before = jsonable_encoder(getattr(flow, field, None))
+        if field == "git_clone_config":
+            before, after = _checkout(before), _checkout(after)
         if field in OPAQUE_FIELDS:
             if before != after:
                 changes.append(FieldChange(field, HIDDEN, HIDDEN, "changed"))
