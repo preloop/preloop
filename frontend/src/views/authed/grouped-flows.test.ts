@@ -12,6 +12,11 @@ import { consoleRouteLoaders } from '../../components/console-route-loaders';
 import type { ConsoleRouteSkeleton } from '../../components/console-route-skeleton';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
+import {
+  resetConsolePreferencesForTest,
+  setConsoleFramesAvailable,
+  takeInitialViews,
+} from '../../utils/console-preferences';
 import type { FlowsView } from './flows-view';
 import './flows-view';
 import type { ConsoleFlowGroups } from './grouped-flows';
@@ -186,6 +191,7 @@ describe('Grouped Flows and retirement on the new console', () => {
     history.replaceState(null, '', location.pathname);
     resetConfirmDialogForTests();
     setConsoleSession(null);
+    resetConsolePreferencesForTest();
     sinon.restore();
     cache.dispose();
     localStorage.clear();
@@ -397,6 +403,92 @@ describe('Grouped Flows and retirement on the new console', () => {
     expect(groups(view)).to.equal(null);
     expect(view.shadowRoot!.querySelector('.group-note')).to.equal(null);
   });
+
+  for (const width of [390, 1280]) {
+    it(`keeps filters and links still through a late pin and grouping decision at ${width}px`, async () => {
+      await setViewport({ width, height: 900 });
+      localStorage.removeItem('preloop.console.flows.group');
+      setConsoleSession({ enabled: true, cache, permissions: ALL });
+      const prefs = {
+        scope: 'own',
+        new_console: true,
+        revision: 'r'.repeat(64),
+        pin_scope: 'personal',
+        pins: [],
+        revealed: [],
+        sections: {},
+      };
+      let finishPins!: (value: Response) => void;
+      const pins = new Promise<Response>((resolve) => {
+        finishPins = resolve;
+      });
+      fetchStub
+        .withArgs(sinon.match(/console\/me$/))
+        .onFirstCall()
+        .resolves(json(prefs))
+        .onSecondCall()
+        .returns(pins);
+      await setConsoleFramesAvailable(true);
+      takeInitialViews();
+      let finishSize!: (value: Response) => void;
+      fetchStub.withArgs(sinon.match(/\/flows\?limit=0$/)).returns(
+        new Promise((resolve) => {
+          finishSize = resolve;
+        })
+      );
+      const view = await mount();
+      // Match the content pane after the shell's sidebar and page padding.
+      view.style.width = width === 390 ? '358px' : '984px';
+      const root = view.shadowRoot!;
+      await waitUntil(() =>
+        root
+          .querySelector('flow-windowed-list')
+          ?.shadowRoot?.querySelector('tr[data-id]')
+      );
+      await nextFrame();
+      const filter = root.querySelector(
+        'list-toolbar sl-button[aria-expanded], .preset-filter'
+      )!;
+      const settings = root.querySelector('.page-links sl-button[href]')!;
+      const pin = root.querySelector('pin-view')!;
+      const input = root
+        .querySelector('list-toolbar')!
+        .shadowRoot!.querySelector('sl-input')!
+        .shadowRoot!.querySelector('input')!;
+      const style = getComputedStyle(input);
+      const canvas = document.createElement('canvas').getContext('2d')!;
+      canvas.font = style.font;
+      expect(
+        input.clientWidth -
+          parseFloat(style.paddingLeft) -
+          parseFloat(style.paddingRight),
+        'room for the search prompt'
+      ).to.be.at.least(canvas.measureText(input.placeholder).width);
+      const positions = () =>
+        [filter, settings].map((el) => {
+          const { x, y, width } = el.getBoundingClientRect();
+          expect(width).to.be.greaterThan(0);
+          return [x, y];
+        });
+      expect(pin.hidden).to.be.true;
+      const initial = positions();
+      finishSize(json([], 200, '500'));
+      await waitUntil(() =>
+        groups(view)?.shadowRoot?.querySelector('button.toggle')
+      );
+      await nextFrame();
+      const grouped = positions();
+      finishPins(json(prefs));
+      await waitUntil(() => pin.shadowRoot?.querySelector('button'));
+      await nextFrame();
+      expect(positions(), 'personal views').to.deep.equal(grouped);
+      expect(grouped, 'initial grouping').to.deep.equal(initial);
+      const box = pin.getBoundingClientRect();
+      const link = settings.getBoundingClientRect();
+      expect(box.width).to.be.greaterThan(0);
+      expect(box.right <= link.left || box.bottom <= link.top).to.be.true;
+    });
+  }
 
   for (const width of [390, 820, 1280]) {
     it(`reserves the grouped controls during separate count reads at ${width}px`, async () => {

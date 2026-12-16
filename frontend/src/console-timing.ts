@@ -79,6 +79,8 @@ export interface Tick {
   frame?: number;
   tree?: number;
   presented?: boolean;
+  incomplete?:
+    'STATE_PRESENTED_PARTIAL' | 'STATE_DROPPED' | 'STATE_NO_UPDATE_DESIRED';
 }
 
 /** Historical desktop comparison only. Never use as proof of display. */
@@ -180,6 +182,15 @@ export function timingTick(event: Record<string, unknown>): Tick | undefined {
       tick.sequence = numberField(report?.frame_sequence);
       tick.source = numberField(report?.frame_source);
       tick.presented = report?.state === 'STATE_PRESENTED_ALL';
+      // Preserve why a reporter failed the full presentation check. This
+      // diagnostic never qualifies an incomplete carrier as a display.
+      const state = report?.state;
+      if (
+        state === 'STATE_PRESENTED_PARTIAL' ||
+        state === 'STATE_DROPPED' ||
+        state === 'STATE_NO_UPDATE_DESIRED'
+      )
+        tick.incomplete = state;
     } else if (name === 'AnimationFrame::Presentation') {
       const frame = args?.begin_frame_id as Record<string, unknown> | undefined;
       tick.sequence = numberField(frame?.sequence_number);
