@@ -28,6 +28,7 @@ export interface ConsoleRouteShape {
   /** Count noun; with it the count always reads "N of M <noun>". */
   noun?: string;
   chain?: readonly string[];
+  reader?: boolean;
 }
 
 export function skeletonStroke(): unknown {
@@ -121,6 +122,13 @@ export class ConsoleRouteSkeleton extends LitElement {
                   : nothing
               }
               <slot name="notice"></slot>
+              ${
+                this.busy && this.shape.reader
+                  ? html`<div aria-hidden="true">
+                      ${[1, 2, 3].map(() => html`<p data-skeleton-row>${skeletonStroke()}</p>`)}
+                    </div>`
+                  : nothing
+              }
               ${
                 this.busy && this.shape.chain
                   ? html`<ol class="case-chain">

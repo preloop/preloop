@@ -37,7 +37,7 @@ class CRUDBudgetPolicy(CRUDBase[BudgetPolicy]):
     ) -> Sequence[models.BudgetPolicy] | int:
         """Page policies in immutable ID order or count the same scope."""
         policy = self.model
-        filters = [policy.account_id == account_id]
+        filters: list[Any] = [policy.account_id == account_id]
         if policy_id:
             filters.append(policy.id == policy_id)
         if subject:

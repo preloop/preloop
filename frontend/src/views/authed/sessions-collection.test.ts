@@ -205,6 +205,13 @@ describe('Sessions collection', () => {
       expect(find(t, '.subject').getAttribute('href')).to.equal(
         '/console/sessions/s-0?mode=live'
       );
+      const link = find(t, '.subject');
+      link.dispatchEvent(
+        new PointerEvent('pointerdown', { pointerType: 'touch' })
+      );
+      expect(link.classList.contains('pending')).to.equal(true);
+      link.dispatchEvent(new PointerEvent('pointercancel'));
+      expect(link.classList.contains('pending')).to.equal(false);
       expect(find(t, '.title').textContent).to.equal('notes · Review 0');
       const action = find(t, '.window');
       expect(action.getAttribute('aria-label')).to.include('notes · Review 0');

@@ -499,3 +499,81 @@ def test_confirmed_and_unassigned_connections_have_no_hypothetical(
         assert incomplete["outcome"] == "blocked"
         assert incomplete["if_signed_in"] == "allowed"
         read_secret.assert_not_called()
+
+
+def test_key_ceiling_preserves_member_read_only_limit(
+    admin_client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A wider key cannot replace the member's direct read-only assignment."""
+    account = test_user.account_id
+    server = _server(db_session, account)
+    limited = tool_sets.save(
+        db_session,
+        account,
+        test_user.id,
+        None,
+        name="Read",
+        slug="read",
+        description="",
+        enabled=True,
+        include_builtins=False,
+        read_only=True,
+        members={(server.id, None)},
+    )
+    tool_sets.bind_principal(db_session, account, "users", test_user.id, limited.id)
+    wider = _set(db_session, account, test_user.id, "Full", {(server.id, None)})
+    body: dict[str, Any] = {
+        "subject": {"kind": "member", "id": str(test_user.id)},
+        "tool_set_id": str(wider.id),
+        "assign": True,
+        "key_binding": True,
+    }
+    before = _counts(db_session)
+    result = _preview(admin_client, tool_id=f"{server.id}/refund", **body)
+    assert result["outcome"] == "blocked"
+    assert result["controlling"]["key"] == "tool_set"
+    assert "key and caller limits" in result["controlling"]["detail"]
+    assert {row["source"] for row in result["assignments"]} == {"member", "client"}
+    samples = {s["tool_name"]: s["preview"] for s in _samples(admin_client, **body)}
+    assert samples["lookup"]["outcome"] == "allowed"
+    assert samples["refund"]["outcome"] == "blocked"
+    assert _counts(db_session) == before
+    tool_sets.bind_principal(db_session, account, "users", test_user.id, wider.id)
+    restricted = body | {"tool_set_id": str(limited.id)}
+    assert (
+        _preview(admin_client, tool_id=f"{server.id}/refund", **restricted)["outcome"]
+        == "blocked"
+    )
+    assert (
+        _preview(admin_client, tool_id=f"{server.id}/lookup", **restricted)["outcome"]
+        == "allowed"
+    )
+    for extra in (
+        {"assign": False},
+        {"subject": {"kind": "member", "id": str(uuid4())}},
+    ):
+        response = admin_client.post(f"{ROOT}/samples", json=body | extra)
+        assert response.status_code in {403, 422}
+
+
+def test_key_ceiling_rechecks_agent_permission(
+    admin_client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A stale permission cannot preview a new credential for an agent."""
+    account = test_user.account_id
+    agent = _agent(db_session, account, test_user.id)
+    server = _server(db_session, account)
+    selected = _set(db_session, account, test_user.id, "Full", {(server.id, None)})
+    body = {
+        "subject": {"kind": "agent", "id": str(agent.id)},
+        "tool_set_id": str(selected.id),
+        "assign": True,
+        "key_binding": True,
+    }
+    with patch("preloop.api.auth.router._resolve_user_permissions", return_value=[]):
+        response = admin_client.post(f"{ROOT}/samples", json=body)
+        assert response.status_code == 403
+        response = admin_client.post(
+            f"{ROOT}/preview", json=body | {"tool_id": f"{server.id}/lookup"}
+        )
+        assert response.status_code == 403

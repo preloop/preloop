@@ -596,7 +596,14 @@ export class WorkCase extends LitElement {
           ${this.renderTabs()} ${timeline ? this.renderChain() : nothing}
           ${
             this.kind === 'session'
-              ? html`<slot name="reader"></slot>
+              ? html`${
+                    this.loading
+                      ? html`<div class="card" aria-busy="true">
+                          ${[1, 2, 3].map(() => html`<p data-skeleton-row>${this.stroke()}</p>`)}
+                        </div>`
+                      : nothing
+                  }
+                  <slot name="reader"></slot>
                   <div class="meta" data-testid="record-line">
                     ${this.renderRecordLine(this.record)}
                   </div>`

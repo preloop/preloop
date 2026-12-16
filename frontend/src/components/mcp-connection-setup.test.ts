@@ -129,18 +129,24 @@ describe('MCP connection setup', () => {
       connection_mode: 'per_member' as const,
     };
     let state = 'disconnected';
-    fetch.withArgs('/api/v1/upstream-connections').callsFake(async () =>
-      json([
-        {
-          server_id: server.id,
-          name: server.name,
-          auth_type: individual.auth_type,
-          state,
-          can_administer: false,
-          assignments: [],
-        },
-      ])
-    );
+    const connections = '/api/v1/upstream-connections';
+    const filtered = connections + '?server_id=' + server.id;
+    fetch
+      .withArgs(
+        sinon.match((url: string) => url === connections || url === filtered)
+      )
+      .callsFake(async () =>
+        json([
+          {
+            server_id: server.id,
+            name: server.name,
+            auth_type: individual.auth_type,
+            state,
+            can_administer: false,
+            assignments: [],
+          },
+        ])
+      );
     fetch
       .withArgs('/api/v1/upstream-connections/' + server.id + '/token')
       .callsFake(async () => {
@@ -175,6 +181,7 @@ describe('MCP connection setup', () => {
       await el.updateComplete;
       const panel = el.shadowRoot!.querySelector('upstream-connections')!;
       await waitUntil(() => !!panel.shadowRoot!.querySelector('sl-button'));
+      expect(fetch.withArgs(filtered).called).to.equal(true);
       return panel.shadowRoot!;
     };
     const closePersonalDialog = async () => {

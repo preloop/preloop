@@ -1386,8 +1386,8 @@ async def runner_ws(
                 execution_id = _parse_runner_execution_id(raw.get("execution_id"))
                 controller = publication_for(execution_id)
                 try:
-                    reply = await controller.handle(raw)
-                    await websocket.send_json(reply)
+                    publication_reply = await controller.handle(raw)
+                    await websocket.send_json(publication_reply)
                 except (PublicationError, ValueError):
                     await close_publication(execution_id)
                     await websocket.send_json(

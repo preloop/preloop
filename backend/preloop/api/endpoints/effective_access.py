@@ -64,6 +64,7 @@ class PreviewRequest(BaseModel):
     ``proposed`` replaces the saved settings of ``tool_set_id`` for this
     preview only. ``assign`` previews the subject directly assigned to
     ``tool_set_id`` (saved or proposed) in place of its current direct set.
+    With ``key_binding`` a saved set further limits the caller instead.
     """
 
     subject: Subject
@@ -73,6 +74,7 @@ class PreviewRequest(BaseModel):
     tool_set_id: UUID | None = None
     proposed: SetInput | None = None
     assign: bool = False
+    key_binding: bool = False
     invitee: InviteeInput | None = None
 
     @model_validator(mode="after")
@@ -133,6 +135,7 @@ class SamplesRequest(BaseModel):
     tool_set_id: UUID | None = None
     proposed: SetInput | None = None
     assign: bool = False
+    key_binding: bool = False
     invitee: InviteeInput | None = None
 
     @model_validator(mode="after")
@@ -329,9 +332,30 @@ def sample_schema(
 
 
 def _proposal(
-    db: Session, account_id: UUID, payload: "PreviewRequest | SamplesRequest"
+    db: Session, user: models.User, payload: "PreviewRequest | SamplesRequest"
 ) -> ProposedSet | None:
     """Validate the proposal like a save, or take the saved set for an assignment."""
+    account_id = user.account_id
+    if payload.key_binding:
+        if (
+            not payload.assign
+            or payload.proposed
+            or payload.subject.kind not in {"member", "agent"}
+        ):
+            raise ValueError("A key can only bind a saved set to a member or agent")
+        if payload.subject.kind == "member":
+            if payload.subject.id != str(user.id):
+                raise HTTPException(403, "Choose your own membership.")
+        else:
+            from preloop.api.auth.router import _resolve_user_permissions
+            from preloop.services.member_scope import ensure_can_manage_agent
+            from preloop.utils.permissions import ensure_permission_in_oss
+
+            allowed = _resolve_user_permissions(user, db)
+            if allowed is not None and "manage_own_agents" not in allowed:
+                raise HTTPException(403, "Choose an allowed scope.")
+            ensure_permission_in_oss(db, user, "manage_own_agents")
+            ensure_can_manage_agent(db, user, UUID(payload.subject.id))
     if payload.tool_set_id is None:
         return None
     if payload.proposed is not None:
@@ -364,6 +388,7 @@ def _proposal(
         row.read_only,
         {(m.mcp_server_id, m.tool_name) for m in row.members},
         {(r.mcp_server_id, r.tool_name): r.decision for r in row.rules},
+        key_binding=payload.key_binding,
     )
 
 
@@ -385,7 +410,7 @@ def preview(
                 422, "Supply the missing arguments and check their types."
             )
     try:
-        proposal = _proposal(db, user.account_id, payload)
+        proposal = _proposal(db, user, payload)
         result = preview_access(
             db,
             account_id=user.account_id,
@@ -433,7 +458,7 @@ def samples(
     service; past argument values never do.
     """
     try:
-        proposal = _proposal(db, user.account_id, payload)
+        proposal = _proposal(db, user, payload)
         rows = preview_samples(
             db,
             account_id=user.account_id,

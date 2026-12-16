@@ -310,7 +310,7 @@ def budget_directory(
         return BudgetPage(total=rows, matched=rows)
     return BudgetPage(
         items=_policies_to_response(db, list(rows[:limit])),
-        next_cursor=rows[limit - 1].id if len(rows) > limit else None,
+        next_cursor=uuid.UUID(str(rows[limit - 1].id)) if len(rows) > limit else None,
     )
 
 

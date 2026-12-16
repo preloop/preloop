@@ -3228,6 +3228,13 @@ export class PreloopSessionObserver extends LitElement {
   }
 
   updated(changed: Map<string | number | symbol, unknown>): void {
+    // Live mounts this reader only when Requests is selected.
+    if (
+      this.caseMode === 'live' &&
+      this.activeSessionId &&
+      (changed.has('activeSessionId') || changed.has('caseMode'))
+    )
+      void this.openRequestsView({});
     if (
       this.listDetail &&
       (changed.has('activeSessionId') || changed.has('observedSessions'))
@@ -3895,7 +3902,9 @@ export class PreloopSessionObserver extends LitElement {
             aria-pressed=${String(this.requestsView)}
             variant=${this.requestsView ? 'primary' : 'default'}
             @click=${() => {
-              if (this.requestsView) {
+              if (this.caseMode === 'live') {
+                this.dispatchEvent(new CustomEvent('case-live'));
+              } else if (this.requestsView) {
                 this.requestsView = false;
               } else {
                 void this.openRequestsView({
@@ -3905,7 +3914,7 @@ export class PreloopSessionObserver extends LitElement {
             }}
           >
             <sl-icon slot="prefix" name="list-columns-reverse"></sl-icon>
-            ${this.caseMode ? 'Requests' : 'Usage log'}
+            ${this.caseMode ? 'Back to Live' : 'Usage log'}
           </sl-button>
           ${this.renderLiveDesktopButton(session)} ${this.renderTalkButton()}
           ${this.renderMoreActions(session)}

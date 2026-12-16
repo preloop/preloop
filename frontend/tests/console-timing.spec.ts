@@ -623,10 +623,10 @@ test('Sessions keeps page 50 ordered and restores the focused row on Back', asyn
     const href = await link.getAttribute('href');
     const offset = await body.evaluate((el) => el.scrollTop);
     await page.keyboard.press('Enter');
-    await page
-      .locator('preloop-session-observer')
-      .first()
-      .waitFor({ state: 'attached' });
+    await expect(page).toHaveURL(new URL(href!, baseURL).href);
+    await expect(
+      page.locator('session-case-view session-live-transcript')
+    ).toBeVisible();
     await page.goBack();
     await expect(list.locator('.subject:focus')).toHaveAttribute('href', href!);
     expect(await body.evaluate((el) => el.scrollTop)).toBeCloseTo(offset, 0);

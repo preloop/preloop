@@ -80670,6 +80670,10 @@ components:
           type: boolean
           title: Assign
           default: false
+        key_binding:
+          type: boolean
+          title: Key Binding
+          default: false
         invitee:
           anyOf:
           - $ref: '#/components/schemas/InviteeInput'
@@ -80686,7 +80690,9 @@ components:
 
         preview only. ``assign`` previews the subject directly assigned to
 
-        ``tool_set_id`` (saved or proposed) in place of its current direct set.'
+        ``tool_set_id`` (saved or proposed) in place of its current direct set.
+
+        With ``key_binding`` a saved set further limits the caller instead.'
     PreviewRule:
       properties:
         id:
@@ -88644,6 +88650,10 @@ components:
         assign:
           type: boolean
           title: Assign
+          default: false
+        key_binding:
+          type: boolean
+          title: Key Binding
           default: false
         invitee:
           anyOf:

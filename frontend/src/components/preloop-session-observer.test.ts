@@ -1451,6 +1451,30 @@ describe('PreloopSessionObserver', () => {
     expect(timeline).to.exist;
   });
 
+  it('opens the request timeline on the first Live case gesture', async () => {
+    const el = await fixture<PreloopSessionObserver>(
+      html`<preloop-session-observer
+        .sessions=${[session]}
+        .caseMode=${'live'}
+      ></preloop-session-observer>`
+    );
+    await waitUntil(
+      () => !!el.shadowRoot?.querySelector('session-request-timeline')
+    );
+    expect(
+      fetchStub.calledWithMatch(
+        '/api/v1/runtime-sessions/runtime-session-1/requests'
+      )
+    ).to.equal(true);
+    const back = Array.from(el.shadowRoot!.querySelectorAll('sl-button')).find(
+      (el) => el.textContent?.includes('Back to Live')
+    )!;
+    const returned = sinon.spy();
+    el.addEventListener('case-live', returned);
+    back.click();
+    expect(returned.calledOnce).to.equal(true);
+  });
+
   it('opens the budget creation dialog from a set_budget action', async () => {
     const el = (await fixture(
       html`<preloop-session-observer
