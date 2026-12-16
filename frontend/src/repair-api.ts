@@ -7,6 +7,7 @@
  */
 import { fetchWithAuth } from './api';
 import { REST_API_PREFIX } from './api-path';
+import type { AIModelPrice } from './types';
 import type { Action } from './services/action-catalogue';
 import { previewAction } from './services/action-preview';
 import type { AccessSample } from './components/what-this-allows';
@@ -236,6 +237,8 @@ export type ReviewProject = {
   name: string;
   organization: string;
   state: string;
+  subscription?: string | null;
+  delivered_at?: string | null;
 };
 
 export function reviewProjects(
@@ -286,6 +289,7 @@ export type ReviewCoverage = {
     hidden_reviewers?: number;
   }[];
   estimate: {
+    rate?: AIModelPrice;
     low?: number | null;
     high?: number | null;
     currency?: string;
@@ -323,6 +327,19 @@ export type ReviewReceipts = {
     created_at: string | null;
   } | null;
 };
+
+export type ReviewerChoices = Record<string, ReviewCoverage['estimate'] | null>;
+
+/** A missing ID is ineligible. A null value keeps an eligible model's price private. */
+export function readReviewerChoices(
+  tracker: string,
+  ids: string[],
+  signal: AbortSignal
+): Promise<{ choices: ReviewerChoices }> {
+  const params = new URLSearchParams({ tracker_id: tracker });
+  for (const id of ids) params.append('candidate_id', id);
+  return send(`/flows/review-setup/coverage?${params}`, {}, signal);
+}
 
 export function readReviewCoverage(
   trackerId: string,

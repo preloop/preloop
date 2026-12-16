@@ -971,3 +971,47 @@ def test_new_jira_scope_and_tracker_permissions(
     )
     assert response.status_code == 403
     assert scope.tracker.name not in response.text
+
+
+def test_verified_count_matches_visible_repository_states(
+    scope: SimpleNamespace,
+) -> None:
+    """A refused subscription supersedes delivery without erasing its history."""
+    from preloop.models.crud.tracker_hook_receipt import record_delivery
+
+    second = scope.create(
+        models.Project,
+        name="web",
+        slug="example/web",
+        identifier="43",
+        organization_id=scope.org.id,
+    )
+    for project in (scope.project, second):
+        record_delivery(scope.db, scope.tracker, project.identifier, "push", "delivery")
+    record_subscription(scope.db, scope.tracker.id, second.id, "denied")
+    current = inventory(scope, projects=False)["items"][0]
+    assert (current.verified, current.projects, current.state) == (1, 2, "manual")
+    assert inventory(scope, state="verified", count=True)["matched"] == 1
+    assert inventory(scope, state="denied")["items"][0].delivered_at
+
+
+@pytest.mark.asyncio
+async def test_disconnect_soft_deletes_only_this_tracker(
+    scope: SimpleNamespace,
+) -> None:
+    """The default delete leaves provider cleanup to the queue and keeps local rows."""
+    from unittest.mock import patch
+
+    from preloop.api.endpoints import trackers
+
+    tracker_id = scope.tracker.id
+    with patch.object(
+        trackers.event_bus_service, "publish_task", new_callable=AsyncMock
+    ) as publish:
+        await trackers.delete_tracker(
+            tracker_id=tracker_id, current_user=scope.user, db=scope.db
+        )
+    publish.assert_awaited_once_with("cleanup_tracker_webhooks", str(tracker_id))
+    assert not inventory(scope, projects=False, count=True)["matched"]
+    assert scope.tracker.is_deleted and not scope.tracker.is_active
+    assert crud.crud_project.get(scope.db, id=scope.project.id)

@@ -32,12 +32,16 @@ import {
   getUserProfile,
 } from '../api';
 import { consoleHref } from '../console-route-aliases';
+import { pageTitle } from '../utils/page-title';
+import { hookLabel } from '../utils/tracker-status';
 import { hasPermission } from '../permissions';
 import {
   RepairApiError,
   enableReview,
   newRequestId,
   readReviewCoverage,
+  readReviewerChoices,
+  type ReviewerChoices,
   readReviewCost,
   reviewProjectCount,
   reviewProjects,
@@ -68,8 +72,8 @@ export const REVIEW_PROVIDERS: Record<string, string> = {
   github: 'GitHub',
   gitlab: 'GitLab',
   azure_devops: 'Azure DevOps',
-  bitbucket: 'Bitbucket',
-  bitbucket_dc: 'Bitbucket',
+  bitbucket: 'Bitbucket Cloud',
+  bitbucket_dc: 'Bitbucket Data Center',
 };
 
 /** Normalized open and update events per provider, as the server maps them. */
@@ -91,6 +95,7 @@ type Tracker = {
   tracker_type: string;
   is_active: boolean;
   is_valid: boolean;
+  oauth_installation_id?: string | null;
 };
 
 type Draft = {
@@ -122,7 +127,7 @@ export function supportsReviewer(model: AIModel): boolean {
     (!model.model_kind || model.model_kind === 'llm') &&
     !model.unpriced &&
     !model.is_shared &&
-    (gateway?.enabled ||
+    (gateway?.enabled === true ||
       provider === 'openai' ||
       (native &&
         ['openai-codex', 'openai-compatible', 'custom'].includes(provider)))
@@ -170,6 +175,16 @@ export function receiptLine(receipts: ReviewReceipts): {
   if (latest.status === 'FAILED')
     return { label: 'Run failed · delivery unverified', tone: 'danger' };
   return { label: 'Review ran but posting is unconfirmed.', tone: 'warning' };
+}
+
+function duplicateLabels(labels: string[]): Set<string> {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const label of labels) {
+    if (seen.has(label)) duplicates.add(label);
+    seen.add(label);
+  }
+  return duplicates;
 }
 
 @customElement('review-setup')
@@ -455,13 +470,13 @@ export class ReviewSetup extends LitElement {
   @state() private paging = false;
   @state() private pageError = '';
   @state() private receiptErrors: Record<string, string> = {};
-  @state() private estimate?: ReviewCoverage['estimate'];
+  @state() private choices?: ReviewerChoices;
+  private choiceRead?: AbortController;
   @state() private estimateError = '';
   @state() private selectedSample = '';
   private unbind?: () => void;
   private stopEntry?: () => void;
   private readGeneration = 0;
-  private estimateGeneration = 0;
   private pageGeneration = 0;
   private searchTimer?: ReturnType<typeof setTimeout>;
   private canConnect = false;
@@ -489,7 +504,7 @@ export class ReviewSetup extends LitElement {
   private cancelReads(): void {
     ++this.generation;
     ++this.pageGeneration;
-    ++this.estimateGeneration;
+    this.choiceRead?.abort();
     ++this.readGeneration;
     clearTimeout(this.searchTimer);
     this.stopPolling();
@@ -502,6 +517,9 @@ export class ReviewSetup extends LitElement {
     this.loading = this.busy = this.confirmed = false;
     this.coverage = null;
     this.projects = [];
+    this.choices = undefined;
+    this.models = [];
+    this.trackers = [];
     this.receipts = {};
     this.outcomes = {};
     this.error = '';
@@ -514,7 +532,15 @@ export class ReviewSetup extends LitElement {
   }
 
   protected updated(changed: Map<string, unknown>): void {
-    if (changed.has('step') && !this.loading) {
+    if (!this.isConnected) return;
+    if (changed.has('step') || changed.has('loading') || changed.has('blocked'))
+      document.title = pageTitle(
+        this.blocked ? 'Set up review' : 'Set up review · ' + STEPS[this.step]
+      );
+    if (
+      (changed.has('step') || (changed.has('loading') && this.step > 0)) &&
+      !this.loading
+    ) {
       const body = this.shadowRoot?.querySelector<HTMLElement>('.inside');
       if (body) body.scrollTop = 0;
       this.shadowRoot
@@ -551,6 +577,8 @@ export class ReviewSetup extends LitElement {
     this.cancelReads();
     const generation = this.generation;
     this.loading = true;
+    this.choices = undefined;
+    this.estimateError = '';
     this.busy = this.confirmed = false;
     this.coverage = null;
     this.outcomes = {};
@@ -604,12 +632,22 @@ export class ReviewSetup extends LitElement {
           'The built-in pull request reviewer with delivery verification is unavailable. Ask an administrator to update the preset catalog.';
         return;
       }
-      this.trackers = (trackers as Tracker[]).filter(
-        (t) =>
-          t.is_active &&
-          t.is_valid &&
-          t.tracker_type.toLowerCase() in REVIEW_PROVIDERS
-      );
+      this.trackers = (trackers as Tracker[])
+        .filter(
+          (t) =>
+            t.is_active &&
+            t.is_valid &&
+            Object.prototype.hasOwnProperty.call(
+              REVIEW_PROVIDERS,
+              t.tracker_type.toLowerCase()
+            )
+        )
+        .sort(
+          (a, b) =>
+            a.name.localeCompare(b.name) ||
+            a.tracker_type.localeCompare(b.tracker_type) ||
+            a.id.localeCompare(b.id)
+        );
       this.minutes = account.hosted_minutes_remaining ?? null;
       this.models = (models as AIModel[]).filter(supportsReviewer);
       this.modelReason =
@@ -622,14 +660,18 @@ export class ReviewSetup extends LitElement {
         this.trackers.find((t) => t.id === saved.tracker)?.id ||
         this.trackers[0]?.id ||
         '';
+      const preferredModel = modelId || saved.model;
+      this.models.sort(
+        (a, b) =>
+          Number(b.id === preferredModel) - Number(a.id === preferredModel) ||
+          Number(!!b.is_default) - Number(!!a.is_default) ||
+          a.name.localeCompare(b.name) ||
+          a.id.localeCompare(b.id)
+      );
       this.draft = {
         tracker,
         projects: [],
-        model:
-          this.models.find((m) => m.id === saved.model)?.id ||
-          this.models.find((m) => m.is_default)?.id ||
-          (this.models.length === 1 ? this.models[0]?.id : '') ||
-          '',
+        model: this.models.find((m) => m.id === preferredModel)?.id || '',
         trigger: saved.trigger === 'updates' ? 'updates' : 'opened',
         step: 0,
         flows: Array.isArray(saved.flows) ? saved.flows : [],
@@ -639,7 +681,10 @@ export class ReviewSetup extends LitElement {
             : {},
       };
       this.preferred = tracker === trackerId ? projectId || '' : '';
-      if (tracker && saved.step !== 3) await this.readPage();
+      if (tracker && saved.step !== 3) {
+        void this.readChoices(preferredModel);
+        await this.readPage();
+      }
       if (generation !== this.generation) return;
       const returnedProject =
         projectId &&
@@ -675,9 +720,6 @@ export class ReviewSetup extends LitElement {
         if (trackerId || modelId) {
           if (trackerId) this.step = 0;
           this.confirmed = false;
-          if (modelId && modelId !== this.draft.model)
-            this.error =
-              'That model is unavailable for hosted review. Choose an eligible model.';
           if (trackerId && trackerId !== tracker)
             this.error =
               'That tracker is unavailable. Choose a connected tracker.';
@@ -686,7 +728,6 @@ export class ReviewSetup extends LitElement {
             url.searchParams.delete(key);
           history.replaceState(history.state, '', url);
         }
-        if (this.step === 1) void this.readEstimate();
       }
     } catch {
       if (generation !== this.generation) return;
@@ -774,7 +815,10 @@ export class ReviewSetup extends LitElement {
           this.preferred
         );
         if (generation !== this.pageGeneration) return;
-        for (const row of page.items) ids.add(row.id);
+        for (const row of page.items) {
+          if (row.tracker_id !== this.draft.tracker) throw new Error();
+          ids.add(row.id);
+        }
         const next: number | null =
           page.nextCursor === null ? null : Number(page.nextCursor);
         if (next !== null && (!Number.isInteger(next) || next <= cursor))
@@ -801,18 +845,60 @@ export class ReviewSetup extends LitElement {
     }
   }
 
-  private async readEstimate(): Promise<void> {
-    const generation = ++this.estimateGeneration;
-    this.estimate = undefined;
+  private get eligibleModels(): AIModel[] {
+    const choices = this.choices;
+    return choices
+      ? this.models.filter((m) =>
+          Object.prototype.hasOwnProperty.call(choices, m.id)
+        )
+      : [];
+  }
+
+  private async readChoices(preferred = this.draft.model): Promise<void> {
+    this.choiceRead?.abort();
+    const read = (this.choiceRead = new AbortController());
+    this.choices = undefined;
     this.estimateError = '';
-    const { tracker, model, trigger } = this.draft;
-    if (!model || this.exhausted) return;
+    if (this.exhausted) return;
     try {
-      const value = await readReviewCoverage(tracker, [], trigger, model);
-      if (generation === this.estimateGeneration)
-        this.estimate = value.estimate;
+      const choices: ReviewerChoices = {};
+      for (let offset = 0; offset < this.models.length; offset += SHOWN) {
+        const ids = this.models.slice(offset, offset + SHOWN).map((m) => m.id);
+        const page = await readReviewerChoices(
+          this.draft.tracker,
+          ids,
+          read.signal
+        );
+        if (read.signal.aborted) return;
+        if (!page.choices) throw new Error();
+        for (const id of ids)
+          if (Object.prototype.hasOwnProperty.call(page.choices, id))
+            choices[id] = this.canViewCost ? page.choices[id] : null;
+      }
+      // A newer grant check can supersede a cached profile.
+      if (Object.values(choices).includes(null)) {
+        this.canViewCost = false;
+        for (const id of Object.keys(choices)) choices[id] = null;
+      }
+      this.choices = choices;
+      const eligible = this.eligibleModels;
+      if (!eligible.some((m) => m.id === this.draft.model)) {
+        const replacement = preferred
+          ? undefined
+          : eligible.find((m) => m.is_default) ||
+            (eligible.length === 1 ? eligible[0] : undefined);
+        if (preferred)
+          this.error =
+            'That model is unavailable for hosted review. Choose an eligible model.';
+        this.draft = {
+          ...this.draft,
+          model: replacement?.id || '',
+          requests: {},
+        };
+        this.confirmed = false;
+      }
     } catch (error) {
-      if (generation !== this.estimateGeneration) return;
+      if (read.signal.aborted) return;
       if (
         error instanceof RepairApiError &&
         [401, 403].includes(error.status)
@@ -820,10 +906,7 @@ export class ReviewSetup extends LitElement {
         this.revoke();
         return;
       }
-      this.estimateError =
-        error instanceof RepairApiError
-          ? error.message
-          : 'Could not check the model price.';
+      this.estimateError = 'Could not check reviewer eligibility and prices.';
     }
   }
 
@@ -874,9 +957,9 @@ export class ReviewSetup extends LitElement {
     if ('tracker' in patch) {
       this.preferred = '';
       this.query = '';
+      void this.readChoices();
       void this.readPage();
     }
-    if ('model' in patch || 'trigger' in patch) void this.readEstimate();
     this.confirmed = false;
     if ('tracker' in patch || 'projects' in patch || 'trigger' in patch)
       this.coverage = null;
@@ -891,9 +974,13 @@ export class ReviewSetup extends LitElement {
   }
 
   private async checkCoverage(): Promise<void> {
-    if (this.busy) return;
+    if (
+      this.busy ||
+      !this.eligibleModels.some((m) => m.id === this.draft.model)
+    )
+      return;
     const generation = ++this.generation;
-    ++this.estimateGeneration;
+    this.choiceRead?.abort();
     this.busy = true;
     this.error = '';
     this.confirmed = false;
@@ -924,7 +1011,8 @@ export class ReviewSetup extends LitElement {
       }
       if (!coverage) throw new Error();
       this.coverage = coverage;
-      this.estimate = coverage.estimate;
+      if (this.canViewCost)
+        this.choices = { ...this.choices, [model]: coverage.estimate };
       this.selectedSample = '';
       this.offset = 0;
       this.step = 2;
@@ -938,6 +1026,8 @@ export class ReviewSetup extends LitElement {
         this.revoke();
         return;
       }
+      if (error instanceof RepairApiError && error.status === 422)
+        void this.readChoices();
       this.error =
         error instanceof RepairApiError
           ? error.message
@@ -1036,6 +1126,7 @@ export class ReviewSetup extends LitElement {
             this.error = error.message;
             this.coverage = null;
             this.step = 1;
+            void this.readChoices();
             this.save();
             return;
           }
@@ -1182,6 +1273,9 @@ export class ReviewSetup extends LitElement {
         </p>
       </div>`;
     const selected = new Set(this.draft.projects);
+    const label = (t: Tracker) =>
+      t.name + ' · ' + REVIEW_PROVIDERS[t.tracker_type.toLowerCase()];
+    const duplicates = duplicateLabels(this.trackers.map(label));
     return html`<div class="stack">
       <div>
         <div class="row-end">
@@ -1205,7 +1299,7 @@ export class ReviewSetup extends LitElement {
                 value=${t.id}
                 .selected=${t.id === this.draft.tracker}
               >
-                ${t.name} · ${REVIEW_PROVIDERS[t.tracker_type.toLowerCase()]}
+                ${label(t)}${duplicates.has(label(t)) ? ' · ' + (t.oauth_installation_id || t.id).slice(0, 8) : ''}
               </option>`
           )}
         </select>
@@ -1265,11 +1359,11 @@ export class ReviewSetup extends LitElement {
                       .checked=${selected.has(p.id)}
                       @change=${(event: Event) => this.toggle(p.id, (event.target as HTMLInputElement).checked)}
                     />
-                    <span style="flex:1">${this.repoName(p)}</span>
+                    <span style="flex:1; min-width:0">${this.repoName(p)}</span>
                     <span
-                      style="color:var(--console-meta-color);font-size:var(--console-text-meta)"
+                      style="max-width:52%;color:var(--console-meta-color);font-size:var(--console-text-meta)"
                     >
-                      ${p.state === 'verified' ? 'Hook verified' : p.state === 'denied' ? 'Hook refused' : p.state === 'registered' ? 'Hook registered' : p.state === 'manual' ? 'Manual hook setup' : 'Hook unconfirmed'}
+                      ${hookLabel(p)}
                     </span>
                   </label>`,
                 })}
@@ -1306,7 +1400,23 @@ export class ReviewSetup extends LitElement {
         Hosted minutes are exhausted. Ask your account administrator to restore
         hosted compute.
       </p>`;
-    if (!this.models.length)
+    if (this.estimateError)
+      return html`<p role="alert">
+        ${this.estimateError}
+        <sl-button size="small" @click=${() => void this.readChoices()}
+          >Retry</sl-button
+        >
+      </p>`;
+    if (!this.choices)
+      return html`<div aria-busy="true">
+        Checking reviewer models…
+        <div class="placeholder"></div>
+      </div>`;
+    const models = this.eligibleModels;
+    const duplicates = duplicateLabels(models.map((m) => m.name));
+    const estimate = this.choices[this.draft.model];
+    const selected = models.find((m) => m.id === this.draft.model);
+    if (!models.length)
       return html`<p>
         ${this.modelReason}
         <a href=${consoleHref('/console/ai-models')}>Manage models</a>, then
@@ -1320,25 +1430,29 @@ export class ReviewSetup extends LitElement {
             this.update_({ model: (event.target as HTMLSelectElement).value })}
         >
           ${!this.draft.model ? html`<option value="">Choose a reviewer model</option>` : nothing}
-          ${this.models.map(
+          ${models.map(
             (m) =>
               html`<option value=${m.id} .selected=${m.id === this.draft.model}>
-                ${m.name} · ${m.provider_name}
+                ${m.name}${duplicates.has(m.name) ? ' · ' + m.provider_name + ' · ' + m.id.slice(0, 8) : ''}
+                · can review${this.optionPrice(m.id)}
               </option>`
           )}
         </select>
         <span class="meta"
-          >Available on the hosted runner. Requires Responses API or gateway
-          access.</span
+          >${selected ? selected.provider_name + ' · ' : ''}${selected?.is_default ? 'Account default. ' : ''}Available
+          on the hosted runner.</span
         >
       </label>
       ${this.addModelLink()}
-      ${this.estimate ? this.renderEstimate(this.estimate) : this.estimateError ? html`<p role="alert">${this.estimateError} <sl-button size="small" @click=${() => void this.readEstimate()}>Retry</sl-button></p>` : nothing}
-      <a
-        ?hidden=${!this.draft.model}
-        href=${'/console/models/' + encodeURIComponent(this.draft.model) + '?tab=usage&range=30d'}
-        >Review model usage</a
-      >
+      ${estimate ? this.renderEstimate(estimate) : nothing}
+      ${
+        this.canViewCost && this.draft.model
+          ? html`<a
+              href=${consoleHref('/console/models/' + encodeURIComponent(this.draft.model) + '?tab=usage&range=30d')}
+              >Review model usage</a
+            >`
+          : nothing
+      }
       <label class="field"
         >Trigger
         <select
@@ -1377,21 +1491,56 @@ export class ReviewSetup extends LitElement {
   }
 
   private money(value: number, estimate: ReviewCoverage['estimate']): string {
-    return new Intl.NumberFormat('en-US', {
+    const format = new Intl.NumberFormat('en-US', {
       style: 'currency',
       currency: estimate.currency || 'USD',
       minimumFractionDigits: 2,
       maximumFractionDigits: value < 0.01 ? 6 : 4,
-    }).format(value);
+    });
+    return value > 0 && value < 0.000001
+      ? '<' + format.format(0.000001)
+      : format.format(value);
+  }
+
+  private optionPrice(id: string): string {
+    const estimate = this.choices?.[id];
+    return this.canViewCost && estimate
+      ? ' · ' + this.priceLabel(estimate)
+      : '';
+  }
+
+  private priceLabel(estimate: ReviewCoverage['estimate']): string {
+    const { rate, per_review } = estimate;
+    const format = (price: number) => this.money(price, estimate);
+    if (per_review != null) return 'est. ' + format(per_review) + ' per review';
+    if (!rate) return 'Estimate unavailable';
+    const prices: string[] = [];
+    if (rate.input_per_1m != null && rate.output_per_1m != null) {
+      prices.push(
+        format(rate.input_per_1m) +
+          ' in / ' +
+          format(rate.output_per_1m) +
+          ' out per 1M tokens'
+      );
+      if (rate.cached_input_per_1m != null)
+        prices.push(
+          format(rate.cached_input_per_1m) + ' per 1M cached input tokens'
+        );
+    } else if (rate.blended_per_1m != null)
+      prices.push(format(rate.blended_per_1m) + ' per 1M tokens');
+    if (rate.request_price != null)
+      prices.push(format(rate.request_price) + ' per request');
+    return prices.length
+      ? 'about ' + prices.join(' · ')
+      : 'Estimate unavailable';
   }
 
   private renderEstimate(estimate: ReviewCoverage['estimate']) {
-    const { per_review, low, high } = estimate;
+    if (!this.canViewCost) return nothing;
+    const { low, high } = estimate;
     return html`<div>
-      <b class="name"
-        >${per_review == null ? 'Estimate unavailable' : 'est. ' + this.money(per_review, estimate) + ' per review'}</b
-      >
-      ${low != null && high != null ? html`<span>Range ${this.money(low, estimate)} – ${this.money(high, estimate)}</span>` : nothing}
+      <b class="name">${this.priceLabel(estimate)}</b>
+      ${low != null && high != null && low !== high ? html`<span>Range ${this.money(low, estimate)} – ${this.money(high, estimate)}</span>` : nothing}
       <span class="meta"
         >${estimate.basis.replace(/^Estimate unavailable[:.] (.)/, (_, letter: string) => letter.toUpperCase())}</span
       >
@@ -1422,8 +1571,10 @@ export class ReviewSetup extends LitElement {
         model: model?.name || 'the selected model',
         estimate:
           price == null
-            ? 'an unknown cost'
-            : this.money(price, coverage.estimate) + ' per review',
+            ? this.canViewCost && coverage.estimate.rate
+              ? this.priceLabel(coverage.estimate)
+              : 'a cost that depends on usage'
+            : 'about ' + this.money(price, coverage.estimate) + ' per review',
       },
       sample?.samples
     );
@@ -1503,8 +1654,9 @@ export class ReviewSetup extends LitElement {
         this.uncovered.length ||
         Object.values(this.outcomes).some((o) => o.state === 'failed')
           ? html`<p class="meta">
-              ${sentence || 'The hosted reviewer can read changes and post comments on every selected pull request.'}
-              Each review uses hosted minutes and may incur model charges.
+              ${sentence || 'The reviewer will request the diff and try to post comments on matching pull requests.'}
+              The provider checks access. Each review uses hosted minutes and
+              may incur model charges.
             </p>`
           : nothing
       }
@@ -1533,16 +1685,17 @@ export class ReviewSetup extends LitElement {
 
   private renderReceipt() {
     const flows = this.draft.flows.slice(this.offset, this.offset + SHOWN);
+    const unavailable = flows.some((id) => this.receiptErrors[id]);
     const postedCount = flows.filter(
       (id) => this.receipts[id]?.first_posted
     ).length;
     return html`<div class="stack">
       <div>
         <b class="name"
-          >${postedCount ? 'First review posted' : 'Waiting for the first review'}</b
+          >${postedCount ? 'First review posted' : unavailable ? 'Receipt unavailable' : 'Waiting for the first review'}</b
         >
         <span class="meta"
-          >${postedCount ? 'The tracker confirmed delivery. Open the review or inspect the run.' : 'The next matching pull request starts a hosted run. A review counts only after the tracker confirms delivery.'}</span
+          >${postedCount ? 'The tracker confirmed delivery. Open the review or inspect the run.' : 'A review counts only after the tracker confirms delivery.'}</span
         >
       </div>
       <sl-button
@@ -1557,7 +1710,10 @@ export class ReviewSetup extends LitElement {
           this.outcomes = {};
           this.query = '';
           this.save();
-          if (this.draft.tracker) void this.readPage();
+          if (this.draft.tracker) {
+            void this.readChoices();
+            void this.readPage();
+          }
         }}
         >Set up another review</sl-button
       >
@@ -1638,7 +1794,6 @@ export class ReviewSetup extends LitElement {
         ?disabled=${this.paging || !this.draft.projects.length}
         @click=${() => {
           this.step = 1;
-          void this.readEstimate();
           this.save();
         }}
         >Continue</sl-button
@@ -1648,7 +1803,7 @@ export class ReviewSetup extends LitElement {
         @pointerdown=${pressConsoleLink}
         variant="primary"
         ?loading=${this.busy}
-        ?disabled=${this.busy || !this.draft.model || this.exhausted || !!this.estimateError}
+        ?disabled=${this.busy || !this.draft.model || this.exhausted || !this.choices}
         @click=${() => void this.checkCoverage()}
         >Check coverage</sl-button
       >`;
@@ -1715,10 +1870,12 @@ export class ReviewSetup extends LitElement {
       aria-labelledby="review-title"
     >
       <header>
-        <span class="eyebrow"
+        <span class="eyebrow" id="review-step"
           >Step ${this.step + 1} of 4 · ${STEPS[this.step]}</span
         >
-        <h1 id="review-title" tabindex="-1">Set up review</h1>
+        <h1 id="review-title" aria-describedby="review-step" tabindex="-1">
+          Set up review
+        </h1>
         ${this.step < 2 ? html`<span class="meta">Preloop runs the reviewer for you.</span>` : nothing}
       </header>
       <div class="inside stack">

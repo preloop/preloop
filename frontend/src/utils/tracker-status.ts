@@ -1,5 +1,25 @@
 import { html, nothing } from 'lit';
 
+type HookEvidence = {
+  state: string;
+  subscription?: string | null;
+  delivered_at?: string | null;
+};
+
+/** A repository's current refusal takes precedence over a historical event. */
+export function hookLabel(row: HookEvidence): string {
+  const state = row.subscription || row.state;
+  if (state === 'denied' || row.state === 'denied')
+    return 'Hook access refused';
+  if (state === 'manual' || row.state === 'manual')
+    return 'Manual setup required';
+  if (row.delivered_at || row.state === 'verified')
+    return 'Verified: event received';
+  if (state === 'provider') return 'Provider-managed, no event received yet';
+  if (state === 'registered') return 'Registered, no event received yet';
+  return 'Registration unconfirmed';
+}
+
 export interface TrackerStatus {
   auth_type?: string;
   authorization_state?: string | null;

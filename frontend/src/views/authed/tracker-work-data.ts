@@ -33,6 +33,7 @@ export interface WorkItem {
   tracker_type: string;
   tracker: string;
   projects: number;
+  verified?: number;
   organization?: string;
   group?: string;
   scope?: Record<string, number>;
