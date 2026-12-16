@@ -578,6 +578,32 @@ describe('Preloop agent panel', () => {
     expect(el.open).to.be.false;
   });
 
+  it('End is explicit, confirmed and rereads the terminal state', async () => {
+    const el = await opened('Pause Review');
+    await el.send();
+    await waitUntil(() => el.events !== null);
+    await el.updateComplete;
+    (q(el, '[data-testid="agent-end"]') as HTMLElement).click();
+    await waitUntil(() =>
+      document
+        .querySelector('confirm-dialog')
+        ?.shadowRoot?.querySelector('[data-testid="confirm-dialog-confirm"]')
+    );
+    expect(writes().some((c) => c.url.endsWith('/end'))).to.be.false;
+    snapshot = events({ state: 'ended', revision: 'r9' });
+    (
+      document
+        .querySelector('confirm-dialog')!
+        .shadowRoot!.querySelector(
+          '[data-testid="confirm-dialog-confirm"]'
+        ) as HTMLElement
+    ).click();
+    await waitUntil(() => el.events?.state === 'ended', 'terminal state read');
+    expect(writes().filter((c) => c.url.endsWith('/end'))).to.have.length(1);
+    await el.updateComplete;
+    expect(el.shadowRoot!.textContent).to.contain('New conversation');
+  });
+
   it('at the turn limit offers a new conversation instead of Send', async () => {
     snapshot = events({ turns: 30, max_turns: 30 });
     const el = await opened('Pause Review');

@@ -27,6 +27,7 @@ import {
   sessionCaseHref,
 } from '../utils/session-window';
 import { AgentDictation } from './agent-dictation';
+import { confirmDialog } from './confirm-dialog';
 import { type AgentChange, auditHref } from './agent-receipt';
 import './agent-approval';
 import './agent-dictation';
@@ -831,6 +832,34 @@ export class PreloopAgentPanel extends LitElement {
     }
   }
 
+  /** End is explicit and confirmed; the record stays under Sessions. */
+  async end(): Promise<void> {
+    const id = this.conversationId;
+    if (!id || this.sending) return;
+    const ok = await confirmDialog({
+      title: 'End conversation?',
+      message: 'You will need a new conversation to ask again.',
+      detail: 'Pending changes are cancelled. The record stays under Sessions.',
+      confirmLabel: 'End conversation',
+      variant: 'danger',
+    });
+    if (!ok || id !== this.conversationId) return;
+    try {
+      await recordRead(
+        '/flow-conversations/' + encodeURIComponent(id) + '/end',
+        undefined,
+        {}
+      );
+      await this.refresh();
+      this.sync?.post('release', this.events?.revision ?? '');
+    } catch (error) {
+      this.notice =
+        error instanceof Error && error.message
+          ? error.message
+          : 'Could not verify yet. Check again.';
+    }
+  }
+
   private newConversation(): void {
     this.stopFollowing();
     this.events = null;
@@ -1053,6 +1082,18 @@ export class PreloopAgentPanel extends LitElement {
                 @click=${() => this.newConversation()}
                 >New conversation</sl-button
               >`
+            : nothing
+        }
+        ${
+          this.conversationId && !ended
+            ? html`<button
+                class="link"
+                type="button"
+                data-testid="agent-end"
+                @click=${() => void this.end()}
+              >
+                End
+              </button>`
             : nothing
         }
         ${
