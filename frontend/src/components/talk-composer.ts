@@ -567,7 +567,9 @@ export class TalkComposer extends LitElement {
     }
 
     sl-textarea::part(textarea) {
+      height: var(--composer-input-height, auto);
       max-height: 30vh;
+      overflow-y: auto;
     }
 
     .helptext,
@@ -738,8 +740,53 @@ export class TalkComposer extends LitElement {
     }
   `;
 
+  /**
+   * Grows the message box with its text. Shoelace's own `resize="auto"`
+   * writes the height inside its ResizeObserver callback, so every width
+   * change resized the observed box again in the same frame and the browser
+   * reported a ResizeObserver loop. Here the observer only notes a width
+   * change and the height is written in the next animation frame.
+   */
+  private sizeObserver?: ResizeObserver;
+  private sizedWidth = -1;
+  private sizeFrame: number | null = null;
+
+  private scheduleTextareaSize(): void {
+    if (this.sizeFrame !== null) return;
+    this.sizeFrame = requestAnimationFrame(() => {
+      this.sizeFrame = null;
+      const host = this.textarea;
+      const input = host?.shadowRoot?.querySelector('textarea');
+      if (!host || !input) return;
+      // Shoelace clears the inline height inside its own observer, so the
+      // inline value is only used to measure; the size lives on the host.
+      host.style.removeProperty('--composer-input-height');
+      input.style.height = 'auto';
+      const height = input.scrollHeight;
+      input.style.height = '';
+      host.style.setProperty('--composer-input-height', `${height}px`);
+    });
+  }
+
+  private observeTextareaWidth(): void {
+    const host = this.textarea;
+    if (!host || this.sizeObserver) return;
+    this.sizeObserver = new ResizeObserver((entries) => {
+      const width = entries[entries.length - 1]?.contentRect.width ?? 0;
+      if (width === this.sizedWidth) return;
+      this.sizedWidth = width;
+      this.scheduleTextareaSize();
+    });
+    this.sizeObserver.observe(host);
+  }
+
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.sizeObserver?.disconnect();
+    this.sizeObserver = undefined;
+    this.sizedWidth = -1;
+    if (this.sizeFrame !== null) cancelAnimationFrame(this.sizeFrame);
+    this.sizeFrame = null;
     if (this.docked) this.clearLive();
     this.stopListening();
     for (const timer of this.commandTimers.values()) window.clearTimeout(timer);
@@ -1059,6 +1106,9 @@ export class TalkComposer extends LitElement {
   }
 
   updated(changed: PropertyValues<this>): void {
+    this.observeTextareaWidth();
+    if (changed.has('message') || changed.has('docked'))
+      this.scheduleTextareaSize();
     if (
       (changed.has('agent') || changed.has('sessionId')) &&
       this.startsNewSession &&
@@ -2733,7 +2783,7 @@ export class TalkComposer extends LitElement {
       <div class="input-row">
         <sl-textarea
           data-testid="composer-input"
-          resize="auto"
+          resize="none"
           rows=${this.docked ? 1 : 2}
           label=${`Message ${this.transportLabel || this.agent?.display_name || 'agent'}`}
           placeholder=${
