@@ -4,8 +4,10 @@ import {
   currentConsoleSession,
 } from '../../console-session';
 import type { ConsoleRouteShape } from '../../components/console-route-skeleton';
-import { router } from '../../router';
-import { sessionCasePath } from '../../utils/runtime-session-route';
+import {
+  replaceRoute,
+  sessionCasePath,
+} from '../../utils/runtime-session-route';
 
 export const sessionsShape: ConsoleRouteShape = {
   heading: 'Sessions',
@@ -113,8 +115,7 @@ export class SessionsRoute implements ReactiveController {
     if (this.legacy && this.opted) this.search = location.search;
     const path = this.hostedPath();
     if (path) {
-      if (this.hosted !== path)
-        void router.render(path, { history: 'replace' });
+      if (this.hosted !== path) void replaceRoute(path);
       this.hosted = path;
       return;
     }

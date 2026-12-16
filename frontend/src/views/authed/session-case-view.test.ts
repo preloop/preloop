@@ -316,6 +316,19 @@ describe('session-case-view', () => {
         agent as never
       )
     ).to.contain('unavailable');
+    const missing = readOnlyReason(
+      row({
+        control: {
+          ...row().control,
+          delivery: 'blocked',
+          offline_reason: 'not_installed',
+        },
+      }),
+      null,
+      agent as never
+    );
+    expect(missing).to.contain('Install the plugin');
+    expect(missing).not.to.contain('not_installed');
     const el = await mount('?mode=talk', ['view_runtime_sessions']);
     await waitUntil(() => shadow(el, '[data-testid="read-only-reason"]'));
     expect(shadow(el, 'talk-composer')).to.equal(null);
@@ -349,6 +362,15 @@ describe('session-case-view', () => {
     expect(open.firstCall.args[1]).to.equal(`preloop-session-acct-${ID}`);
     await setViewport({ width: 390, height: 844 });
     await waitUntil(() => !shadow(el, '[data-testid="case-open-window"]'));
+  });
+
+  it('follows Live with the turn window and mounts requests on intent', async () => {
+    const el = await mount();
+    await waitUntil(() => !!shadow(el, 'session-live-transcript'));
+    expect(shadow(el, 'preloop-session-observer')).to.equal(null);
+    shadow(el, '[data-testid="open-requests"]')!.click();
+    await waitUntil(() => !!shadow(el, 'preloop-session-observer'));
+    expect(shadow(el, 'session-live-transcript')).to.equal(null);
   });
 
   it('says the session is unavailable and discards it on lost access', async () => {

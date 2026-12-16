@@ -23,6 +23,7 @@ import consoleStyles from '../../styles/console-styles.css?inline';
 import '../../components/work-case';
 import '../../components/preloop-session-observer';
 import '../../components/talk-composer';
+import '../../components/session-live-transcript';
 import type { CaseLink } from '../../work-case-api';
 import type { ChipTone, CaseTab } from '../../components/work-case';
 import {
@@ -36,9 +37,12 @@ import {
 } from '../../session-reader-api';
 import { getAccountAgent, getFeatures } from '../../api';
 import { hasPermission } from '../../permissions';
-import { Router, router } from '../../router';
+import { Router } from '../../router';
 import type { ManagedAgentSummary } from '../../types';
-import { legacySessionReader } from '../../utils/runtime-session-route';
+import {
+  legacySessionReader,
+  replaceRoute,
+} from '../../utils/runtime-session-route';
 import {
   openSessionWindow,
   parseSessionCaseQuery,
@@ -54,6 +58,7 @@ import { sessionDocumentTitle, sessionTitle } from '../../utils/session-title';
 import { pageTitle } from '../../utils/page-title';
 import { formatRelativeTime } from '../../utils/date';
 import { duration } from '../../components/session-table';
+import { offlineReasonText } from '../../utils/talk-control';
 import { stateLabels } from './session-criteria';
 
 /** Shown under the composer before the first local send and after release. */
@@ -117,10 +122,19 @@ export function readOnlyReason(
     return 'No managed agent runs this session, so it is read-only.';
   if (row.state === 'ended')
     return 'This session has ended. Start a new session to continue.';
-  if (row.control.delivery === 'blocked')
-    return row.control.offline_reason
-      ? 'Sending is unavailable: ' + row.control.offline_reason + '.'
+  if (row.control.delivery === 'blocked') {
+    const code = row.control.offline_reason;
+    const why = offlineReasonText(code);
+    if (code === 'not_installed')
+      return (
+        (why ?? '') + ' Install the plugin on this agent to send from here.'
+      );
+    if (code === 'agent_inactive')
+      return (why ?? '') + ' Reactivate the agent to send messages.';
+    return why
+      ? 'Sending is unavailable. ' + why
       : 'Sending is unavailable for this session.';
+  }
   if (!agent) return 'Checking whether this agent can receive a prompt.';
   return '';
 }
@@ -208,6 +222,8 @@ export class SessionCaseView extends LitElement {
   @state() private agent: ManagedAgentSummary | null = null;
   @state() private optimize = false;
   @state() private playing = false;
+  /** Live opened the full request log; the observer mounts only then. */
+  @state() private requestsOpen = false;
   /** This window claimed control by sending; cleared on release. */
   @state() private claimed = false;
   @state() private sentHere = false;
@@ -258,6 +274,14 @@ export class SessionCaseView extends LitElement {
         border-top: var(--console-card-border);
         padding-top: 8px;
         z-index: 1;
+      }
+      button.link {
+        font: inherit;
+        color: var(--sl-color-primary-600);
+        background: none;
+        border: none;
+        cursor: pointer;
+        min-height: 32px;
       }
       .notice {
         color: var(--console-meta-color);
@@ -366,15 +390,14 @@ export class SessionCaseView extends LitElement {
     if (!this.sessionId) return;
     const session = currentConsoleSession();
     if (!session?.enabled) {
-      await router.render(
-        legacySessionReader(this.sessionId, location.search, location.hash),
-        { history: 'replace' }
+      await replaceRoute(
+        legacySessionReader(this.sessionId, location.search, location.hash)
       );
       return;
     }
     const hosted = hostedTalkPath(this.sessionId, location.search);
     if (hosted) {
-      await router.render(hosted, { history: 'replace' });
+      await replaceRoute(hosted);
       return;
     }
     this.sync?.close();
@@ -436,10 +459,9 @@ export class SessionCaseView extends LitElement {
 
   private apply(row: SessionRow): void {
     if (!row.runtime_session_id && row.conversation_id) {
-      void router.render(
+      void replaceRoute(
         hostedTalkPath('thread-' + row.conversation_id, location.search) ??
-          '/console/sessions',
-        { history: 'replace' }
+          '/console/sessions'
       );
       return;
     }
@@ -711,7 +733,28 @@ export class SessionCaseView extends LitElement {
       !this.claimed && row?.control.controller !== 'you' && !this.sentHere;
     return html`<div class="reader" slot="reader">
       ${
-        row?.runtime_session_id
+        row?.runtime_session_id && live && !this.requestsOpen
+          ? html`<session-live-transcript
+              .sessionId=${row.runtime_session_id}
+              .turnId=${this.query.turn}
+              .agentName=${row.agent_name ?? ''}
+            >
+              <button
+                slot="tools"
+                type="button"
+                class="link"
+                data-testid="open-requests"
+                @click=${() => {
+                  this.requestsOpen = true;
+                }}
+              >
+                Requests
+              </button>
+            </session-live-transcript>`
+          : nothing
+      }
+      ${
+        row?.runtime_session_id && (!live || this.requestsOpen)
           ? html`<preloop-session-observer
               layout="full"
               hideSidebar

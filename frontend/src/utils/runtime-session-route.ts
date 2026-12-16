@@ -1,4 +1,16 @@
 import { isNewConsole } from './console-preferences';
+import { router } from '../router';
+
+/**
+ * Hand this history entry to another address and render it. `router.render`
+ * with `history: 'replace'` writes only when a route redirects, so a view
+ * that forwards to a different path replaces the entry itself first.
+ */
+export async function replaceRoute(path: string): Promise<void> {
+  const url = new URL(path, location.origin);
+  history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+  await router.render(url.pathname + url.search + url.hash);
+}
 /**
  * `/console/runtime-sessions/<id>` is the URL people guess and paste. The
  * sessions page reads the selection from `?sessionId=`, so the path form
