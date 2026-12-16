@@ -533,6 +533,59 @@ def sessions_with_available_artifacts(
     return query
 
 
+def shared_by_parent(
+    db: Session,
+    *,
+    account_id: UUID,
+    execution_id: UUID,
+    artifact: models.RuntimeSessionArtifact,
+) -> bool:
+    """Check direct lineage and exact producer after normal artifact read filters."""
+    if artifact.kind not in {"screenshot", "document"} or str(
+        artifact.account_id
+    ) != str(account_id):
+        return False
+    execution = models.FlowExecution
+    session = models.RuntimeSession
+    # Follow the server-written park FK backwards, never payload resume hints
+    # or the delegation tree. UNION terminates even on a cyclic park link.
+    direct_parent = (
+        select(execution.parent_execution_id)
+        .join(models.Flow, models.Flow.id == execution.flow_id)
+        .where(
+            execution.id == execution_id,
+            models.Flow.account_id == account_id,
+            execution.trigger_event_details["source"].astext == "flow_delegation",
+            execution.trigger_event_details["delegation"][
+                "shared_artifact_ids"
+            ].contains([str(artifact.id)]),
+        )
+    )
+    producers = (
+        select(execution.id, execution.flow_id)
+        .join(models.Flow, models.Flow.id == execution.flow_id)
+        .where(models.Flow.account_id == account_id, execution.id.in_(direct_parent))
+        .cte("granting_executions", recursive=True)
+    )
+    producers = producers.union(
+        select(execution.id, execution.flow_id).where(
+            execution.flow_id == producers.c.flow_id,
+            execution.resume_execution_id == producers.c.id,
+        )
+    )
+    return (
+        db.query(session.id)
+        .filter(
+            session.id == artifact.runtime_session_id,
+            session.account_id == account_id,
+            session.runtime_principal_type == "flow_execution",
+            session.runtime_principal_id.in_(select(func.cast(producers.c.id, String))),
+        )
+        .first()
+        is not None
+    )
+
+
 def own_session_ids(
     *, account_id: UUID, runtime_principal_id: str, flow_id: UUID | None = None
 ) -> Any:

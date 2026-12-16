@@ -66,6 +66,8 @@ async def test_the_catalog_entry_and_the_callable_cannot_drift(mcp_server):
     assert tool is not None
     assert tool.description == entry["description"]
     assert tool.parameters == entry["schema"]
+    sharing = tool.parameters["properties"]["shared_artifact_ids"]
+    assert "park/resume" in sharing["description"]
     assert tool.parameters["additionalProperties"] is False
 
     parameters = {
@@ -362,16 +364,22 @@ async def test_the_record_is_returned_as_json(mcp_server, monkeypatch):
             api_key_name="runtime",
         ),
     )
+    approval = AsyncMock(return_value=(True, None))
     monkeypatch.setattr(
         "preloop.services.initialize_mcp.require_approval",
-        AsyncMock(return_value=(True, None)),
+        approval,
     )
     monkeypatch.setattr("preloop.services.flow_delegation_call.delegate_flow", delegate)
     monkeypatch.setattr(
         "preloop.models.db.session.get_db_session", lambda: iter([MagicMock()])
     )
 
-    result = await tool.fn(flow="Child Flow", payload={"k": "v"}, label="one")
+    ids = ["3f048a05-fba3-4f4a-9e83-5628aaedf707"]
+    result = await tool.fn(
+        flow="Child Flow", payload={"k": "v"}, label="one", shared_artifact_ids=ids
+    )
+    assert approval.await_args.kwargs["arguments"]["shared_artifact_ids"] == ids
+    assert delegate.await_args.kwargs["shared_artifact_ids"] == ids
 
     assert json.loads(result) == record
     kwargs = delegate.await_args.kwargs
