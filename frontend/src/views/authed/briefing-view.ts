@@ -15,7 +15,7 @@ import {
 } from '../../console-plan-api';
 import { currentConsoleSession } from '../../console-session';
 import { enterConsolePage } from '../../console-transition';
-import { Router } from '../../router';
+import { Router, type RouterLocation } from '../../router';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../../styles/reduced-motion';
 import './member-home';
@@ -50,7 +50,12 @@ export class BriefingView extends LitElement {
   @state() private planLoading = true;
   @state() private account = '';
   @state() private updatedAt?: number;
+  @state() private activeOutcome = new URLSearchParams(location.search).get(
+    'outcome'
+  );
   @state() private scopeLost = false;
+  private providerOffset = 0;
+  private planRead = 0;
   private abort = new AbortController();
   private cleanup: (() => void)[] = [];
 
@@ -147,6 +152,8 @@ export class BriefingView extends LitElement {
         })
       );
     const changed = (): void => void this.readPlan();
+    window.addEventListener('focus', changed);
+    this.cleanup.push(() => window.removeEventListener('focus', changed));
     window.addEventListener(PLAN_CHANGED_EVENT, changed);
     this.cleanup.push(() =>
       window.removeEventListener(PLAN_CHANGED_EVENT, changed)
@@ -170,6 +177,11 @@ export class BriefingView extends LitElement {
     for (const release of this.cleanup.splice(0)) release();
   }
 
+  /** Query-only moves reuse this Home, including history traversal. */
+  onAfterEnter(route: Pick<RouterLocation, 'searchParams'>): void {
+    this.activeOutcome = route.searchParams.get('outcome');
+  }
+
   protected firstUpdated(): void {
     const page = this.renderRoot.querySelector<HTMLElement>('.page');
     if (page) this.cleanup.push(enterConsolePage(page));
@@ -191,9 +203,11 @@ export class BriefingView extends LitElement {
   }
 
   private async readPlan(): Promise<void> {
+    const epoch = ++this.planRead;
     const { hit, refresh } = readPlan(
       currentConsoleSession()?.cache,
-      this.abort.signal
+      this.abort.signal,
+      this.providerOffset
     );
     if (hit) {
       this.plan = hit;
@@ -201,21 +215,20 @@ export class BriefingView extends LitElement {
     }
     try {
       const plan = await refresh;
-      if (this.abort.signal.aborted) return;
+      if (this.abort.signal.aborted || this.planRead !== epoch) return;
       this.plan = plan;
       this.planFailed = false;
       this.updatedAt = Date.now();
     } catch {
-      if (!this.abort.signal.aborted) this.planFailed = true;
+      if (!this.abort.signal.aborted && epoch === this.planRead)
+        this.planFailed = true;
     } finally {
       if (!this.abort.signal.aborted) this.planLoading = false;
     }
   }
 
   private get member(): boolean {
-    return (
-      this.outcomes?.landing === 'member' || this.plan?.kind === 'personal'
-    );
+    return this.outcomes?.landing === 'member' || !!this.plan?.personal;
   }
 
   private get scope(): string {
@@ -236,7 +249,15 @@ export class BriefingView extends LitElement {
       </div>`;
     const plan = this.plan;
     if (!plan) return nothing;
-    if (plan.kind === 'team' && plan.team)
+    if (plan.kind === 'team' && plan.team) {
+      const rail = plan.rails.find((r) => r.outcome === this.activeOutcome);
+      if (rail)
+        return html`<outcome-rail
+            .rail=${rail}
+            scope=${this.scope}
+            resume
+          ></outcome-rail>
+          <a class="start" href="/console/plan">Back to rollout plan</a>`;
       return html`<plan-step-dialogs
         .steps=${plan.team.steps}
         @plan-updated=${(e: CustomEvent<ConsolePlan>) => (this.plan = e.detail)}
@@ -247,6 +268,7 @@ export class BriefingView extends LitElement {
           scope=${this.scope}
         ></plan-card>
       </plan-step-dialogs>`;
+    }
     return plan.rails.map(
       (rail) =>
         html`<outcome-rail .rail=${rail} scope=${this.scope}></outcome-rail>`
@@ -276,12 +298,18 @@ export class BriefingView extends LitElement {
           this.member
             ? html`<member-home
                 .plan=${this.plan}
+                .activeOutcome=${this.activeOutcome}
                 scope=${this.scope}
                 ?loading=${this.planLoading}
+                ?failed=${this.planFailed}
+                @provider-page=${(event: CustomEvent<number>) => {
+                  this.providerOffset = event.detail;
+                  void this.readPlan();
+                }}
               ></member-home>`
             : html`<inbox-needs-you></inbox-needs-you>${this.renderPlan()}`
         }
-        <dashboard-view briefing></dashboard-view>
+        ${this.member || (!this.outcomes && !this.plan) ? nothing : html`<dashboard-view briefing></dashboard-view>`}
       </div>
       ${
         editor && !this.member

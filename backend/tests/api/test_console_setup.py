@@ -48,7 +48,13 @@ def server(db: Session, user: models.User, *, scanned: bool) -> models.MCPServer
     return row
 
 
-def held_call(db: Session, user: models.User, **values: Any) -> models.ApprovalRequest:
+def held_call(
+    db: Session,
+    user: models.User,
+    *,
+    target: models.MCPServer | None = None,
+    **values: Any,
+) -> models.ApprovalRequest:
     """A call held by a tool rule's workflow."""
     workflow = models.ApprovalWorkflow(
         account_id=user.account_id,
@@ -59,14 +65,17 @@ def held_call(db: Session, user: models.User, **values: Any) -> models.ApprovalR
     db.flush()
     config = models.ToolConfiguration(
         tool_name="stripe_create_refund",
-        tool_source="builtin",
+        tool_source="mcp" if target else "builtin",
+        mcp_server_id=target.id if target else None,
         account_id=user.account_id,
         approval_workflow_id=workflow.id,
     )
     db.add(config)
     db.flush()
+    rule_id = uuid4()
     db.add(
         models.ToolAccessRule(
+            id=rule_id,
             account_id=user.account_id,
             tool_configuration_id=config.id,
             condition_type="expression",
@@ -86,6 +95,7 @@ def held_call(db: Session, user: models.User, **values: Any) -> models.ApprovalR
         status="pending",
         requested_at=datetime.now(UTC),
         approval_token=uuid4().hex,
+        rule_context={"rule_id": str(rule_id)},
         **values,
     )
     db.add(row)
@@ -379,3 +389,276 @@ def test_saved_schedule_without_report(
     )
     assert (step.state, step.evidence) == ("waiting", "Schedule saved. No report yet.")
     assert step.facts["timezone"] == "Europe/Paris"
+
+
+def test_saved_targets_are_conditional_and_isolate_runs(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """An unrelated success cannot complete either selected flow."""
+    other = review_flow(db_session, test_user)
+    run(db_session, other, "SUCCEEDED")
+    selected = review_flow(db_session, test_user)
+    failed = run(db_session, selected, "FAILED")
+    choices = ["automate", "review"]
+    initial = client.put(OUTCOMES, json={"choices": choices}).json()
+    page = client.get(f"{PLAN}/targets/automate", params={"q": selected.name}).json()
+    assert page["total"] == 1
+    assert page["items"][0]["id"] == str(selected.id)
+    data = {
+        "choices": choices,
+        "revision": initial["revision"],
+        "targets": {key: {"flow_id": str(selected.id)} for key in choices},
+    }
+    saved = client.put(OUTCOMES, json=data)
+    assert saved.status_code == 200
+    assert saved.json()["revision"] != initial["revision"]
+    assert client.put(OUTCOMES, json=data).status_code == 409
+    rails = client.get(PLAN).json()["rails"]
+    assert all(r["target"]["name"] == selected.name for r in rails)
+    assert rails[1]["steps"][-1]["href"].endswith(str(failed.id))
+    assert rails[0]["steps"][-1]["state"] == "waiting"
+    selected.retired_at = datetime.now(UTC)
+    db_session.flush()
+    rails = client.get(PLAN).json()["rails"]
+    assert all("name" not in r["target"] for r in rails)
+    assert selected.name not in str(rails)
+    assert all(s["state"] == "unknown" for r in rails for s in r["steps"])
+
+
+def test_targets_reject_foreign_and_denied_resources(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    test_viewer_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A target ID neither grants access nor exposes foreign inventory."""
+    from preloop.plugins import account_hooks
+
+    foreign = server(db_session, test_viewer_user, scanned=True)
+    mine = server(db_session, test_user, scanned=False)
+    initial = client.put(OUTCOMES, json={"choices": ["approve"]}).json()
+
+    def save(row: models.MCPServer) -> int:
+        return client.put(
+            OUTCOMES,
+            json={
+                "choices": ["approve"],
+                "revision": initial["revision"],
+                "targets": {"approve": {"server_id": str(row.id)}},
+            },
+        ).status_code
+
+    assert save(foreign) == 422
+    assert save(mine) == 200
+    rail = client.get(PLAN).json()["rails"][0]
+    assert rail["steps"][0]["state"] == "waiting"
+    monkeypatch.setattr(account_hooks, "get_authorizer", lambda: object())
+    monkeypatch.setattr(account_hooks, "filter_viewable", lambda *_args: [])
+    assert mine.name not in client.get(PLAN).text
+    assert client.get(f"{PLAN}/targets/approve").json()["total"] == 0
+    assert foreign.name not in client.get(PLAN).text
+
+
+def test_scoped_extension_decision_tracks_current_content(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Only the chosen reported identity and content can satisfy the rail."""
+    now = datetime.now(UTC)
+    fields = dict(
+        account_id=test_user.account_id,
+        agent_kind="cli",
+        extension_kind="skill",
+        extension_id="test-item",
+        content_hash="a" * 64,
+    )
+    item = models.DiscoveredExtension(
+        **fields,
+        workstation_fingerprint="device",
+        source_kind="local",
+        scope="user",
+        first_seen_at=now,
+        last_seen_at=now,
+    )
+    db_session.add(item)
+    db_session.flush()
+    initial = client.put(OUTCOMES, json={"choices": ["govern"]}).json()
+    assert client.put(
+        OUTCOMES,
+        json={
+            "choices": ["govern"],
+            "revision": initial["revision"],
+            "targets": {"govern": {"extension_id": str(item.id)}},
+        },
+    ).is_success
+
+    def state() -> str:
+        return client.get(PLAN).json()["rails"][0]["steps"][-1]["state"]
+
+    assert state() == "todo"
+    db_session.add(models.ExtensionDecisionEvent(**fields, action="pin_added"))
+    db_session.flush()
+    assert state() == "done"
+    item.content_hash = "b" * 64
+    db_session.flush()
+    assert state() == "todo"
+
+
+def test_personal_call_is_bound_to_live_login(
+    db_session: Session,
+    test_user: models.User,
+) -> None:
+    """A different or revoked login never supplies the personal case link."""
+    token = models.OAuthMCPAccessToken(
+        token_hash=uuid4().hex,
+        client_id="client",
+        user_id=test_user.id,
+        account_id=test_user.account_id,
+        auth_context={},
+        scopes=[],
+    )
+    db_session.add(token)
+    request = held_call(db_session, test_user, requester_session_digest=uuid4().hex)
+    assert setup.personal_call(db_session, test_user) is None
+    request.requester_session_digest = token.token_hash
+    db_session.flush()
+    assert setup.personal_call(db_session, test_user) == {
+        "href": f"/console/approval/{request.id}",
+        "status": "Held",
+    }
+    token.is_revoked = True
+    db_session.flush()
+    assert setup.personal_call(db_session, test_user) is None
+
+
+def test_unselected_inventory_requires_a_real_choice(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An empty inventory starts setup. Several candidates never pick the first."""
+    from preloop.plugins import account_hooks
+
+    monkeypatch.setattr(account_hooks, "get_authorizer", lambda: object())
+    client.put(OUTCOMES, json={"choices": ["automate"]})
+
+    def first() -> dict[str, Any]:
+        return client.get(PLAN).json()["rails"][0]["steps"][0]
+
+    assert first()["href"] == "/console/flows/new"
+    one = review_flow(db_session, test_user)
+    assert first()["href"] == f"/console/flows/{one.id}"
+    review_flow(db_session, test_user)
+    assert first()["facts"] == {"reason": "choose"}
+    assert first()["href"] is None
+
+
+@pytest.mark.parametrize(
+    ("repository", "number", "expected"),
+    [
+        ("example/other", "7", "waiting"),
+        ("example/api", "9", "waiting"),
+        ("example/api", "7", "done"),
+    ],
+)
+def test_receipt_must_match_selected_repository_and_request(
+    db_session: Session,
+    test_user: models.User,
+    repository: str,
+    number: str,
+    expected: str,
+) -> None:
+    """A receipt for another repository or request cannot finish this flow."""
+    flow = review_flow(db_session, test_user)
+    execution = models.FlowExecution(
+        flow_id=flow.id,
+        status="SUCCEEDED",
+        trigger_event_details={
+            "payload": {"repository": {"full_name": "example/api"}, "number": 7}
+        },
+    )
+    db_session.add(execution)
+    db_session.flush()
+    db_session.add(
+        models.ReviewPublicationReceipt(
+            account_id=test_user.account_id,
+            execution_id=execution.id,
+            provider="github",
+            repository=repository,
+            pull_request=number,
+            review_action="comment",
+        )
+    )
+    db_session.flush()
+    steps = setup.rail(db_session, test_user.account_id, "review", everything, flow)
+    assert steps[-1].state == expected
+
+
+def test_controls_respect_read_access_and_saved_enforcement(
+    db_session: Session, test_user: models.User
+) -> None:
+    """The sheet rechecks its saved policy without revealing inaccessible facts."""
+    db_session.add(
+        models.ExtensionEnforcementPolicy(
+            account_id=test_user.account_id,
+            agent_kind="claude_code",
+            options={"deny_unapproved_at_runtime": True},
+        )
+    )
+    db_session.flush()
+
+    def controls(can: setup.Can) -> setup.Step:
+        return next(
+            s
+            for s in setup.team_plan(db_session, test_user.account_id, can)
+            if s.key == "controls"
+        )
+
+    assert controls(everything).facts["controls"]["check"]
+    denied = controls(lambda p: p == "view_policies")
+    assert denied.state == "unknown"
+    assert denied.facts["controls"] == {"rule": False}
+
+
+def test_approval_target_requires_the_same_server_rule_and_member_session(
+    db_session: Session, test_user: models.User
+) -> None:
+    """A decision for a different server, rule or login is unrelated."""
+    mine = server(db_session, test_user, scanned=True)
+    other = server(db_session, test_user, scanned=True)
+    token = models.OAuthMCPAccessToken(
+        token_hash=uuid4().hex,
+        client_id="client",
+        user_id=test_user.id,
+        account_id=test_user.account_id,
+        auth_context={},
+        scopes=[],
+    )
+    db_session.add(token)
+    request = held_call(
+        db_session, test_user, target=mine, requester_session_digest=token.token_hash
+    )
+
+    def state(target: models.MCPServer) -> str:
+        db_session.flush()
+        steps = setup.rail(
+            db_session,
+            test_user.account_id,
+            "approve",
+            everything,
+            target,
+            test_user.id,
+        )
+        return steps[-1].state
+
+    assert state(other) == "waiting"
+    assert state(mine) == "needs_you"
+    request.status = "declined"
+    request.decided_by_ai = False
+    assert state(mine) == "done"
+    token.is_revoked = True
+    assert state(mine) == "waiting"
+    token.is_revoked = False
+    request.rule_context = {"rule_id": str(uuid4())}
+    assert state(mine) == "waiting"

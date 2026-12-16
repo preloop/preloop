@@ -9,16 +9,19 @@ Unknown is never done.
 
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
-from functools import partial
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
+from urllib.parse import quote
 from uuid import UUID
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import String, cast, false, func, or_, select, true
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, lazyload, load_only
 
 from preloop.models import models
+from preloop.models.crud import tool_sets
+from preloop.plugins import account_hooks
 
 DONE = "done"
 WAITING = "waiting"
@@ -84,6 +87,8 @@ def _review_flows(account_id: UUID) -> Any:
     return select(flow.id).where(
         flow.account_id == account_id,
         flow.is_preset.is_(False),
+        flow.builtin_agent.is_(False),
+        flow.retired_at.is_(None),
         or_(
             flow.review_grant.is_not(None),
             flow.trigger_event_types.overlap(list(PULL_EVENTS)),
@@ -96,26 +101,37 @@ def _review_flows(account_id: UUID) -> Any:
 # --------------------------------------------------------------------------
 
 
-def _server(db: Session, account_id: UUID) -> Step:
+def _server(
+    db: Session, account_id: UUID, target: models.MCPServer | None = None
+) -> Step:
     server, tool = models.MCPServer, models.MCPTool
-    servers = _count(
-        db, select(func.count(server.id)).where(server.account_id == account_id)
-    )
+    scope = [server.account_id == account_id, server.status != "disabled"]
+    if target:
+        scope.append(server.id == target.id)
+    servers = _count(db, select(func.count(server.id)).where(*scope))
     if not servers:
         return Step(
-            "server", TODO, "An MCP server you can sign in to.", "/console/tools"
+            "server",
+            TODO,
+            "An MCP server you can sign in to.",
+            "/console/tools?add_server=1",
         )
     tools = _count(
         db,
         select(func.count(tool.id))
         .join(server, server.id == tool.mcp_server_id)
-        .where(server.account_id == account_id, server.last_scan_at.is_not(None)),
+        .where(
+            *scope,
+            server.last_scan_at.is_not(None),
+            server.status == "active",
+            server.last_error.is_(None),
+        ),
     )
     if tools:
         return Step(
             "server",
             DONE,
-            f"{tools} tools from a successful scan.",
+            f"{tools} {'tool' if tools == 1 else 'tools'} from a successful scan.",
             "/console/tools",
             {"tools": tools, "servers": servers},
         )
@@ -128,15 +144,36 @@ def _server(db: Session, account_id: UUID) -> Step:
     )
 
 
-def _rule(db: Session, account_id: UUID) -> Step:
-    rule = models.ToolAccessRule
-    holds = _count(
-        db,
-        select(func.count(rule.id)).where(
+def _holds(account_id: UUID, target: models.MCPServer | None) -> Any:
+    """Only an enabled hold with its own active tool and workflow counts."""
+    rule, tool, workflow = (
+        models.ToolAccessRule,
+        models.ToolConfiguration,
+        models.ApprovalWorkflow,
+    )
+    query = (
+        select(rule.id)
+        .join(tool, tool.id == rule.tool_configuration_id)
+        .join(workflow, workflow.id == rule.approval_workflow_id)
+        .where(
             rule.account_id == account_id,
+            tool.account_id == account_id,
+            workflow.account_id == account_id,
+            tool.is_enabled.is_(True),
             rule.is_enabled.is_(True),
             rule.action == "require_approval",
-        ),
+        )
+    )
+    if target:
+        query = query.where(tool.mcp_server_id == target.id)
+    return query
+
+
+def _rule(
+    db: Session, account_id: UUID, target: models.MCPServer | None = None
+) -> Step:
+    holds = _count(
+        db, select(func.count()).select_from(_holds(account_id, target).subquery())
     )
     if holds:
         return Step(
@@ -146,16 +183,22 @@ def _rule(db: Session, account_id: UUID) -> Step:
             "/console/rules",
             {"rules": holds},
         )
-    return Step("rule", TODO, "Choose what to hold for approval.", "/console/rules")
+    return Step(
+        "rule",
+        TODO,
+        "Choose what to hold for approval.",
+        f"/console/rules?server={target.id}" if target else "/console/rules",
+    )
 
 
-def _connection(db: Session, account_id: UUID) -> Step:
+def _connection(db: Session, account_id: UUID, user_id: UUID | None = None) -> Step:
     token = models.OAuthMCPAccessToken
     now = int(datetime.now(UTC).timestamp())
     active = _count(
         db,
         select(func.count(token.id)).where(
             token.account_id == account_id,
+            token.user_id == user_id if user_id else true(),
             token.is_revoked.is_(False),
             or_(token.expires_at.is_(None), token.expires_at > now),
         ),
@@ -165,31 +208,56 @@ def _connection(db: Session, account_id: UUID) -> Step:
             "connect",
             DONE,
             "An agent is connected with tools only.",
-            "/console/agents",
+            "/console/agents/connections",
             {"connections": active},
         )
-    return Step("connect", TODO, "Tools only. No model traffic.", "/console/agents")
+    return Step(
+        "connect", TODO, "Tools only. No model traffic.", "/console/agents/connections"
+    )
 
 
-def _decision(db: Session, account_id: UUID) -> Step:
+def _decision(
+    db: Session,
+    account_id: UUID,
+    target: models.MCPServer | None = None,
+    user_id: UUID | None = None,
+) -> Step:
     request = models.ApprovalRequest
-    base = select(func.count(request.id)).where(
+    scope = [
         request.account_id == account_id,
         request.tool_configuration_id.is_not(None),
-    )
-    decided = _count(
-        db,
-        base.where(request.status.in_(DECIDED), request.decided_by_ai.is_(False)),
-    )
+    ]
+    if target:
+        rule, token = models.ToolAccessRule, models.OAuthMCPAccessToken
+        matching = select(rule.id).where(
+            rule.id.in_(_holds(account_id, target)),
+            rule.tool_configuration_id == request.tool_configuration_id,
+            rule.approval_workflow_id == request.approval_workflow_id,
+            cast(rule.id, String) == request.rule_context["rule_id"].astext,
+        )
+        scope.extend(
+            [
+                matching.exists(),
+                request.requester_session_digest.in_(
+                    select(token.token_hash).where(
+                        token.account_id == account_id,
+                        token.user_id == user_id,
+                        token.is_revoked.is_(False),
+                        or_(
+                            token.expires_at.is_(None),
+                            token.expires_at > int(datetime.now(UTC).timestamp()),
+                        ),
+                    )
+                ),
+            ]
+        )
+    base = select(func.count(request.id)).where(*scope)
+    completed = [*scope, request.status.in_(DECIDED), request.decided_by_ai.is_(False)]
+    decided = _count(db, base.where(*completed))
     if decided:
         latest = db.scalar(
             select(request.id)
-            .where(
-                request.account_id == account_id,
-                request.tool_configuration_id.is_not(None),
-                request.status.in_(DECIDED),
-                request.decided_by_ai.is_(False),
-            )
+            .where(*completed)
             .order_by(request.resolved_at.desc().nulls_last())
             .limit(1)
         )
@@ -217,7 +285,7 @@ def _decision(db: Session, account_id: UUID) -> Step:
 # --------------------------------------------------------------------------
 
 
-def _tracker(db: Session, account_id: UUID) -> Step:
+def _tracker(db: Session, account_id: UUID, target: models.Flow | None = None) -> Step:
     tracker = models.Tracker
     rows: Any = db.execute(
         select(tracker.tracker_type, tracker.is_valid).where(
@@ -225,6 +293,9 @@ def _tracker(db: Session, account_id: UUID) -> Step:
             tracker.is_deleted.is_(False),
             tracker.is_active.is_(True),
             tracker.tracker_type.in_(REVIEW_TRACKERS),
+            cast(tracker.id, String) == target.trigger_event_source
+            if target
+            else true(),
         )
     ).all()
     verified = sorted({kind for kind, valid in rows if valid})
@@ -248,10 +319,15 @@ def _tracker(db: Session, account_id: UUID) -> Step:
     )
 
 
-def _review_flow(db: Session, account_id: UUID) -> Step:
+def _review_flow(
+    db: Session, account_id: UUID, target: models.Flow | None = None
+) -> Step:
     flow = models.Flow
     flows: Any = db.execute(
-        select(flow.id, flow.is_enabled).where(flow.id.in_(_review_flows(account_id)))
+        select(flow.id, flow.is_enabled).where(
+            flow.id.in_(_review_flows(account_id)),
+            flow.id == target.id if target else true(),
+        )
     ).all()
     enabled = [row.id for row in flows if row.is_enabled]
     if enabled:
@@ -277,11 +353,36 @@ def _review_flow(db: Session, account_id: UUID) -> Step:
     )
 
 
-def _publication(db: Session, account_id: UUID) -> Step:
+def _publication(
+    db: Session, account_id: UUID, target: models.Flow | None = None
+) -> Step:
     receipt, run = models.ReviewPublicationReceipt, models.FlowExecution
+    flows = _review_flows(account_id).where(models.Flow.is_enabled.is_(True))
+    if target:
+        flows = flows.where(models.Flow.id == target.id)
+    binding, payload = run.ci_review_binding, run.trigger_event_details["payload"]
+    repository = func.lower(
+        func.coalesce(
+            binding["repository_slug"].astext,
+            payload["repository"]["full_name"].astext,
+            payload["project"]["path_with_namespace"].astext,
+        )
+    )
+    number = func.coalesce(
+        binding["pr_number"].astext,
+        payload["pull_request"]["number"].astext,
+        payload["number"].astext,
+        payload["object_attributes"]["iid"].astext,
+    )
     posted = db.execute(
         select(receipt.execution_id, receipt.repository, receipt.provider)
-        .where(receipt.account_id == account_id)
+        .join(run, run.id == receipt.execution_id)
+        .where(
+            receipt.account_id == account_id,
+            run.flow_id.in_(flows),
+            or_(repository.is_(None), repository == receipt.repository),
+            or_(number.is_(None), number == receipt.pull_request),
+        )
         .order_by(receipt.created_at.desc())
         .limit(1)
     ).first()
@@ -296,7 +397,7 @@ def _publication(db: Session, account_id: UUID) -> Step:
     succeeded = _count(
         db,
         select(func.count(run.id)).where(
-            run.flow_id.in_(_review_flows(account_id)), run.status == "SUCCEEDED"
+            run.flow_id.in_(flows), run.status == "SUCCEEDED"
         ),
     )
     if succeeded:
@@ -353,8 +454,28 @@ def _discovery(db: Session, account_id: UUID) -> Step:
     return Step("discover", DONE, sentence, "/console/devices", facts)
 
 
-def _loaded(db: Session, account_id: UUID) -> Step:
+def _loaded(
+    db: Session, account_id: UUID, target: models.DiscoveredExtension | None = None
+) -> Step:
     loaded, seen = models.ExtensionLoadEvidence, models.DiscoveredExtension
+    if target:
+        loaded_count = _count(
+            db,
+            select(func.count(loaded.id)).where(
+                loaded.account_id == account_id,
+                loaded.agent_kind == target.agent_kind,
+                loaded.extension_kind == target.extension_kind,
+                loaded.extension_id == target.extension_id,
+                loaded.version == target.version,
+            ),
+        )
+        return Step(
+            "loaded",
+            DONE,
+            "Installed. " + ("Load reported." if loaded_count else "No load reported."),
+            "/console/agents/extensions",
+            {"installed": 1, "loaded": loaded_count},
+        )
     load_count = _count(
         db, select(func.count(loaded.id)).where(loaded.account_id == account_id)
     )
@@ -373,34 +494,61 @@ def _loaded(db: Session, account_id: UUID) -> Step:
     return Step("loaded", WAITING, "Waiting for the first report.", None, facts)
 
 
-def _first_decision(db: Session, account_id: UUID) -> Step:
+def _first_decision(
+    db: Session, account_id: UUID, target: models.DiscoveredExtension | None = None
+) -> Step:
     event, delivery = models.ExtensionDecisionEvent, models.ExtensionPolicyDelivery
-    decided = _count(
-        db, select(func.count(event.id)).where(event.account_id == account_id)
-    )
+    decisions = select(func.count(event.id)).where(event.account_id == account_id)
+    if target:
+        decisions = decisions.where(
+            event.agent_kind == target.agent_kind,
+            event.extension_kind == target.extension_kind,
+            event.extension_id == target.extension_id,
+            event.action.in_(("state_changed", "pin_added")),
+            or_(
+                event.content_scope == "any",
+                event.content_hash == target.content_hash
+                if target.content_hash
+                else false(),
+            ),
+        )
+    decided = _count(db, decisions)
     deliveries = {
         state: count
         for state, count in db.execute(
             select(delivery.state, func.count(delivery.id))
-            .where(delivery.account_id == account_id)
+            .where(
+                delivery.account_id == account_id,
+                delivery.agent_kind == target.agent_kind if target else true(),
+                delivery.workstation_fingerprint == target.workstation_fingerprint
+                if target
+                else true(),
+            )
             .group_by(delivery.state)
         )
     }
     facts = {"decisions": decided, "delivery": deliveries}
+    href = "/console/agents/extensions"
+    if target:
+        href += "/" + "/".join(
+            quote(part, safe="")
+            for part in (target.agent_kind, target.extension_kind, target.extension_id)
+        )
     if decided:
         # A saved decision completes the rail; delivery is reported apart.
         return Step(
             "first_decision",
             DONE,
-            "First decision saved.",
-            "/console/agents/extensions",
+            "First decision saved."
+            + (" Delivery pending." if deliveries.get("not_delivered") else ""),
+            href,
             facts,
         )
     return Step(
         "first_decision",
         TODO,
         "Approve, deny or pin what was reported.",
-        "/console/inbox?kind=discoveries",
+        href if target else "/console/inbox?kind=discoveries",
         facts,
     )
 
@@ -410,7 +558,9 @@ def _first_decision(db: Session, account_id: UUID) -> Step:
 # --------------------------------------------------------------------------
 
 
-def _pick_flow(db: Session, account_id: UUID) -> Step:
+def _pick_flow(
+    db: Session, account_id: UUID, target: models.Flow | None = None
+) -> Step:
     flow = models.Flow
     row: Any = db.execute(
         select(flow.id, flow.trigger_event_source)
@@ -418,8 +568,11 @@ def _pick_flow(db: Session, account_id: UUID) -> Step:
             flow.account_id == account_id,
             flow.is_preset.is_(False),
             flow.is_enabled.is_(True),
+            flow.retired_at.is_(None),
+            flow.builtin_agent.is_(False),
+            flow.id == target.id if target else true(),
         )
-        .order_by(flow.created_at)
+        .order_by(flow.created_at, flow.id)
         .limit(1)
     ).first()
     if row:
@@ -430,14 +583,18 @@ def _pick_flow(db: Session, account_id: UUID) -> Step:
             f"/console/flows/{row.id}",
             {"flow_id": str(row.id), "source": row.trigger_event_source},
         )
+    if target:
+        return Step(
+            "flow", TODO, "The selected flow is paused.", f"/console/flows/{target.id}"
+        )
     return Step(
-        "flow", TODO, "A trigger, an agent and a place to run.", "/console/flows"
+        "flow", TODO, "A trigger, an agent and a place to run.", "/console/flows/new"
     )
 
 
 def _bindings(db: Session, account_id: UUID, picked: Step) -> Step:
     if picked.state != DONE:
-        return Step("bindings", TODO, "Connect what the flow asks for.")
+        return Step("bindings", WAITING, "Choose an enabled flow first.")
     source = picked.facts.get("source")
     try:
         tracker_id = UUID(str(source))
@@ -448,6 +605,8 @@ def _bindings(db: Session, account_id: UUID, picked: Step) -> Step:
         db,
         select(func.count(tracker.id)).where(
             tracker.id == tracker_id,
+            tracker.is_active.is_(True),
+            tracker.is_valid.is_(True),
             tracker.account_id == account_id,
             tracker.is_deleted.is_(False),
         ),
@@ -459,12 +618,14 @@ def _bindings(db: Session, account_id: UUID, picked: Step) -> Step:
     )
 
 
-def _first_run(db: Session, account_id: UUID) -> Step:
+def _first_run(db: Session, account_id: UUID, picked: Step) -> Step:
     run, flow = models.FlowExecution, models.Flow
+    if picked.state != DONE:
+        return Step("first_run", WAITING, "Waiting for an enabled flow.")
     own = select(flow.id).where(
-        flow.account_id == account_id, flow.is_preset.is_(False)
+        flow.account_id == account_id, flow.id == UUID(picked.facts["flow_id"])
     )
-    latest = db.execute(
+    latest: Any = db.execute(
         select(run.id, run.status)
         .where(run.flow_id.in_(own), run.status.in_(("SUCCEEDED", *FAILED_RUNS)))
         .order_by(run.start_time.desc())
@@ -599,34 +760,71 @@ def _presets(db: Session, account_id: UUID) -> Step:
     return Step("presets", TODO, "Choose what you need.", "/console/flows", facts)
 
 
-def _controls(db: Session, account_id: UUID) -> Step:
+def _controls(db: Session, account_id: UUID, can: Can) -> Step:
+    """Check each control only to the extent that the editor may inspect it."""
     rule, budget = models.ToolAccessRule, models.BudgetPolicy
-    agent_check, extension_check = models.AgentApproval, models.ExtensionApproval
-    rules = _count(
-        db,
-        select(func.count(rule.id)).where(
-            rule.account_id == account_id, rule.is_enabled.is_(True)
-        ),
-    )
-    budgets = _count(
-        db, select(func.count(budget.id)).where(budget.account_id == account_id)
-    )
-    checks = _count(
-        db,
-        select(func.count(agent_check.id)).where(
-            agent_check.account_id == account_id,
-            agent_check.approval_state.in_(("approved", "unapproved")),
-        ),
-    ) + _count(
-        db,
-        select(func.count(extension_check.id)).where(
-            extension_check.account_id == account_id,
-            extension_check.approval_state.in_(("approved", "unapproved")),
-        ),
-    )
-    have = {"rule": rules > 0, "budget": budgets > 0, "check": checks > 0}
+    policy = models.ExtensionEnforcementPolicy
+    have = {
+        "rule": bool(
+            db.scalar(
+                select(rule.id)
+                .where(rule.account_id == account_id, rule.is_enabled.is_(True))
+                .limit(1)
+            )
+        )
+    }
+    if can("view_cost") or can("manage_budgets"):
+        have["budget"] = bool(
+            db.scalar(
+                select(budget.id)
+                .where(
+                    budget.account_id == account_id,
+                    budget.subject_type == "account",
+                    or_(
+                        budget.hard_limit_usd.is_not(None),
+                        budget.soft_limit_usd.is_not(None),
+                    ),
+                )
+                .limit(1)
+            )
+        )
+    if can("view_agents"):
+        # A recorded decision and a saved runtime enforcement check are
+        # independent evidence. Neither implies delivery to every device.
+        have["check"] = any(
+            db.scalar(
+                select(model.id)
+                .where(
+                    model.account_id == account_id,
+                    model.approval_state.in_(("approved", "unapproved")),
+                )
+                .limit(1)
+            )
+            is not None
+            for model in (models.AgentApproval, models.ExtensionApproval)
+        )
+        if not have["check"] and can("manage_agents"):
+            have["check"] = bool(
+                db.scalar(
+                    select(policy.id)
+                    .where(
+                        policy.account_id == account_id,
+                        policy.options["deny_unapproved_at_runtime"]
+                        .as_boolean()
+                        .is_(True),
+                    )
+                    .limit(1)
+                )
+            )
     placed = sum(have.values())
     facts = {"controls": have}
+    if len(have) != 3:
+        return Step(
+            "controls",
+            UNKNOWN,
+            "Some controls need another person to check.",
+            facts=facts,
+        )
     if placed == 3:
         return Step("controls", DONE, "3 of 3 in place.", "/console/rules", facts)
     return Step(
@@ -712,7 +910,7 @@ TEAM_STEPS: list[tuple[str, str | None]] = [
     ("controls", "view_policies"),
     ("reports", "view_flows"),
 ]
-READS: dict[str, Callable[[Session, UUID], Step]] = {
+READS: dict[str, Callable[..., Step]] = {
     "server": _server,
     "rule": _rule,
     "connect": _connection,
@@ -733,7 +931,14 @@ READS: dict[str, Callable[[Session, UUID], Step]] = {
 }
 
 
-def rail(db: Session, account_id: UUID, outcome: str, can: Can) -> list[Step]:
+def rail(
+    db: Session,
+    account_id: UUID,
+    outcome: str,
+    can: Can,
+    target: Any = None,
+    user_id: UUID | None = None,
+) -> list[Step]:
     """Derive the ordered steps of one single-outcome rail.
 
     Args:
@@ -741,50 +946,78 @@ def rail(db: Session, account_id: UUID, outcome: str, can: Can) -> list[Step]:
         account_id: The account.
         outcome: ``approve``, ``review``, ``govern`` or ``automate``.
         can: Whether the caller holds a permission.
+        target: The currently authorized resource, if selected.
+        user_id: Membership whose connection must match.
 
     Returns:
         The rail's steps in order.
     """
     steps: list[Step] = []
     for key, permission in RAILS[outcome]:
+        read: Callable[[], Step]
         if key == "bindings":
-            picked = steps[-1]
-            steps.append(
-                _checked(
-                    db,
-                    key,
-                    permission,
-                    can,
-                    partial(_bindings, db, account_id, picked),
-                )
-            )
-            continue
-        read = READS[key]
-        steps.append(_checked(db, key, permission, can, partial(read, db, account_id)))
+            read = partial(_bindings, db, account_id, steps[0])
+        elif key == "first_run":
+            read = partial(_first_run, db, account_id, steps[0])
+        elif key == "connect":
+            read = partial(_connection, db, account_id, user_id)
+        elif key == "decision":
+            read = partial(_decision, db, account_id, target, user_id)
+        elif key == "discover":
+            read = partial(_discovery, db, account_id)
+        else:
+            read = partial(READS[key], db, account_id, target)
+        steps.append(_checked(db, key, permission, can, read))
     return steps
 
 
-def team_plan(db: Session, account_id: UUID, can: Can) -> list[Step]:
+def team_plan(
+    db: Session,
+    account_id: UUID,
+    can: Can,
+    review: models.Flow | None = None,
+    review_missing: bool = False,
+) -> list[Step]:
     """Derive the six ordered steps of the team rollout plan.
 
     Args:
         db: Active session.
         account_id: The account.
         can: Whether the caller holds a permission.
+        review: Selected review flow, when readable.
+        review_missing: Whether a previous target can no longer be read.
 
     Returns:
         Six steps in plan order.
     """
     steps = []
     for key, permission in TEAM_STEPS:
+        if key == "review" and review_missing:
+            steps.append(
+                Step(
+                    key,
+                    UNKNOWN,
+                    "The selected review is unavailable.",
+                    facts={"reason": "unavailable"},
+                )
+            )
+            continue
         if key == "review":
             posted = _checked(
-                db, "review", permission, can, lambda: _publication(db, account_id)
+                db,
+                "review",
+                permission,
+                can,
+                lambda: _publication(db, account_id, review),
             )
             posted.key = "review"
             if posted.state == WAITING and posted.facts.get("runs") is None:
                 flow = _checked(
-                    db, "review", permission, can, lambda: _review_flow(db, account_id)
+                    db,
+                    "review",
+                    permission,
+                    can,
+                    lambda: _review_flow(db, account_id, review),
                 )
                 if flow.state != DONE:
                     posted = Step(
@@ -798,11 +1031,40 @@ def team_plan(db: Session, account_id: UUID, can: Can) -> list[Step]:
             steps.append(posted)
             continue
         read = READS[key]
-        steps.append(_checked(db, key, permission, can, partial(read, db, account_id)))
+        check = (
+            partial(read, db, account_id, can)
+            if key == "controls"
+            else partial(read, db, account_id)
+        )
+        steps.append(_checked(db, key, permission, can, check))
     return steps
 
 
-def personal_plan(db: Session, user: models.User) -> list[Step]:
+def visible_servers(db: Session, user: models.User, ids: set[UUID]) -> set[UUID]:
+    """Apply the same member visibility rule as upstream sign-in."""
+    if not ids:
+        return set()
+    server = models.MCPServer
+    rows = db.scalars(
+        select(server)
+        .options(lazyload("*"), load_only(server.id, server.account_id, server.name))
+        .where(
+            server.account_id == user.account_id,
+            server.id.in_(ids),
+            server.status != "disabled",
+        )
+    ).all()
+    return {
+        row.id
+        for row in account_hooks.filter_viewable(
+            db, user, account_hooks.VISIBLE_MCP_SERVER, rows
+        )
+    }
+
+
+def personal_plan(
+    db: Session, user: models.User, surface: tool_sets.ToolSurface | None, offset: int
+) -> dict[str, Any]:
     """Derive an invited member's own steps without other members' data.
 
     The first step is the member's own tools-only connection. Then one
@@ -812,9 +1074,11 @@ def personal_plan(db: Session, user: models.User) -> list[Step]:
     Args:
         db: Active session.
         user: The member.
+        surface: Combined direct and team tool assignments.
+        offset: First provider in the requested page.
 
     Returns:
-        The member's steps in order.
+        The connection, a page of sign-ins and progress over all providers.
     """
     token = models.OAuthMCPAccessToken
     now = int(datetime.now(UTC).timestamp())
@@ -832,43 +1096,93 @@ def personal_plan(db: Session, user: models.User) -> list[Step]:
             "connect",
             DONE if connected else TODO,
             "Connected with tools only." if connected else "Tools only.",
-            "/console/agents",
+            "/console/agents/connections",
         )
     ]
-    server, member = models.MCPServer, models.ToolSetMember
-    query = select(server.id, server.name).where(
+    server, connection = models.MCPServer, models.UpstreamConnection
+    query = select(server.id, server.name, server.auth_type).where(
         server.account_id == user.account_id,
         server.connection_mode == "per_member",
         server.status != "disabled",
     )
-    if user.tool_set_id is not None:
-        query = query.where(
-            server.id.in_(
-                select(member.mcp_server_id).where(
-                    member.tool_set_id == user.tool_set_id
-                )
+    if surface:
+        # A server outside any one assignment cannot require a sign-in.
+        tool = models.MCPTool
+        candidates = db.execute(
+            select(tool.mcp_server_id, tool.name).where(
+                tool.mcp_server_id.in_(query.with_only_columns(server.id))
             )
         )
-    providers = db.execute(query.order_by(server.name).limit(50)).all()
-    connection = models.UpstreamConnection
-    mine = set(
-        db.scalars(
-            select(connection.server_id).where(
-                connection.user_id == user.id, connection.state == "connected"
-            )
-        ).all()
+        allowed = {sid for sid, name in candidates if surface.allows(sid, name)}
+        query = query.where(server.id.in_(allowed))
+    if account_hooks.get_authorizer() is not None:
+        ids = set(db.scalars(query.with_only_columns(server.id)))
+        query = query.where(server.id.in_(visible_servers(db, user, ids)))
+    mine = select(connection.server_id).where(
+        connection.user_id == user.id,
+        connection.state == "connected",
+    )
+    total = _count(db, select(func.count()).select_from(query.subquery()))
+    signed = _count(
+        db,
+        select(func.count()).select_from(query.where(server.id.in_(mine)).subquery()),
+    )
+    providers = db.execute(
+        query.add_columns(server.id.in_(mine).label("connected"))
+        .order_by(server.name, server.id)
+        .offset(offset)
+        .limit(50)
     )
     for row in providers:
         steps.append(
             Step(
                 f"sign_in:{row.id}",
-                DONE if row.id in mine else TODO,
+                DONE if row.connected else TODO,
                 "Calls use your own sign-in.",
-                "/console/tools",
-                {"provider": row.name, "server_id": str(row.id)},
+                f"/console/tools?connect={row.id}",
+                {
+                    "provider": row.name,
+                    "server_id": str(row.id),
+                    "auth_type": row.auth_type,
+                },
             )
         )
-    return steps
+    return {
+        "steps": [step.to_dict() for step in steps],
+        "progress": {
+            "total": total + 1,
+            "verified": signed + int(bool(connected)),
+            "skipped": 0,
+        },
+        "provider_offset": offset,
+    }
+
+
+def personal_call(db: Session, user: models.User) -> dict[str, str] | None:
+    """Link only a governed call authenticated by this member's active client."""
+    token, request = models.OAuthMCPAccessToken, models.ApprovalRequest
+    now = int(datetime.now(UTC).timestamp())
+    row = db.execute(
+        select(request.id, request.status)
+        .join(token, token.token_hash == request.requester_session_digest)
+        .where(
+            request.account_id == user.account_id,
+            token.account_id == user.account_id,
+            token.user_id == user.id,
+            token.is_revoked.is_(False),
+            or_(token.expires_at.is_(None), token.expires_at > now),
+            request.tool_configuration_id.is_not(None),
+            request.status.in_(("pending", *DECIDED)),
+        )
+        .order_by(request.requested_at, request.id)
+        .limit(1)
+    ).first()
+    if not row:
+        return None
+    status = {"pending": "Held", "approved": "Approved", "declined": "Refused"}[
+        row.status
+    ]
+    return {"href": f"/console/approval/{row.id}", "status": status}
 
 
 def progress(steps: list[Step]) -> dict[str, int]:

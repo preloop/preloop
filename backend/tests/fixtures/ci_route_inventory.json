@@ -231,6 +231,7 @@
   "GET /api/v1/console/outcomes": "deny",
   "GET /api/v1/console/plan": "deny",
   "GET /api/v1/console/plan/people": "deny",
+  "GET /api/v1/console/plan/targets/{choice}": "deny",
   "GET /api/v1/cost/by-issue": "deny",
   "GET /api/v1/cost/by-issue/export": "deny",
   "GET /api/v1/cost/by-issue/readiness-observations/{observation_id}": "deny",

@@ -133,4 +133,66 @@ describe('Member Home', () => {
       ])
     ).to.deep.equal(['Support']);
   });
+
+  it('names the effective role and sets, and shows all four evaluated outcomes', async () => {
+    const body = plan([step('connect', 'todo')]);
+    Object.assign(body.personal!, {
+      role: {
+        label: 'member',
+        extra: ['Reviewer'],
+        enforced: true,
+        owner: false,
+      },
+      sets: ['Service tools', 'Support'],
+      samples: ['allowed', 'approval_required', 'blocked', 'indeterminate'].map(
+        (outcome) => ({
+          outcome,
+          tool_name: 'read_ticket',
+          server_name: 'Help desk',
+          identity: 'member',
+          rule: null,
+          workflow: null,
+        })
+      ),
+      first_call: { href: '/console/approval/example', status: 'Refused' },
+    });
+    const view = await fixture<MemberHome>(
+      html`<member-home .plan=${body}></member-home>`
+    );
+    const root = view.shadowRoot!;
+    expect(root.querySelector('.identity')?.textContent).to.contain(
+      'Member · Reviewer'
+    );
+    expect(root.querySelector('.identity')?.textContent).to.contain(
+      'Service tools and Support'
+    );
+    expect(
+      [...root.querySelectorAll('sl-badge')].map((badge) => badge.textContent)
+    ).to.eql(['Allowed', 'Held', 'Refused', 'Cannot tell yet']);
+    expect(root.querySelector('a')?.getAttribute('href')).to.equal(
+      '/console/approval/example'
+    );
+    expect(root.textContent).to.contain('Your own sign-in');
+  });
+
+  it('opens only the missing provider without the administrative connection list', async () => {
+    const missing = step('sign_in:b', 'todo', 'Support');
+    Object.assign(missing.facts, { server_id: 'b', auth_type: 'bearer' });
+    const body = plan([step('sign_in:a', 'done', 'Billing'), missing]);
+    const view = await fixture<MemberHome>(
+      html`<member-home .plan=${body}></member-home>`
+    );
+    const rail = view.shadowRoot!.querySelector('outcome-rail')!;
+    await rail.updateComplete;
+    rail.shadowRoot!.querySelector<HTMLButtonElement>('.step button')!.click();
+    await view.updateComplete;
+    const provider = view.shadowRoot!.querySelector('upstream-connections')!;
+    expect(provider.personal?.server_id).to.equal('b');
+    expect(provider.personal?.name).to.equal('Support');
+    expect(
+      (window.fetch as sinon.SinonStub)
+        .getCalls()
+        .some((call) => String(call.args[0]).includes('/upstream-connections'))
+    ).to.be.false;
+  });
 });

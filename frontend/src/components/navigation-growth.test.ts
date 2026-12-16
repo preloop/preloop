@@ -403,3 +403,59 @@ describe('sidebar growth', () => {
     }
   });
 });
+
+describe('saved outcome reveals', () => {
+  it('restores the same ordered union on reload and filters it again on access changes', () => {
+    const active = {
+      ...mask,
+      outcomes: ['govern', 'approve', 'automate', 'review', 'team'],
+    };
+    const first = growNavigation(tree, active, empty);
+    const persisted = { ...empty, revealed: first.additions };
+    expect(first.additions).to.eql([
+      'agents',
+      'people',
+      'devices',
+      'tools',
+      'rules',
+      'flows',
+      'runs',
+      'sessions',
+      'spend',
+      'reports',
+    ]);
+    const reload = growNavigation(
+      tree,
+      JSON.parse(JSON.stringify(active)),
+      persisted
+    );
+    expect(ids(reload.visible)).to.eql(ids(first.visible));
+    expect(reload.additions).to.eql([]);
+    const revoked = growNavigation(
+      tree,
+      { ...active, children: { ...active.children, devices: [], rules: [] } },
+      persisted
+    );
+    expect(ids([...revoked.visible, ...revoked.dormant])).not.to.include(
+      'devices'
+    );
+    expect(ids([...revoked.visible, ...revoked.dormant])).not.to.include(
+      'rules'
+    );
+    expect(ids(growNavigation(tree, active, persisted).visible)).to.eql(
+      ids(first.visible)
+    );
+    expect(
+      growNavigation(tree, { ...active, scope: 'two' }, persisted).visible
+    ).to.eql([]);
+    expect(
+      ids(
+        growNavigation(
+          tree,
+          { ...mask, scope: 'two' },
+          { ...empty, scope: 'two' }
+        ).visible
+      )
+    ).to.eql(permanent);
+  });
+});
