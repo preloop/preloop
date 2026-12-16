@@ -16,7 +16,6 @@ function row(patch: Partial<TrafficRequest> = {}): TrafficRequest {
     ai_model_id: 'model-1',
     timestamp: new Date(Date.now() - 12 * 60_000).toISOString(),
     status_code: 200,
-    outcome: 'success',
     error_class: null,
     provider_name: 'example',
     model_alias: 'example-model',
@@ -24,7 +23,6 @@ function row(patch: Partial<TrafficRequest> = {}): TrafficRequest {
     flow_name: null,
     flow_execution_id: null,
     runtime_session_id: null,
-    session_reference: null,
     runtime_principal_type: null,
     runtime_principal_name: null,
     api_key_id: null,
@@ -77,7 +75,12 @@ describe('gateway-console', () => {
     fetchStub
       .getCalls()
       .map((c) => new URL(String(c.args[0]), location.origin))
-      .filter((u) => u.pathname.endsWith('/gateway-usage/search'));
+      .filter((u) => u.pathname.endsWith('/gateway-usage/requests'));
+  const counts = (): URL[] =>
+    fetchStub
+      .getCalls()
+      .map((c) => new URL(String(c.args[0]), location.origin))
+      .filter((u) => u.pathname.endsWith('/gateway-usage/requests/count'));
 
   beforeEach(() => {
     localStorage.setItem('accessToken', 'test-access-token');
@@ -119,18 +122,17 @@ describe('gateway-console', () => {
         return exportStatus === 200
           ? new Response('id,timestamp\n1,a\n2,b\n', { status: 200 })
           : json({ detail: 'too big' }, exportStatus);
-      if (url.pathname.endsWith('/gateway-usage/search')) {
-        const counting = url.searchParams.get('include_total') === 'true';
+      if (url.pathname.endsWith('/gateway-usage/requests/count'))
+        return json({ count: 20418 });
+      if (url.pathname.endsWith('/gateway-usage/requests'))
         return json({
-          period_start: null,
-          period_end: null,
-          total: counting ? 20418 : null,
+          period_start: '2026-12-15T00:00:00Z',
+          period_end: '2026-12-16T00:00:00Z',
           has_more: true,
           limit: 50,
           offset: Number(url.searchParams.get('offset') ?? 0),
-          items: counting ? items.slice(0, 1) : items,
+          items,
         });
-      }
       return json({});
     });
   });
@@ -155,17 +157,30 @@ describe('gateway-console', () => {
   const text = (element: GatewayConsole): string =>
     element.shadowRoot!.textContent!.replace(/\s+/g, ' ');
 
-  it('starts at 24 hours and reads the page without the count', async () => {
+  it('starts at 24 hours and reads the count on its own', async () => {
     await mount();
-    const page = searches().find(
-      (u) => u.searchParams.get('include_total') === 'false'
-    )!;
+    const page = searches()[0];
     const start = Date.parse(page.searchParams.get('start_date')!);
     const end = Date.parse(page.searchParams.get('end_date')!);
     expect(Math.round((end - start) / 3_600_000)).to.equal(24);
-    expect(
-      searches().some((u) => u.searchParams.get('include_total') === 'true')
-    ).to.be.true;
+    expect(counts()).to.have.length(1);
+    expect(counts()[0].searchParams.get('start_date')).to.equal(
+      page.searchParams.get('start_date')
+    );
+  });
+
+  it('searches requests by name and keeps the text in the URL', async () => {
+    const element = await mount();
+    const input = element.shadowRoot!.querySelector<HTMLInputElement>(
+      'input[type="search"]'
+    )!;
+    input.value = 'reviewer';
+    input.dispatchEvent(new Event('input'));
+    await waitUntil(
+      () => searches().at(-1)!.searchParams.get('search') === 'reviewer'
+    );
+    expect(new URLSearchParams(location.search).get('q')).to.equal('reviewer');
+    expect(counts().at(-1)!.searchParams.get('search')).to.equal('reviewer');
   });
 
   it('shows the live matched count beside the page', async () => {
@@ -329,10 +344,11 @@ describe('gateway-console', () => {
     let status = 500;
     fetchStub.callsFake(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), location.origin);
-      if (url.pathname.endsWith('/gateway-usage/search'))
+      if (url.pathname.endsWith('/gateway-usage/requests'))
         return status === 200
-          ? json({ total: null, has_more: false, limit: 50, offset: 0, items })
+          ? json({ has_more: false, limit: 50, offset: 0, items })
           : json({ detail: 'x' }, status);
+      if (url.pathname.endsWith('/requests/count')) return json({ count: 4 });
       return json(COVERAGE);
     });
     const element = await fixture<GatewayConsole>(

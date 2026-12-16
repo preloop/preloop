@@ -29,8 +29,9 @@ import {
   type TrafficResult,
   SpendReadError,
   formatUsd,
+  countGatewayRequests,
   getTrafficCoverage,
-  searchGatewayTraffic,
+  listGatewayRequests,
 } from '../../spend-api';
 import { PAGE_SIZE, fixPriceHref, rangeLabel } from './spend-console';
 
@@ -120,9 +121,7 @@ export function requestName(row: TrafficRequest): {
       href: `/console/runs/${row.flow_execution_id}`,
     };
   const label =
-    row.runtime_principal_name ??
-    row.session_reference ??
-    `Request ${row.api_usage_id.slice(0, 8)}`;
+    row.runtime_principal_name ?? `Request ${row.api_usage_id.slice(0, 8)}`;
   return {
     label,
     href: row.runtime_session_id
@@ -251,9 +250,10 @@ export class GatewayConsole extends LitElement {
         white-space: nowrap;
       }
       td {
-        padding: var(--sl-spacing-small) var(--sl-spacing-medium);
+        padding: var(--sl-spacing-x-small) var(--sl-spacing-medium);
         border-bottom: 1px solid var(--sl-color-neutral-200);
-        height: 2.75rem;
+        height: 2.875rem;
+        box-sizing: border-box;
       }
       .num {
         text-align: right;
@@ -269,6 +269,23 @@ export class GatewayConsole extends LitElement {
       }
       td.request {
         overflow-wrap: anywhere;
+        min-width: 9rem;
+      }
+      .card.table {
+        overflow-x: auto;
+      }
+      td.col-model,
+      td.col-time,
+      td.col-rate,
+      td.col-cost {
+        white-space: nowrap;
+      }
+      td.col-model button {
+        max-width: 14rem;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        display: inline-block;
+        vertical-align: bottom;
       }
       .skeleton {
         display: block;
@@ -326,13 +343,21 @@ export class GatewayConsole extends LitElement {
       .narrow-line {
         display: none;
       }
-      @media (max-width: 1279px) {
-        .layout {
-          grid-template-columns: minmax(0, 1fr);
-        }
+      /* Key and rate need room beside the side card; below 1600 px the
+         rate shows as the cost's tooltip and Fix price stays in place. */
+      @media (max-width: 1599px) {
         .col-key,
         .col-rate {
           display: none;
+        }
+        th,
+        td {
+          padding-inline: var(--sl-spacing-small);
+        }
+      }
+      @media (max-width: 1279px) {
+        .layout {
+          grid-template-columns: minmax(0, 1fr);
         }
       }
       @media (max-width: 1023px) {
@@ -518,7 +543,7 @@ export class GatewayConsole extends LitElement {
     const { hit, refresh } = this.cacheRead(
       'traffic.page',
       { ...filters, offset: this.filters.offset },
-      (s) => searchGatewayTraffic(query, s)
+      (s) => listGatewayRequests(query, s)
     );
     if (hit) this.page = hit;
     refresh.then(
@@ -541,10 +566,7 @@ export class GatewayConsole extends LitElement {
     );
     this.count = null;
     const counted = this.cacheRead('traffic.count', filters, (s) =>
-      searchGatewayTraffic(
-        { ...query, offset: 0, limit: 1, includeTotal: true },
-        s
-      ).then((p) => p.total ?? 0)
+      countGatewayRequests(query, s)
     );
     if (counted.hit !== undefined) this.count = counted.hit;
     counted.refresh.then(
@@ -762,8 +784,10 @@ export class GatewayConsole extends LitElement {
         ? html`<span class="muted">No charge</span>`
         : fix
           ? html`<a href=${fix}>Fix price</a>`
-          : html`${formatUsd(row.estimated_cost)}
-              <span class="muted">est.</span>`;
+          : row.estimated_cost === null
+            ? html`<span class="muted">—</span>`
+            : html`${formatUsd(row.estimated_cost)}
+                <span class="muted">est.</span>`;
     const model = row.model_alias ?? 'Unknown model';
     const source = row.unpriced
       ? 'No rate'
@@ -803,7 +827,7 @@ export class GatewayConsole extends LitElement {
         ${row.api_key_name ?? (row.runtime_principal_type === 'user' ? 'Personal' : '—')}
       </td>
       <td class="col-rate muted">${source}</td>
-      <td class="num col-cost">${cost}</td>
+      <td class="num col-cost" title=${'Rate: ' + source}>${cost}</td>
     </tr>`;
   }
 
@@ -824,7 +848,7 @@ export class GatewayConsole extends LitElement {
       </div>`;
     }
     return html`<div
-      class="card"
+      class="card table"
       aria-busy=${this.loadingPage ? 'true' : 'false'}
     >
       <table aria-label="Gateway requests">
