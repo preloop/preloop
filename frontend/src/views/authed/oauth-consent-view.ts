@@ -1,9 +1,18 @@
 import { isNewConsole } from '../../utils/console-preferences';
 import { REST_API_PREFIX } from '../../api-path';
 import { ConsoleStatus } from '../../controllers/console-status';
-import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
+import {
+  LitElement,
+  html,
+  css,
+  nothing,
+  unsafeCSS,
+  type TemplateResult,
+} from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import consoleStyles from '../../styles/console-styles.css?inline';
 import { Router } from '../../router';
+import { DraftPreview, draftStyles } from './settings/draft-preview';
 import {
   consoleSessionReady,
   currentConsoleSession,
@@ -66,88 +75,134 @@ export class OAuthConsentView extends LitElement {
   @state() private loading = false;
   @state() private signupRequested = false;
 
-  static styles = css`
-    :host {
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      min-height: 100%;
-      box-sizing: border-box;
-      width: 100%;
-      padding: 1rem;
-    }
+  static styles = [
+    unsafeCSS(consoleStyles),
+    draftStyles,
+    css`
+      :host {
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        min-height: 100%;
+        box-sizing: border-box;
+        width: 100%;
+        padding: 1rem;
+      }
 
-    .review {
-      text-align: left;
-      overflow-wrap: anywhere;
-      border-block: 1px solid var(--console-hairline);
-      padding-block: var(--sl-spacing-medium);
-    }
-    .review p {
-      margin-block: var(--sl-spacing-small);
-    }
-    .container {
-      background: var(--console-surface);
-      border: var(--console-card-border);
-      border-radius: var(--console-card-radius);
-      padding: 2.5rem;
-      width: 100%;
-      max-width: 480px;
-      box-shadow: var(--console-card-shadow);
-      text-align: center;
-    }
+      .review {
+        text-align: left;
+        overflow-wrap: anywhere;
+        border-block: 1px solid var(--console-hairline);
+        padding-block: var(--sl-spacing-medium);
+      }
+      .review .fact {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        column-gap: var(--sl-spacing-small);
+        margin: 0;
+      }
+      .fact strong {
+        color: var(--sl-color-neutral-900);
+      }
+      .review p {
+        margin-block: var(--sl-spacing-small);
+      }
+      .container.modern {
+        box-sizing: border-box;
+        max-width: var(--console-reading-width);
+        min-width: 0;
+        padding: var(--sl-spacing-large);
+        overflow-wrap: anywhere;
+        text-align: left;
+        margin-block: auto;
+      }
+      .modern .actions {
+        margin-top: var(--sl-spacing-medium);
+        flex-direction: row-reverse;
+        justify-content: flex-start;
+      }
+      .modern sl-button {
+        width: auto;
+      }
+      .modern .review {
+        padding-block: var(--sl-spacing-small);
+      }
+      .modern > p {
+        margin-block: var(--sl-spacing-small) var(--sl-spacing-medium);
+      }
+      @media (max-width: 767px) {
+        .container.modern {
+          padding: var(--sl-spacing-medium);
+        }
+        .modern sl-button::part(base) {
+          min-height: 44px;
+        }
+      }
+      .container {
+        display: block;
+        background: var(--console-surface);
+        border: var(--console-card-border);
+        border-radius: var(--console-card-radius);
+        padding: 2.5rem;
+        width: 100%;
+        max-width: 480px;
+        box-shadow: var(--console-card-shadow);
+        text-align: center;
+      }
 
-    .header-icon {
-      font-size: 3rem;
-      color: var(--sl-color-primary-600);
-      margin-bottom: 1rem;
-    }
+      .header-icon {
+        font-size: 3rem;
+        color: var(--sl-color-primary-600);
+        margin-bottom: 1rem;
+      }
 
-    h1 {
-      font-size: var(--console-text-h1, 26px);
-      margin: 0 0 0.5rem 0;
-      color: var(--sl-color-neutral-900);
-    }
+      h1 {
+        font-size: var(--console-text-h1, 26px);
+        margin: 0 0 0.5rem 0;
+        color: var(--sl-color-neutral-900);
+      }
 
-    p {
-      color: var(--console-meta-color);
-      line-height: var(--sl-line-height-normal);
-      margin-bottom: 1.5rem;
-      font-size: var(--console-text-body, 14px);
-    }
+      p {
+        color: var(--console-meta-color);
+        line-height: var(--sl-line-height-normal);
+        margin-bottom: 1.5rem;
+        font-size: var(--console-text-body, 14px);
+      }
 
-    .actions {
-      display: flex;
-      flex-direction: column;
-      gap: 1rem;
-      margin-top: 2rem;
-    }
+      .actions {
+        display: flex;
+        flex-direction: column;
+        gap: 1rem;
+        margin-top: 2rem;
+      }
 
-    sl-button {
-      width: 100%;
-    }
+      sl-button {
+        width: 100%;
+      }
 
-    .manual-code-box {
-      margin: 1.5rem 0;
-      padding: 1rem 0;
-      font-family: var(--sl-font-mono);
-      font-size: var(--console-stat-value, 22px);
-      font-weight: 600;
-      user-select: all;
-      color: var(--sl-color-neutral-900);
-      word-break: break-all;
-    }
+      .manual-code-box {
+        margin: 1.5rem 0;
+        padding: 1rem 0;
+        font-family: var(--sl-font-mono);
+        font-size: var(--console-stat-value, 22px);
+        font-weight: 600;
+        user-select: all;
+        color: var(--sl-color-neutral-900);
+        word-break: break-all;
+      }
 
-    .error-box {
-      background: var(--sl-color-danger-50);
-      border: 1px solid var(--sl-color-danger-200);
-      color: var(--sl-color-danger-700);
-      padding: 1rem;
-      border-radius: var(--sl-border-radius-medium);
-      margin-bottom: 1.5rem;
-      text-align: left;
-    }
-  `;
+      .error-box {
+        background: var(--sl-color-danger-50);
+        border: 1px solid var(--sl-color-danger-200);
+        color: var(--sl-color-danger-700);
+        padding: 1rem;
+        border-radius: var(--sl-border-radius-medium);
+        margin-bottom: 1.5rem;
+        text-align: left;
+      }
+    `,
+  ];
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -191,16 +246,34 @@ export class OAuthConsentView extends LitElement {
   @state() private account = '';
   private release?: () => void;
   private generation = 0;
+  private expiry?: number;
+  private readonly examples = new DraftPreview(
+    this,
+    () =>
+      this.review && isNewConsole() && currentConsoleSession()?.enabled
+        ? {
+            path: '/auth/oauth-consent/preview',
+            body: { request: this.payload() },
+            review: this.review,
+            revision: this.generation,
+          }
+        : null,
+    () => {
+      this.review = '';
+      this.error = 'This request changed or expired. Review it again.';
+    }
+  );
 
   disconnectedCallback(): void {
     ++this.generation;
+    window.clearTimeout(this.expiry);
     this.release?.();
     this.review = this.manualCode = this.identity = this.account = '';
     super.disconnectedCallback();
   }
 
-  private payload(): string {
-    return JSON.stringify({
+  private payload(): Record<string, string> {
+    return {
       client_id: this.clientId,
       redirect_uri: this.redirectUri,
       code_challenge: this.codeChallenge,
@@ -208,7 +281,7 @@ export class OAuthConsentView extends LitElement {
       scopes: this.scopes,
       resource: this.resource,
       redirect_uri_provided_explicitly: this.redirectUriProvidedExplicitly,
-    });
+    };
   }
 
   private async preview(): Promise<void> {
@@ -219,7 +292,10 @@ export class OAuthConsentView extends LitElement {
     this.release = session.cache.onDispose(() => {
       ++this.generation;
       this.review = this.manualCode = this.identity = this.account = '';
+      this.loading = false;
+      this.error = 'This sign-in changed. Start again in the app.';
     });
+    this.review = '';
     this.loading = true;
     this.error = '';
     try {
@@ -228,7 +304,7 @@ export class OAuthConsentView extends LitElement {
           method: 'POST',
           cache: 'no-store',
           headers: { 'Content-Type': 'application/json' },
-          body: this.payload(),
+          body: JSON.stringify(this.payload()),
         }),
         getUserProfile(),
         getAccountOrganization().catch(() => null),
@@ -236,8 +312,23 @@ export class OAuthConsentView extends LitElement {
       if (!response.ok) throw Error();
       const data = await response.json();
       if (generation !== this.generation) return;
+      if (
+        person.account_id !== session.cache.scope.account ||
+        person.id !== session.cache.scope.effectivePerson ||
+        (account && account.id !== person.account_id) ||
+        !data.handle ||
+        !data.client_name
+      )
+        throw Error();
       this.clientName = data.client_name;
       this.review = data.handle;
+      window.clearTimeout(this.expiry);
+      this.expiry = window.setTimeout(() => {
+        if (generation !== this.generation || !this.review || this.loading)
+          return;
+        this.review = '';
+        this.error = 'This request expired. Review it again.';
+      }, 300_000);
       this.identity = person.full_name || person.username;
       this.account = account?.organization_name || person.account_id;
     } catch {
@@ -255,7 +346,10 @@ export class OAuthConsentView extends LitElement {
   private async decide(decline: boolean): Promise<void> {
     if (
       this.loading ||
-      (isNewConsole() && (!this.review || !currentConsoleSession()?.enabled))
+      (isNewConsole() &&
+        (!this.review ||
+          !currentConsoleSession()?.enabled ||
+          (!decline && !this.examples.ready)))
     )
       return;
     const generation = this.generation;
@@ -279,16 +373,7 @@ export class OAuthConsentView extends LitElement {
                 }
               : {}),
           },
-          body: JSON.stringify({
-            client_id: this.clientId,
-            redirect_uri: this.redirectUri,
-            code_challenge: this.codeChallenge,
-            state: this.stateParam,
-            scopes: this.scopes,
-            redirect_uri_provided_explicitly:
-              this.redirectUriProvidedExplicitly,
-            resource: this.resource,
-          }),
+          body: JSON.stringify(this.payload()),
         }
       );
 
@@ -349,7 +434,7 @@ export class OAuthConsentView extends LitElement {
           ? 'Could not confirm access. Check the request in your app.'
           : e.message || 'Failed to authorize client.';
     } finally {
-      this.loading = false;
+      if (generation === this.generation) this.loading = false;
     }
   }
 
@@ -424,7 +509,7 @@ export class OAuthConsentView extends LitElement {
 
     if (isNewConsole())
       return html` <div
-        class="container"
+        class="container modern"
         role="region"
         aria-label="Review access"
       >
@@ -436,22 +521,25 @@ export class OAuthConsentView extends LitElement {
                   ${this.identity} in ${this.account}.
                 </p>
                 <div class="review">
-                  <strong>Verified callback</strong>
-                  <p>
+                  <p class="fact">
+                    <strong>Verified callback</strong>
                     ${this.redirectUri === 'urn:ietf:wg:oauth:2.0:oob' ? 'Manual return to the CLI' : new URL(this.redirectUri).origin === 'null' ? this.redirectUri : new URL(this.redirectUri).origin}
                   </p>
-                  <strong>What this allows</strong>
-                  <p>
-                    ${this.scopes || 'Default client permissions'} · Your
-                    existing permissions and rules still apply.
+                  <p class="fact">
+                    <strong>Requested scope</strong>
+                    ${this.scopes.trim() || 'No scope specified'}
                   </p>
-                  ${this.scopes.split(/\s+/).includes('mcp:read') ? html`<p>Read available tools · Within your access.</p>` : nothing}
-                  ${this.scopes.trim() ? html`<p>Call tools · ${this.scopes.split(/\s+/).includes('mcp:write') ? 'Subject to current rules.' : 'Outside the requested scope.'}</p>` : nothing}
                   <p>
-                    Access to connected providers still needs a valid sign-in.
+                    OAuth scopes describe the request. Your permissions, the
+                    app’s tool set and current rules limit calls.
                   </p>
+                </div>
+                ${this.examples.render()}`
+            : this.loading
+              ? html`<div aria-busy="true">
+                  <sl-skeleton></sl-skeleton><sl-skeleton></sl-skeleton>
                 </div>`
-            : nothing
+              : nothing
         }
         ${
           this.error
@@ -463,7 +551,7 @@ export class OAuthConsentView extends LitElement {
           <sl-button
             variant="primary"
             ?loading=${this.loading}
-            ?disabled=${!this.review || this.loading}
+            ?disabled=${!this.review || this.loading || !this.examples.ready}
             @click=${this.handleAuthorize}
             >Allow</sl-button
           >

@@ -21,13 +21,22 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from mcp.server.auth.provider import construct_redirect_uri
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import get_current_active_user
+from preloop.api.auth.permissions import has_permission
+from preloop.api.endpoints.effective_access import (
+    DraftCall,
+    DraftView,
+    draft_call,
+    draft_view,
+)
 from preloop.models import models
+from preloop.models.crud import key_governance, tool_sets
 from preloop.models.db.session import get_db_session
 from preloop.services import key_reveal
+from preloop.services.draft_access import consent_examples
 
 logger = logging.getLogger(__name__)
 
@@ -220,6 +229,64 @@ def review_consent(
     }
 
 
+class ReviewedRequest(OAuthConsentRequest):
+    """Only fields covered by the browser's review are accepted."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class ConsentPreview(BaseModel):
+    """An exact authorization request and an optional tool example."""
+
+    model_config = ConfigDict(extra="forbid")
+    request: ReviewedRequest
+    call: DraftCall | None = None
+
+
+@router.post("/api/v1/auth/oauth-consent/preview")
+def preview_consent(
+    payload: ConsentPreview,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> DraftView:
+    """Evaluate the reviewed client without consuming the review or a grant."""
+    session = key_reveal.require_person(request, current_user)
+    draft = payload.request
+    nonce = key_reveal.verify(
+        "consent",
+        current_user,
+        session,
+        draft,
+        request.headers.get("X-Console-Review", ""),
+    )
+    client = _validate_client_and_redirect(draft.client_id, draft.redirect_uri)
+    if (
+        client["error"]
+        or not _reviewed_destination(draft)
+        or key_governance.consent_consumed(db, user=current_user, nonce=nonce)
+    ):
+        raise HTTPException(409, "Review the change again.")
+    response.headers["Cache-Control"] = "no-store"
+    can_test = tool_sets.can_manage(db, current_user)
+    custom = draft_call(db, current_user, payload.call, can_test)
+    try:
+        rows = consent_examples(
+            db,
+            current_user,
+            client_id=draft.client_id,
+            scopes=set(draft.scopes.split()),
+            can_test_tools=can_test,
+            include_client_history=can_test
+            and has_permission(current_user, "view_approvals", db),
+            custom=custom,
+        )
+    except LookupError as exc:
+        raise HTTPException(404, "Example unavailable") from exc
+    return draft_view(db, current_user, rows, can_test)
+
+
 @router.post("/api/v1/auth/oauth-consent/allow")
 async def allow_consent(
     payload: OAuthConsentRequest,
@@ -230,8 +297,6 @@ async def allow_consent(
 ) -> dict[str, str]:
     """Match the displayed request including its PKCE challenge and callback."""
     session = key_reveal.require_person(request, current_user)
-    from preloop.models.crud import key_governance
-
     nonce = key_reveal.verify(
         "consent",
         current_user,

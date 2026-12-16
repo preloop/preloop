@@ -33,7 +33,8 @@ import consoleStyles from '../styles/console-styles.css?inline';
 
 export { sampleArguments } from './preview-arguments';
 
-export type PreviewSubjectKind = 'member' | 'agent' | 'client' | 'invitee';
+export type PreviewSubjectKind =
+  'member' | 'agent' | 'client' | 'invitee' | 'key';
 
 export interface PlannedAccess {
   tool_set_id?: string | null;
@@ -103,14 +104,28 @@ interface Choices {
   tools: Choice[];
 }
 
+export interface DraftCall {
+  tool_id: string;
+  arguments: Record<string, unknown>;
+  schema_revision: string;
+}
+
+export type TestDraft = (
+  call: DraftCall,
+  signal: AbortSignal
+) => Promise<{ preview: EffectiveAccess; before?: PreviewOutcome | null }>;
+
 /** Reuse the current account's tool labels while checking for visibility changes. */
-export function readPreviewChoices(signal?: AbortSignal): {
+export function readPreviewChoices(
+  signal?: AbortSignal,
+  toolsOnly = false
+): {
   hit?: { value: Choices };
   refresh: Promise<Choices>;
 } {
   const read = async (abort?: AbortSignal): Promise<Choices> => {
     const response = await fetchWithAuth(
-      `${REST_API_PREFIX}/effective-access/choices`,
+      `${REST_API_PREFIX}/effective-access/choices${toolsOnly ? '?tools_only=true' : ''}`,
       { signal: abort }
     );
     if (!response.ok)
@@ -119,7 +134,15 @@ export function readPreviewChoices(signal?: AbortSignal): {
   };
   const cache = isNewConsole() && currentConsoleSession()?.cache;
   return cache
-    ? cache.read({ resource: 'effective-access-choices' }, read, signal)
+    ? cache.read(
+        {
+          resource: toolsOnly
+            ? 'effective-access-tools'
+            : 'effective-access-choices',
+        },
+        read,
+        signal
+      )
     : { refresh: read(signal) };
 }
 
@@ -343,6 +366,8 @@ export class EffectiveAccessPreview extends LitElement {
   @property({ attribute: false }) arguments: Record<string, unknown> = {};
   /** Unsaved settings for `toolSetId`; validated by the server like a save. */
   @property({ attribute: false }) keyBinding = false;
+  /** The reviewed request owns the identity, scope and comparison. */
+  @property({ attribute: false }) testDraft?: TestDraft;
   @property({ attribute: false }) proposed: SetInput | null = null;
   /** Preview the subject as directly assigned to `toolSetId`. */
   @property({ attribute: false }) assign = false;
@@ -362,6 +387,7 @@ export class EffectiveAccessPreview extends LitElement {
 
   private request = 0;
   @state() private saved: EffectiveAccess | null = null;
+  private beforeOutcome?: PreviewOutcome | null;
   @state() private schema: SampleSchema | null = null;
   @state() private schemaLoading = false;
   @state() private schemaFailed = false;
@@ -638,6 +664,7 @@ export class EffectiveAccessPreview extends LitElement {
     this.previewRead?.abort();
     this.request++;
     this.saved = null;
+    this.beforeOutcome = null;
     this.lastRun = null;
     this.result = null;
     this.loading = false;
@@ -654,7 +681,10 @@ export class EffectiveAccessPreview extends LitElement {
     const { signal } = (this.choiceRead = new AbortController());
     this.error = '';
     try {
-      const { hit, refresh } = readPreviewChoices(signal);
+      const { hit, refresh } = readPreviewChoices(
+        signal,
+        !!this.testDraft || this.keyBinding || this.subject?.kind === 'key'
+      );
       if (hit) this.choices = hit.value;
       const choices = await refresh;
       if (signal.aborted) return;
@@ -709,12 +739,17 @@ export class EffectiveAccessPreview extends LitElement {
 
   /** Compare the same call against saved and proposed scope, never an invented member. */
   private async run(
-    subject: PreviewSubject,
+    subject: PreviewSubject | null,
     toolId: string,
     args: Record<string, unknown>
   ): Promise<void> {
     this.invalidate();
-    if (this.noAccess || (subject.kind === 'invitee' && !this.invitee)) return;
+    if (
+      this.noAccess ||
+      (!subject && !this.testDraft) ||
+      (subject?.kind === 'invitee' && !this.invitee)
+    )
+      return;
     const ticket = this.request;
     const { signal } = (this.previewRead = new AbortController());
     this.lastRun = () => void this.run(subject, toolId, args);
@@ -722,7 +757,8 @@ export class EffectiveAccessPreview extends LitElement {
     const compare =
       this.modern &&
       !this.composed &&
-      subject.kind !== 'invitee' &&
+      !this.keyBinding &&
+      subject?.kind !== 'invitee' &&
       (this.assign || !!this.proposed);
     const check = async (saved: boolean): Promise<EffectiveAccess> => {
       const response = await fetchWithAuth(
@@ -733,7 +769,7 @@ export class EffectiveAccessPreview extends LitElement {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             subject,
-            ...(subject.kind === 'invitee' ? { invitee: this.invitee } : {}),
+            ...(subject?.kind === 'invitee' ? { invitee: this.invitee } : {}),
             tool_id: toolId,
             arguments: args,
             schema_revision: this.schema?.revision,
@@ -748,11 +784,27 @@ export class EffectiveAccessPreview extends LitElement {
       return response.json();
     };
     try {
+      if (this.testDraft) {
+        if (!this.schema) throw new Error();
+        const row = await this.testDraft(
+          {
+            tool_id: toolId,
+            arguments: args,
+            schema_revision: this.schema.revision,
+          },
+          signal
+        );
+        if (ticket !== this.request) return;
+        this.beforeOutcome = row.before;
+        this.result = row.preview;
+        return;
+      }
       const [result, saved] = await Promise.all([
         check(false),
         compare ? check(true) : null,
       ]);
       if (ticket !== this.request) return;
+      if (this.keyBinding && result.scope !== 'proposed') throw new Error();
       this.result = result;
       this.saved = result.scope === 'proposed' ? saved : null;
     } catch (error) {
@@ -789,13 +841,14 @@ export class EffectiveAccessPreview extends LitElement {
     const subject = this.pickedSubjectValue();
     if (this.loading || this.schemaLoading || this.schemaFailed) return;
     if (
-      !subject ||
+      (!subject && !this.testDraft) ||
       !this.choices?.tools.some((t) => t.id === this.pickedTool)
     ) {
       this.invalidate();
-      this.error = this.subject
-        ? 'Choose a tool to try a sample call.'
-        : 'Choose who and which tool to test.';
+      this.error =
+        this.subject || this.testDraft
+          ? 'Choose a tool to try a sample call.'
+          : 'Choose who and which tool to test.';
       return;
     }
     this.invalidate();
@@ -858,7 +911,7 @@ export class EffectiveAccessPreview extends LitElement {
   }
 
   private renderWho() {
-    if (this.subject || this.fixedCaller) return nothing;
+    if (this.subject || this.fixedCaller || this.testDraft) return nothing;
     const groups: [string, string][] = [
       ['member', 'People'],
       ['agent', 'Agents'],
@@ -1218,7 +1271,15 @@ export class EffectiveAccessPreview extends LitElement {
           : nothing
       }
       <p class="headline">
-        ${this.renderOutcome(result.outcome)}
+        ${this.beforeOutcome ? html`Now ${this.renderOutcome(this.beforeOutcome)} After recovery` : nothing}
+        ${
+          result.controlling?.key === 'requested_scope' &&
+          result.outcome === 'blocked'
+            ? html`<sl-badge class="chip" pill variant="neutral"
+                >Outside request</sl-badge
+              >`
+            : this.renderOutcome(result.outcome)
+        }
         <strong>${this.toolLabel(toolId)}</strong>
         ${saved ? html`<span class="scope">${same ? 'Saved and proposed' : 'Proposed'}</span>` : nothing}
         <span>${outcomeSentence(result)}</span>
