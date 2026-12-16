@@ -41,6 +41,86 @@ function access(overrides: Partial<NavAccess> = {}): NavAccess {
   };
 }
 
+// The person's saved console state on the synthetic server.
+let choice: boolean | null = null;
+let revision = 0;
+let revealed: string[] = [];
+let showEverything = false;
+const revealable = [
+  'agents',
+  'people',
+  'devices',
+  'tools',
+  'models',
+  'rules',
+  'flows',
+  'runs',
+  'sessions',
+  'spend',
+  'reports',
+];
+
+function resetConsoleServer(): void {
+  choice = null;
+  revision = 0;
+  revealed = [];
+  showEverything = false;
+}
+
+/** GET/PATCH /console/me and GET /console/navigation, or null. */
+function consoleApi(url: string, init?: RequestInit): Response | null {
+  if (url.endsWith('/api/v1/console/me')) {
+    if (init?.method === 'PATCH') {
+      const patch = JSON.parse(String(init.body));
+      if (patch.revision !== undefined && patch.revision !== String(revision))
+        return new Response('{}', { status: 409 });
+      if ('new_console' in patch) choice = patch.new_console;
+      if ('show_everything' in patch) showEverything = patch.show_everything;
+      if (patch.revealed)
+        revealed = [...new Set([...revealed, ...patch.revealed])];
+      revision++;
+    }
+    return json({
+      scope: 'synthetic-scope',
+      revision: String(revision),
+      impersonating: false,
+      new_console: choice,
+      revealed,
+      show_everything: showEverything,
+      sections: {},
+      home_tab: null,
+    });
+  }
+  if (url.endsWith('/api/v1/console/navigation')) {
+    return json({
+      scope: 'synthetic-scope',
+      permission_revision: 'p1',
+      children: {
+        home: ['briefing'],
+        inbox: ['attention', 'approvals'],
+        agents: ['agents'],
+        people: ['members', 'teams', 'invitations', 'grants'],
+        devices: ['devices'],
+        tools: ['tools'],
+        models: ['models'],
+        rules: ['rules'],
+        flows: ['flows', 'runners', 'trackers'],
+        runs: ['runs'],
+        sessions: ['sessions'],
+        audit: ['events', 'records', 'artifacts'],
+        spend: ['spend'],
+        reports: ['delivery', 'weekly', 'compliance'],
+        settings: ['account', 'personal'],
+        invite: ['invite'],
+        emergency: ['emergency'],
+      },
+      exists: {},
+      sections: [],
+    });
+  }
+  return null;
+}
+
 describe('console navigation tree', () => {
   it('keeps the fixed order and its section headings', () => {
     expect(navigationTree(access()).map((e) => e.id)).to.eql([
@@ -164,15 +244,10 @@ describe('console navigation tree', () => {
 describe('console frame in the shell', () => {
   let fetchStub: sinon.SinonStub;
 
-  // The person's saved choice on the synthetic server (GET/PATCH /console/me).
-  let choice: boolean | null;
-  let revision: number;
-
   beforeEach(async () => {
     resetPricingContentForTests();
     await setConsoleFramesAvailable(false);
-    choice = null;
-    revision = 0;
+    resetConsoleServer();
     (window as any).BRAND_CONFIG = {
       name: 'Preloop',
       domain: 'example.com',
@@ -193,32 +268,8 @@ describe('console frame in the shell', () => {
     fetchStub.callsFake(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === 'string' ? input : input.toString();
-        if (url.endsWith('/api/v1/console/me')) {
-          if (init?.method === 'PATCH') {
-            const patch = JSON.parse(String(init.body));
-            if ('new_console' in patch) choice = patch.new_console;
-            revision++;
-          }
-          return json({
-            scope: 'synthetic-scope',
-            revision: String(revision),
-            impersonating: false,
-            new_console: choice,
-            revealed: [],
-            show_everything: false,
-            sections: {},
-            home_tab: null,
-          });
-        }
-        if (url.endsWith('/api/v1/console/navigation')) {
-          return json({
-            scope: 'synthetic-scope',
-            permission_revision: 'p1',
-            children: {},
-            exists: {},
-            sections: [],
-          });
-        }
+        const consoleReply = consoleApi(url, init);
+        if (consoleReply) return consoleReply;
         if (url.endsWith('/api/v1/features')) {
           return json({ plugins: [], features: { policies_console: true } });
         }
@@ -315,7 +366,7 @@ describe('console frame in the shell', () => {
     field.value = 'Draft';
     field.dispatchEvent(new CustomEvent('sl-input'));
     for (const enabled of [true, false]) {
-      setNewConsole(enabled);
+      await setNewConsole(enabled);
       await el.updateComplete;
       await form.updateComplete;
       expect(form.isConnected).to.equal(true);
@@ -331,14 +382,14 @@ describe('console frame in the shell', () => {
     history.replaceState({}, '', '/console/sessions?range=7d#item');
     const el = await mount();
     el.replaceChildren(document.createElement('agent-sessions-view'));
-    setNewConsole(true);
+    await setNewConsole(true);
     await el.updateComplete;
     expect(location.search + location.hash).to.equal(
       '?range=7d&view=continue#item'
     );
     history.replaceState({}, '', '/console/sessions?range=7d#item');
     el.replaceChildren(document.createElement('runtime-sessions-view'));
-    setNewConsole(false);
+    await setNewConsole(false);
     await el.updateComplete;
     expect(location.pathname + location.search + location.hash).to.equal(
       '/console/runtime-sessions?range=7d#item'
@@ -356,7 +407,7 @@ describe('console frame in the shell', () => {
     root.append(header, draft);
     await header.updateComplete;
     expect(header.shadowRoot!.querySelector('nav')).not.to.exist;
-    setNewConsole(true);
+    await setNewConsole(true);
     await el.updateComplete;
     await header.updateComplete;
     const tabs = header.shadowRoot!.querySelector<HTMLElement>('nav.tabs')!;
@@ -409,7 +460,7 @@ describe('console frame in the shell', () => {
       '/console/rules/approval-workflows'
     );
     expect(nav(el).owner).to.equal('rules');
-    setNewConsole(false);
+    await setNewConsole(false);
     await el.updateComplete;
     await header.updateComplete;
     expect(header.shadowRoot!.querySelector('nav')).not.to.exist;
@@ -501,7 +552,7 @@ describe('console frame in the shell', () => {
   });
 
   it('keeps pins and committed visits when Show everything is reversed', async () => {
-    setNewConsole(true);
+    choice = true;
     const el = await mount();
     const navigation = nav(el);
     const root = navigation.shadowRoot!;
@@ -566,7 +617,7 @@ describe('console frame in the shell', () => {
 
   it('persists combined outcome additions and keeps secondary pages reachable', async () => {
     window.history.replaceState({}, '', '/console');
-    setNewConsole(true);
+    choice = true;
     const el = await mount();
     const navigation = nav(el);
     navigation.outcomes = ['review', 'tools'];
@@ -597,7 +648,7 @@ describe('console frame in the shell', () => {
     window.dispatchEvent(new Event(LOCATION_CHANGED));
     await el.updateComplete;
     expect(getConsolePreferences().revealed).to.eql([]);
-    setNewConsole(true);
+    await setNewConsole(true);
     await waitUntil(() => getConsolePreferences().revealed.includes('tools'));
     window.history.replaceState({}, '', '/console/models');
     window.dispatchEvent(new PopStateEvent('popstate'));
@@ -705,32 +756,8 @@ describe('console frame in the shell', () => {
     fetchStub.callsFake(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === 'string' ? input : input.toString();
-        if (url.endsWith('/api/v1/console/me')) {
-          if (init?.method === 'PATCH') {
-            const patch = JSON.parse(String(init.body));
-            if ('new_console' in patch) choice = patch.new_console;
-            revision++;
-          }
-          return json({
-            scope: 'synthetic-scope',
-            revision: String(revision),
-            impersonating: false,
-            new_console: choice,
-            revealed: [],
-            show_everything: false,
-            sections: {},
-            home_tab: null,
-          });
-        }
-        if (url.endsWith('/api/v1/console/navigation')) {
-          return json({
-            scope: 'synthetic-scope',
-            permission_revision: 'p1',
-            children: {},
-            exists: {},
-            sections: [],
-          });
-        }
+        const consoleReply = consoleApi(url, init);
+        if (consoleReply) return consoleReply;
         if (url.endsWith('/api/v1/features')) {
           return json({ plugins: [], features: { policies_console: true } });
         }
@@ -804,6 +831,7 @@ describe('console frame in the shell', () => {
 
   it('warms the Flows list on navigation-link intent in the new frame', async () => {
     choice = true;
+    revealed = ['flows'];
     const el = await mount();
     await waitUntil(() => currentConsoleSession()?.enabled, 'session');
     const navigation = nav(el);

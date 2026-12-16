@@ -1,5 +1,5 @@
 import {
-  setNewConsole,
+  setNewConsoleForTest,
   resetConsolePreferencesForTest,
 } from '../../utils/console-preferences';
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
@@ -2371,7 +2371,7 @@ describe('CostView', () => {
         '',
         '/console/spend?range=last-7&tab=models#panel-pricing'
       );
-      setNewConsole(true);
+      setNewConsoleForTest(true);
       try {
         const element = await loadView();
         const link = rows(element)[0]!.querySelector('a')!;
@@ -2394,7 +2394,7 @@ describe('CostView', () => {
         '',
         '/console/spend/budgets?subject_type=ai_model&subject_id=m%2F1#limits'
       );
-      setNewConsole(true);
+      setNewConsoleForTest(true);
       try {
         const element = await fixture<CostView>(html`<cost-view></cost-view>`);
         const editor = element.shadowRoot!.querySelector(

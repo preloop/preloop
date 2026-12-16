@@ -1,5 +1,5 @@
 import {
-  setNewConsole,
+  setNewConsoleForTest,
   resetConsolePreferencesForTest,
 } from '../../utils/console-preferences';
 import {
@@ -131,7 +131,7 @@ describe('FlowsView', () => {
   it('opens Flow settings from the page menu and links to Runs in the new frame', async () => {
     fetchStub = createFetchStub();
     const go = sinon.stub(Router, 'go').returns(true);
-    setNewConsole(true);
+    setNewConsoleForTest(true);
     try {
       const el = await fixture<FlowsView>(html`<flows-view></flows-view>`);
       await waitUntil(() => !el['isLoading']);

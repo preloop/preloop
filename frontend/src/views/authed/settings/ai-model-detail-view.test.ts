@@ -1,5 +1,5 @@
 import {
-  setNewConsole,
+  setNewConsoleForTest,
   resetConsolePreferencesForTest,
 } from '../../../utils/console-preferences';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
@@ -1535,7 +1535,7 @@ describe('AIModelDetailView', () => {
           '',
           target + '?' + new URLSearchParams({ pricing: 'edit', back })
         );
-        setNewConsole(enabled);
+        setNewConsoleForTest(enabled);
         try {
           if (missing)
             fetchStub

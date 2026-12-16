@@ -720,9 +720,10 @@ describe('launchers in the console shell', () => {
   });
 
   async function mount(newFrame: boolean) {
-    const { setNewConsole } = await import('../utils/console-preferences');
+    const { setNewConsoleForTest } =
+      await import('../utils/console-preferences');
     await import('../views/authed/console-shell');
-    if (newFrame) setNewConsole(true);
+    if (newFrame) setNewConsoleForTest(true);
     const el = await fixture<HTMLElement>(
       html`<console-shell><div>child</div></console-shell>`
     );

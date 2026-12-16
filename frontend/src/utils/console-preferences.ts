@@ -45,6 +45,8 @@ let version = 0;
 let stale = false;
 let pending = false;
 let returnTo: { from: string; to: string } | undefined;
+/** Tests only: a choice that a mounted shell's own read cannot overwrite. */
+let testChoice: boolean | null = null;
 
 export function getConsolePreferences(): Readonly<ConsolePreferences> {
   let snapshot = preferences;
@@ -59,6 +61,7 @@ export function getConsolePreferences(): Readonly<ConsolePreferences> {
 }
 
 export function isNewConsole(): boolean {
+  if (testChoice !== null) return testChoice;
   return framesReady && preferences.new_console === true;
 }
 
@@ -461,3 +464,25 @@ window.addEventListener(LOCATION_CHANGED, () => {
   returnTo = undefined;
   if (framesReady && stale && !legacyTarget()) void loadConsolePreferences();
 });
+
+/**
+ * Tests only: mark both frames available and set the person's saved choice
+ * synchronously, without a server. Views read it through isNewConsole().
+ */
+export function setNewConsoleForTest(on: boolean): void {
+  testChoice = on;
+  framesReady = true;
+  preferences = {
+    ...preferences,
+    scope: preferences.scope || 'test',
+    new_console: on,
+  };
+  notify();
+}
+
+/** Tests only: back to the signed-out default (old frame, nothing loaded). */
+export function resetConsolePreferencesForTest(): void {
+  testChoice = null;
+  framesReady = false;
+  reset();
+}

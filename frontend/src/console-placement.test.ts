@@ -12,7 +12,7 @@ import { consoleHref, withConsoleAliases } from './console-route-aliases';
 import { consolePage } from './components/console-page';
 import { navOwner } from './components/console-navigation';
 import {
-  setNewConsole,
+  setNewConsoleForTest,
   resetConsolePreferencesForTest,
 } from './utils/console-preferences';
 
@@ -411,7 +411,7 @@ describe('console placement', () => {
     permissions = [];
     await router.render('/console/settings?tab=sso#signin');
     expect(router.location!.pathname).to.equal('/console/settings/profile');
-    setNewConsole(true);
+    setNewConsoleForTest(true);
     await router.render('/console/settings');
     expect(router.location!.pathname).to.equal('/console/settings/personal');
     permissions = ['manage_account'];
@@ -426,9 +426,9 @@ describe('console placement', () => {
   it('uses the same registry for real links, including encoded ids and workflow edit state', () => {
     for (const [oldPath, nextPath] of cases) {
       const href = '/console/' + oldPath + '#part';
-      setNewConsole(false);
+      setNewConsoleForTest(false);
       expect(consoleHref(href)).to.equal(href);
-      setNewConsole(true);
+      setNewConsoleForTest(true);
       const next = new URL(consoleHref(href), location.origin);
       expect(next.pathname, oldPath).to.equal(
         '/console/' + nextPath.split('?')[0]
@@ -450,7 +450,7 @@ describe('console placement', () => {
   it('reuses the policy editor for its tabs and returns to the previous panel on Back', async () => {
     const original = location.href;
     const state = history.state;
-    setNewConsole(true);
+    setNewConsoleForTest(true);
     try {
       history.replaceState(state, '', '/console/policies?tab=tools-seen#row');
       await router.render(location.href);
@@ -495,7 +495,7 @@ describe('console placement', () => {
 
   it('hands off private session search once in either frame', () => {
     for (const enabled of [false, true]) {
-      setNewConsole(enabled);
+      setNewConsoleForTest(enabled);
       const url = new URL(sessionSearchPath('private words'), location.origin);
       expect(url.pathname).to.equal(
         enabled ? '/console/sessions' : '/console/runtime-sessions'
@@ -576,7 +576,7 @@ describe('console placement', () => {
 
   for (const enabled of [false, true]) {
     it(`walks both path sets in the ${enabled ? 'new' : 'old'} frame`, async () => {
-      setNewConsole(enabled);
+      setNewConsoleForTest(enabled);
       for (const [oldPath, newPath, component, owner, tab] of cases) {
         for (const target of new Set([oldPath, newPath])) {
           await router.render(
@@ -629,7 +629,7 @@ describe('console placement', () => {
       }
     });
     it(`uses the ${enabled ? 'runtime' : 'conversation'} default and respects explicit session links`, async () => {
-      setNewConsole(enabled);
+      setNewConsoleForTest(enabled);
       for (const [path, tag] of [
         ['sessions', enabled ? 'runtime-sessions-view' : 'agent-sessions-view'],
         ['sessions?view=continue', 'agent-sessions-view'],

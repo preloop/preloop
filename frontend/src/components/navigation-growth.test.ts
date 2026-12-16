@@ -313,7 +313,7 @@ describe('sidebar growth', () => {
       ['flows', ['view_flows'], [], '/console/flows'],
       ['flows', ['view_trackers'], [], '/console/flows/trackers'],
       ['runs', ['view_flows'], [], '/console/runs'],
-      ['sessions', ['view_runtime_sessions'], [], '/console/runtime-sessions'],
+      ['sessions', ['view_runtime_sessions'], [], '/console/sessions'],
       ['audit', ['view_audit_logs'], [], '/console/audit'],
       ['audit', ['view_policies'], [], '/console/audit/records'],
       ['audit', ['view_runtime_sessions'], [], '/console/audit/artifacts'],
