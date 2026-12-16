@@ -58,6 +58,13 @@ export class ViewHeader extends LitElement {
       if (isShell(el.parentElement)) return el.parentElement;
     }
     const root = this.getRootNode();
+    if (root instanceof ShadowRoot && this.hasAttribute('directory')) {
+      const parent = root.host.getRootNode();
+      const shell =
+        root.host.closest('console-shell') ??
+        (parent instanceof ShadowRoot ? parent.host.parentElement : null);
+      if (isShell(shell)) return shell;
+    }
     const host = root instanceof ShadowRoot ? root.host.parentElement : null;
     return isShell(host) ? host : null;
   }

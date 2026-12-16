@@ -178,6 +178,12 @@ describe('Add descriptors', () => {
     const { actions } = launchers(access());
     expect(actions.map((a) => [a.label, a.place, a.href])).to.eql([
       ['Add an agent', 'Agents', '/console/agents'],
+      ['Onboard agents', 'Agents', '/console/agents?dialog=onboard'],
+      [
+        'Connect an agent',
+        'Connections',
+        '/console/agents/connections?dialog=connect',
+      ],
       ['Invite a person', 'People', '/console/people/invitations'],
       ['Connect a server', 'Tools', '/console/tools'],
       ['Add a model', 'Models', '/console/models'],
@@ -194,7 +200,9 @@ describe('Add descriptors', () => {
         !p.startsWith('manage_') &&
         p !== 'invite_users'
     );
-    expect(launchers(access(readOnly)).actions).to.eql([]);
+    expect(launchers(access(readOnly)).actions.map((a) => a.id)).to.eql([
+      'agent.connect',
+    ]);
     // Creation without the page: nothing to open.
     expect(
       launchers(access(['create_flows', 'create_ai_models'])).actions
@@ -878,6 +886,25 @@ describe('console-add-menu', () => {
     expect(root(el).querySelector('button.add')).to.equal(null);
   });
 
+  it('consumes the menu link once and closes if actions become unavailable', async () => {
+    const url = location.href;
+    try {
+      history.replaceState(null, '', '/console/agents?menu=add&q=text#here');
+      const el = await render();
+      await el.updateComplete;
+      expect(items(el)).not.to.be.empty;
+      expect(location.search + location.hash).to.equal('?q=text#here');
+      el.actions = [];
+      await el.updateComplete;
+      expect(root(el).querySelector('button.add')).to.equal(null);
+      el.actions = launchers(access()).actions;
+      await el.updateComplete;
+      expect(items(el)).to.be.empty;
+    } finally {
+      history.replaceState(null, '', url);
+    }
+  });
+
   it('lists each launcher with its name and purpose, focus on the first', async () => {
     const el = await render();
     await open(el);
@@ -894,7 +921,7 @@ describe('console-add-menu', () => {
     expect(root(el).activeElement).to.equal(items(el)[0]);
   });
 
-  it('moves with arrows, jumps by typing, closes with Escape to the trigger', async () => {
+  it('moves with arrows, narrows by typing, closes with Escape to the trigger', async () => {
     const el = await render();
     await open(el);
     const menu = root(el).querySelector('[role="menu"]') as HTMLElement;
@@ -905,11 +932,20 @@ describe('console-add-menu', () => {
     press('ArrowDown');
     expect(root(el).activeElement).to.equal(items(el)[1]);
     press('w');
+    await el.updateComplete;
+    press('r');
+    await el.updateComplete;
+    expect(items(el)).to.have.length(1);
     expect((root(el).activeElement as HTMLElement).dataset.id).to.equal(
       'rule.create'
     );
+    press('Backspace');
+    await el.updateComplete;
+    press('Backspace');
+    await el.updateComplete;
+    expect(items(el)).to.have.length(launchers(access()).actions.length);
     press('End');
-    expect(root(el).activeElement).to.equal(items(el)[6]);
+    expect(root(el).activeElement).to.equal(items(el)[items(el).length - 1]);
     press('ArrowDown');
     expect(root(el).activeElement).to.equal(items(el)[0]);
     press('Escape');

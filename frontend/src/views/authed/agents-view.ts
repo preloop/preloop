@@ -1,6 +1,18 @@
 import { focusFormTitle, type FormRequest } from '../../services/console-form';
 import { consoleHref, consolePanel } from '../../console-route-aliases';
-import { isNewConsole } from '../../utils/console-preferences';
+import {
+  currentConsoleSession,
+  consoleSessionReady,
+  consoleSessionResolving,
+  type ConsoleSession,
+} from '../../console-session';
+import { hasPermission } from '../../permissions';
+import './agent-inventory';
+import type { AgentInventory } from './agent-inventory';
+import {
+  isNewConsole,
+  subscribeConsolePreferences,
+} from '../../utils/console-preferences';
 import { confirmAgentOffboard } from '../../components/agent-offboard-dialog';
 import { getConsoleAuthIdentity } from '../../utils/console-auth-identity';
 import { claimedBadge, claimedName } from '../../utils/claimed-identity';
@@ -1302,8 +1314,107 @@ export class AgentsView extends LitElement {
     );
   }
 
+  @state() private inventorySession?: ConsoleSession;
+  @state() private directoryAddress = '';
+  @state() private adding = false;
+  @state() private resolving = false;
+  private unsubscribeFrame?: () => void;
+  private unsubscribeScope?: () => void;
+  private classic = false;
+
   onAfterEnter(): void {
+    this.routeAgents();
     this.requestUpdate();
+  }
+
+  private routeAgents = (): void => {
+    if (!this.isConnected || consoleSessionResolving()) return;
+    this.resolving = false;
+    const session = currentConsoleSession();
+    const params = new URLSearchParams(location.search);
+    const mode = params.get('view');
+    this.directoryAddress = location.href;
+    if (
+      session?.enabled &&
+      isNewConsole() &&
+      !['cards', 'canvas', 'metrics'].includes(mode || '')
+    ) {
+      if (this.inventorySession?.cache !== session.cache) {
+        this.unsubscribeScope?.();
+        this.inventorySession = session;
+        this.unsubscribeScope = session.cache.onDispose(() => {
+          this.showDeployDialog = this.showOnboardingDialog = false;
+          this.inventorySession = undefined;
+          this.resolving = true;
+          this.availableUsers = [];
+          this.aiModels = [];
+        });
+        if (!this.unsubscribeRealtime) this.connectRealtime();
+        void this.fetchAdminStatus();
+        void getFeatures()
+          .then((data) => {
+            if (this.inventorySession !== session) return;
+            this.featureFlags = data.features || {};
+            this.computeFeatureEnabled = !!this.featureFlags.compute;
+            this.edition = editionOf(data);
+          })
+          .catch(() => undefined);
+      }
+      if (
+        !this.inlineExtensions &&
+        hasPermission(session.permissions, 'manage_own_agents') &&
+        (params.get('dialog') === 'add' ||
+          params.get('dialog') === 'onboard' ||
+          params.has('onboard'))
+      ) {
+        this.adding = params.get('dialog') === 'add';
+        this.showOnboardingDialog = true;
+      }
+      return;
+    }
+    this.unsubscribeScope?.();
+    this.inventorySession = undefined;
+    this.adding = false;
+    if (
+      session?.enabled &&
+      (mode === 'cards' || mode === 'canvas' || mode === 'metrics')
+    )
+      this.currentView = mode === 'metrics' ? 'list' : mode;
+    if (!this.classic) {
+      this.classic = true;
+      this.startClassic();
+    }
+  };
+
+  private directoryAction(action: string): void {
+    if (!this.inventorySession) return;
+    const params = new URLSearchParams(location.search);
+    params.set('tab', 'map');
+    const links: Record<string, string> = {
+      flows: '/console/flows',
+      map: '/console?' + params,
+      coverage: '/console/devices',
+      types: '/console/settings/compliance?kind=agent',
+      approval: '/console/agents/extensions',
+      connections: '/console/agents/connections?agent=unassigned',
+    };
+    if (action === 'builtin' && this.featureFlags.preloop_agent === true)
+      Router.go('/console/agents/preloop_agent');
+    else if (
+      action === 'cards' ||
+      action === 'canvas' ||
+      action === 'metrics'
+    ) {
+      const url = new URL(location.href);
+      url.searchParams.set('view', action);
+      Router.go(url.pathname + url.search + url.hash);
+    } else if (links[action]) Router.go(links[action]);
+    else if (action === 'deploy') this.showDeployDialog = true;
+    else if (action === 'onboard' || action === 'add') {
+      this.adding = action === 'add';
+      this.showOnboardingDialog = true;
+      void focusFormTitle(this, new AbortController().signal);
+    }
   }
 
   private openExtensions(): void {
@@ -1317,6 +1428,16 @@ export class AgentsView extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    this.unsubscribeFrame = subscribeConsolePreferences(() =>
+      queueMicrotask(this.routeAgents)
+    );
+    if (consoleSessionResolving()) {
+      this.resolving = true;
+      void consoleSessionReady().then(this.routeAgents);
+    } else this.routeAgents();
+  }
+
+  private startClassic(): void {
     this.extensionSessionIdentity = getConsoleAuthIdentity();
     void this.loadExtensionCount();
     if (this.extensionsPage && !this.inlineExtensions) this.openExtensions();
@@ -1390,7 +1511,7 @@ export class AgentsView extends LitElement {
 
     void this.loadAgents();
     void this.fetchAdminStatus();
-    this.connectRealtime();
+    if (!this.unsubscribeRealtime) this.connectRealtime();
     requestAnimationFrame(() => {
       this.resizeObserver.observe(this);
     });
@@ -1459,6 +1580,18 @@ export class AgentsView extends LitElement {
     ) {
       clearOnboardingStep();
     }
+    if (
+      this.inventorySession &&
+      changedProperties.get('showOnboardingDialog') === true &&
+      !this.showOnboardingDialog
+    ) {
+      const url = new URL(location.href);
+      if (['add', 'onboard'].includes(url.searchParams.get('dialog') || ''))
+        url.searchParams.delete('dialog');
+      url.searchParams.delete('onboard');
+      history.replaceState(history.state, '', url);
+      this.adding = false;
+    }
     if (this.restoreListPosition && !this.loading) void this.restorePosition();
     this.classList.toggle('canvas-fill', this.effectiveView === 'canvas');
     if (
@@ -1483,6 +1616,7 @@ export class AgentsView extends LitElement {
    * alone.
    */
   private get effectiveView(): AgentsViewMode {
+    if (this.inventorySession) return 'list';
     if (this.narrowViewport && this.currentView !== 'cards') {
       return 'cards';
     }
@@ -1503,12 +1637,17 @@ export class AgentsView extends LitElement {
   }
 
   disconnectedCallback(): void {
+    this.unsubscribeFrame?.();
+    this.unsubscribeScope?.();
+    this.classic = false;
+    this.inventorySession = undefined;
     super.disconnectedCallback();
     this.unsubscribeCacheReset?.();
     this.unsubscribeCacheReset = null;
     this.subscriptionEstimates.clear();
     ++this.agentsLoadGeneration;
     this.unsubscribeRealtime?.();
+    this.unsubscribeRealtime = undefined;
     this.narrowViewportSubscription?.disconnect();
     this.narrowViewportSubscription = null;
     this.resizeObserver.disconnect();
@@ -1675,6 +1814,12 @@ export class AgentsView extends LitElement {
   }
 
   private async loadAgents(): Promise<void> {
+    if (this.inventorySession) {
+      this.renderRoot
+        .querySelector<AgentInventory>('agent-inventory')
+        ?.refresh();
+      return;
+    }
     const generation = ++this.agentsLoadGeneration;
     this.error = null;
 
@@ -3009,6 +3154,7 @@ export class AgentsView extends LitElement {
     });
     if (!confirmed) return;
     this.actionAgentId = agent.id;
+    this.error = null;
     try {
       const scope = getConsoleSnapshotScope(['view_agents']);
       await removeAccountAgent(agent.id, { detachSubscriptions: true });
@@ -3030,6 +3176,7 @@ export class AgentsView extends LitElement {
     payload: Parameters<typeof updateAccountAgent>[1]
   ): Promise<void> {
     this.actionAgentId = agent.id;
+    this.error = null;
     try {
       const scope = getConsoleSnapshotScope(['view_agents']);
       await updateAccountAgent(agent.id, payload);
@@ -3078,7 +3225,22 @@ export class AgentsView extends LitElement {
     void this.updateAgent(agent, { tags });
   }
 
-  private promptChangeAgentOwner(agent: ManagedAgentSummary): void {
+  private async promptChangeAgentOwner(
+    agent: ManagedAgentSummary
+  ): Promise<void> {
+    const session = this.inventorySession;
+    if (session) {
+      const users = await this.fetchUsers().catch(() => []);
+      if (
+        session.cache.disposed ||
+        this.inventorySession !== session ||
+        !this.isConnected
+      )
+        return;
+      this.availableUsers = users;
+      if (!users.length)
+        showToast('Could not load eligible owners. Try again.', 'warning');
+    }
     if (!this.availableUsers.length) return;
     const currentOwner = agent.owner_username || agent.owner_email || '';
     const input = window.prompt(
@@ -3505,7 +3667,10 @@ export class AgentsView extends LitElement {
     return actionsFor('agent', agent, {
       busy: this.actionAgentId === agent.id,
       canChangeOwner:
-        this.featureFlags.user_management && this.availableUsers.length > 0,
+        this.featureFlags.user_management &&
+        (this.inventorySession
+          ? hasPermission(this.inventorySession.permissions, 'manage_agents')
+          : this.availableUsers.length > 0),
       // The table has no room for a Talk button per row, so the kebab carries
       // it there. Cards and canvas nodes show the button itself and would
       // otherwise offer the same action twice.
@@ -5185,7 +5350,19 @@ export class AgentsView extends LitElement {
   }
 
   async openConsoleForm({ id, signal }: FormRequest): Promise<void> {
-    if (id !== 'agent.add' || signal.aborted) return;
+    if (!['agent.add', 'agent.onboard'].includes(id) || signal.aborted) return;
+    if (this.inventorySession) {
+      if (
+        !hasPermission(
+          this.inventorySession.permissions,
+          'manage_own_agents'
+        ) ||
+        (id === 'agent.onboard' &&
+          !hasPermission(this.inventorySession.permissions, 'manage_agents'))
+      )
+        return;
+      this.adding = id === 'agent.add';
+    }
     this.hasAutoOpenedOnboarding = true;
     this.showOnboardingDialog = true;
     signal.addEventListener(
@@ -5201,7 +5378,7 @@ export class AgentsView extends LitElement {
   private renderOnboardingDialog() {
     return html`
       <sl-dialog
-        label="Onboard an existing agent"
+        label=${this.adding ? 'Add an agent' : 'Onboard an existing agent'}
         ?open=${this.showOnboardingDialog}
         @sl-after-hide=${(e: Event) => {
           if (e.target === e.currentTarget) {
@@ -5214,12 +5391,15 @@ export class AgentsView extends LitElement {
           this.showOnboardingDialog
             ? html`
                 <preloop-deploy-wizard
-                  initial-path="govern"
+                  initial-path=${this.adding ? 'custom' : 'govern'}
                   remember-onboarding
                   .aiModels=${this.aiModels}
                   .computeFeatureEnabled=${this.computeFeatureEnabled}
                   .edition=${this.edition}
                   .isAdmin=${this.isAdmin}
+                  @deploy-custom-agent-success=${() => {
+                    if (this.inventorySession) void this.loadAgents();
+                  }}
                   @deploy-agent-success=${this.handleDeployAgentSuccess}
                   @deploy-wizard-done=${() => {
                     this.showOnboardingDialog = false;
@@ -5260,6 +5440,7 @@ export class AgentsView extends LitElement {
   }
 
   render() {
+    if (this.resolving) return html`<sl-skeleton effect="none"></sl-skeleton>`;
     if (this.inlineExtensions) {
       return html`<view-header
           headerText="Extensions"
@@ -5291,7 +5472,7 @@ export class AgentsView extends LitElement {
               ? html`<preloop-deploy-wizard
                   initial-path="deploy"
                   .aiModels=${this.aiModels}
-                  modelsFromHost
+                  ?modelsFromHost=${!this.inventorySession}
                   .computeFeatureEnabled=${this.computeFeatureEnabled}
                   .edition=${this.edition}
                   .isAdmin=${this.isAdmin}
@@ -5310,186 +5491,212 @@ export class AgentsView extends LitElement {
           }
         </sl-dialog>
 
-        <div class="content-bounds ${this.pageBoxClass}">
-          <view-header
-            headerText="Agents"
-            description=${!this.agents || this.agents.items.length ? '' : 'Agents connected to Preloop: their gateway credentials, MCP access, and live status. Onboard agents you already run with the CLI, or deploy new ones.'}
-            width="extra-wide"
-          >
-            <div
-              slot="main-column"
-              style="display: flex; gap: var(--sl-spacing-small); align-items: center;"
-            >
-              <sl-button
-                variant="default"
-                @click=${() => {
-                  this.showDeployDialog = true;
-                }}
-              >
-                <sl-icon slot="prefix" name="cloud-arrow-up"></sl-icon>
-                Deploy new agent
-              </sl-button>
-              <sl-button
-                variant="primary"
-                @click=${() => (this.showOnboardingDialog = true)}
-              >
-                <sl-icon slot="prefix" name="plus-lg"></sl-icon>
-                Onboard existing agent
-              </sl-button>
-            </div>
-          </view-header>
-          ${isNewConsole() && this.featureFlags.preloop_agent === true ? html`<sl-button variant="text" href="/console/agents/preloop_agent">Preloop agent · Built in</sl-button>` : nothing}
-
-          <sl-dialog
-            label="Extensions"
-            class="extensions-dialog"
-            style="--width: min(1400px, 96vw);"
-            ?open=${this.extensionsOpen}
-            @sl-after-hide=${(event: Event) => {
-              if (event.target === event.currentTarget)
-                this.extensionsOpen = false;
-            }}
-          >
-            ${
-              this.extensionsMounted
-                ? html`<extension-inventory-settings></extension-inventory-settings>
-                    <extension-inventory></extension-inventory>`
-                : nothing
-            }
-          </sl-dialog>
-          <list-toolbar
-            .search=${this.searchQuery}
-            searchPlaceholder="Search name, tags:env=prod, owner:username"
-            toggleLabel="Agents view"
-            .view=${this.currentView}
-            .views=${AGENTS_VIEW_MODES}
-            ?selecting=${this.selection.count > 0}
-            @search-change=${this.handleSearchChange}
-            @view-change=${this.handleViewChange}
-          >
-            <sl-button class="extensions-entry" @click=${this.openExtensions}>
-              <sl-icon slot="prefix" name="puzzle"></sl-icon>
-              Extensions
-              (${this.extensionCountUnavailable ? 'count unavailable' : (this.extensionCount ?? '…')})
-            </sl-button>
-            <sl-dropdown stay-open-on-select>
-              <sl-button slot="trigger" caret variant="default">
-                Agent kinds
-                (${
-                  this.agentKinds.length === AVAILABLE_AGENT_KINDS.length
-                    ? 'All'
-                    : this.agentKinds.length
-                })
-              </sl-button>
-              <div
-                style="padding: var(--sl-spacing-medium); background: var(--sl-panel-background-color); border: solid 1px var(--sl-panel-border-color); border-radius: var(--sl-border-radius-medium); box-shadow: var(--sl-shadow-large); display: flex; flex-direction: column; gap: var(--sl-spacing-small); min-width: 200px;"
-              >
-                <sl-checkbox
-                  .checked=${
-                    this.agentKinds.length === AVAILABLE_AGENT_KINDS.length
-                  }
-                  .indeterminate=${
-                    this.agentKinds.length > 0 &&
-                    this.agentKinds.length < AVAILABLE_AGENT_KINDS.length
-                  }
-                  @sl-change=${(e: any) =>
-                    this.handleAgentKindChange('all', e.target.checked)}
-                >
-                  Select all
-                </sl-checkbox>
-                <sl-divider
-                  style="margin: var(--sl-spacing-x-small) 0;"
-                ></sl-divider>
-                ${AVAILABLE_AGENT_KINDS.map(
-                  (kind) => html`
-                    <sl-checkbox
-                      .checked=${this.agentKinds.includes(kind.value)}
-                      @sl-change=${(e: any) =>
-                        this.handleAgentKindChange(
-                          kind.value,
-                          e.target.checked
-                        )}
-                    >
-                      ${kind.label}
-                    </sl-checkbox>
-                  `
-                )}
-              </div>
-            </sl-dropdown>
-
-            <sl-select
-              class="last-seen-filter"
-              label="Last seen"
-              value=${this.lastSeenAfter}
-              @sl-change=${this.handleLastSeenAfterChange}
-            >
-              <sl-option value="all">All time</sl-option>
-              <sl-option value="last_10_minutes">Last 10 minutes</sl-option>
-              <sl-option value="last_1_hour">Last 1 hour</sl-option>
-              <sl-option value="last_24_hours">Last 24 hours</sl-option>
-              <sl-option value="last_7_days">Last 7 days</sl-option>
-            </sl-select>
-            <span slot="count">${this.resultsLabel}</span>
-            ${this.renderKindFilterNotice()}
-            ${
-              // The numbers are lifetime totals; the Last seen filter picks
-              // which agents are listed, not the window they cover (B-02).
-              this.effectiveView === 'list' && this.resultsLabel
-                ? html`<span
-                    slot="count"
-                    class="usage-window"
-                    data-testid="agents-usage-window"
-                    title="Requests, tokens and spend are totals over all time"
+        ${
+          this.inventorySession
+            ? html`
+                <agent-inventory
+                  .address=${this.directoryAddress}
+                  .session=${this.inventorySession}
+                  .features=${this.featureFlags}
+                  .pending=${this.actionAgentId || ''}
+                  .actions=${(agent: ManagedAgentSummary) => this.getCardActions(agent, { includeTalk: true })}
+                  @agents-action=${(event: CustomEvent<string>) => this.directoryAction(event.detail)}
+                ></agent-inventory>
+                ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
+                ${this.featureFlags.copilot_seat_activity === true ? html`<copilot-activity-panel enabled inventory></copilot-activity-panel>` : nothing}
+              `
+            : html`
+                ${currentConsoleSession()?.enabled ? html`<a href="/console/agents">Back to all agents</a>` : nothing}
+                <div class="content-bounds ${this.pageBoxClass}">
+                  <view-header
+                    headerText="Agents"
+                    description=${!this.agents || this.agents.items.length ? '' : 'Agents connected to Preloop: their gateway credentials, MCP access, and live status. Onboard agents you already run with the CLI, or deploy new ones.'}
+                    width="extra-wide"
                   >
-                    · all time</span
-                  >`
-                : nothing
-            }
-            ${this.renderBulkBar()}
-          </list-toolbar>
-          ${
-            this.showingAgentSnapshot
-              ? html`<p role="status">
+                    <div
+                      slot="main-column"
+                      style="display: flex; gap: var(--sl-spacing-small); align-items: center;"
+                    >
+                      <sl-button
+                        variant="default"
+                        @click=${() => {
+                          this.showDeployDialog = true;
+                        }}
+                      >
+                        <sl-icon slot="prefix" name="cloud-arrow-up"></sl-icon>
+                        Deploy new agent
+                      </sl-button>
+                      <sl-button
+                        variant="primary"
+                        @click=${() => (this.showOnboardingDialog = true)}
+                      >
+                        <sl-icon slot="prefix" name="plus-lg"></sl-icon>
+                        Onboard existing agent
+                      </sl-button>
+                    </div>
+                  </view-header>
+                  ${isNewConsole() && this.featureFlags.preloop_agent === true ? html`<sl-button variant="text" href="/console/agents/preloop_agent">Preloop agent · Built in</sl-button>` : nothing}
+
+                  <sl-dialog
+                    label="Extensions"
+                    class="extensions-dialog"
+                    style="--width: min(1400px, 96vw);"
+                    ?open=${this.extensionsOpen}
+                    @sl-after-hide=${(event: Event) => {
+                      if (event.target === event.currentTarget)
+                        this.extensionsOpen = false;
+                    }}
+                  >
+                    ${
+                      this.extensionsMounted
+                        ? html`<extension-inventory-settings></extension-inventory-settings>
+                            <extension-inventory></extension-inventory>`
+                        : nothing
+                    }
+                  </sl-dialog>
+                  <list-toolbar
+                    .search=${this.searchQuery}
+                    searchPlaceholder="Search name, tags:env=prod, owner:username"
+                    toggleLabel="Agents view"
+                    .view=${this.currentView}
+                    .views=${AGENTS_VIEW_MODES}
+                    ?selecting=${this.selection.count > 0}
+                    @search-change=${this.handleSearchChange}
+                    @view-change=${this.handleViewChange}
+                  >
+                    <sl-button
+                      class="extensions-entry"
+                      @click=${this.openExtensions}
+                    >
+                      <sl-icon slot="prefix" name="puzzle"></sl-icon>
+                      Extensions
+                      (${this.extensionCountUnavailable ? 'count unavailable' : (this.extensionCount ?? '…')})
+                    </sl-button>
+                    <sl-dropdown stay-open-on-select>
+                      <sl-button slot="trigger" caret variant="default">
+                        Agent kinds
+                        (${
+                          this.agentKinds.length ===
+                          AVAILABLE_AGENT_KINDS.length
+                            ? 'All'
+                            : this.agentKinds.length
+                        })
+                      </sl-button>
+                      <div
+                        style="padding: var(--sl-spacing-medium); background: var(--sl-panel-background-color); border: solid 1px var(--sl-panel-border-color); border-radius: var(--sl-border-radius-medium); box-shadow: var(--sl-shadow-large); display: flex; flex-direction: column; gap: var(--sl-spacing-small); min-width: 200px;"
+                      >
+                        <sl-checkbox
+                          .checked=${
+                            this.agentKinds.length ===
+                            AVAILABLE_AGENT_KINDS.length
+                          }
+                          .indeterminate=${
+                            this.agentKinds.length > 0 &&
+                            this.agentKinds.length <
+                              AVAILABLE_AGENT_KINDS.length
+                          }
+                          @sl-change=${(e: any) =>
+                            this.handleAgentKindChange('all', e.target.checked)}
+                        >
+                          Select all
+                        </sl-checkbox>
+                        <sl-divider
+                          style="margin: var(--sl-spacing-x-small) 0;"
+                        ></sl-divider>
+                        ${AVAILABLE_AGENT_KINDS.map(
+                          (kind) => html`
+                            <sl-checkbox
+                              .checked=${this.agentKinds.includes(kind.value)}
+                              @sl-change=${(e: any) =>
+                                this.handleAgentKindChange(
+                                  kind.value,
+                                  e.target.checked
+                                )}
+                            >
+                              ${kind.label}
+                            </sl-checkbox>
+                          `
+                        )}
+                      </div>
+                    </sl-dropdown>
+
+                    <sl-select
+                      class="last-seen-filter"
+                      label="Last seen"
+                      value=${this.lastSeenAfter}
+                      @sl-change=${this.handleLastSeenAfterChange}
+                    >
+                      <sl-option value="all">All time</sl-option>
+                      <sl-option value="last_10_minutes"
+                        >Last 10 minutes</sl-option
+                      >
+                      <sl-option value="last_1_hour">Last 1 hour</sl-option>
+                      <sl-option value="last_24_hours">Last 24 hours</sl-option>
+                      <sl-option value="last_7_days">Last 7 days</sl-option>
+                    </sl-select>
+                    <span slot="count">${this.resultsLabel}</span>
+                    ${this.renderKindFilterNotice()}
+                    ${
+                      // The numbers are lifetime totals; the Last seen filter picks
+                      // which agents are listed, not the window they cover (B-02).
+                      this.effectiveView === 'list' && this.resultsLabel
+                        ? html`<span
+                            slot="count"
+                            class="usage-window"
+                            data-testid="agents-usage-window"
+                            title="Requests, tokens and spend are totals over all time"
+                          >
+                            · all time</span
+                          >`
+                        : nothing
+                    }
+                    ${this.renderBulkBar()}
+                  </list-toolbar>
+                  ${
+                    this.showingAgentSnapshot
+                      ? html`<p role="status">
+                          ${
+                            this.error
+                              ? 'Showing saved agents. Refresh failed.'
+                              : 'Showing saved agents while refreshing.'
+                          }
+                        </p>`
+                      : nothing
+                  }
                   ${
                     this.error
-                      ? 'Showing saved agents. Refresh failed.'
-                      : 'Showing saved agents while refreshing.'
+                      ? html`<sl-alert open variant="danger" class="mx-6 mb-4"
+                          >${this.error}</sl-alert
+                        >`
+                      : null
                   }
-                </p>`
-              : nothing
-          }
-          ${
-            this.error
-              ? html`<sl-alert open variant="danger" class="mx-6 mb-4"
-                  >${this.error}</sl-alert
-                >`
-              : null
-          }
-        </div>
+                </div>
 
-        ${
-          this.effectiveView === 'canvas'
-            ? this.renderCanvas()
-            : this.effectiveView === 'list'
-              ? this.renderListView()
-              : this.renderCardsView()
-        }
-        ${
-          this.effectiveView === 'canvas'
-            ? nothing
-            : html`<div class="content-bounds ${this.pageBoxClass}">
-                <discovered-agents-panel
-                  hideExtensions
-                ></discovered-agents-panel>
                 ${
-                  this.featureFlags.copilot_seat_activity === true
-                    ? html`<copilot-activity-panel
-                        enabled
-                        inventory
-                      ></copilot-activity-panel>`
-                    : nothing
+                  this.effectiveView === 'canvas'
+                    ? this.renderCanvas()
+                    : this.effectiveView === 'list'
+                      ? this.renderListView()
+                      : this.renderCardsView()
                 }
-              </div>`
+                ${
+                  this.effectiveView === 'canvas'
+                    ? nothing
+                    : html`<div class="content-bounds ${this.pageBoxClass}">
+                        <discovered-agents-panel
+                          hideExtensions
+                        ></discovered-agents-panel>
+                        ${
+                          this.featureFlags.copilot_seat_activity === true
+                            ? html`<copilot-activity-panel
+                                enabled
+                                inventory
+                              ></copilot-activity-panel>`
+                            : nothing
+                        }
+                      </div>`
+                }
+              `
         }
       </div>
     `;

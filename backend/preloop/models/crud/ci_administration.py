@@ -382,6 +382,24 @@ class CRUDCiAdministration:
             result.append(self.project_metadata(db, principal=principal))
         return result
 
+    def create_without_key(
+        self, db: Session, *, actor: models.User, payload: CiAdminCreate
+    ) -> CiAdminIdentityRead:
+        """Provision the reviewed identity only. Keys are issued separately."""
+        if payload.expires_at is not None:
+            raise ValueError("An identity has no key expiry")
+        self.preview(db, actor=actor, grant=payload.grant)
+        try:
+            principal = crud_ci_principal.provision_identity(
+                db, actor=actor, name=payload.name, grant=payload.grant
+            )
+            result = self.project_metadata(db, principal=principal)
+            db.commit()
+            return result
+        except Exception:
+            db.rollback()
+            raise
+
     def create(
         self, db: Session, *, actor: models.User, payload: CiAdminCreate
     ) -> CiAdminIssued:

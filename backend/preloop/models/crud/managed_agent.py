@@ -2208,6 +2208,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         owner_username: Optional[str] = None,
         limit: Optional[int] = 20,
         offset: int = 0,
+        page_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         """List managed agents with runtime-session and gateway usage summary.
 
@@ -2281,8 +2282,10 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 )
             )
 
+        if page_ids is not None:
+            base_query = base_query.filter(self.model.id.in_(page_ids))
         stored_ready = _stored_totals_ready(db)
-        total = base_query.count()
+        total = base_query.count() if page_ids is None else len(page_ids)
 
         # Rank with one index-bounded max() per agent, then aggregate only
         # the page's principals. Joining api_usage for every

@@ -272,7 +272,30 @@ const ADD_SPECS: readonly AddSpec[] = [
     phrases: ['add an agent', 'add agent', 'new agent'],
     entry: 'agents',
     link: '/console/agents',
+    allowed: (a) => a.can(['manage_own_agents', 'manage_agents']),
+  },
+  {
+    id: 'agent.onboard',
+    consequence: 'Bring existing agents under management.',
+    label: 'Onboard agents',
+    place: 'Agents',
+    icon: 'laptop',
+    href: '/console/agents?dialog=onboard',
+    phrases: ['onboard agents', 'start discovery'],
+    entry: 'agents',
+    link: '/console/agents',
     allowed: (a) => a.can(['manage_agents']),
+  },
+  {
+    id: 'agent.connect',
+    consequence: 'Connect an app for tools without changing model routing.',
+    label: 'Connect an agent',
+    place: 'Connections',
+    icon: 'plug',
+    href: '/console/agents/connections?dialog=connect',
+    phrases: ['connect an agent', 'connect my app', 'tools only'],
+    entry: 'tools',
+    allowed: () => true,
   },
   {
     id: 'person.invite',
@@ -1454,6 +1477,7 @@ export class ConsoleAddMenu extends LitElement {
   @property({ attribute: false }) launch?: LaunchAction;
   @property({ attribute: false }) actions: AddAction[] = [];
   @state() private _open = false;
+  @state() private _filter = '';
 
   @query('button.add') private _trigger?: HTMLButtonElement;
 
@@ -1496,17 +1520,30 @@ export class ConsoleAddMenu extends LitElement {
       .menu-head b {
         flex: 1;
       }
+      .foot {
+        display: none;
+      }
       @media (max-width: 767px) {
         .add {
           min-height: 44px;
         }
         .menu {
           position: fixed;
-          left: 8px;
-          right: 8px;
-          top: 60px;
+          inset: 0;
           width: auto;
-          max-height: calc(100dvh - 140px);
+          max-height: 100dvh;
+          display: flex;
+          flex-direction: column;
+          border-radius: 0;
+        }
+        .item {
+          flex-shrink: 0;
+        }
+        .foot {
+          display: block;
+          margin-top: auto;
+          min-height: 44px;
+          padding-bottom: env(safe-area-inset-bottom);
         }
       }
     `,
@@ -1520,14 +1557,32 @@ export class ConsoleAddMenu extends LitElement {
     this.dispatchEvent(new Event('refresh-actions'));
     this._open = true;
     await this.updateComplete;
+    if (!this.isConnected || !this._open) return;
     this._items()[0]?.focus();
     document.addEventListener('pointerdown', this._outside, true);
+  }
+
+  protected override updated(): void {
+    if (!this.actions.length) {
+      this.close(false);
+      return;
+    }
+    const url = new URL(location.href);
+    if (
+      url.searchParams.get('menu') !== 'add' ||
+      url.searchParams.has('dialog')
+    )
+      return;
+    url.searchParams.delete('menu');
+    history.replaceState(history.state, '', url);
+    if (!this._open) void this._show();
   }
 
   /** Close the menu; focus returns to Add unless a page was opened. */
   close(restoreFocus = true): void {
     if (!this._open) return;
     this._open = false;
+    this._filter = '';
     document.removeEventListener('pointerdown', this._outside, true);
     if (restoreFocus) this._trigger?.focus();
   }
@@ -1537,7 +1592,7 @@ export class ConsoleAddMenu extends LitElement {
   };
 
   override disconnectedCallback(): void {
-    document.removeEventListener('pointerdown', this._outside, true);
+    this.close(false);
     super.disconnectedCallback();
   }
 
@@ -1557,15 +1612,24 @@ export class ConsoleAddMenu extends LitElement {
     } else if (event.key === 'Home' || event.key === 'End') {
       event.preventDefault();
       items[event.key === 'Home' ? 0 : items.length - 1]?.focus();
-    } else if (event.key.length === 1 && /\S/.test(event.key)) {
-      // Type to jump to a name.
-      const key = event.key.toLocaleLowerCase();
-      const order = [...items.slice(at + 1), ...items.slice(0, at + 1)];
-      order
-        .find((item) =>
-          (item.dataset.label ?? '').toLocaleLowerCase().startsWith(key)
-        )
-        ?.focus();
+    } else if (
+      !event.metaKey &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      (event.key === 'Backspace' ||
+        (event.key.length === 1 && /\S/.test(event.key)))
+    ) {
+      event.preventDefault();
+      this._filter =
+        event.key === 'Backspace'
+          ? this._filter.slice(0, -1)
+          : this._filter + event.key.toLocaleLowerCase();
+      void this.updateComplete.then(() => {
+        (
+          this._items()[0] ??
+          this.renderRoot.querySelector<HTMLElement>('.icon-button')
+        )?.focus();
+      });
     }
   }
 
@@ -1576,6 +1640,9 @@ export class ConsoleAddMenu extends LitElement {
 
   render() {
     if (this.actions.length === 0) return nothing;
+    const matches = this.actions.filter((a) =>
+      a.label.toLocaleLowerCase().includes(this._filter)
+    );
     return html`<button
         class="add"
         type="button"
@@ -1594,7 +1661,9 @@ export class ConsoleAddMenu extends LitElement {
               @keydown=${this._onMenuKeydown}
             >
               <div class="menu-head" role="presentation">
-                <b aria-hidden="true">Add</b>
+                <b aria-live="polite"
+                  >Add ${this._filter ? ' · ' + this._filter : ''}</b
+                >
                 <button
                   class="icon-button"
                   type="button"
@@ -1605,7 +1674,8 @@ export class ConsoleAddMenu extends LitElement {
                   <sl-icon name="x-lg" aria-hidden="true"></sl-icon>
                 </button>
               </div>
-              ${this.actions.map(
+              ${!matches.length ? html`<p role="status">No matches. Use Backspace to clear.</p>` : nothing}
+              ${matches.map(
                 (action) =>
                   html`<button
                     class="item"
@@ -1625,6 +1695,9 @@ export class ConsoleAddMenu extends LitElement {
                     >
                   </button>`
               )}
+              <button class="foot" type="button" @click=${() => this.close()}>
+                Close
+              </button>
             </div>`
           : nothing
       }`;
