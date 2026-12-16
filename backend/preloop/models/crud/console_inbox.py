@@ -15,22 +15,23 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Iterable, Sequence
 from uuid import UUID
 
-from sqlalchemy import Text, and_, cast, func, literal, or_, select
+from sqlalchemy import Text, and_, case, cast, func, literal, or_, select, tuple_
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Query, Session
 
 from preloop.models import models
+from preloop.models.crud import spend_groups
 from preloop.models.crud.approval_request import crud_approval_request
 from preloop.models.crud.attention_dismissal import crud_attention_dismissal
-from preloop.models.models.budget import BudgetPeriod
-from preloop.models.schemas.approval_request import approval_question_context
 from preloop.models.crud.budget import (
     crud_budget_spend,
     get_period_start,
     spend_bucket_for_policy,
 )
 from preloop.models.crud.discovered_extension import crud_discovered_extension
+from preloop.models.models.budget import BudgetPeriod
+from preloop.models.schemas.approval_request import approval_question_context
 
 WAITING = "waiting"
 DECIDED = "decided"
@@ -62,9 +63,6 @@ GROUP_LIMIT = 5000
 FAILURE_WINDOW = timedelta(days=7)
 DECIDED_STATES = ("approved", "declined", "expired", "cancelled")
 URGENCY_PRIORITY = {"now": 0, "today": 0, "whenever": 1}
-# Pending requests expire within hours, so the waiting set stays small; the
-# cap only guards a runaway account. Decided rows page by keyset in SQL.
-WAITING_APPROVAL_CAP = 2000
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
@@ -129,6 +127,9 @@ class InboxAccess:
     view_flows: bool = False
     view_cost: bool = False
     manage_budgets: bool = False
+    private_approvals: bool = True
+    view_owner_consent: bool = False
+    decide_owner_consent: bool = False
 
 
 def _aware(value: datetime | None) -> datetime | None:
@@ -210,43 +211,125 @@ def _team_ids(db: Session, user: models.User) -> list[UUID]:
 def _routed(db: Session, user: models.User) -> Any:
     """The SQL twin of ``crud_chat.eligible_approver`` for a page of requests.
 
-    A workflow naming people or teams routes to them; one naming nobody routes
-    to everyone who may decide. Desktop control goes to every decider other
-    than the person whose desktop it is, checked again by its writer.
+    Escalation adds recipients to a named route only after it has fired.
+    Desktop denial is always available to deciders. Approval additionally
+    requires a valid binding to another member's view.
     """
     workflow = models.ApprovalWorkflow
-    teams = _team_ids(db, user)
-    named_user = workflow.approver_user_ids.contains(
-        cast([user.id], ARRAY(PG_UUID(as_uuid=True)))
-    )
-    no_teams = func.coalesce(func.cardinality(workflow.approver_team_ids), 0) == 0
+    request = models.ApprovalRequest
+    ids = ARRAY(PG_UUID(as_uuid=True))
+    people = cast([user.id], ids)
+    teams = cast(_team_ids(db, user), ids)
     unnamed = and_(
         func.coalesce(func.cardinality(workflow.approver_user_ids), 0) == 0,
-        no_teams,
+        func.coalesce(func.cardinality(workflow.approver_team_ids), 0) == 0,
     )
-    clauses = [unnamed, named_user]
-    if teams:
-        clauses.append(
-            workflow.approver_team_ids.overlap(
-                cast(teams, ARRAY(PG_UUID(as_uuid=True)))
-            )
+    note_owner = workflow.approval_config["note_caller_user_id"].as_string()
+    workflow_route = (
+        select(workflow.id)
+        .where(
+            workflow.account_id == user.account_id,
+            workflow.id == request.approval_workflow_id,
+            or_(
+                request.tool_name != "send_note",
+                note_owner.is_(None),
+                note_owner == str(user.id),
+            ),
+            or_(
+                unnamed,
+                workflow.approver_user_ids.contains(people),
+                workflow.approver_team_ids.overlap(teams),
+                and_(
+                    request.escalation_triggered_at.is_not(None),
+                    or_(
+                        workflow.escalation_user_ids.contains(people),
+                        workflow.escalation_team_ids.overlap(teams),
+                    ),
+                ),
+            ),
         )
-    routed_workflows = select(workflow.id).where(
-        workflow.account_id == user.account_id, or_(*clauses)
+        .exists()
     )
-    request = models.ApprovalRequest
+    return or_(workflow_route, request.tool_name == "desktop_control")
+
+
+def _approval_access(
+    db: Session, user: models.User, access: InboxAccess
+) -> tuple[Any, Any, Any]:
+    """Build the same visibility, decision and requester flags for page and count."""
+    row = models.ApprovalRequest
+    consent = models.OwnerConsent
+    bound = select(consent.id).where(consent.approval_request_id == row.id)
+    owner = bound.where(
+        consent.owner_user_id == user.id, consent.account_id == user.account_id
+    ).exists()
+    private = or_(row.tool_name == "owner_consent", bound.exists())
+    visible = case(
+        (
+            private,
+            and_(
+                owner,
+                literal(access.private_approvals),
+                literal(access.view_owner_consent or access.view_approvals),
+            ),
+        ),
+        else_=literal(access.view_approvals),
+    )
+    routed = case(
+        (
+            private,
+            and_(
+                owner, literal(access.decide_owner_consent or access.decide_approvals)
+            ),
+        ),
+        else_=_routed(db, user) if access.decide_approvals else literal(False),
+    )
+    keys = select(models.ApiKey.id).where(
+        models.ApiKey.user_id == user.id, models.ApiKey.account_id == user.account_id
+    )
+    own_key = and_(row.api_key_id.is_not(None), row.api_key_id.in_(keys))
+    key = vars(user).get("_auth_api_key")
+    digest = vars(user).get("_auth_session_digest")
+    same = (
+        row.requester_session_digest.is_not_distinct_from(digest)
+        if digest
+        else literal(False)
+    )
+    started = (vars(user).get("_auth_context") or {}).get("auth_time")
+    if key is not None:
+        same = row.api_key_id.is_not_distinct_from(key.id)
+        started = key.created_at.replace(tzinfo=UTC).timestamp()
+    legacy = and_(
+        row.api_key_id.is_(None),
+        row.requester_session_digest.is_not_distinct_from(row.UNKNOWN_LEGACY_REQUESTER),
+        row.requested_at >= datetime.fromtimestamp(started, UTC).replace(tzinfo=None)
+        if isinstance(started, (float, int))
+        else literal(True),
+    )
+    # A verified browser session is distinct from a personal API key.
+    # A requester without that separate sign-in can only follow the request.
+    eligible = and_(
+        routed, ~same, ~legacy, literal(True) if digest or key is not None else ~own_key
+    )
+    return visible, eligible, or_(own_key, same)
+
+
+def _desktop_approvable(user: models.User) -> Any:
+    """Match the server-owned desktop view without casting untrusted JSON to UUID."""
+    row = models.ApprovalRequest
+    binding = row.rule_context["desktop_control"]
+    view = models.DesktopView
     return or_(
-        request.approval_workflow_id.in_(routed_workflows),
-        request.tool_name == "desktop_control",
+        row.tool_name != "desktop_control",
+        select(view.id)
+        .where(
+            view.account_id == user.account_id,
+            view.user_id != user.id,
+            cast(view.id, Text) == binding["view_id"].as_string(),
+            cast(view.user_id, Text) == binding["requester_id"].as_string(),
+        )
+        .exists(),
     )
-
-
-def _own(user: models.User) -> Any:
-    """Requests made through one of this person's API keys."""
-    keys = select(models.ApiKey.id).where(models.ApiKey.user_id == user.id)
-    column = models.ApprovalRequest.api_key_id
-    # Guard the NULL: ``NOT (NULL IN ...)`` is NULL and would drop agent calls.
-    return and_(column.is_not(None), column.in_(keys))
 
 
 def _voted(user: models.User) -> Any:
@@ -269,9 +352,9 @@ def _approvals_query(
     search: str | None,
     since: datetime | None,
     now: datetime,
-) -> Query[models.ApprovalRequest] | None:
+) -> tuple[Query[models.ApprovalRequest], Any] | None:
     """Authorized and routed approval rows for one tab, unordered."""
-    if not access.view_approvals:
+    if not (access.view_approvals or access.view_owner_consent) or not user.is_active:
         return None
     model = models.ApprovalRequest
     status = "pending" if state == WAITING else None
@@ -284,24 +367,20 @@ def _approvals_query(
         now=_naive(now) if status else None,
         halt_cutoff=cutoff if status else None,
     )
-    routed = _routed(db, user) if access.decide_approvals else literal(False)
+    visible, routed, requester = _approval_access(db, user, access)
+    query = query.filter(visible)
+    mine = and_(requester, ~routed)
     if state == WAITING:
-        # Routed and not yet voted on by this person, plus their own requests
-        # shown as waiting on others. Never both: no self-approval.
         query = query.filter(
-            or_(
-                and_(
-                    routed, ~_own(user), or_(model.responses.is_(None), ~_voted(user))
-                ),
-                _own(user),
-            )
+            or_(routed, requester),
+            or_(model.responses.is_(None), ~_voted(user)),
         )
     else:
         decided = or_(
             model.status.in_(DECIDED_STATES),
             crud_approval_request._stale_pending(_naive(now), cutoff),
         )
-        query = query.filter(or_(and_(decided, or_(routed, _own(user))), _voted(user)))
+        query = query.filter(or_(and_(decided, or_(routed, requester)), _voted(user)))
         if since is not None:
             query = query.filter(
                 func.coalesce(model.resolved_at, model.requested_at) >= _naive(since)
@@ -310,25 +389,33 @@ def _approvals_query(
         query = query.filter(~_is_question())
     elif kind == "questions":
         query = query.filter(_is_question())
-    return query
+    return query, mine
+
+
+def _approval_vote(vote: dict[str, Any]) -> bool | None:
+    """Read both current decision receipts and older boolean votes."""
+    if vote.get("decision") in ("approved", "declined"):
+        return bool(vote["decision"] == "approved")
+    value = vote.get("approved")
+    return value if isinstance(value, bool) else None
 
 
 def _approval_entry(
     row: models.ApprovalRequest,
     user: models.User,
-    access: InboxAccess,
     *,
+    own: bool,
+    can_approve: bool,
     state: str,
     now: datetime,
 ) -> InboxEntry:
     """Project one request with complete arguments for the decision view."""
     votes = [v for v in (row.responses or []) if isinstance(v, dict)]
     mine = next((v for v in votes if v.get("user_id") == str(user.id)), None)
-    own = bool(
-        row.api_key_id is not None
-        and getattr(row, "_inbox_own", False)  # set by the page reader
-    )
-    asked = approval_question_context(row.tool_name, row.tool_args)
+    from preloop.services.sensitive_data.reference import strip_sealed_original
+
+    arguments, _ = strip_sealed_original(row.tool_args or {})
+    asked = approval_question_context(row.tool_name, arguments)
     question = bool(row.item_kind) or row.tool_name == "ask_user"
     kind = "questions" if question else "approvals"
     expires = _aware(row.expires_at)
@@ -336,7 +423,9 @@ def _approval_entry(
     status = "expired" if expired else row.status
     agent = row.managed_agent_name or "An agent"
     summary = row.summary or f"{agent} asks to run {row.tool_name}"
-    workflow = row.approval_workflow
+    workflow: models.ApprovalWorkflow | None = row.approval_workflow
+    if workflow is not None and workflow.account_id != user.account_id:
+        workflow = None
     rule_context = row.rule_context or {}
     priority = PRIORITY["mine"] if own else PRIORITY[kind]
     if row.urgency in URGENCY_PRIORITY and not own:
@@ -349,7 +438,8 @@ def _approval_entry(
         "agent": agent,
         "tool": row.tool_name,
         "server": row.server_name,
-        "arguments": row.tool_args or {},
+        "arguments": arguments,
+        "can_approve": can_approve,
         "reasoning": row.agent_reasoning,
         "rule": rule_context.get("rule_description")
         or rule_context.get("description")
@@ -364,12 +454,12 @@ def _approval_entry(
             {
                 "user_id": v.get("user_id"),
                 "username": v.get("username"),
-                "approved": v.get("approved"),
-                "at": v.get("at") or v.get("responded_at"),
+                "approved": _approval_vote(v),
+                "at": v.get("timestamp") or v.get("at") or v.get("responded_at"),
             }
             for v in votes
         ],
-        "my_vote": None if mine is None else bool(mine.get("approved")),
+        "my_vote": None if mine is None else _approval_vote(mine),
         "status": status,
         "item_kind": row.item_kind,
         "question": (asked["question"] or row.summary) if question else None,
@@ -389,7 +479,6 @@ def _approval_entry(
     eligible = (
         state == WAITING
         and not own
-        and access.decide_approvals
         and mine is None
         and row.status == "pending"
         and not expired
@@ -412,33 +501,54 @@ def _approval_entry(
     )
 
 
-def _approval_order(state: str) -> tuple[Any, ...]:
-    model = models.ApprovalRequest
-    if state == DECIDED:
-        stamp = func.coalesce(model.resolved_at, model.requested_at)
-        return (stamp.desc(), cast(model.id, Text).asc())
-    return (
-        func.coalesce(model.expires_at, _naive(FAR_FUTURE)).asc(),
-        model.requested_at.asc(),
-        cast(model.id, Text).asc(),
-    )
-
-
 def _approval_rows(
     query: Query[models.ApprovalRequest],
+    mine: Any,
     user: models.User,
     *,
     state: str,
+    after: tuple[Any, ...] | None,
     limit: int,
-) -> list[tuple[models.ApprovalRequest, bool]]:
-    """Read at most ``limit`` rows in tab order with their ownership flag."""
+) -> list[tuple[models.ApprovalRequest, bool, bool]]:
+    """Page by the same composite key used to merge all the Inbox sources."""
+    model = models.ApprovalRequest
+    identifier = func.concat("approval:", cast(model.id, Text))
+    order: tuple[Any, ...]
+    if state == DECIDED:
+        query = _approval_after(query, state, after)
+        order = (
+            func.coalesce(model.resolved_at, model.requested_at).desc(),
+            identifier,
+        )
+    else:
+        priority = case(
+            (mine, PRIORITY["mine"]),
+            (model.urgency == "whenever", URGENCY_PRIORITY["whenever"]),
+            else_=PRIORITY["approvals"],
+        )
+        order = (
+            priority,
+            func.coalesce(model.expires_at, _naive(FAR_FUTURE)),
+            model.requested_at,
+            identifier,
+        )
+        if after is not None:
+            query = query.filter(
+                tuple_(*order)
+                > tuple_(
+                    after[0],
+                    _naive(_from_epoch(after[1])),
+                    _naive(_from_epoch(after[2])),
+                    after[3],
+                )
+            )
     rows = (
-        query.add_columns(_own(user).label("own"))
-        .order_by(*_approval_order(state))
+        query.add_columns(mine.label("mine"), _desktop_approvable(user))
+        .order_by(*order)
         .limit(limit)
         .all()
     )
-    return [(row, bool(own)) for row, own in rows]
+    return [(row, bool(own), bool(approve)) for row, own, approve in rows]
 
 
 # --------------------------------------------------------------------------
@@ -694,6 +804,31 @@ def _limit_entries(
                 fingerprint=f"{'hard' if over_hard else 'soft'}:{start}",
             )
         )
+    # A missing rate survives a period change and cannot be snoozed. A
+    # zero-priced request already has a rate and never enters this list.
+    for gap in spend_groups.unpriced_models(
+        db, account_id=str(user.account_id), start=EPOCH, end=now, limit=None
+    ):
+        alias = gap["model_alias"]
+        entries.append(
+            InboxEntry(
+                id=f"price:{alias}",
+                kind="limits",
+                priority=PRIORITY["limits"],
+                deadline=None,
+                requested=_aware(gap["first_at"]) or now,
+                revision=str(gap["requests"]),
+                eligible=True,
+                title=f"{alias} needs a price",
+                detail="Review unpriced requests",
+                evidence={
+                    "price_gap": True,
+                    "model": alias,
+                    "requests": gap["requests"],
+                    "ai_model_id": gap["ai_model_id"],
+                },
+            )
+        )
     return entries
 
 
@@ -800,12 +935,18 @@ def read_page(
             now=moment,
         )
         if query is not None:
-            query = _approval_after(query, state, after)
-            read = limit + 1 if state == DECIDED else WAITING_APPROVAL_CAP
-            for row, own in _approval_rows(query, user, state=state, limit=read):
-                row._inbox_own = own  # type: ignore[attr-defined]
+            for row, own, can_approve in _approval_rows(
+                *query, user, state=state, after=after, limit=limit + 1
+            ):
                 candidates.append(
-                    _approval_entry(row, user, access, state=state, now=moment)
+                    _approval_entry(
+                        row,
+                        user,
+                        own=own,
+                        can_approve=can_approve,
+                        state=state,
+                        now=moment,
+                    )
                 )
     if state == WAITING and kind not in ("approvals", "questions"):
         candidates.extend(
@@ -825,7 +966,7 @@ def _approval_after(
     state: str,
     after: tuple[Any, ...] | None,
 ) -> Query[models.ApprovalRequest]:
-    """Apply the decided tab's keyset; waiting rows are filtered in memory."""
+    """Apply the decided tab's reverse chronological keyset."""
     if after is None or state != DECIDED:
         return query
     model = models.ApprovalRequest
@@ -870,10 +1011,11 @@ def read_counts(
     mine = 0
     if waiting_query is not None:
         model = models.ApprovalRequest
+        approvals, mine_flag = waiting_query
         rows = (
-            waiting_query.with_entities(
+            approvals.with_entities(
                 _is_question().label("question"),
-                _own(user).label("own"),
+                mine_flag.label("own"),
                 func.count(model.id),
             )
             .group_by("question", "own")
@@ -896,7 +1038,8 @@ def read_counts(
         )
         if decided_query is not None:
             decided = int(
-                decided_query.with_entities(func.count(models.ApprovalRequest.id))
+                decided_query[0]
+                .with_entities(func.count(models.ApprovalRequest.id))
                 .order_by(None)
                 .scalar()
                 or 0

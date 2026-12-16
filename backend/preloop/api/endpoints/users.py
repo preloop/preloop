@@ -6,20 +6,11 @@ from typing import Annotated, Any, List, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from preloop.api.auth.identity import require_session_profile_edit
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from preloop.api.auth.identity import require_session_profile_edit
 from preloop.api.auth.jwt import get_current_active_user
-from preloop.schemas.user import (
-    AdminUserCreate,
-    UserListResponse,
-    UserPasswordUpdate,
-    AdminUserResponse,
-    UserSummary,
-    AdminUserUpdate,
-    MemberMachineCredential,
-)
 from preloop.models import models
 from preloop.models.crud import crud_account, crud_person, crud_user
 from preloop.models.crud.identity_directory import (
@@ -27,18 +18,27 @@ from preloop.models.crud.identity_directory import (
     identity_directory,
 )
 from preloop.models.crud.person import IdentityConflictError, IdentityUnavailableError
-
-from preloop.services.multiuser import email_exists
 from preloop.models.db.session import get_db_session
-from preloop.utils.permissions import require_permission
+from preloop.schemas.user import (
+    AdminUserCreate,
+    AdminUserResponse,
+    AdminUserUpdate,
+    MemberMachineCredential,
+    UserListResponse,
+    UserPasswordUpdate,
+    UserSummary,
+)
+from preloop.services import multiuser
 from preloop.services.membership_lifecycle import (
     offboard_membership,
     reactivate_membership,
 )
-from preloop.services import multiuser
-
-from preloop.services.multiuser import enforce_seat_available
-from preloop.services.multiuser import ensure_can_remove_member
+from preloop.services.multiuser import (
+    email_exists,
+    enforce_seat_available,
+    ensure_can_remove_member,
+)
+from preloop.utils.permissions import require_permission
 
 User = models.User
 
@@ -467,6 +467,7 @@ def list_people(
     team_id: UUID | None = None,
     tool_set_id: UUID | None = None,
     role: str | None = None,
+    descending: bool = False,
     cursor: str | None = None,
     limit: int = 50,
 ) -> Any:
@@ -482,6 +483,7 @@ def list_people(
         team_id: Members of, or invitations planned for, this team.
         tool_set_id: Members assigned, or invitations planned with, this set.
         role: ``admin``, ``member`` or ``approver``.
+        descending: List names in reverse alphabetical order.
         cursor: ``next_cursor`` of the previous page.
         limit: Page size, at most 200.
 
@@ -516,6 +518,7 @@ def list_people(
             db,
             account_id=current_user.account_id,
             flt=flt,
+            descending=descending,
             cursor=cursor,
             limit=limit,
             now=now,

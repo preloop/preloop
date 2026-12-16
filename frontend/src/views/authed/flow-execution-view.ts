@@ -1728,255 +1728,21 @@ export class FlowExecutionView extends LitElement {
   @state() private canViewSessions = false;
   /** Whether the viewer may edit flows, which "Publish again" requires. */
   @state() private canEditFlows = false;
-  @state() private retryAllowed = () => false;
-  private recoveryAllowed = () => false;
+  @state() private canEditTrackers = false;
 
-  private canViewCost = false;
-  private accessReady?: Promise<void>;
-  private access?: AbortController;
-  private detailRead?: AbortController;
-  private initialGatewayRead?: AbortSignal;
-  private usageRevision = 0;
-  private awaitingUsage = false;
-  private treeRevision = 0;
-
-  private get showCost(): boolean {
-    return (
-      this.canViewCost && !!this.execution && !this.execution.cost_withheld
-    );
-  }
-
-  private projectEvent<T extends FlowExecutionUpdate | FlowGatewayEvent>(
-    event: T,
-    usage = this.usageRevision
-  ): T {
-    if (usage !== this.usageRevision) return visibleEvent(event, false, true);
-    return visibleEvent(event, this.showCost, this.tokensWithheld);
-  }
-
-  private visibleLogs(
-    logs: FlowExecutionUpdate[],
-    usage = this.usageRevision
-  ): FlowExecutionUpdate[] {
-    return this.showCost && usage === this.usageRevision
-      ? logs
-      : logs.map((event) => this.projectEvent(event, usage));
-  }
-
-  private withholdUsage(tokensWithheld = true): void {
-    if (!this.execution) return;
-    this.awaitingUsage = false;
-    this.setExecution(
-      { ...this.execution, cost_withheld: true },
-      tokensWithheld
-    );
-  }
-
-  private onTreeRestriction(
-    event: CustomEvent<{
-      executionId: string;
-      flowId: string;
-      tokensWithheld: boolean;
-    }>
-  ): void {
-    const { executionId, flowId, tokensWithheld } = event.detail;
-    if (
-      !this.awaitingUsage &&
-      this.executionId === executionId &&
-      this.execution?.flow_id === flowId
-    )
-      this.withholdUsage(tokensWithheld);
-  }
-
-  /** Only a detail read started under new permissions can replace a refusal. */
-  private acceptDetail(row: FlowExecution): void {
-    if (this.awaitingUsage) {
-      this.tokensWithheld = false;
-      this.treeRevision = this.usageRevision;
-    }
-    this.setExecution(row);
-    this.awaitingUsage = false;
-  }
-
-  private setExecution(
-    row: FlowExecution,
-    tokensWithheld = !!row.cost_withheld &&
-      !Number.isFinite(row.total_tokens) &&
-      !Number.isFinite(row.token_usage?.total_tokens)
-  ): void {
-    if (!sameUsage(this.execution, row)) this.measuredZeroTokens = undefined;
-    // Test the actual reply before applying the local cost-only projection.
-    // An older reply must not undo a refusal for the current run.
-    this.tokensWithheld ||= tokensWithheld;
-    if (this.tokensWithheld)
-      row = {
-        ...row,
-        total_tokens: undefined,
-        token_usage: null,
-        resume_totals: null,
-      };
-    this.execution = visibleExecution(
-      row,
-      this.canViewCost && (this.awaitingUsage || !this.execution?.cost_withheld)
-    );
-    // A replacement row starts a new set of figures. Keep the existing
-    // precedence of current gateway calls for authorized live runs.
-    if (this.awaitingUsage || !this.showCost || !this.hasGatewayUsageEvents()) {
-      this.tokenUsage = row.token_usage ?? null;
-      this.totalTokens = row.total_tokens ?? this.tokenUsage?.total_tokens ?? 0;
-      this.budgetUsed = this.execution.estimated_cost ?? 0;
-      this.hasPricing = this.budgetUsed > 0;
-    }
-    if (!this.showCost) {
-      this.measuredZeroTokens = undefined;
-      this.logs = this.visibleLogs(this.logs);
-      this.logBuffer = this.visibleLogs(this.logBuffer);
-      this.gatewayEvents = this.gatewayEvents.map((event) =>
-        this.projectEvent(event)
-      );
-      this.transcriptEvents = this.transcriptEvents.map((event) =>
-        this.projectEvent(event)
-      );
-    }
-  }
-
-  private readonly withdrawAccess = (): void => {
-    this.access?.abort();
-    this.canViewCost = this.canViewSessions = this.canEditFlows = false;
-    this.invalidateExecutionRequests();
-    this.unsubscribe?.();
-    this.unsubscribe = undefined;
-    this.unsubscribeState?.();
-    this.unsubscribeState = undefined;
-    this.wsConnected = this.isLoading = false;
-    this.loadingError = 'Your access changed.';
-  };
-
-  private applyPermissions(permissions: UserPermissions): void {
-    this.retryAllowed = bindRetryAccess(permissions);
-    this.canViewCost = canReadCost(permissions);
-    this.canViewSessions =
-      permissions !== undefined &&
-      hasPermission(permissions, 'view_runtime_sessions');
-    this.canEditFlows =
-      permissions !== undefined && hasPermission(permissions, 'edit_flows');
-  }
-
-  private renewUsage(): void {
-    this.usageRevision++;
-    // Keep the live run, selection and controls. A new read will tell us
-    // whether the server still supplies counts without money.
-    this.withholdUsage();
-    this.awaitingUsage = true;
-    if (!this.execution || this.isLoading) {
-      // Supersede an initial read without ever painting its response.
-      this.detailRead?.abort();
-      this.requestUpdate('executionId', undefined);
-      return;
-    }
-    this.metadataRefreshRunning = false;
-    this.scheduleMetadataRefresh();
-  }
-
-  private async resolveAccess(signal: AbortSignal): Promise<void> {
-    const login = getConsoleReaderIdentity();
-    const session = await consoleSessionReady();
-    if (signal.aborted) return;
-    let permissions = await executionPermissions();
-    if (signal.aborted) return;
-    const initial = currentUserProfile();
-    if (
-      currentConsoleSession()?.cache !== session?.cache ||
-      (!session &&
-        permissions !== undefined &&
-        (!initial?.account_id ||
-          !matchesConsoleReader(initial) ||
-          permissions !== (initial.permissions ?? null))) ||
-      !hasPermission(permissions, 'view_flows')
-    ) {
-      this.withdrawAccess();
-      return;
-    }
-    this.applyPermissions(permissions);
-
-    // Classic can boot without the choice service. Bind to the accepted
-    // profile even when the shell has no cache to dispose.
-    const scope = session?.cache.scope;
-    const member = scope?.effectivePerson ?? initial?.id;
-    const account = scope?.account ?? initial?.account_id;
-    const person = scope?.person ?? initial?.person_id ?? member;
-    const readable = (profile: UserProfile): boolean =>
-      matchesConsoleReader(profile) &&
-      !!account &&
-      profile.id === member &&
-      profile.account_id === account &&
-      (profile.person_id ?? profile.id) === person &&
-      (!Array.isArray(permissions) || profile.permissions != null) &&
-      hasPermission(profile.permissions, 'view_flows');
-    let cache = session?.cache;
-    // Login storage can change before its event, and a profile can narrow
-    // access before the frame publishes its replacement cache.
-    this.recoveryAllowed = () => {
-      const frame = currentConsoleSession();
-      const profile = currentUserProfile();
-      return (
-        !signal.aborted &&
-        !!login &&
-        login === getConsoleReaderIdentity() &&
-        !!member &&
-        !!account &&
-        frame?.cache === cache &&
-        frame?.enabled === session?.enabled &&
-        (!frame ||
-          (hasPermission(frame.permissions, 'view_flows') &&
-            hasPermission(frame.permissions, 'edit_flows'))) &&
-        (!profile ||
-          (readable(profile) &&
-            hasPermission(profile.permissions, 'edit_flows')))
-      );
-    };
-    const reconcile = (profile: UserProfile): void => {
-      if (!readable(profile)) {
-        this.withdrawAccess();
-        return;
-      }
-      const allowed = this.canViewCost;
-      permissions = profile.permissions ?? null;
-      this.applyPermissions(permissions);
-      if (allowed !== this.canViewCost) this.renewUsage();
-    };
-    // A scoped frame reconciles profile reads itself. Wait for the shell to
-    // adopt the new permissions before granting access to that reader.
-    const stopProfile = onUserProfileRead((profile) => {
-      if (!session) reconcile(profile);
-      this.recheckRunAction();
-    });
-    // The shell disposes the old cache just before publishing its successor.
-    // Only follow an access revision verified for the same reader and scope.
-    const replaced = (): void => {
-      this.dismissRunAction();
-      const profile = currentUserProfile();
-      if (!profile?.id || !profile.account_id) {
-        this.withdrawAccess();
-        return;
-      }
-      queueMicrotask(() => {
-        if (signal.aborted) return;
-        const next = currentConsoleSession();
-        if (
-          !next ||
-          next.cache.scope.scope !== scope?.scope ||
-          next.enabled !== session?.enabled ||
-          !matchesConsoleReader(profile) ||
-          JSON.stringify(next.permissions?.slice().sort()) !==
-            JSON.stringify(profile.permissions?.slice().sort())
-        ) {
-          this.withdrawAccess();
-          return;
-        }
-        cache = next.cache;
-        reconcile(profile);
-        if (!signal.aborted) unbind = next.cache.onDispose(replaced);
+  connectedCallback() {
+    super.connectedCallback();
+    void getUserProfile()
+      .then((profile) => {
+        this.canViewSessions =
+          !!profile &&
+          hasPermission(profile.permissions, 'view_runtime_sessions');
+        this.canEditFlows = hasPermission(profile?.permissions, 'edit_flows');
+        this.canEditTrackers =
+          !!profile && hasPermission(profile.permissions, 'edit_trackers');
+      })
+      .catch(() => {
+        this.canEditFlows = false;
       });
     };
     let unbind = session?.cache.onDispose(replaced);
@@ -5570,7 +5336,8 @@ ${execution.resolved_input_prompt}</pre>
       (!this.executionId ||
         this.isLoading ||
         this.loadingError ||
-        !this.execution)
+        !this.execution ||
+        (!this.runCaseError && this.runCase?.id !== this.execution.id))
     ) {
       const missing = !this.isLoading && !!this.executionId && !this.execution;
       const hidden =
@@ -5905,6 +5672,7 @@ ${execution.resolved_input_prompt}</pre>
     try {
       read = readRunCase(id, controller.signal);
     } catch {
+      this.runCaseError = true;
       return;
     }
     if (read.hit && read.hit.value.id === id) this.runCase = read.hit.value;
@@ -5913,6 +5681,12 @@ ${execution.resolved_input_prompt}</pre>
         if (controller.signal.aborted || this.execution?.id !== id) return;
         this.runCase = value;
         this.runCaseError = false;
+        const url = new URL(location.href);
+        if (url.searchParams.get('step') === 'repair' && value.can_retry) {
+          this.repairOpen = true;
+          url.searchParams.delete('step');
+          history.replaceState(history.state, '', url);
+        }
       },
       () => {
         if (!controller.signal.aborted) this.runCaseError = true;
@@ -6051,6 +5825,28 @@ ${execution.resolved_input_prompt}</pre>
     ];
   }
 
+  /** Hand only the selected object IDs and a local return address to consent. */
+  private trackerRepairHref(execution: FlowExecution): string {
+    const target = consoleHref('/console/trackers');
+    const tracker = execution.trigger_event_details?.tracker_id;
+    const project = execution.trigger_event_details?.project_id;
+    if (!this.canEditTrackers || typeof tracker !== 'string' || !tracker)
+      return target;
+    const back = new URL(
+      '/console/runs/' + encodeURIComponent(execution.id),
+      location.origin
+    );
+    back.searchParams.set('step', 'repair');
+    back.searchParams.set('tab', this.activeTab);
+    const params = new URLSearchParams({ dialog: 'connect', edit: tracker });
+    if (typeof project === 'string' && project) {
+      params.set('project', project);
+      back.searchParams.set('project', project);
+    }
+    params.set('returnTo', back.pathname + back.search);
+    return target + '?' + params;
+  }
+
   private renderRepairDialog(execution: FlowExecution, errorLine: string) {
     const flowHref = consoleHref(
       `/console/flows/${execution.flow_id}?edit=true`
@@ -6069,7 +5865,7 @@ ${execution.resolved_input_prompt}</pre>
         another comment.
       </p>
       <div class="case-repair-links">
-        <a href=${consoleHref('/console/trackers')}>Reconnect a tracker</a>
+        <a href=${this.trackerRepairHref(execution)}>Reconnect a tracker</a>
         <a href=${consoleHref('/console/rules')}>Edit rules</a>
         ${
           this.canEditFlows
@@ -6136,14 +5932,14 @@ ${execution.resolved_input_prompt}</pre>
     ];
     const subjectUrl = executionSubjectUrl(execution);
     const failed = ['FAILED', 'TIMEOUT'].includes(execution.status);
-    const canRetry = data ? data.can_retry : canRetryExecution(execution);
+    const canRetry = data?.can_retry === true;
     const copyLink = () =>
       this.copyToClipboard(
         location.origin + consoleHref(`/console/runs/${execution.id}`),
         'Link copied'
       );
     const primary =
-      running && (data ? data.can_stop : true)
+      running && data?.can_stop
         ? html`<sl-button
             slot="actions"
             size="small"

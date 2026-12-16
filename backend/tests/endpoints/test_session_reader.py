@@ -64,6 +64,35 @@ def test_live_first_snapshot_and_control(
     assert client.post(QUERY, json={"filters": filters}).json()["total"] == 0
 
 
+def test_filtered_search_ranks_only_matching_sessions(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Apply activity and control eligibility before the search page limit."""
+    agent, _ = _setup_controllable_agent(
+        client, db_session, test_user, session_source_id="example-control"
+    )
+    admitted = crud_runtime_session.get(db_session, agent.runtime_session_id)
+    assert admitted is not None
+    admitted.last_activity_at = datetime.now(UTC) - timedelta(minutes=1)
+    admitted.title = "Example match"
+    quiet = _session(db_session, test_user, ago=timedelta(days=2), prompt=None)
+    quiet.title = "Example match"
+    recent = _session(db_session, test_user, prompt=None)
+    recent.title = "Example match"
+    db_session.commit()
+
+    for filters, first_id, total in (
+        ({"state": "live"}, recent.id, 2),
+        ({"state": "idle"}, quiet.id, 1),
+        ({"can_continue": True}, admitted.id, 1),
+    ):
+        query = {"query": "match", "limit": 1, "filters": filters}
+        page = client.post(QUERY, json=query).json()
+        count = client.post(QUERY, json={**query, "count_only": True}).json()
+        assert count["total"] == page["total"] == total
+        assert [row["id"] for row in page["items"]] == [str(first_id)]
+
+
 def test_filter_only_view(client: TestClient) -> None:
     """A blank question needs a meaningful, versioned definition."""
     data = {"name": "Live", "query": ""}

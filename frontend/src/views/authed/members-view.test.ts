@@ -146,6 +146,9 @@ describe('members-view', () => {
       q: 'ja',
       state: 'pending',
       role: 'approver',
+      descending: 'true',
+      team_id: 'team',
+      tool_set_id: 'set',
     });
     const signal = new AbortController().signal;
     const first = await source.page('abc', 50, signal);
@@ -159,6 +162,9 @@ describe('members-view', () => {
       expect(url.searchParams.get('q')).to.equal('ja');
       expect(url.searchParams.get('state')).to.equal('pending');
       expect(url.searchParams.get('role')).to.equal('approver');
+      expect(url.searchParams.get('descending')).to.equal('true');
+      expect(url.searchParams.get('team_id')).to.equal('team');
+      expect(url.searchParams.get('tool_set_id')).to.equal('set');
     }
     localStorage.removeItem('accessToken');
   });
@@ -350,6 +356,33 @@ describe('members-view', () => {
     )!;
     expect(search.getBoundingClientRect().height).to.be.at.least(44);
     localStorage.removeItem('accessToken');
+  });
+
+  it('opens the full controls and restores the combined directory on Back', async () => {
+    sinon.stub(window, 'fetch').callsFake(async () => new Response('{}'));
+    setNewConsoleForTest(true);
+    try {
+      for (const tag of [
+        'user-management-view',
+        'invitation-management-view',
+      ]) {
+        history.replaceState({}, '', '/console/people');
+        const host = await fixture<LitElement & { onAfterEnter(): void }>(
+          `<${tag}></${tag}>`
+        );
+        history.replaceState({}, '', '/console/people?classic=1');
+        host.onAfterEnter();
+        await host.updateComplete;
+        expect(host.shadowRoot!.querySelector('members-view')).to.equal(null);
+        history.replaceState({}, '', '/console/people?dialog=invite');
+        host.onAfterEnter();
+        await host.updateComplete;
+        expect(host.shadowRoot!.querySelector('members-view')).to.exist;
+        host.remove();
+      }
+    } finally {
+      resetConsolePreferencesForTest();
+    }
   });
 
   it('replaces the old lists only in the new console', async () => {

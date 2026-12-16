@@ -1,5 +1,6 @@
 import { isNewConsole } from '../../../utils/console-preferences';
 import '../members-view';
+import { keyed } from 'lit/directives/keyed.js';
 import { consoleHref } from '../../../console-route-aliases';
 import '../../../components/preloop-invite-dialog';
 import './invitation-management-view';
@@ -297,51 +298,76 @@ export class UserManagementView extends LitElement {
   @state()
   private subaccounts: Subaccount[] = [];
 
-  private async loadDirectory(
-    featuresResponse?: FeaturesResponse
-  ): Promise<void> {
-    const generation = this.editPermissions.generation;
-    this.featureEnabled =
-      !featuresResponse || !!featuresResponse.features?.user_management;
-    this.advancedRolesEnabled = featuresResponse?.features?.rbac === true;
-    if (!this.featureEnabled || !this.editPermissions.allows('view_users')) {
-      if (this.rolesLink) this.featureEnabled = false;
-      if (!this.editPermissions.loaded)
-        this.error = 'Could not verify access to users.';
-      this.isLoading = false;
-      return;
-    }
+  private get combinedDirectory(): boolean {
+    const params = new URLSearchParams(location.search);
+    return (
+      isNewConsole() && params.get('classic') !== '1' && !params.has('user')
+    );
+  }
+
+  private directoryLocation = '';
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    this.directoryLocation = '';
+    this.onAfterEnter();
+  }
+
+  /** Back and same-page actions reuse this route host. */
+  onAfterEnter(): void {
+    const next = location.pathname + location.search;
     if (
-      featuresResponse &&
-      hasCapability(featuresResponse.features, 'account_hierarchy')
-    ) {
-      // Loaded on demand, so the gated hierarchy code stays out of this
-      // chunk where the capability is off.
-      void import('../hierarchy/subaccount-access-dialog')
-        .then((module) =>
-          this.editPermissions.current(generation)
-            ? module.subaccountsOfCurrentAccount()
-            : []
-        )
-        .then((subaccounts) => {
-          if (this.editPermissions.current(generation))
-            this.subaccounts = subaccounts;
-        })
-        .catch(() => undefined);
+      this.directoryLocation === next ||
+      (this.directoryLocation && !isNewConsole())
+    )
+      return;
+    this.directoryLocation = next;
+    this.requestUpdate();
+    if (!this.combinedDirectory) void this.loadClassic();
+  }
+
+  private async loadClassic(): Promise<void> {
+    try {
+      const featuresResponse = await getFeatures();
+      if (!featuresResponse.features?.['user_management']) {
+        this.featureEnabled = false;
+        this.isLoading = false;
+        return;
+      }
+      this.advancedRolesEnabled = featuresResponse.features?.['rbac'] === true;
+      if (hasCapability(featuresResponse.features, 'account_hierarchy')) {
+        // Loaded on demand, so the gated hierarchy code stays out of this
+        // chunk where the capability is off.
+        void import('../hierarchy/subaccount-access-dialog')
+          .then((module) => module.subaccountsOfCurrentAccount())
+          .then((subaccounts) => (this.subaccounts = subaccounts))
+          .catch(() => undefined);
+      }
+    } catch {
+      // If features endpoint fails, proceed optimistically
     }
     await Promise.all([
       this.fetchUsers(),
       this.advancedRolesEnabled ? this.fetchRoles() : Promise.resolve(),
     ]);
-    // The existing disclosure follows the entire members table.
-    if (this.rolesLink && this.advancedRolesEnabled) {
-      await this.updateComplete;
-      if (!this.editPermissions.current(generation)) return;
-      this.renderRoot
-        .querySelector('details.people-options[open]')
-        ?.scrollIntoView({
-          block: 'nearest',
-        });
+    if (this.isConnected && this.advancedRolesEnabled && isNewConsole()) {
+      const id = new URLSearchParams(location.search).get('roleFor');
+      const target = this.users.find((user) => user.id === id);
+      if (target) await this.openRoleModal(target);
+    }
+  }
+
+  async fetchUsers() {
+    this.isLoading = true;
+    this.error = null;
+    try {
+      const response = await getUsers();
+      this.users = response.users;
+    } catch (error) {
+      this.error =
+        error instanceof Error ? error.message : 'Failed to fetch users';
+    } finally {
+      this.isLoading = false;
     }
   }
 
@@ -820,7 +846,8 @@ export class UserManagementView extends LitElement {
 
   render() {
     // The new console folds members and invitations into one People list.
-    if (isNewConsole()) return html`<members-view></members-view>`;
+    if (this.combinedDirectory)
+      return keyed(this.directoryLocation, html`<members-view></members-view>`);
     if (this.isLoading) {
       return html`
         <div class="loading">

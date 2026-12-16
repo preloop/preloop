@@ -19,13 +19,21 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, cast
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
+from preloop.api.auth.approval_credentials import (
+    key_has_decision_scope,
+    requester_denial,
+)
+from preloop.api.endpoints.approval_requests import (
+    _check_approval_permission,
+    _require_approval_permission,
+)
 from preloop.api.managed_credentials import is_managed_execution_credential
 from preloop.models.crud import crud_account, crud_work_case
 from preloop.models.crud.work_case import DECISION_EVIDENCE_VERSION, RECORD_LIMIT
@@ -156,6 +164,7 @@ class ApprovalCase(BaseModel):
     routing: ApprovalRouting
     my_decision: Optional[str] = None
     can_decide: bool = False
+    can_approve: bool = False
     cannot_decide_reason: Optional[str] = None
     receipt: ApprovalReceipt
     own_refusal: bool = False
@@ -326,6 +335,7 @@ def _record(
 
 def _rule_facts(row: Any) -> ApprovalRuleFacts:
     """Prefer the frozen snapshot; fall back to the stored context, else missing."""
+    source: Literal["snapshot", "current"]
     evidence = row.decision_evidence
     if (
         isinstance(evidence, dict)
@@ -377,14 +387,37 @@ def _cannot_decide(db: Session, user: User, row: Any) -> Optional[str]:
         return "This request is already decided."
     if row.decided_by_ai:
         return "This request was decided automatically."
-    if not _may(db, user, "decide_approvals"):
+    expiry = _aware(row.expires_at)
+    if expiry is not None and expiry <= datetime.now(timezone.utc):
+        return "This request has expired."
+    key = vars(user).get("_auth_api_key")
+    if key is not None and not key_has_decision_scope(key):
+        return "This key cannot decide approvals."
+    denied = requester_denial(user, row)
+    if denied is not None:
+        return denied[1]
+    try:
+        _check_approval_permission(
+            "decide_approvals", request_id=row.id, current_user=user, db=db
+        )
+    except HTTPException as error:
+        if error.status_code != 403:
+            raise
         return "Only routed approvers can decide."
+    from preloop.models.crud import owner_consent
+
+    if row.tool_name == "owner_consent" or owner_consent.has_binding(
+        db, approval_id=row.id
+    ):
+        return None  # The private binding was checked before projecting the case.
+    if row.tool_name == "desktop_control":
+        return None  # Any decider may refuse. Approval also needs the view binding.
     if not crud_chat.eligible_approver(db, user, row.id):
         return "Only routed approvers can decide."
-    if row.api_key_id is not None and vars(user).get("_auth_api_key") is not None:
-        key = vars(user)["_auth_api_key"]
-        if str(getattr(key, "id", "")) == str(row.api_key_id):
-            return "The sign-in that raised this request cannot decide it."
+    if row.tool_name == "send_note":
+        bound = (row.approval_workflow.approval_config or {}).get("note_caller_user_id")
+        if bound and str(bound) != str(user.id):
+            return "Only the sending agent's human can decide this note."
     return None
 
 
@@ -423,8 +456,24 @@ def _votes(db: Session, user: User, row: Any, visible: Any) -> list[CaseVote]:
     return votes
 
 
+def _check_consent_binding(db: Session, user: User, row: Any) -> None:
+    """Keep private cases and their event lists within the bound membership."""
+    from preloop.models.crud import owner_consent
+
+    if (
+        row.tool_name == "owner_consent"
+        or owner_consent.has_binding(db, approval_id=row.id)
+    ) and (
+        is_managed_execution_credential(user)
+        or not owner_consent.belongs_to_owner(
+            db, approval_id=row.id, account_id=user.account_id, owner_user_id=user.id
+        )
+    ):
+        raise HTTPException(404, "Approval request not found")
+
+
 @router.get("/approval/{request_id}", response_model=ApprovalCase)
-@require_permission("view_approvals")
+@_require_approval_permission("view_approvals")
 def read_approval_case(
     request_id: uuid.UUID,
     current_user: User = Depends(get_current_active_user),
@@ -444,12 +493,12 @@ def read_approval_case(
     Raises:
         HTTPException: 404 when the request is missing or another account's.
     """
-    ensure_permission_in_oss(db, current_user, "view_approvals")
     row = crud_work_case.approval(
         db, account_id=current_user.account_id, request_id=request_id
     )
     if row is None:
         raise HTTPException(status_code=404, detail="Approval request not found")
+    _check_consent_binding(db, current_user, row)
     from preloop.services.approval_attribution import attributed
 
     attributed(db, row)
@@ -461,6 +510,15 @@ def read_approval_case(
     approver_ids = (
         [str(value) for value in (workflow.approver_user_ids or [])] if workflow else []
     )
+    if workflow and row.escalation_triggered_at is not None:
+        approver_ids = list(
+            dict.fromkeys(
+                [
+                    *approver_ids,
+                    *(str(value) for value in workflow.escalation_user_ids or []),
+                ]
+            )
+        )
     people = crud_work_case.users(
         db,
         account_id=current_user.account_id,
@@ -477,6 +535,8 @@ def read_approval_case(
         votes=_votes(db, current_user, row, visible),
     )
     my_decision = next((vote.decision for vote in routing.votes if vote.mine), None)
+    from preloop.models.crud import crud_chat
+
     reason = _cannot_decide(db, current_user, row)
     if reason is None and my_decision is not None:
         reason = "You already voted."
@@ -581,6 +641,11 @@ def read_approval_case(
         routing=routing,
         my_decision=my_decision,
         can_decide=reason is None,
+        can_approve=reason is None
+        and (
+            row.tool_name != "desktop_control"
+            or crud_chat.eligible_approver(db, current_user, row.id)
+        ),
         cannot_decide_reason=reason,
         receipt=_receipt(row),
         own_refusal=row.status == "declined"
@@ -686,9 +751,11 @@ def read_run_case(
         RunAttempt(
             id=str(execution.id),
             status=str(execution.status),
-            started_at=_aware(execution.start_time),
-            ended_at=_aware(execution.end_time),
-            estimated_cost=execution.estimated_cost,
+            started_at=_aware(cast(datetime | None, execution.start_time)),
+            ended_at=_aware(cast(datetime | None, execution.end_time)),
+            estimated_cost=float(execution.estimated_cost)
+            if execution.estimated_cost is not None
+            else None,
             relation="this",
             href=f"/console/runs/{execution.id}",
         )
@@ -701,9 +768,11 @@ def read_run_case(
             RunAttempt(
                 id=str(attempt.id),
                 status=str(attempt.status),
-                started_at=_aware(attempt.start_time),
-                ended_at=_aware(attempt.end_time),
-                estimated_cost=attempt.estimated_cost,
+                started_at=_aware(cast(datetime | None, attempt.start_time)),
+                ended_at=_aware(cast(datetime | None, attempt.end_time)),
+                estimated_cost=float(attempt.estimated_cost)
+                if attempt.estimated_cost is not None
+                else None,
                 relation="retried"
                 if attempt.id == execution.retry_of_execution_id
                 else "retry",
@@ -714,7 +783,7 @@ def read_run_case(
     from preloop.models.crud import crud_review_publication_receipt
 
     receipts = crud_review_publication_receipt.list_for_execution(
-        db, account_id=current_user.account_id, execution_id=execution.id
+        db, account_id=current_user.account_id, execution_id=execution_id
     )
     publications = [
         RunPublication(
@@ -731,7 +800,7 @@ def read_run_case(
         CaseLink(
             kind="flow",
             id=str(flow.id),
-            label=flow.name,
+            label=str(flow.name),
             href=f"/console/flows/{flow.id}",
         )
     ]
@@ -767,12 +836,12 @@ def read_run_case(
         id=str(execution.id),
         status=str(execution.status),
         flow_id=str(flow.id),
-        flow_name=flow.name,
+        flow_name=str(flow.name),
         owner=owner,
         owner_hidden=owner_hidden,
-        started_at=_aware(execution.start_time),
-        ended_at=_aware(execution.end_time),
-        failure_category=execution.failure_category,
+        started_at=_aware(cast(datetime | None, execution.start_time)),
+        ended_at=_aware(cast(datetime | None, execution.end_time)),
+        failure_category=cast(str | None, execution.failure_category),
         attempts=attempts,
         cost=_run_cost(db, rows),
         publications=publications,
@@ -784,7 +853,7 @@ def read_run_case(
             db,
             current_user,
             kind="run",
-            subject_id=execution.id,
+            subject_id=execution_id,
             record_class=CLASS_EVIDENCE,
         ),
     )
@@ -813,13 +882,15 @@ def read_case_record(
             case is missing or hidden from the caller.
     """
     if kind == "approval":
-        if not _may(db, current_user, "view_approvals"):
-            raise HTTPException(status_code=403, detail="Permission denied")
+        _check_approval_permission(
+            "view_approvals", request_id=case_id, current_user=current_user, db=db
+        )
         row = crud_work_case.approval(
             db, account_id=current_user.account_id, request_id=case_id
         )
         if row is None:
             raise HTTPException(status_code=404, detail="Approval request not found")
+        _check_consent_binding(db, current_user, row)
         return _record(
             db,
             current_user,
@@ -840,6 +911,6 @@ def read_case_record(
         db,
         current_user,
         kind="run",
-        subject_id=rows.execution.id,
+        subject_id=case_id,
         record_class=CLASS_EVIDENCE,
     )

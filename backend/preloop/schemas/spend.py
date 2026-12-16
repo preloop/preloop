@@ -112,6 +112,8 @@ class SpendWorkUnit(BaseModel):
     label: str
     href: Optional[str] = None
     cost_href: Optional[str] = None
+    pull_request: Optional[str] = None
+    pull_request_url: Optional[str] = None
     flow_id: Optional[str] = None
     flow_name: Optional[str] = None
     amount: Optional[float] = None

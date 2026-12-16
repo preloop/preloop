@@ -86,6 +86,8 @@ export interface SpendWorkUnit {
   label: string;
   href: string | null;
   cost_href: string | null;
+  pull_request?: string | null;
+  pull_request_url?: string | null;
   flow_id: string | null;
   flow_name: string | null;
   amount: number | null;

@@ -1,9 +1,5 @@
-import {
-  currentConsoleSession,
-  publishInboxAdvisories,
-  inboxTotal,
-} from '../../console-session';
 import { isNewConsole } from '../../utils/console-preferences';
+import '../../components/inbox-needs-you';
 import { isHistoryUnavailable } from '../../utils/history-window';
 import {
   canReadModelSpend,
@@ -574,6 +570,7 @@ const FLEET_MAP_SOURCE_PERMISSIONS = [
 export class DashboardView extends AuthedElement {
   private readonly accessibilityStatus = new ConsoleStatus(this);
   @state() private loading = true;
+  @state() private inboxReady = false;
   @state() private fetchingGatewaySummary = true;
   /**
    * A range change refetches the summary with the old one still on screen.
@@ -1013,6 +1010,25 @@ export class DashboardView extends AuthedElement {
         font-size: var(--console-text-meta);
         gap: var(--sl-spacing-x-small);
       }
+      .gateway-header-meta .key-count {
+        min-inline-size: 16ch;
+        text-align: end;
+      }
+      .overview-grid .preparing {
+        display: grid;
+        gap: var(--sl-spacing-medium);
+        padding: var(--sl-spacing-large);
+        background: var(--console-surface);
+        border-radius: var(--sl-border-radius-large);
+      }
+      .with-inbox .gateway-card::part(body) {
+        min-block-size: 7rem;
+        box-sizing: border-box;
+      }
+      .with-inbox .side-stack > .preparing {
+        min-block-size: 14rem;
+        box-sizing: border-box;
+      }
       .gateway-header-meta > span + span::before {
         content: '· ';
       }
@@ -1174,6 +1190,7 @@ export class DashboardView extends AuthedElement {
         gap: var(--sl-spacing-small);
       }
       .updated-at {
+        min-inline-size: 15ch;
         color: var(--console-meta-color);
         font-size: var(--sl-font-size-small);
         font-weight: var(--sl-font-weight-normal);
@@ -5138,11 +5155,13 @@ export class DashboardView extends AuthedElement {
             <span>${this.gatewayRangeLabel}</span>
             ${
               this.apiKeysCount !== null
-                ? html`<span
+                ? html`<span class=${isNewConsole() ? 'key-count' : ''}
                     >${this.formatNumber(this.apiKeysCount)} active API
                     key${this.apiKeysCount === 1 ? '' : 's'}</span
                   >`
-                : nothing
+                : isNewConsole() && this.fetchingMCPAndTools
+                  ? html`<sl-skeleton class="key-count"></sl-skeleton>`
+                  : nothing
             }
             <a href="/console/settings/api-keys" class="header-action-link"
               >Manage keys</a
@@ -5836,6 +5855,12 @@ export class DashboardView extends AuthedElement {
     `;
   }
 
+  private pendingSection() {
+    return html`<div class="preparing" aria-hidden="true">
+      ${Array.from({ length: 5 }, () => html`<sl-skeleton></sl-skeleton>`)}
+    </div>`;
+  }
+
   render() {
     if (this.showWelcomeCard) {
       return html`
@@ -5843,7 +5868,8 @@ export class DashboardView extends AuthedElement {
           class="extra-wide"
           style="margin-top: var(--sl-spacing-large); display: flex; flex-direction: column; min-height: 80vh;"
         >
-          ${this.renderAttentionLink()} ${this.renderWelcomeCard()}
+          ${isNewConsole() ? html`<inbox-needs-you></inbox-needs-you>` : this.renderAttentionLink()}
+          ${this.renderWelcomeCard()}
         </div>
         <preloop-invite-dialog
           ?open=${this.isInviteDialogOpen}
@@ -5854,11 +5880,11 @@ export class DashboardView extends AuthedElement {
       `;
     }
 
-    const nextSteps = this.nextStepsView;
+    const modern = isNewConsole();
     return html`
       <view-header headerText="Overview" width="extra-wide">
         <span slot="meta" class="header-meta">
-          ${this.attentionItems.length ? nothing : this.renderAttentionLink()}
+          ${isNewConsole() || this.attentionItems.length ? nothing : this.renderAttentionLink()}
           ${
             this.canOpenFleetMap
               ? html`<fleet-map-launcher
@@ -5885,54 +5911,91 @@ export class DashboardView extends AuthedElement {
             ? html`<sl-alert variant="danger" open>${this.error}</sl-alert>`
             : nothing
         }
-        ${this.renderAttentionStrip()} ${this.renderWelcomeCard()}
+        ${
+          modern
+            ? html`<inbox-needs-you
+                @inbox-ready=${() => {
+                  this.inboxReady = true;
+                }}
+              ></inbox-needs-you>`
+            : this.renderAttentionStrip()
+        }
+        ${this.renderWelcomeCard()}
       </div>
 
-      <div class="overview-grid extra-wide">
-        <div class="main-stack">
-          <div class="slot slot-gateway">${this.renderGatewayCard()}</div>
-          <div class="slot slot-inventory">${this.renderInventoryCard()}</div>
-          <div class="slot slot-fleet">
-            ${this.renderFleetActivity()}${this.renderAuditTrail()}
-          </div>
-        </div>
-        <div class="side-stack">
-          ${
-            nextSteps
-              ? html`<div
-                  class="slot slot-next ${
-                    nextSteps.collapsed.some(
-                      (step) => step.kind === 'fix' && isOpenStep(step)
-                    )
-                      ? 'has-fix'
-                      : ''
-                  }"
-                >
-                  ${this.renderNextStepsCard(nextSteps)}
-                </div>`
-              : nothing
-          }
-          <div class="slot slot-usage">${this.renderUsageCard()}</div>
-          <div class="slot slot-delivery">${this.renderDelivery()}</div>
-          <div class="slot slot-compliance">${this.renderCompliance()}</div>
-        </div>
-        <mcp-setup-dialog
-          ?open=${this.showSetupDialog}
-          @close=${() => (this.showSetupDialog = false)}
-        ></mcp-setup-dialog>
-        <budget-limits-dialog
-          ?open=${this.showBudgetDialog}
-          billingEnabled
-          @budget-limits-hide=${() => (this.showBudgetDialog = false)}
-          @budget-policies-changed=${this.handleBudgetPoliciesChanged}
-        ></budget-limits-dialog>
-        <preloop-invite-dialog
-          ?open=${this.isInviteDialogOpen}
-          @close=${() => {
-            this.isInviteDialogOpen = false;
-          }}
-        ></preloop-invite-dialog>
-      </div>
+      ${this.renderOverview(modern)}
     `;
+  }
+
+  private renderOverview(modern: boolean) {
+    // The strip and dashboard read independently. Keep the first fill in
+    // skeletons until either one answers, so a slow queue can't block Home.
+    if (modern && !this.inboxReady && this.fetchingMCPAndTools) {
+      return html`<div class="overview-grid extra-wide" aria-busy="true">
+        ${this.pendingSection()}${this.pendingSection()}
+      </div>`;
+    }
+    const nextSteps = this.nextStepsView;
+    const guidePending =
+      modern &&
+      !this.nextStepsHidden &&
+      !this.nextStepsPainted &&
+      (!this.guideResolved ||
+        this.fetchingMCPAndTools ||
+        this.fetchingAgents ||
+        this.fetchingFlows ||
+        this.fetchingTools ||
+        this.fetchingBudget ||
+        this.fetchingRecentExecutions ||
+        (this.userManagementEnabled && this.fetchingUsers));
+    return html`<div
+      class="overview-grid extra-wide ${modern ? 'with-inbox' : ''}"
+    >
+      <div class="main-stack">
+        <div class="slot slot-gateway">${this.renderGatewayCard()}</div>
+        <div class="slot slot-inventory">${this.renderInventoryCard()}</div>
+        <div class="slot slot-fleet">
+          ${this.renderFleetActivity()}${this.renderAuditTrail()}
+        </div>
+      </div>
+      <div class="side-stack">
+        ${
+          nextSteps
+            ? html`<div
+                class="slot slot-next ${
+                  nextSteps.collapsed.some(
+                    (step) => step.kind === 'fix' && isOpenStep(step)
+                  )
+                    ? 'has-fix'
+                    : ''
+                }"
+              >
+                ${this.renderNextStepsCard(nextSteps)}
+              </div>`
+            : guidePending
+              ? this.pendingSection()
+              : nothing
+        }
+        <div class="slot slot-usage">${this.renderUsageCard()}</div>
+        <div class="slot slot-delivery">${this.renderDelivery()}</div>
+        <div class="slot slot-compliance">${this.renderCompliance()}</div>
+      </div>
+      <mcp-setup-dialog
+        ?open=${this.showSetupDialog}
+        @close=${() => (this.showSetupDialog = false)}
+      ></mcp-setup-dialog>
+      <budget-limits-dialog
+        ?open=${this.showBudgetDialog}
+        billingEnabled
+        @budget-limits-hide=${() => (this.showBudgetDialog = false)}
+        @budget-policies-changed=${this.handleBudgetPoliciesChanged}
+      ></budget-limits-dialog>
+      <preloop-invite-dialog
+        ?open=${this.isInviteDialogOpen}
+        @close=${() => {
+          this.isInviteDialogOpen = false;
+        }}
+      ></preloop-invite-dialog>
+    </div> `;
   }
 }

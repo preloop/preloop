@@ -6,7 +6,6 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_serializer
 
-
 # role_ids/team_ids are stored comma-separated in String(500) columns:
 # 13 UUIDs (13 * 36 + 12 commas = 480 chars) fit, 14 do not.
 MAX_INVITATION_IDS = 13
@@ -104,7 +103,7 @@ class InvitationCreated(InvitationResponse, InvitationEmailDelivery):
 class InvitationResendResult(InvitationEmailDelivery):
     """The resent invitation, unchanged, and the outcome of its email."""
 
-    id: UUID
+    id: UUID | None = None
 
 
 class InvitationListResponse(BaseModel):
@@ -124,7 +123,8 @@ class InvitationPublicInfo(BaseModel):
     expires_at: datetime
     is_valid: bool
     sso_available: bool = False
-    existing_account: bool = False
+    tool_set_name: str | None = None
+    workflow_name: str | None = None
     error_message: Optional[str] = None
     role_names: Optional[List[str]] = Field(default_factory=list)
     team_names: Optional[List[str]] = Field(default_factory=list)

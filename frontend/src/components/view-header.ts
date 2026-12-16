@@ -1,3 +1,4 @@
+import { pressConsoleLink } from '../console-transition';
 import type { ConsolePage } from './console-page';
 import type { ConsoleShell } from '../views/authed/console-shell';
 import {
@@ -149,6 +150,7 @@ export class ViewHeader extends LitElement {
       nav a[aria-current] {
         color: var(--console-link-color);
       }
+      nav.tabs a.pending,
       nav.tabs a:active {
         background: var(--console-hover-tint);
       }
@@ -240,7 +242,7 @@ export class ViewHeader extends LitElement {
       class=${sections ? 'sections' : 'tabs'}
       aria-label=${sections ? 'Page sections' : 'Page tabs'}
     >
-      ${links.map((item) => html`<a href=${item.href} aria-current=${item.label === active ? 'page' : nothing}>${item.label}</a>`)}
+      ${links.map((item) => html`<a href=${item.href} @pointerdown=${pressConsoleLink} aria-current=${item.label === active ? 'page' : nothing}>${item.label}</a>`)}
       ${
         more?.length
           ? html`<details @keydown=${this.closeMore}>

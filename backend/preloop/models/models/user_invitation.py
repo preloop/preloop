@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Optional
 
-from sqlalchemy import DateTime, ForeignKey, String
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -52,6 +52,12 @@ class UserInvitation(Base):
     """
 
     __tablename__ = "user_invitation"
+    __table_args__ = (
+        CheckConstraint(
+            "scope_digest IS NULL OR status <> 'accepted' OR tool_set_id IS NULL",
+            name="ck_invitation_reviewed_acceptance",
+        ),
+    )
 
     account_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),

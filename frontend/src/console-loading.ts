@@ -4,6 +4,7 @@
  * transition) where the route declares one; every other route and every
  * public page keeps today's route-loading.
  */
+import { CHAIN_LABELS } from './case-labels';
 import { routeLoadingRenderer } from './components/route-loading';
 import {
   consoleLoadingRenderer,
@@ -57,6 +58,73 @@ function opted(slot: LoadingSlot): LoadingRenderer | null {
   const session = currentConsoleSession();
   const path = slot.pathname;
   if (!session?.enabled || !path || slot.atOutlet) return null;
+  const legacy = legacyConsolePath(path);
+  if (path === '/console' || path === '/console/') {
+    return consoleLoadingRenderer(
+      () => ({ heading: 'Home', chain: ['Needs you', 'Usage', 'Activity'] }),
+      () => Router.go(path)
+    );
+  }
+  if (legacy === '/console/artifacts') {
+    return consoleLoadingRenderer(
+      () => ({
+        heading: 'Artifacts',
+        filters: ['Search artifacts', 'Availability'],
+        columns: [
+          { label: 'File' },
+          { label: 'Availability' },
+          { label: 'Session' },
+        ],
+      }),
+      () => Router.go(path)
+    );
+  }
+  if (path === '/console/audit/records') {
+    return consoleLoadingRenderer(
+      () => ({
+        heading: 'Records',
+        columns: [
+          { label: 'Record class' },
+          { label: 'State' },
+          { label: 'Retention' },
+        ],
+      }),
+      () => Router.go(path)
+    );
+  }
+  if (legacy === '/console/attention' || legacy === '/console/approvals') {
+    return consoleLoadingRenderer(
+      () => ({
+        heading: 'Inbox',
+        filters: ['Search Inbox', 'All kinds', '30d'],
+        tabs: [
+          { label: 'Waiting', href: '/console/inbox' },
+          { label: 'Decided', href: '/console/inbox?state=decided' },
+        ],
+        columns: [{ label: 'Request' }, { label: 'State' }],
+      }),
+      () => Router.go(path)
+    );
+  }
+  const kind = /^\/console\/approval\/[^/]+$/.test(legacy)
+    ? 'approval'
+    : /^\/console\/flows\/executions\/[^/]+$/.test(legacy)
+      ? 'run'
+      : undefined;
+  if (kind)
+    return consoleLoadingRenderer(
+      () => ({
+        heading: kind === 'run' ? 'Run' : 'Approval',
+        chain: CHAIN_LABELS[kind],
+      }),
+      () => Router.go(path)
+    );
+  const tracker = trackerRoute(legacy);
+  if (tracker)
+    return consoleLoadingRenderer(
+      () => tracker,
+      () => Router.go(path)
+    );
   if (sessionsPath(path)) {
     // Fetch the collection alongside the route host. A failed import will
     // be retried by the host, which owns the in-place retry UI.

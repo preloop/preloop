@@ -47,12 +47,15 @@ const journeys = (frame: Frame): Journey[] => {
   return [
     {
       name: 'Home',
-      link: 'a[href="/console"]',
+      link: modern
+        ? 'a[data-entry="home"],console-bottom-bar a[href="/console"]'
+        : 'a[href="/console"]',
       leaf: 'dashboard-view',
-      useful:
-        '.attention-chip-link,.gateway-card .header-action-link,.welcome-content a',
+      useful: modern
+        ? 'article[data-id] .title,.gateway-card .header-action-link,.welcome-content a'
+        : '.attention-chip-link,.gateway-card .header-action-link,.welcome-content a',
       sections: {
-        attention: '.attention-chip-link',
+        attention: modern ? 'article[data-id] .title' : '.attention-chip-link',
         usage: '.slot-usage > *',
         plan: '.slot-next > *',
         inventory: '.slot-inventory > *',
@@ -66,25 +69,31 @@ const journeys = (frame: Frame): Journey[] => {
       name: 'Inbox',
       source: modern ? undefined : '/',
       link: modern ? 'a[href="/console/inbox"]' : '.attention-strip-all',
-      leaf: 'attention-view',
-      useful: '.row-title',
-      list: '.row-title',
-      api: /^approval-requests$/,
+      leaf: modern ? 'inbox-view' : 'attention-view',
+      useful: modern ? 'article[data-id] .title' : '.row-title',
+      list: modern ? 'article[data-id]' : '.row-title',
+      api: modern ? /^console\/inbox$/ : /^approval-requests$/,
     },
     {
       name: 'Approvals',
       link: 'a[href="/console' + approvals + '"]',
-      leaf: 'approvals-view',
-      useful: '.approval-item .approval-tool',
-      list: '.approval-item',
-      api: /^approval-requests$/,
+      leaf: modern ? 'inbox-view' : 'approvals-view',
+      useful: modern
+        ? 'article[data-id] .title'
+        : '.approval-item .approval-tool',
+      list: modern ? 'article[data-id]' : '.approval-item',
+      api: modern ? /^console\/inbox$/ : /^approval-requests$/,
     },
     {
       name: 'Approval detail',
       source: approvals,
-      link: '.approval-item .row-details',
+      link: modern
+        ? 'inbox-decision a[data-case]'
+        : '.approval-item .row-details',
       leaf: 'approval-view',
-      useful: '.fact-strip .fact,.status-badge',
+      useful: modern
+        ? '[data-testid=case-facts] span'
+        : '.fact-strip .fact,.status-badge',
     },
     {
       name: 'Flows',
@@ -120,7 +129,9 @@ const journeys = (frame: Frame): Journey[] => {
       source: runs,
       link: 'flow-executions-view .row-link',
       leaf: 'flow-execution-view',
-      useful: '.status-pill .chip,.strip-code',
+      useful: modern
+        ? '[data-testid=case-facts] span'
+        : '.status-pill .chip,.strip-code',
     },
     {
       name: 'Sessions',
@@ -292,24 +303,35 @@ async function localOnly(context: Awaited<ReturnType<Browser['newContext']>>) {
 }
 
 async function control(page: Page, journey: Journey): Promise<Locator> {
-  const links = page.locator(journey.link);
-  if (
-    !journey.source &&
-    !(await links
+  let links = page.locator(journey.link);
+  if (!journey.source) {
+    // The phone has a bottom bar and a separate drawer. On larger screens
+    // wait for the real sidebar before deciding whether a group needs opening.
+    const menu = page.getByRole('button', {
+      name: /^(Menu|Show navigation|Open navigation)$/i,
+    });
+    const nested = journey.link.includes('/inbox/approvals');
+    const expand = page.getByRole('button', {
+      name: 'More Inbox pages',
+      exact: true,
+    });
+    const navigation = nested ? expand : links;
+    const visible = navigation.filter({ visible: true });
+    await visible
       .first()
-      .evaluate(
-        (el) => el.getClientRects().length > 0 && !el.closest('[inert]'),
-        undefined,
-        { timeout: 1000 }
-      )
-      .catch(() => false))
-  ) {
-    await page
-      .getByRole('button', {
-        name: /^(Menu|Show navigation|Open navigation)$/i,
-      })
-      .first()
-      .click();
+      .waitFor({ timeout: 1000 })
+      .catch(() => {});
+    if (!(await visible.count())) {
+      await menu.filter({ visible: true }).first().click();
+      const drawer = page.locator('[data-console-panel]');
+      if (await drawer.count()) links = drawer.locator(journey.link);
+    }
+    if (nested && !(await links.filter({ visible: true }).count())) {
+      const button = expand.filter({ visible: true }).first();
+      await button.waitFor();
+      if ((await button.getAttribute('aria-expanded')) === 'false')
+        await button.click();
+    }
   }
   const summary = links
     .first()
@@ -344,7 +366,7 @@ async function exercise(page: Page, journey: Journey) {
   await rows.last().scrollIntoViewIfNeeded();
   const next = leaf
     .locator('table-pagination .next,button,sl-button')
-    .filter({ hasText: /^(Next|Load more)/i })
+    .filter({ hasText: /^(Next|Load more|Show 50 more)/i })
     .or(leaf.locator('table-pagination .next'))
     .filter({ visible: true })
     .first();

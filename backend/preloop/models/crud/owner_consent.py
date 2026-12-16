@@ -361,27 +361,14 @@ def poll_runner_execution(
     return status
 
 
-def visible_approval(viewer_id: UUID | None) -> ColumnElement[bool]:
-    """Scope approval reads to ordinary requests and this member's consents.
-
-    A binding is private even if the tool was renamed or its account is
-    inconsistent. Only the matching membership in the same account may see it.
-    The console upgrade also reserves the bare name. Check its first migration
-    in the query itself so a running reader sees the change without a restart.
-    """
-    row, consent = models.ApprovalRequest, models.OwnerConsent
-    bound = select(consent.id).where(consent.approval_request_id == row.id)
-    reserved = and_(
-        row.tool_name == "owner_consent",
-        func.to_regclass(_CONSOLE_TABLE).is_not(None),
+def has_binding(db: Session, *, approval_id: UUID) -> bool:
+    """Check whether an approval is private even if its display tool changed."""
+    return (
+        db.query(models.OwnerConsent.id)
+        .filter_by(approval_request_id=approval_id)
+        .first()
+        is not None
     )
-    ordinary = and_(~reserved, ~bound.exists())
-    if viewer_id is None:
-        return ordinary
-    owned = bound.where(
-        consent.owner_user_id == viewer_id, consent.account_id == row.account_id
-    ).exists()
-    return or_(ordinary, owned)
 
 
 def belongs_to_owner(

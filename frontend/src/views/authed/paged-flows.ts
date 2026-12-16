@@ -365,7 +365,8 @@ export class PagedFlows {
       }
       ${
         empty
-          ? html`<p>Flows run agents when an event happens.</p>`
+          ? html`<h2>No flows yet</h2>
+              <p>Flows run agents when an event happens.</p>`
           : pager.ready
             ? html`
                 <console-windowed-list

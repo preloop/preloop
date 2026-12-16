@@ -148,7 +148,7 @@ export function observe({
     const scope = root.shadowRoot ?? root;
     const matches = Array.from(scope.querySelectorAll(selector));
     for (const child of scope.querySelectorAll(
-      'view-header,data-table,tools-editor-component,preloop-session-observer,session-list-panel,console-skeleton,tool-list-item,console-route-skeleton,console-windowed-list,sessions-collection,session-table'
+      'view-header,data-table,tools-editor-component,preloop-session-observer,session-list-panel,console-skeleton,tool-list-item,console-route-skeleton,console-windowed-list,sessions-collection,session-table,work-case,inbox-needs-you'
     )) {
       if (child.shadowRoot) matches.push(...find(child, selector));
     }
@@ -249,9 +249,11 @@ export function observe({
         leaf,
         '.tools-placeholder sl-skeleton,.session-list-preview .session-preview-row,[data-skeleton-row]'
       ).some(visible) &&
-      find(leaf, '[slot="count"],.tool-count,[data-skeleton-count]').some(
+      (find(leaf, '[slot="count"],.tool-count,[data-skeleton-count]').some(
         visible
-      )
+      ) ||
+        (!destination.list &&
+          find(leaf, '[data-skeleton-facts]').some(visible)))
     )
       mark('paint');
     if (fact && (title || destination.inline)) {

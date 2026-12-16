@@ -12,7 +12,6 @@ from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
-
 from preloop.api.endpoints.trackers import (
     _jira_cloud_id_from_client,
     _jira_manual_webhook,
@@ -140,7 +139,7 @@ def test_get_tracker_includes_the_secret_only_for_manage_trackers():
     account_id = uuid4()
     tracker_id = uuid4()
     account = SimpleNamespace(id=account_id)
-    tracker = SimpleNamespace(id=tracker_id)
+    tracker = SimpleNamespace(id=tracker_id, account_id=account_id, auth_type="token")
     user = SimpleNamespace(id=uuid4(), account_id=account_id, username="ada")
     payload = SimpleNamespace(jira_manual_webhook=None)
 

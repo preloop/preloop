@@ -4,6 +4,8 @@ import sinon from 'sinon';
 import { Router } from '../router';
 import {
   actionResults,
+  catalogueActions,
+  roleActions,
   addActionsFor,
   clearFindCache,
   findGroups,
@@ -26,6 +28,43 @@ import {
 } from './console-navigation';
 
 /** Find and Add of the new console frame (issue #3235). */
+
+it('opens authorized forms without promoting role changes to Add', () => {
+  const roleAccess = {
+    ...access([...ALL_PERMISSIONS, 'assign_roles']),
+    feature: () => true,
+  };
+  const catalogue = {
+    actions: ['person.invite', 'role.assign', 'tracker.connect'].map((id) => ({
+      id,
+      title: id,
+      aliases: [],
+      phrases: [],
+      addable: id !== 'role.assign',
+    })),
+  } as unknown as import('../services/action-catalogue').ActionCatalogue;
+  const forms = addActionsFor(
+    roleAccess,
+    navigationTree(roleAccess),
+    navigationFoot(roleAccess)
+  );
+  const links = catalogueActions(forms, catalogue, true).map(
+    (action) => action.href
+  );
+  expect(links).to.deep.equal([
+    '/console/people?dialog=invite',
+    '/console/flows/trackers?dialog=connect',
+  ]);
+  expect(catalogueActions(forms, catalogue, false)[0].href).to.contain(
+    'invitations?classic=1&dialog=invite'
+  );
+  expect(roleActions(roleAccess, true, catalogue)[0].href).to.equal(
+    '/console/people?classic=1'
+  );
+  expect(roleActions(access(), true, catalogue)).to.deep.equal([]);
+  expect(roleActions(roleAccess, false, catalogue)).to.deep.equal([]);
+  expect(roleActions(roleAccess, true)).to.deep.equal([]);
+});
 
 const ALL_PERMISSIONS = new Set([
   'view_agents',

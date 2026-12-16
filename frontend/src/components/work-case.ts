@@ -22,6 +22,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../styles/reduced-motion';
 import type { CaseKind, CaseLink, CaseRecord } from '../work-case-api';
+import { CHAIN_LABELS } from '../case-labels';
 import { retentionText } from '../work-case-api';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
@@ -43,28 +44,7 @@ export interface CaseTab {
   label: string;
 }
 
-/** Chain labels painted before any data, per kind. */
-export const CHAIN_LABELS: Record<CaseKind, string[]> = {
-  approval: [
-    'Asked by',
-    'Rules evaluated',
-    'Approval',
-    'Calls',
-    'Result',
-    'Cost',
-    'Record',
-  ],
-  run: [
-    'Triggered by',
-    'Flow',
-    'Rules evaluated',
-    'Calls',
-    'Result',
-    'Cost',
-    'Record',
-  ],
-  session: [],
-};
+export { CHAIN_LABELS };
 
 const LINK_ICONS: Record<string, string> = {
   agent: 'robot',
@@ -328,7 +308,7 @@ export class WorkCase extends LitElement {
         vertical-align: middle;
       }
       h1 .stroke {
-        width: 18em;
+        width: min(12em, 45vw);
         height: 1em;
       }
       @media (max-width: 1099px) {
@@ -476,6 +456,7 @@ export class WorkCase extends LitElement {
         (step) =>
           html`<li
             class="step ${step.tone ?? ''} ${step.unavailable ? 'unavailable' : ''}"
+            ?data-skeleton-row=${this.loading && !this.steps.length}
             data-step=${step.id}
           >
             <span class="eyebrow">${step.label}</span>
@@ -556,8 +537,14 @@ export class WorkCase extends LitElement {
       ${crumb}
       <header>
         <div>
-          <h1 tabindex="-1">${this.heading || this.stroke()}</h1>
-          <div class="facts" data-testid="case-facts">
+          <h1 tabindex="-1">
+            ${this.heading || html`${this.kind === 'run' ? 'Run' : this.kind === 'approval' ? 'Approval' : 'Session'} ${this.stroke()}`}
+          </h1>
+          <div
+            class="facts"
+            ?data-skeleton-facts=${this.loading}
+            data-testid="case-facts"
+          >
             ${
               this.chip
                 ? html`<sl-badge

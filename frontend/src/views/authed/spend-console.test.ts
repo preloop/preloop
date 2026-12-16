@@ -150,6 +150,8 @@ describe('spend-console', () => {
               label: 'PR reviewer',
               href: '/console/runs/run-1',
               cost_href: '/console/runs/run-1#cost',
+              pull_request: 'example/project#42',
+              pull_request_url: 'https://github.com/example/project/pull/42',
               flow_id: 'f1',
               flow_name: 'PR reviewer',
               amount: 1.5,
@@ -410,6 +412,10 @@ describe('spend-console', () => {
     const work = element.shadowRoot!.querySelector('tr.work')!;
     const links = [...work.querySelectorAll('a')].map(
       (a) => new URL(a.href).pathname + new URL(a.href).hash
+    );
+    expect(links).to.include('/example/project/pull/42');
+    expect(work.querySelector('a[target="_blank"]')?.textContent).to.equal(
+      'example/project#42'
     );
     expect(links).to.include('/console/runs/run-1');
     expect(links).to.include('/console/runs/run-1#cost');

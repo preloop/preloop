@@ -141,6 +141,24 @@ describe('inbox-decision', () => {
     );
   });
 
+  it('keeps desktop refusal available and links to the filtered record', async () => {
+    const root = (await mount(row({ can_approve: false }))).shadowRoot!;
+    expect(root.querySelector('sl-button[data-decide][disabled]')).to.exist;
+    expect(root.querySelector('sl-button:not([disabled])')).to.exist;
+    const decided = (
+      await mount(
+        row(
+          { status: 'approved', runtime_session_id: 'session-1' },
+          { state: 'decided', eligible: false }
+        )
+      )
+    ).shadowRoot!;
+    expect(decided.querySelector('a[href="/console/audit?approval_id=req-1"]'))
+      .to.exist;
+    expect(decided.querySelector('a[href="/console/sessions/session-1"]')).to
+      .exist;
+  });
+
   it('never submits twice', async () => {
     const el = await mount(row());
     let release!: (value: Response) => void;

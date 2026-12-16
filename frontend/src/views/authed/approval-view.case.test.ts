@@ -215,6 +215,35 @@ describe('ApprovalView in the new console', () => {
       .to.exist;
   });
 
+  it('preserves refusal when the desktop needs another approver', async () => {
+    stubFetch(request(), caseOf({ can_decide: true, can_approve: false }));
+    const { view } = await mount();
+    const root = view.shadowRoot!;
+    expect(root.querySelector('work-case > sl-button.approve:not([disabled])'))
+      .not.to.exist;
+    expect(root.querySelector('work-case > sl-button.deny')).to.exist;
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
+    expect(decisions).to.deep.equal([]);
+  });
+
+  it('answers a routed question without using the tool-call shortcuts', async () => {
+    stubFetch(
+      request({
+        is_question: true,
+        question: 'Proceed?',
+        allow_free_text: true,
+      }),
+      caseOf()
+    );
+    const { view } = await mount();
+    const question = view.shadowRoot!.querySelector('question-answer-panel')!;
+    question.dispatchEvent(
+      new CustomEvent('question-answer', { detail: { answerText: 'Continue' } })
+    );
+    await waitUntil(() => decisions.length === 1);
+    expect(decisions).to.deep.equal(['approve']);
+  });
+
   it('votes once without an extra confirmation', async () => {
     stubFetch(request(), caseOf());
     const { view } = await mount();

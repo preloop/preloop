@@ -4,6 +4,10 @@ import {
   legacyConsolePath,
   consolePanel,
 } from '../../console-route-aliases';
+import {
+  consoleSessionReady,
+  consoleSessionResolving,
+} from '../../console-session';
 import { isNewConsole } from '../../utils/console-preferences';
 import { downloadBlob } from '../../utils/records-format';
 import {
@@ -996,6 +1000,19 @@ export class CostView extends AuthedElement {
 
   connectedCallback() {
     super.connectedCallback();
+    if (consoleSessionResolving()) {
+      // A direct link can mount the leaf before the person's frame is known.
+      void consoleSessionReady().then(() => {
+        if (!this.isConnected) return;
+        this.openSpend();
+        this.requestUpdate();
+      });
+    } else {
+      this.openSpend();
+    }
+  }
+
+  private openSpend(): void {
     if (location.pathname === '/console/spend/budgets') {
       // The editor fetches its own scoped policies. Do not fetch the
       // account-wide dashboard, unscoped policies or pricing context.
@@ -1010,6 +1027,25 @@ export class CostView extends AuthedElement {
       this.loading = false;
       return;
     }
+    const params = new URLSearchParams(location.search);
+    if (
+      !isNewConsole() ||
+      params.has('tab') ||
+      params.has('panel') ||
+      params.has('start_date') ||
+      params.has('end_date') ||
+      Object.keys(requestScope()).length ||
+      location.hash.startsWith('#panel-')
+    ) {
+      this.startBreakdowns();
+    }
+  }
+
+  @state() private breakdownsStarted = false;
+
+  private startBreakdowns(): void {
+    if (this.breakdownsStarted) return;
+    this.breakdownsStarted = true;
     this.requestedPanel = new URLSearchParams(location.search).get('panel');
     this.readUrlPeriod();
     this.unsubscribeSnapshotReset = onApiCachesInvalidated(() => {
@@ -1107,6 +1143,7 @@ export class CostView extends AuthedElement {
 
   disconnectedCallback() {
     this.position.stop();
+    this.breakdownsStarted = false;
     ++this.loadGeneration;
     this.pendingHealth = undefined;
     this.unsubscribeSnapshotReset?.();
@@ -5023,6 +5060,8 @@ export class CostView extends AuthedElement {
   }
 
   render() {
+    if (consoleSessionResolving() && !this.breakdownsStarted)
+      return html`<view-header headerText="Spend"></view-header>`;
     const params = new URLSearchParams(location.search);
     if (
       location.pathname === '/console/spend/budgets' ||
@@ -5048,6 +5087,8 @@ export class CostView extends AuthedElement {
         )}
       </div>`;
     }
+    if (isNewConsole() && !this.breakdownsStarted)
+      return this.renderConsoleSpend(html``, params);
     // A slower call never blanks a card that already has an answer: the first
     // load gets the spinner, a range change keeps the previous numbers at 60%
     // with aria-busy until the new ones arrive.
@@ -5241,13 +5282,17 @@ export class CostView extends AuthedElement {
           class="console-breakdowns"
           id="panel-breakdowns"
           ?open=${deepLink}
+          @toggle=${(event: Event) => {
+            if ((event.currentTarget as HTMLDetailsElement).open)
+              this.startBreakdowns();
+          }}
         >
           <summary>
             More: breakdowns, pricing, imports and reconciliation
           </summary>
           ${body}
         </details>
-        ${this.renderDialogs()}
+        ${this.breakdownsStarted ? this.renderDialogs() : nothing}
       </div>
     `;
   }

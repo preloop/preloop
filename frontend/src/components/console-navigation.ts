@@ -1,3 +1,4 @@
+import { pressConsoleLink } from '../console-transition';
 import { LitElement, css, html, nothing, type TemplateResult } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
@@ -572,6 +573,10 @@ const frameStyles = css`
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  a.pending {
+    opacity: 0.7;
+    background: var(--console-hover-tint);
+  }
   .count {
     margin-left: auto;
     min-width: 20px;
@@ -896,7 +901,13 @@ export class ConsoleNavigation extends LitElement {
       changed.has('open')
     ) {
       this._moreOpen = false;
-      this._group = null;
+      // Keep the selected subpage visible when navigating within its group.
+      if (
+        this._scope !== saved.scope ||
+        changed.has('open') ||
+        this._group !== this.owner
+      )
+        this._group = null;
     }
     this._scope = saved.scope;
     this._ready = !!saved.scope && mask?.scope === saved.scope && !this.loading;
@@ -987,6 +998,7 @@ export class ConsoleNavigation extends LitElement {
       class="nav-item"
       href=${entry.href}
       data-entry=${entry.id}
+      @pointerdown=${pressConsoleLink}
       title=${entry.label}
       aria-current=${current ? 'page' : nothing}
       @pointerenter=${() => {
@@ -1026,6 +1038,7 @@ export class ConsoleNavigation extends LitElement {
                 (link) =>
                   html`<a
                     href=${link.href}
+                    @pointerdown=${pressConsoleLink}
                     @focus=${() => warmDestination(link.href)}
                     @pointerenter=${() => warmDestination(link.href)}
                     @click=${(e: MouseEvent) => this._follow(e, link.href)}
@@ -1134,6 +1147,7 @@ export class ConsoleNavigation extends LitElement {
       }
       <a
         class="logo"
+        @pointerdown=${pressConsoleLink}
         href="/console"
         aria-label="Home"
         @click=${(e: MouseEvent) => this._follow(e, '/console')}
@@ -1243,7 +1257,12 @@ export class ConsoleBottomBar extends LitElement {
       [aria-current='page'] {
         color: var(--console-link-color);
       }
+      a.pending {
+        opacity: 0.7;
+        background: var(--console-hover-tint);
+      }
       .navcount {
+        position: absolute;
         padding-left: 4px;
       }
     `,
@@ -1268,6 +1287,7 @@ export class ConsoleBottomBar extends LitElement {
     const link = (id: NavEntryId, href: string, icon: string, label: string) =>
       html`<a
         href=${href}
+        @pointerdown=${pressConsoleLink}
         aria-current=${this.owner === id ? 'page' : nothing}
         @click=${(e: MouseEvent) => this._go(e, href)}
         ><sl-icon name=${icon} aria-hidden="true"></sl-icon

@@ -78,6 +78,9 @@ import '../../components/console-navigation';
 import {
   actionResults,
   addActionsFor,
+  catalogueActions,
+  roleActions,
+  clearFindCache,
   pageResults,
   searchAgents,
 } from '../../components/console-launchers';
@@ -2649,9 +2652,17 @@ export class ConsoleShell extends LitElement {
    */
   private _renderNewTopBarSlots(): TemplateResult {
     const access = this._navAccess();
-    const tree = navigationTree(access);
-    const foot = navigationFoot(access);
-    const actions = addActionsFor(access, tree, foot);
+    const mask = this._scope ? getNavigation() : null;
+    const tree = permittedEntries(navigationTree(access), mask);
+    const foot = permittedEntries(navigationFoot(access), mask);
+    const members = tree.some((entry) =>
+      entry.links.some((link) => link.href === '/console/people')
+    );
+    const actions = catalogueActions(
+      addActionsFor(access, tree, foot),
+      this._catalogue,
+      members
+    );
     return html`<button
         class="frame-menu"
         slot="nav-toggle"
@@ -2665,8 +2676,9 @@ export class ConsoleShell extends LitElement {
       <console-find-dialog
         slot="find"
         .pages=${pageResults(tree, foot)}
-        .actions=${actionResults(actions)}
-        .search=${access.can(['view_agents']) ? searchAgents : null}
+        .actions=${[...actionResults(actions), ...roleActions(access, members, this._catalogue)]}
+        .search=${this._findObjects(access)}
+        @refresh-actions=${this._refreshActions}
         scope=${this._scope}
       ></console-find-dialog>
       <console-add-menu slot="add" .actions=${actions}></console-add-menu>`;

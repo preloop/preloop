@@ -114,6 +114,26 @@ describe('roles-view', () => {
     expect(skeleton.shadowRoot!.querySelector('.primary')).to.equal(null);
   });
 
+  it('does not read role controls outside the personal opt-in', async () => {
+    const fetch = sinon.stub(window, 'fetch');
+    setConsoleSession({
+      enabled: false,
+      permissions: ['view_users', 'assign_roles'],
+      cache: new ConsoleReadCache({
+        person: 'p',
+        effectivePerson: 'm',
+        account: 'a',
+        scope: 'account',
+        accessRevision: '1',
+      }),
+    });
+    const el = await fixture<RolesView>(html`<roles-view></roles-view>`);
+    await waitUntil(() =>
+      el.shadowRoot!.querySelector('a[href="/console/settings/users"]')
+    );
+    expect(fetch.called).to.be.false;
+  });
+
   it('explains when the viewer cannot see roles', async () => {
     session(['view_flows']);
     const el = await fixture<RolesView>(html`<roles-view></roles-view>`);

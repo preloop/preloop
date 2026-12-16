@@ -831,7 +831,20 @@ export class ApprovalView extends AuthedElement {
    * a question. One rule, from the shared registry, used by the decision bar
    * and by the keyboard shortcuts that stand in for it.
    */
+  private get caseAllowsDecision(): boolean {
+    return (
+      !isNewConsole() ||
+      this.publicOnly ||
+      Boolean(
+        this.approvalRequest &&
+        this.caseData?.id === this.approvalRequest.id &&
+        this.caseData.can_decide
+      )
+    );
+  }
+
   private get canDecide(): boolean {
+    if (!this.caseAllowsDecision) return false;
     return (
       !this.reconciliationRequired &&
       !!this.approvalRequest &&
@@ -862,7 +875,7 @@ export class ApprovalView extends AuthedElement {
     }
     const key = event.key.toLowerCase();
     // Founder call: Approve fires immediately; Deny confirms. No undo window.
-    if (key === 'a') {
+    if (key === 'a' && this.caseData?.can_approve !== false) {
       event.preventDefault();
       void this.handleApprove();
     } else if (key === 'd') {
@@ -1139,6 +1152,13 @@ export class ApprovalView extends AuthedElement {
     return request.question || request.summary || request.tool_name;
   }
 
+  private isPendingQuestionOrCall(): boolean {
+    return this.isQuestion
+      ? !!this.approvalRequest &&
+          isUnexpiredPendingRequest(this.approvalRequest, this.nowMs)
+      : this.canDecide;
+  }
+
   private async submitDecision(
     action: 'approve' | 'decline',
     options: ApprovalDecisionOptions,
@@ -1147,6 +1167,11 @@ export class ApprovalView extends AuthedElement {
     if (
       !this.approvalRequest ||
       hasExternalDecision(this.approvalRequest) ||
+      (isNewConsole() &&
+        !this.publicOnly &&
+        (!this.caseAllowsDecision ||
+          !this.isPendingQuestionOrCall() ||
+          (action === 'approve' && this.caseData?.can_approve === false))) ||
       this.submitting ||
       this.reconciliationRequired
     )
@@ -1735,13 +1760,21 @@ export class ApprovalView extends AuthedElement {
   }
 
   render() {
-    if (isNewConsole() && (this.loading || this.loadFailure)) {
+    const waitingForCase =
+      !this.publicOnly &&
+      this.approvalRequest &&
+      !this.caseError &&
+      this.caseData?.id !== this.approvalRequest.id;
+    if (
+      isNewConsole() &&
+      (this.loading || this.loadFailure || waitingForCase)
+    ) {
       const failure = this.loadFailure;
       return html`<work-case
         kind="approval"
         crumb="Inbox"
         crumbHref=${consoleHref('/console/approvals')}
-        ?loading=${this.loading}
+        ?loading=${this.loading || waitingForCase}
         noAccess=${
           failure && failure.kind !== 'error'
             ? 'This request is unavailable to you.'
@@ -1913,7 +1946,10 @@ export class ApprovalView extends AuthedElement {
       : argsSection;
     const cardBody = html`
       ${
-        isQuestion && isPending && !hasExternalDecision(request)
+        isQuestion &&
+        isPending &&
+        this.caseAllowsDecision &&
+        !hasExternalDecision(request)
           ? html`
               <div class="content-section">
                 <question-answer-panel
@@ -2317,6 +2353,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
     try {
       read = readApprovalCase(id, controller.signal);
     } catch {
+      this.caseError = true;
       return;
     }
     if (read.hit && read.hit.value.id === id) this.caseData = read.hit.value;
@@ -2593,7 +2630,12 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
       parts.countdown ?? '',
       'cost not metered',
     ].filter(Boolean);
-    const blocked = data && !data.can_decide ? data.cannot_decide_reason : null;
+    const blocked =
+      data && !data.can_decide
+        ? data.cannot_decide_reason
+        : data?.can_approve === false
+          ? 'Another admin must approve desktop control. You can deny it now.'
+          : null;
     const decidable =
       parts.isPending &&
       !isQuestion &&
@@ -2630,7 +2672,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
             variant="primary"
             class="approve"
             ?loading=${this.submitting}
-            ?disabled=${this.submitting}
+            ?disabled=${this.submitting || data?.can_approve === false}
             @click=${this.handleApprove}
             >Approve</sl-button
           >`
@@ -2688,7 +2730,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
               ${voted === 'approved' ? 'Approved' : 'Denied'}.
               ${pendingDeclineMessage(request)}
             </p>`
-          : blocked && parts.isPending && !isQuestion
+          : blocked && parts.isPending
             ? html`<p class="case-note" role="status">${blocked}</p>`
             : nothing
       }

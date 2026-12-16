@@ -1,5 +1,6 @@
 import { isNewConsole } from '../../../utils/console-preferences';
 import '../members-view';
+import { keyed } from 'lit/directives/keyed.js';
 import { consoleHref } from '../../../console-route-aliases';
 import { relativeTime } from '../../../utils/relative-time';
 import {
@@ -155,32 +156,67 @@ export class InvitationManagementView extends LitElement {
 
   private requestId = 0;
 
-  // The router reuses this view for query-only navigation and history traversal.
-  onAfterEnter(): void {
-    const tab = this.tabFromUrl();
-    if (this.activeTab === tab) return;
-    this.activeTab = tab;
-    if (this.featureEnabled && this.requestId) void this.fetchInvitations();
-  }
-
   private tabFromUrl(): 'pending' | 'accepted' | 'all' {
     if (this.directory) return 'pending';
     const tab = new URLSearchParams(window.location.search).get('tab');
     return tab === 'accepted' || tab === 'all' ? tab : 'pending';
   }
 
-  private loadDirectory(features?: FeaturesResponse): void {
-    this.activeTab = this.tabFromUrl();
-    this.featureEnabled = !features || !!features.features?.user_management;
-    this.isLoading = false;
-    if (!this.editPermissions.loaded) {
-      this.error = 'Could not verify access to invitations.';
-    } else if (
-      this.featureEnabled &&
-      this.editPermissions.allows('view_users')
-    ) {
-      void this.fetchInvitations();
+  private get combinedDirectory(): boolean {
+    const params = new URLSearchParams(location.search);
+    return (
+      isNewConsole() && params.get('classic') !== '1' && !params.has('tab')
+    );
+  }
+
+  private directoryLocation = '';
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    this.directoryLocation = '';
+    this.onAfterEnter();
+  }
+
+  /** Back and same-page actions reuse this route host. */
+  onAfterEnter(): void {
+    const next = location.pathname + location.search;
+    if (this.directoryLocation === next) return;
+    const previous = this.directoryLocation;
+    this.directoryLocation = next;
+    this.requestUpdate();
+    if (previous && !isNewConsole()) {
+      const tab = this.tabFromUrl();
+      if (this.activeTab !== tab) {
+        this.activeTab = tab;
+        if (this.featureEnabled && this.requestId) void this.fetchInvitations();
+      }
+      return;
     }
+    if (!this.combinedDirectory) void this.loadClassic();
+  }
+
+  private async loadClassic(): Promise<void> {
+    this.activeTab = this.tabFromUrl();
+    this.isCreateModalOpen = false;
+    try {
+      const featuresResponse = await getFeatures();
+      if (!featuresResponse.features?.['user_management']) {
+        this.featureEnabled = false;
+        this.isLoading = false;
+        return;
+      }
+    } catch {
+      // If features endpoint fails, proceed optimistically
+    }
+    await this.fetchInvitations();
+    if (
+      isNewConsole() &&
+      !this.combinedDirectory &&
+      this.isConnected &&
+      new URLSearchParams(location.search).get('dialog') === 'invite' &&
+      this.editPermissions.allows('invite_users')
+    )
+      this.isCreateModalOpen = true;
   }
 
   private canAct(generation: number, invitation: UserInvitation): boolean {
@@ -314,7 +350,8 @@ export class InvitationManagementView extends LitElement {
 
   render() {
     // The new console folds members and invitations into one People list.
-    if (isNewConsole()) return html`<members-view></members-view>`;
+    if (this.combinedDirectory)
+      return keyed(this.directoryLocation, html`<members-view></members-view>`);
     if (this.isLoading) {
       return html`
         ${this.error ? html`<div class="error" role="alert">${this.error}</div>` : nothing}

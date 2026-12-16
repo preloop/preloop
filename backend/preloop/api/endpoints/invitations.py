@@ -2,7 +2,7 @@
 
 import logging
 from datetime import datetime, timezone
-from typing import Any, Annotated, Optional
+from typing import Annotated, Any, Optional
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -10,23 +10,7 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth.identity import login_membership
 from preloop.api.auth.jwt import get_current_active_user, get_password_hash
-from preloop.schemas.invitation import (
-    InvitationAccept,
-    InvitationCreate,
-    InvitationCreated,
-    InvitationEmailDelivery,
-    InvitationJoin,
-    InvitationListResponse,
-    InvitationPublicInfo,
-    InvitationResendResult,
-    InvitationResponse,
-    InvitationSsoAccept,
-)
-from preloop.utils.email import (
-    EMAIL_NOT_CONFIGURED,
-    EmailError,
-    send_invitation_email,
-)
+from preloop.models import models
 from preloop.models.crud import (
     crud_account,
     crud_account_sso_connection,
@@ -40,23 +24,35 @@ from preloop.models.crud import (
     tool_sets,
 )
 from preloop.models.crud.user_invitation import split_ids
-
-from preloop.services.multiuser import email_exists
 from preloop.models.db.session import get_db_session
-from preloop.models import models
 from preloop.plugins.base import get_plugin_manager
-
-from preloop.utils.permissions import require_permission
+from preloop.schemas.invitation import (
+    InvitationAccept,
+    InvitationCreate,
+    InvitationCreated,
+    InvitationEmailDelivery,
+    InvitationListResponse,
+    InvitationPublicInfo,
+    InvitationResendResult,
+    InvitationResponse,
+    InvitationSsoAccept,
+)
 from preloop.services import multiuser
-
-from preloop.services.multiuser import membership_module
-from preloop.services.multiuser import enforce_seat_available
 from preloop.services.multiuser import (
     InvitationScopeUnavailable,
     apply_exact_invitation_roles,
     apply_invitation_roles,
+    email_exists,
+    enforce_seat_available,
+    membership_module,
     validate_invitation_roles,
 )
+from preloop.utils.email import (
+    EMAIL_NOT_CONFIGURED,
+    EmailError,
+    send_invitation_email,
+)
+from preloop.utils.permissions import require_permission
 
 User = models.User
 UserInvitationStatus = models.UserInvitationStatus
@@ -118,7 +114,7 @@ def _invitation_view(
     """
     view = InvitationResponse.model_validate(invitation)
     for team_id in split_ids(invitation.team_ids):
-        team = crud_team.get(db=db, id=team_id, account_id=invitation.account_id)
+        team = crud_team.get(db=db, id=team_id, account_id=str(invitation.account_id))
         if team:
             view.team_names.append(team.name)
     if invitation.tool_set_id:
@@ -363,7 +359,9 @@ def issue_invitation(
         from preloop.models.crud import crud_team
 
         for team_id in invitation_data.team_ids:
-            team = crud_team.get(db=db, id=team_id, account_id=current_user.account_id)
+            team = crud_team.get(
+                db=db, id=team_id, account_id=str(current_user.account_id)
+            )
             if not team:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
@@ -461,7 +459,7 @@ def issue_invitation(
             for role_id in role_ids:
                 # Try account-specific role first, then system role
                 role = crud_role.get(
-                    db=db, id=role_id, account_id=current_user.account_id
+                    db=db, id=role_id, account_id=str(current_user.account_id)
                 )
                 if not role:
                     # Check for system role
@@ -488,7 +486,7 @@ def issue_invitation(
             for team_id in team_ids:
                 # Validate team belongs to the same account
                 team = crud_team.get(
-                    db=db, id=team_id, account_id=current_user.account_id
+                    db=db, id=team_id, account_id=str(current_user.account_id)
                 )
                 if not team:
                     # Shouldn't happen due to validation above
@@ -648,7 +646,9 @@ def cancel_invitation(
 
 
 @router.post(
-    "/invitations/{invitation_id}/resend", response_model=InvitationResendResult
+    "/invitations/{invitation_id}/resend",
+    response_model=InvitationResendResult,
+    response_model_exclude_unset=True,
 )
 @require_permission("invite_users")
 def resend_invitation(
@@ -713,7 +713,7 @@ def resend_invitation(
             for role_id in role_ids:
                 # Try account-specific role first, then system role
                 role = crud_role.get(
-                    db=db, id=role_id, account_id=current_user.account_id
+                    db=db, id=role_id, account_id=str(current_user.account_id)
                 )
                 if not role:
                     # Check for system role
@@ -740,7 +740,7 @@ def resend_invitation(
             for team_id in team_ids:
                 # Validate team belongs to the same account
                 team = crud_team.get(
-                    db=db, id=team_id, account_id=current_user.account_id
+                    db=db, id=team_id, account_id=str(current_user.account_id)
                 )
                 if not team:
                     logger.warning(
@@ -775,6 +775,9 @@ def resend_invitation(
         status="success" if delivery.email_sent else "failure",
         details={"email_sent": delivery.email_sent},
     )
+    if invitation.scope_digest is None:
+        # Keep the original delivery-only response for legacy invitations.
+        return InvitationResendResult(**delivery.model_dump())
     return InvitationResendResult(id=invitation.id, **delivery.model_dump())
 
 
@@ -865,7 +868,9 @@ def get_invitation_info(
             UUID(rid.strip()) for rid in invitation.role_ids.split(",") if rid.strip()
         ]
         for role_id in role_ids:
-            role = crud_role.get(db=db, id=role_id, account_id=invitation.account_id)
+            role = crud_role.get(
+                db=db, id=role_id, account_id=str(invitation.account_id)
+            )
             if not role:
                 role = crud_role.get(db=db, id=role_id)
                 if role and role.account_id is not None:
@@ -882,11 +887,16 @@ def get_invitation_info(
             UUID(tid.strip()) for tid in invitation.team_ids.split(",") if tid.strip()
         ]
         for team_id in team_ids:
-            team = crud_team.get(db=db, id=team_id, account_id=invitation.account_id)
+            team = crud_team.get(
+                db=db, id=team_id, account_id=str(invitation.account_id)
+            )
             if team:
                 team_names.append(team.name)
 
+    planned = _invitation_view(db, invitation) if invitation.scope_digest else None
     return InvitationPublicInfo(
+        tool_set_name=planned.tool_set_name if planned else None,
+        workflow_name=planned.workflow_name if planned else None,
         email=invitation.email,
         organization_name=account.organization_name if account else None,
         expires_at=invitation.expires_at,

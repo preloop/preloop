@@ -77,6 +77,7 @@ export interface ApprovalCase {
   };
   my_decision: 'approved' | 'declined' | null;
   can_decide: boolean;
+  can_approve?: boolean;
   cannot_decide_reason: string | null;
   receipt: {
     state: 'waiting' | 'received' | 'missing' | 'not_run';

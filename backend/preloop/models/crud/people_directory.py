@@ -281,6 +281,7 @@ def list_people(
     flt: PeopleFilter,
     cursor: str | None = None,
     limit: int = 50,
+    descending: bool = False,
     now: datetime | None = None,
 ) -> PeoplePage:
     """Return one page of member and invitation keys and their counts.
@@ -290,6 +291,7 @@ def list_people(
         account_id: Only rows of this account are read.
         flt: Filters applied to the rows and both filtered counts.
         cursor: Position after which the page starts.
+        descending: Reverse both the name and stable tie-breaker.
         limit: Page size, at most ``MAX_LIMIT``.
         now: Clock for invitation expiry (tests).
 
@@ -308,14 +310,14 @@ def list_people(
     invitations = _invitation_select(db, account_id, flt, now)
     merged = union_all(members, invitations).subquery("people")
     query = select(merged.c.kind, merged.c.id, merged.c.sort, merged.c.key)
+    columns = (merged.c.sort, merged.c.key)
     if cursor:
         sort_key, key = decode_cursor(cursor)
-        query = query.where(
-            tuple_(merged.c.sort, merged.c.key) > tuple_(literal(sort_key), key)
-        )
-    rows = db.execute(
-        query.order_by(merged.c.sort, merged.c.key).limit(limit + 1)
-    ).all()
+        values = tuple_(literal(sort_key), key)
+        keys = tuple_(*columns)
+        query = query.where(keys < values if descending else keys > values)
+    order = [column.desc() if descending else column.asc() for column in columns]
+    rows = db.execute(query.order_by(*order).limit(limit + 1)).all()
     more = len(rows) > limit
     rows = rows[:limit]
     unfiltered = PeopleFilter(states=DEFAULT_STATES)

@@ -1,3 +1,4 @@
+import { pressConsoleLink } from '../console-transition';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
@@ -47,6 +48,7 @@ export interface ApprovalEvidence {
   runtime_session_id?: string | null;
   execution_id?: string | null;
   own?: boolean;
+  can_approve?: boolean;
 }
 
 export interface InboxDecidedDetail {
@@ -193,6 +195,10 @@ export class InboxDecision extends LitElement {
           transparent
         );
       }
+      a.pending {
+        background: var(--console-hover-tint);
+        opacity: 0.7;
+      }
       :host {
         display: block;
         min-width: 0;
@@ -214,6 +220,33 @@ export class InboxDecision extends LitElement {
         font-size: var(--console-text-meta);
         color: var(--console-meta-color);
         overflow-wrap: anywhere;
+      }
+      @media (min-width: 768px) {
+        dl {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          column-gap: var(--sl-spacing-medium);
+        }
+        .fact.wide {
+          grid-column: 1 / -1;
+        }
+        :host([compact]) .fact {
+          display: flex;
+          align-items: baseline;
+          gap: var(--sl-spacing-small);
+          border: 0;
+          padding: 0;
+        }
+        :host([compact]) dt {
+          flex: none;
+          font-size: var(--console-text-meta);
+        }
+        :host([compact]) dd {
+          min-width: 0;
+        }
+        :host([compact]) .consequence {
+          margin-top: var(--sl-spacing-x-small);
+        }
       }
       .consequence {
         margin: var(--sl-spacing-medium) 0 var(--sl-spacing-small);
@@ -300,6 +333,7 @@ export class InboxDecision extends LitElement {
   ): Promise<void> {
     const evidence = this.evidence;
     if (!evidence || this.busy || !this.row?.eligible) return;
+    if (approved && evidence.can_approve === false) return;
     const reason = (answer?.comment ?? this.reason).trim();
     if (evidence.require_reason && !reason) {
       this.reasonOpen = true;
@@ -347,6 +381,8 @@ export class InboxDecision extends LitElement {
   }
 
   private consequence(evidence: ApprovalEvidence): string {
+    if (evidence.can_approve === false)
+      return 'Another admin must approve desktop control. You can deny it now.';
     const what = argumentLine(evidence.arguments);
     const who = /^an agent$/i.test(evidence.agent)
       ? 'an agent'
@@ -393,6 +429,7 @@ export class InboxDecision extends LitElement {
         : evidence.compared
           ? JSON.stringify(evidence.compared)
           : '';
+    const args = inlineArguments(evidence.arguments);
     return html`<dl>
       <div class="fact">
         <dt>Asked by</dt>
@@ -406,11 +443,11 @@ export class InboxDecision extends LitElement {
           ${evidence.tool}${evidence.server ? ` · ${evidence.server}` : ''}
         </dd>
       </div>
-      <div class="fact">
+      <div class=${args && args.length <= 60 ? 'fact' : 'fact wide'}>
         <dt>Arguments</dt>
         <dd>
           ${
-            inlineArguments(evidence.arguments) ??
+            args ??
             html`<approval-request-content
               .args=${evidence.arguments}
             ></approval-request-content>`
@@ -429,7 +466,7 @@ export class InboxDecision extends LitElement {
       }
       ${
         evidence.reasoning
-          ? html`<div class="fact">
+          ? html`<div class="fact wide">
               <dt>Reason given</dt>
               <dd>${evidence.reasoning}</dd>
             </div>`
@@ -474,13 +511,18 @@ export class InboxDecision extends LitElement {
   private renderCaseLinks(evidence: ApprovalEvidence): unknown {
     const rule = ruleFromCallHref(evidence);
     const id = encodeURIComponent(evidence.request_id);
-    return html`<a data-case href=${`/console/approvals/${id}`}>Open case</a>
+    return html`<a
+        data-case
+        @pointerdown=${pressConsoleLink}
+        href=${`/console/approvals/${id}`}
+        >Open case</a
+      >
       ${rule ? html`<a href=${rule}>Create a rule from this call</a>` : nothing}
-      <a href=${`/console/audit?q=${id}`}>Audit log</a>
+      <a href=${`/console/audit?approval_id=${id}`}>Audit log</a>
       ${
         evidence.runtime_session_id
           ? html`<a
-              href=${`/console/runtime-sessions/${encodeURIComponent(evidence.runtime_session_id)}`}
+              href=${`/console/sessions/${encodeURIComponent(evidence.runtime_session_id)}`}
               >Open session</a
             >`
           : nothing
@@ -568,6 +610,7 @@ export class InboxDecision extends LitElement {
                     <div class="actions">
                       <a
                         data-case
+                        @pointerdown=${pressConsoleLink}
                         href=${`/console/approvals/${encodeURIComponent(evidence.request_id)}`}
                         >Open case</a
                       >
@@ -580,7 +623,7 @@ export class InboxDecision extends LitElement {
                         size="small"
                         variant="success"
                         ?loading=${this.busy === 'approve'}
-                        ?disabled=${this.busy !== null}
+                        ?disabled=${this.busy !== null || evidence.can_approve === false}
                         @click=${() => this.decide(true)}
                         >Approve</sl-button
                       >
@@ -593,6 +636,7 @@ export class InboxDecision extends LitElement {
                       >
                       <a
                         data-case
+                        @pointerdown=${pressConsoleLink}
                         href=${`/console/approvals/${encodeURIComponent(evidence.request_id)}`}
                         >Open case</a
                       >
