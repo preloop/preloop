@@ -5,7 +5,7 @@ import type { ConsoleSession } from '../console-session';
 import { hasPermission } from '../permissions';
 import { agentKindLabel } from '../utils/agent-kinds';
 import { hasInAppHistory } from '../utils/in-app-history';
-import { EXTENSION_MODE_HREF } from '../compliance-settings';
+import { INBOX_CHANGED_EVENT, refreshInboxCount } from '../console-inbox-item';
 import { DirectoryError } from './tool-directory';
 import {
   evidenceStyles,
@@ -21,6 +21,7 @@ import {
   invalidate,
   route,
   type Key,
+  type Selection,
   type Review,
 } from './extension-evidence';
 import { when } from '../views/authed/agent-collection';
@@ -90,6 +91,7 @@ export class ExtensionDefinition extends LitElement {
   @state() private checking = false;
   @state() private tab = 'content';
   @state() private epoch = 0;
+  private completedReview?: string;
   private loadedAt?: number;
   private off?: () => void;
   private controller?: AbortController;
@@ -161,15 +163,40 @@ export class ExtensionDefinition extends LitElement {
       else this.failed = true;
     }
   }
-  private refresh(): void {
+  private refresh(event: Event): void {
+    if (event.type === 'decisions-saved')
+      this.completedReview = this.reviewSelection().review_id;
+    invalidate(this.session);
+    window.dispatchEvent(new Event(INBOX_CHANGED_EVENT));
+    void refreshInboxCount();
     this.epoch++;
     void this.load();
+  }
+  private reviewSelection(): Selection {
+    const params = new URL(this.address || location.href, location.origin)
+      .searchParams;
+    return {
+      ...this.identity,
+      review_id: params.get('reviewId') || undefined,
+      content_hash: params.get('hash') || undefined,
+    };
   }
   private dialog(open: boolean): void {
     const url = new URL(location.href);
     if (open) url.searchParams.set('review', '1');
-    else url.searchParams.delete('review');
+    else {
+      url.searchParams.delete('review');
+      if (
+        this.completedReview &&
+        url.searchParams.get('reviewId') === this.completedReview
+      ) {
+        url.searchParams.delete('reviewId');
+        url.searchParams.delete('hash');
+        this.completedReview = undefined;
+      }
+    }
     history.replaceState(history.state, '', url);
+    this.address = url.href;
     this.checking = open;
     if (!open)
       void this.updateComplete.then(() =>
@@ -319,7 +346,7 @@ export class ExtensionDefinition extends LitElement {
           >Agents</a
         >
         ${hasPermission(this.session.permissions, 'view_device_fleet') ? html`<a href="/console/devices">Devices</a>` : nothing}
-        ${this.manage ? html`<a href=${EXTENSION_MODE_HREF}>New extensions need approval</a>` : nothing}<a
+        ${this.manage ? html`<a href="/console/rules?discovery=1">New extensions need approval</a>` : nothing}<a
           href="/console/inbox"
           >Inbox</a
         >
@@ -343,7 +370,7 @@ export class ExtensionDefinition extends LitElement {
               ? keyed(r.evidence_revision, this.content(r))
               : nothing
       }
-      ${this.checking ? keyed(route(k), html`<extension-bulk-review .session=${this.session} .selection=${[k]} @review-close=${() => this.dialog(false)} @decisions-saved=${this.refresh} @decision-uncertain=${this.refresh}></extension-bulk-review>`) : nothing}
+      ${this.checking ? keyed(route(k) + this.address, html`<extension-bulk-review .session=${this.session} .selection=${[this.reviewSelection()]} @review-close=${() => this.dialog(false)} @decisions-saved=${this.refresh} @decision-uncertain=${this.refresh}></extension-bulk-review>`) : nothing}
     </div>`;
   }
 }

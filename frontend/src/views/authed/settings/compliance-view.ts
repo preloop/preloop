@@ -1,3 +1,5 @@
+import { currentConsoleSession } from '../../../console-session';
+import { isNewConsole } from '../../../utils/console-preferences';
 import { readPinOptions, pinControl } from '../../../components/pin-view';
 import {
   mountReports,
@@ -2316,6 +2318,23 @@ export class ComplianceView extends LitElement {
         <td class="hide-narrow">${versions || 'Not reported'}</td>
         <td class="num">${agent.device_count}</td>
         <td colspan="4">${describeAgentPolicy(agent.decision)}</td>
+      </tr>`;
+    if (
+      isNewConsole() &&
+      currentConsoleSession()?.enabled &&
+      agent.devices.some((d) => d.source === 'discovery')
+    )
+      return html`<tr data-agent=${agent.agent_kind}>
+        <td>${label}</td>
+        <td class="hide-narrow">${versions || 'Not reported'}</td>
+        <td class="num">${agent.device_count}</td>
+        <td colspan="3">${describeAgentPolicy(agent.decision)}</td>
+        <td>
+          <a
+            href=${'/console/agents?reviewType=' + encodeURIComponent(agent.agent_kind)}
+            >Review agent type</a
+          >
+        </td>
       </tr>`;
     const draft = this.draftFor(agent);
     const dirty = !!this.drafts[agent.agent_kind];

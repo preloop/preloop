@@ -1,3 +1,11 @@
+import {
+  currentConsoleSession,
+  consoleSessionResolving,
+  consoleSessionReady,
+} from '../../../console-session';
+import { isNewConsole } from '../../../utils/console-preferences';
+import { keyed } from 'lit/directives/keyed.js';
+import '../../../components/device-evidence';
 import { consoleHref } from '../../../console-route-aliases';
 import { claimedBadge } from '../../../utils/claimed-identity';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
@@ -177,7 +185,8 @@ export class ComplianceDeviceView extends LitElement {
 
   onBeforeEnter(location: { params?: { fingerprint?: string } }): void {
     const next = location.params?.fingerprint ?? '';
-    if (next === this.fingerprint) return;
+    if (next === this.fingerprint && this.evidence === this.evidenceRoute())
+      return;
     this.fingerprint = next;
     if (this.isConnected) void this.load();
   }
@@ -194,7 +203,22 @@ export class ComplianceDeviceView extends LitElement {
     super.disconnectedCallback();
   }
 
+  @state() private evidence = false;
+  private evidenceRoute(): boolean {
+    return (
+      !!currentConsoleSession()?.enabled &&
+      isNewConsole() &&
+      new URLSearchParams(location.search).get('tab') === 'evidence'
+    );
+  }
   private async load(): Promise<void> {
+    if (consoleSessionResolving()) await consoleSessionReady();
+    if (!this.isConnected) return;
+    this.evidence = this.evidenceRoute();
+    if (this.evidence) {
+      this.generation++;
+      return;
+    }
     const generation = ++this.generation;
     const fp = this.fingerprint;
     if (!fp) {
@@ -283,6 +307,7 @@ export class ComplianceDeviceView extends LitElement {
         device
           ? html`<div slot="description" class="identity-line">
               ${deviceContext(device)}
+              ${currentConsoleSession()?.enabled && isNewConsole() ? html`<a href=${'/console/devices/' + encodeURIComponent(device.fingerprint) + '?tab=evidence'}>Check evidence</a>` : nothing}
             </div>`
           : nothing
       }
@@ -522,6 +547,17 @@ export class ComplianceDeviceView extends LitElement {
   }
 
   render() {
+    if (this.evidence) {
+      const session = currentConsoleSession();
+      if (!session?.enabled) return nothing;
+      return keyed(
+        this.fingerprint,
+        html`<device-evidence
+          .session=${session}
+          .fingerprint=${this.fingerprint}
+        ></device-evidence>`
+      );
+    }
     if (this.status === 'loading')
       return html`${this.renderHeader(null)}
         <div class="content"><sl-skeleton effect="none"></sl-skeleton></div>`;

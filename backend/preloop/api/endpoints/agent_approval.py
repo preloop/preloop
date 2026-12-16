@@ -8,7 +8,7 @@ Decisions are recorded and shown; nothing here blocks an agent from running.
 import logging
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import get_current_active_user
@@ -87,6 +87,8 @@ def list_agent_decisions(
 @require_permission("manage_agents")
 def set_agent_approval(
     payload: AgentApprovalUpdate,
+    request: Request,
+    response: Response,
     account: Annotated[models.Account, Depends(get_account_for_user)],
     agent_kind: str = Path(pattern=AGENT_KIND_PATTERN),
     current_user: models.User = Depends(get_current_active_user),
@@ -94,16 +96,31 @@ def set_agent_approval(
 ) -> AgentApprovalSummary:
     """Replace the account decision for one agent type."""
     ensure_permission_in_oss(db, current_user, "manage_agents")
-    row, previous = crud_agent_approval.set_state(
-        db,
-        account_id=account.id,
-        agent_kind=agent_kind,
-        approval_state=payload.approval_state,
-        min_version=payload.min_version,
-        blocked_versions=payload.blocked_versions,
-        note=payload.note,
-        decided_by_user_id=current_user.id,
-    )
+    if payload.expected_revision is not None:
+        from preloop.api.endpoints.discovery_rules import _frame, operator_id
+        from preloop.models.crud import discovery_rule
+
+        _frame(current_user, operator_id(request, response, current_user), db)
+        if not discovery_rule.eligible(db, current_user, "view_agents"):
+            raise HTTPException(403, "You cannot review these devices.")
+    try:
+        row, previous = crud_agent_approval.set_state(
+            db,
+            account_id=account.id,
+            agent_kind=agent_kind,
+            approval_state=payload.approval_state,
+            min_version=payload.min_version,
+            blocked_versions=payload.blocked_versions,
+            note=payload.note,
+            decided_by_user_id=current_user.id,
+            exact_version=payload.exact_version,
+            expected_revision=payload.expected_revision,
+            review_id=payload.review_id,
+            evidence_revision=payload.evidence_revision,
+        )
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc)) from exc
     result = AgentApprovalSummary.model_validate(row)
     db.commit()
     _audit(db, current_user, agent_kind, previous, payload.model_dump())

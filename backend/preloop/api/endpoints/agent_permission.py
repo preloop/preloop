@@ -26,11 +26,11 @@ from preloop.api.auth.jwt import (
     _managed_agent_for_api_key,
     _runtime_session_id_from_api_key,
 )
-from preloop.api.loop_safety import run_db_off_loop
 from preloop.api.auth.key_scopes import (
     enforce_runtime_api_key_scope,
     is_read_only_review_api_key,
 )
+from preloop.api.loop_safety import run_db_off_loop
 from preloop.config import settings
 from preloop.models import models
 from preloop.models.crud import (
@@ -43,15 +43,15 @@ from preloop.services import operator_notes
 from preloop.services.agent_current_session import current_agent_session_id
 from preloop.services.agent_permission_service import request_agent_permission
 from preloop.services.approval_outcome import ApprovalOutcome, read_approval_outcome
-from preloop.services.session_hook_events import (
-    is_prompt_event,
-    record_prompt,
-    record_session_event,
-)
 from preloop.services.flow_approval_policy import (
     FlowApprovalGrant,
     resolve_flow_grant,
     tool_call_within_policy,
+)
+from preloop.services.session_hook_events import (
+    is_prompt_event,
+    record_prompt,
+    record_session_event,
 )
 from preloop.tools.native_defs import CODEX_EXEC_TOOLS
 
@@ -1033,9 +1033,10 @@ def extension_review_url(base_url: str, decision: Any) -> str:
     Returns:
         The absolute URL of the extension's Compliance page.
     """
-    from preloop.services.extension_runtime_deny import review_url
+    from preloop.services.extension_runtime_deny import discovery_url, review_url
 
-    return review_url(
+    link = discovery_url if getattr(decision, "discovery_review", False) else review_url
+    return link(
         base_url, decision.agent_kind, decision.extension_kind, decision.extension_id
     )
 
@@ -1081,10 +1082,35 @@ def _unapproved_extension_reason(
     with get_session_factory()() as db:
         row = policies.get(db, account_id=account_id, agent_kind="claude_code")
         options = EnforcementOptions.model_validate(row.options if row else {})
-        if not options.deny_unapproved_at_runtime:
-            return None
         harness = (source or "claude_code").strip() or "claude_code"
         kinds = {harness, agent_kind_for_harness(harness)}
+        if "claude_code" in kinds:
+            from preloop.models.crud import discovery_rule
+            from preloop.services.extension_runtime_deny import undecided_reason
+
+            for review in discovery_rule.refusals(
+                db, account_id, name=target.extension_id
+            ):
+                if review.kind in target.kinds and (
+                    not target.content_kind or target.content_kind == review.kind
+                ):
+                    if target.content_hash and target.content_hash != review.facts.get(
+                        "content_hash"
+                    ):
+                        continue
+                    reason = (
+                        "Not approved for this account"
+                        if review.state == "decided"
+                        else undecided_reason(review.kind, review.subject)
+                    )
+                    return reason, SimpleNamespace(
+                        agent_kind=review.agent_kind,
+                        extension_kind=review.kind,
+                        extension_id=review.subject,
+                        discovery_review=True,
+                    )
+        if not options.deny_unapproved_at_runtime:
+            return None
         decisions = crud_extension_approval.list_all(db, account_id=account_id)
         if target.content_hash or target.content_status:
             decisions = _with_pins(db, target, kinds, decisions)
@@ -1464,6 +1490,7 @@ def _native_approval_details(
 ) -> tuple[ApprovalOutcome | None, str | None]:
     """Read the held outcome and the hook's existing attribution label."""
     from sqlalchemy.exc import SQLAlchemyError
+
     from preloop.models.crud import crud_approval_request
 
     try:

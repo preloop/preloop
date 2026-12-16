@@ -34,6 +34,12 @@ import '../../components/spend-outlier-settings-dialog.ts';
 import '../../components/inbox-decision';
 import { decisionChip, timeLeft } from '../../components/inbox-decision';
 import '../../components/inbox-discovery';
+import '../../components/extension-bulk-review';
+import {
+  route,
+  type Key,
+  type Selection,
+} from '../../components/extension-evidence';
 import { skeletonStroke } from '../../components/console-route-skeleton';
 import {
   INBOX_CHANGED_EVENT,
@@ -57,6 +63,7 @@ import {
 } from '../../console-inbox-item';
 import {
   bulkChoices,
+  extensionSelection,
   bulkKind,
   bulkName,
   markNewSinceLastVisit,
@@ -174,6 +181,8 @@ export class InboxView extends LitElement {
   @state() private tick = 0;
   /** Rows picked for a bulk decision, by id; kept across a partial failure. */
   @state() private selected = new Map<string, InboxRow>();
+  @state() private reviewing?: Selection[];
+  private reviewOpener?: HTMLElement;
   @state() private bulkBusy = false;
   @state() private bulkResult = '';
   /** Waiting rows that arrived since the last visit: one dot each, once. */
@@ -683,6 +692,7 @@ export class InboxView extends LitElement {
         this.dismissedRead?.abort();
         this.accessLaunch = undefined;
         this.spendAlerts = false;
+        this.reviewing = undefined;
         this.notice = this.bulkResult = '';
         resetInboxStats();
         this.counts = undefined;
@@ -969,6 +979,7 @@ export class InboxView extends LitElement {
         history.pushState(history.state, '', href);
     }
     if (same || this.cache?.disposed) return;
+    this.reviewing = undefined;
     this.pager?.disconnect();
     this.dismissedRead?.abort();
     this.counts = cachedInboxCounts(next, this.cache!);
@@ -1080,7 +1091,12 @@ export class InboxView extends LitElement {
       const kept = new Map<string, InboxRow>();
       for (const id of this.selected.keys()) {
         const row = live.get(id);
-        if (row && bulkKind(row)) kept.set(id, row);
+        if (
+          row &&
+          bulkKind(row) &&
+          row.revision === this.selected.get(id)?.revision
+        )
+          kept.set(id, row);
       }
       if (kept.size !== this.selected.size) this.selected = kept;
     }
@@ -1309,18 +1325,40 @@ export class InboxView extends LitElement {
    * Decide the selection after a confirm that names every row. Failed rows
    * stay selected with the reason, so a retry takes only those.
    */
-  private async decideSelection(choice: BulkChoice): Promise<void> {
+  private async decideSelection(
+    choice: BulkChoice,
+    opener: HTMLElement
+  ): Promise<void> {
     const rows = [...this.selected.values()];
     if (!rows.length || this.bulkBusy) return;
+    if (!bulkChoices(rows).includes(choice)) return;
+    if (choice === 'review') {
+      const session = currentConsoleSession();
+      if (
+        !session?.enabled ||
+        session.cache !== this.cache ||
+        !hasPermission(session.permissions, 'view_agents') ||
+        !hasPermission(session.permissions, 'manage_agents')
+      ) {
+        this.bulkResult = 'You cannot review these extensions here.';
+        return;
+      }
+      const keys = rows.map((row) => extensionSelection(row)!);
+      if (keys.length > 500 || new Set(keys.map(route)).size !== keys.length) {
+        this.bulkResult =
+          'Select up to 500 distinct definitions. Review different hashes of one definition together in its own review.';
+        return;
+      }
+      this.reviewOpener = opener;
+      this.reviewing = keys;
+      return;
+    }
     const approve = choice === 'approve';
-    const extensions = rows.some((row) => bulkKind(row) === 'extension');
     const noun = rows.length === 1 ? 'item' : 'items';
     const confirmed = await confirmBulkAction({
       title: `${approve ? 'Approve' : 'Deny'} ${rows.length} ${noun}?`,
       message: approve
-        ? extensions
-          ? 'Held calls run as soon as you confirm. Extensions are approved across the account with the content devices report now pinned; existing decisions are kept.'
-          : 'These calls run as soon as you confirm, each once.'
+        ? 'These calls run as soon as you confirm, each once.'
         : 'These calls will not run.',
       names: rows.map(bulkName),
       confirmLabel: approve ? 'Approve' : 'Deny',
@@ -1485,15 +1523,15 @@ export class InboxView extends LitElement {
         </label>
         ${
           count
-            ? html`${choices.map(
+            ? html`${choices.length ? nothing : html`<span role="status">Review extensions separately from held calls.</span>`}${choices.map(
                   (choice) =>
                     html`<sl-button
                       size="small"
                       variant=${choice === 'approve' ? 'success' : 'default'}
                       ?loading=${this.bulkBusy}
                       ?disabled=${this.bulkBusy}
-                      @click=${() => this.decideSelection(choice)}
-                      >${choice === 'approve' ? 'Approve' : 'Deny'}
+                      @click=${(e: Event) => this.decideSelection(choice, e.currentTarget as HTMLElement)}
+                      >${choice === 'review' ? 'Review' : choice === 'approve' ? 'Approve' : 'Deny'}
                       ${count.toLocaleString()}</sl-button
                     >`
                 )}
@@ -1981,6 +2019,54 @@ export class InboxView extends LitElement {
       }`;
   }
 
+  private reviewDialog(): unknown {
+    const session = currentConsoleSession(),
+      selected = this.reviewing;
+    if (!session?.enabled || session.cache !== this.cache || !selected)
+      return nothing;
+    const refresh = (saved: Key[] = []) => {
+      if (
+        session.cache.disposed ||
+        currentConsoleSession()?.cache !== session.cache
+      )
+        return;
+      const keys = new Set(saved.map(route));
+      this.selected = new Map(
+        [...this.selected].filter(([, row]) => {
+          const item = extensionSelection(row);
+          return !item || !keys.has(route(item));
+        })
+      );
+      session.cache.invalidate(
+        'console.home.inbox',
+        'discovery.rule',
+        'device.evidence',
+        'extension.review'
+      );
+      window.dispatchEvent(new Event(INBOX_CHANGED_EVENT));
+    };
+    return keyed(
+      selected,
+      html`<extension-bulk-review
+        .session=${session}
+        .selection=${selected}
+        @decisions-saved=${(e: CustomEvent<Key[]>) => refresh(e.detail)}
+        @decision-uncertain=${() => refresh()}
+        @review-close=${() => {
+          this.reviewing = undefined;
+          const opener = this.reviewOpener;
+          this.reviewOpener = undefined;
+          void this.updateComplete.then(() =>
+            (opener?.isConnected
+              ? opener
+              : this.renderRoot.querySelector<HTMLElement>('.pick input,h1')
+            )?.focus()
+          );
+        }}
+      ></extension-bulk-review>`
+    );
+  }
+
   private renderDismissed(): unknown {
     if (
       this.filters.state !== 'waiting' ||
@@ -2025,7 +2111,7 @@ export class InboxView extends LitElement {
           .arguments?._preloop_native_delivery_warning === 'string'
     );
     return html`<div class="page">
-      ${this.renderHeader()} ${this.renderTabs()}
+      ${this.renderHeader()} ${this.renderTabs()} ${this.reviewDialog()}
       ${
         waiting
           ? html`<inbox-summary

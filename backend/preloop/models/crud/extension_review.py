@@ -19,6 +19,7 @@ from preloop.schemas.extension_capabilities import extension_capabilities
 from preloop.schemas.extension_policy import EnforcementPolicy
 from preloop.services.extension_enforcement_status import RUNTIME_KINDS, explain
 
+from . import discovery_rule
 from .expected_device import crud_expected_device
 from .extension_approval import PinConflictError, PinStateError, crud_extension_approval
 from .extension_enforcement_policy import get as get_policy
@@ -152,6 +153,19 @@ def review(
         .first()
     )
     revision = approval.revision if approval else 0
+    rule = discovery_rule.get(db, account_id)
+    scoped_refusal = bool(
+        rule
+        and rule.enabled
+        and rule.mode == "refuse"
+        and identity.agent_kind == "claude_code"
+        and any(
+            row.kind == identity.extension_kind
+            for row in discovery_rule.refusals(
+                db, account_id, name=identity.extension_id
+            )
+        )
+    )
     return dict(
         **fields,
         revision=revision,
@@ -168,6 +182,7 @@ def review(
                 tuple(loads),
                 files,
                 policy.revision,
+                *([(rule.revision, scoped_refusal)] if rule else []),
             ]
         ),
         decidable=bool(rows or loads[0] or approval)
@@ -205,9 +220,13 @@ def review(
         first_load=loads[1],
         last_load=loads[2],
         delivery_enabled=policy.options.deliver_to_devices,
-        runtime=policy.options.deny_unapproved_at_runtime
-        and identity.extension_kind in RUNTIME_KINDS
-        and identity.agent_kind == "claude_code",
+        scoped_refusal=scoped_refusal,
+        runtime=scoped_refusal
+        or (
+            policy.options.deny_unapproved_at_runtime
+            and identity.extension_kind in RUNTIME_KINDS
+            and identity.agent_kind == "claude_code"
+        ),
         denial=effect.model_dump(),
     )
 
@@ -234,7 +253,14 @@ def apply_review(
         raise PinStateError("Review this definition before saving")
     crud_expected_device.lock_account(db, account_id=account_id)
     event = models.ExtensionDecisionEvent
-    digest = _digest([identity.model_dump(), decision.model_dump()])
+    digest = _digest(
+        [
+            identity.model_dump(),
+            decision.model_dump(
+                exclude={"review_id"} if decision.review_id is None else set()
+            ),
+        ]
+    )
     prior = db.scalar(
         select(event).where(
             event.account_id == account_id,
@@ -250,6 +276,26 @@ def apply_review(
             prior.previous_state,
             False,
         )
+    if decision.review_id:
+        from . import discovery_review
+
+        routed = discovery_review.require_waiting(
+            db,
+            account_id,
+            actor_id,
+            decision.review_id,
+            (identity.agent_kind, identity.extension_kind, identity.extension_id),
+        )
+        if (
+            decision.approval_state == "approved"
+            and decision.content_scope != "any"
+            and (
+                decision.remove_pin
+                or not routed.facts.get("content_hash")
+                or decision.hashes != [routed.facts["content_hash"]]
+            )
+        ):
+            raise PinConflictError("Check the content for this review")
     scope = review(db, account_id, identity)
     if (
         scope["revision"] != decision.expected_revision

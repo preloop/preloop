@@ -1,4 +1,5 @@
 import '../../components/rule-directory';
+import '../../components/discovery-rule-form';
 import './rule-panels';
 import { hasFileDraft, discardFileDraft } from './rule-files';
 import {
@@ -3878,6 +3879,13 @@ defaults:
         .address=${this.rulesAddress}
         .panel=${this._activeTab}
       ></rule-panels>`;
+    if (
+      this.rulesSession &&
+      new URL(this.rulesAddress).searchParams.get('discovery') === '1'
+    )
+      return html`<discovery-rule-form
+        .session=${this.rulesSession}
+      ></discovery-rule-form>`;
     if (this.rulesSession)
       return html`<rule-directory
         .session=${this.rulesSession}

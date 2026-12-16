@@ -122,6 +122,11 @@ Review reads only metadata. A save checks the decision revision and observed
 evidence under the discovery writer lock, then records the chosen hashes, pin
 changes and replay receipt in the same transaction. Device settings receipts
 and subsequent runtime outcomes remain separate evidence.
+An opt-in discovery rule routes new identities, changed content and reported
+releases to Inbox. The rule revision, backlog selection, reviews and Inbox
+notices commit together. Both runtime evaluators share the predicate for
+supported refusal. Device repairs have their own recipient and evidence
+requirements. Assigning work leaves the underlying gap open.
 An audited account setting gates inventory and content ingress for CLI and runner
 collectors. Switching it off leaves existing data under its retention rules.
 Content is encrypted per account and hash; reads require approval permission and

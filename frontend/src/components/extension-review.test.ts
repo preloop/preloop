@@ -17,6 +17,7 @@ import {
   type Key,
 } from './extension-evidence';
 import { setConsoleSession } from '../console-session';
+import type { ExtensionBulkReview } from './extension-bulk-review';
 import {
   setNewConsoleForTest,
   resetConsolePreferencesForTest,
@@ -171,6 +172,90 @@ describe('Grouped extension decisions', () => {
     button(root, label).click();
     await nextFrame();
   }
+  it('limits Inbox approval to the routed bytes and preserves scoped review on save', async () => {
+    api = mockApi({
+      routes: [
+        page({ hashes: [hash, old] }),
+        { method: 'PUT', path: approvals + route(key), body: receipt },
+      ],
+    });
+    const selected = {
+      ...key,
+      review_id: 'item',
+      content_hash: hash,
+      revision: 3,
+    };
+    const root = await dialog([selected]);
+    await click(root, 'Approve');
+    await click(root, 'Review');
+    await click(root, 'Save decision');
+    await waitUntil(() => !!find(root, 'Done'));
+    expect(api.callsTo(approvals + route(key), 'PUT')[0].body).to.deep.include({
+      hashes: [hash],
+      review_id: 'item',
+      expected_revision: 3,
+      evidence_revision: reported.evidence_revision,
+    });
+  });
+  it('stops on an Inbox hash that left the inventory', async () => {
+    api = mockApi({ routes: [page()] });
+    const selected = {
+      ...key,
+      review_id: 'item',
+      content_hash: old,
+      revision: 3,
+    };
+    const root = await dialog([selected]);
+    expect(root.textContent).to.contain('Return to Inbox');
+    expect(find(root, 'Approve')).to.equal(undefined);
+  });
+  it('distinguishes a scoped refusal from a later runtime result', async () => {
+    api = mockApi({ routes: [page({ scoped_refusal: true, runtime: true })] });
+    const root = await dialog();
+    expect(root.textContent).to.contain('Refuse until approved');
+    expect(root.textContent).to.contain('No later call confirmed');
+    expect(root.textContent).not.to.contain('needs an active check');
+  });
+  it('keeps the assigned review when mixed bytes need individual inspection', async () => {
+    api = mockApi({ routes: [page({ hashes: [hash, old] })] });
+    const selected = { ...key, review_id: 'item', content_hash: hash };
+    const root = await dialog([selected, second]);
+    const link = root.querySelector<HTMLAnchorElement>('a[href*="review=1"]')!;
+    const url = new URL(link.href);
+    expect(url.pathname).to.equal(inventory + route(key));
+    expect(url.searchParams.get('reviewId')).to.equal('item');
+    expect(url.searchParams.get('hash')).to.equal(hash);
+  });
+  it('keeps an unfinished Inbox review scoped across close and reopen', async () => {
+    api = mockApi({ routes: [page({ hashes: [hash, old] })] });
+    const query = new URLSearchParams({ review: '1', reviewId: 'item', hash });
+    history.replaceState(
+      history.state,
+      '',
+      inventory + route(key) + '?' + query
+    );
+    const el = await fixture(
+      html`<extension-definition
+        .session=${session}
+        .identity=${key}
+      ></extension-definition>`
+    );
+    const root = el.shadowRoot!;
+    const review = () =>
+      root.querySelector<ExtensionBulkReview>('extension-bulk-review');
+    await waitUntil(() => !!review());
+    review()!.dispatchEvent(new CustomEvent('review-close'));
+    await nextFrame();
+    expect(new URL(location.href).searchParams.get('reviewId')).to.equal(
+      'item'
+    );
+    await waitUntil(() => !!root.querySelector('#review:not([disabled])'));
+    await click(root, 'Review decision');
+    await waitUntil(() => !!review());
+    expect(review()!.selection).to.deep.equal([
+      { ...key, review_id: 'item', content_hash: hash },
+    ]);
+  });
   it('shows full impact and limits before options, reads text only on demand and retains previous pins explicitly', async () => {
     api = mockApi({
       routes: [
