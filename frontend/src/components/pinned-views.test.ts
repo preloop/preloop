@@ -90,9 +90,12 @@ describe('Personal pinned views', () => {
       name: 'Inbox: Waiting, access',
       filters: { kind: 'access' },
     });
-    const el = await fixture<PinnedViews>(html`<pinned-views></pinned-views>`);
+    const el = await fixture<PinnedViews>(
+      html`<pinned-views beside></pinned-views>`
+    );
     const root = el.shadowRoot!;
     expect(root.querySelector('h2')!.textContent).to.equal('Pinned views');
+    expect(root.querySelector('h2 button')).to.equal(null);
     expect(root.querySelector('.count')!.textContent).to.equal('2 saved');
     const links = Array.from(root.querySelectorAll('li a'));
     expect(links.map((a) => a.getAttribute('href'))).to.deep.equal([
@@ -107,10 +110,55 @@ describe('Personal pinned views', () => {
     ]);
   });
 
-  it('says how to pin when nothing is saved', async () => {
+  it('renders nothing and takes no space when nothing is saved', async () => {
     const el = await fixture<PinnedViews>(html`<pinned-views></pinned-views>`);
+    expect(el.hidden).to.equal(true);
+    expect(el.offsetHeight).to.equal(0);
+    expect(el.shadowRoot!.querySelector('section')).to.equal(null);
+    expect(el.shadowRoot!.textContent!.trim()).to.equal('');
+  });
+
+  it('hides itself again after the last Unpin', async () => {
+    pinView({
+      list: 'inbox',
+      name: 'Inbox: Decided',
+      filters: { state: 'decided' },
+    });
+    const el = await fixture<PinnedViews>(
+      html`<pinned-views beside></pinned-views>`
+    );
+    expect(el.hidden).to.equal(false);
+    expect(el.offsetHeight).to.be.greaterThan(0);
+    (el.shadowRoot!.querySelector('li button') as HTMLButtonElement).click();
+    await el.updateComplete;
+    expect(el.hidden).to.equal(true);
+    expect(el.offsetHeight).to.equal(0);
+  });
+
+  it('is one closed disclosure row below the sections', async () => {
+    pinView({
+      list: 'inbox',
+      name: 'Inbox: Decided',
+      filters: { state: 'decided' },
+    });
+    pinView({
+      list: 'inbox',
+      name: 'Inbox: Waiting, access',
+      filters: { kind: 'access' },
+    });
+    const el = await fixture<PinnedViews>(html`<pinned-views></pinned-views>`);
+    const root = el.shadowRoot!;
+    const toggle = root.querySelector<HTMLButtonElement>('h2 button')!;
+    expect(toggle.getAttribute('aria-expanded')).to.equal('false');
+    expect(toggle.textContent).to.contain('2 saved');
+    expect(root.querySelector<HTMLElement>('ul')!.offsetHeight).to.equal(0);
+    toggle.focus();
+    toggle.click();
+    await el.updateComplete;
+    expect(toggle.getAttribute('aria-expanded')).to.equal('true');
     expect(
-      el.shadowRoot!.querySelector('.empty')!.textContent!.trim()
-    ).to.equal('Use Pin view on a filtered list to keep it here.');
+      root.querySelector<HTMLElement>('ul')!.offsetHeight
+    ).to.be.greaterThan(0);
+    expect(root.querySelectorAll('li a')).to.have.length(2);
   });
 });

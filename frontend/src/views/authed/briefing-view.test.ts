@@ -17,7 +17,14 @@ if (!customElements.get('dashboard-view'))
     }
   );
 
-import { mayRedirectToStart, type BriefingView } from './briefing-view';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
+import {
+  mayRedirectToStart,
+  pinsFitBeside,
+  PINS_BESIDE_MIN_WIDTH,
+  type BriefingView,
+} from './briefing-view';
 import './briefing-view';
 
 function json(body: unknown, status = 200): Response {
@@ -96,6 +103,7 @@ describe('Home in the new frame', () => {
 
   afterEach(() => {
     sinon.restore();
+    setConsoleSession(null);
     localStorage.clear();
     invalidateApiCaches();
   });
@@ -105,11 +113,12 @@ describe('Home in the new frame', () => {
     const order = [...view.shadowRoot!.querySelector('.stack')!.children].map(
       (el) => el.localName
     );
-    expect(order).to.deep.equal([
-      'inbox-needs-you',
-      'outcome-rail',
-      'dashboard-view',
-    ]);
+    expect(order).to.deep.equal(['inbox-needs-you', 'outcome-rail', 'div']);
+    expect(
+      [...view.shadowRoot!.querySelector('.lower')!.children].map(
+        (el) => el.localName
+      )
+    ).to.deep.equal(['dashboard-view', 'pinned-views']);
     expect(view.shadowRoot!.querySelector('h1')!.textContent).to.equal('Home');
   });
 
@@ -137,16 +146,74 @@ describe('Home in the new frame', () => {
     expect(top()).to.equal(before);
   });
 
-  it('keeps Pinned views beside the sections, outside the six rows', async () => {
+  it('reserves no column, heading or gap for Pinned views without pins', async () => {
     const view = await mount();
-    const home = view.shadowRoot!.querySelector('.home')!;
-    expect([...home.children].map((el) => el.localName)).to.deep.equal([
-      'div',
-      'pinned-views',
-    ]);
-    expect(view.shadowRoot!.querySelector('.stack pinned-views')).to.equal(
-      null
+    const root = view.shadowRoot!;
+    const pins = root.querySelector('pinned-views')!;
+    await pins.updateComplete;
+    expect(pins.hidden).to.equal(true);
+    expect(root.textContent).not.to.contain('Pinned views');
+    const lower = root.querySelector<HTMLElement>('.lower')!;
+    expect(
+      getComputedStyle(lower).gridTemplateColumns.split(' ')
+    ).to.have.length(1);
+    expect(
+      root.querySelector<HTMLElement>('dashboard-view')!.offsetWidth
+    ).to.equal(lower.clientWidth);
+  });
+
+  it('puts pins below the sections unless they fit beside, and the last Unpin reclaims the width', async () => {
+    setConsoleSession({
+      enabled: true,
+      permissions: [],
+      cache: new ConsoleReadCache({
+        scope: 'one',
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        accessRevision: '1',
+      }),
+    });
+    localStorage.setItem(
+      'preloop.console.pins:p:a:one',
+      JSON.stringify([
+        {
+          list: 'inbox',
+          name: 'Inbox: Decided',
+          filters: { state: 'decided' },
+        },
+      ])
     );
+    const view = await fixture<BriefingView>(
+      html`<briefing-view style="display:block;width:1100px"></briefing-view>`
+    );
+    const root = view.shadowRoot!;
+    const lower = root.querySelector<HTMLElement>('.lower')!;
+    const pins = root.querySelector('pinned-views')!;
+    await waitUntil(() => !pins.hidden);
+    const dashboard = root.querySelector<HTMLElement>('dashboard-view')!;
+    // 1100 px is below the beside threshold: the pins sit under the sections.
+    expect(pins.beside).to.equal(false);
+    expect(dashboard.offsetWidth).to.equal(lower.clientWidth);
+    expect(pins.offsetTop).to.be.at.least(
+      dashboard.offsetTop + dashboard.offsetHeight
+    );
+    view.style.width = '1700px';
+    await waitUntil(() => pins.beside);
+    await view.updateComplete;
+    expect(dashboard.offsetWidth).to.be.at.least(
+      PINS_BESIDE_MIN_WIDTH - 18 * 16 - 16 - 1
+    );
+    expect(pins.offsetTop).to.equal(dashboard.offsetTop);
+    pins.shadowRoot!.querySelector<HTMLButtonElement>('li button')!.click();
+    await pins.updateComplete;
+    expect(pins.hidden).to.equal(true);
+    expect(dashboard.offsetWidth).to.equal(lower.clientWidth);
+  });
+
+  it('only puts pins beside a lower area that keeps the sections whole', () => {
+    expect(pinsFitBeside(1150)).to.equal(false);
+    expect(pinsFitBeside(PINS_BESIDE_MIN_WIDTH)).to.equal(true);
   });
 
   it('has no primary action and keeps Start something new for editors', async () => {
@@ -155,8 +222,61 @@ describe('Home in the new frame', () => {
       view.shadowRoot!.querySelector('sl-button[variant="primary"]')
     ).to.equal(null);
     expect(
-      view.shadowRoot!.querySelector('a.start')!.getAttribute('href')
+      view.shadowRoot!.querySelector('.head a.start')!.getAttribute('href')
     ).to.equal('/console/start');
+  });
+
+  it('shows no single-tab row and ages the sections own stamp', async () => {
+    const view = await mount();
+    const root = view.shadowRoot!;
+    expect(root.querySelector('nav.tabs')).to.equal(null);
+    expect(root.querySelector('.state')!.textContent).not.to.contain(
+      'just now'
+    );
+    const updated = new Date(Date.now() - 5 * 60_000).toISOString();
+    root.querySelector('dashboard-view')!.dispatchEvent(
+      new CustomEvent('briefing-header', {
+        detail: {
+          updatedAt: updated,
+          fleetMap: {
+            timeRange: 'last-30',
+            userId: 'u-1',
+            instanceAdmin: false,
+          },
+        },
+      })
+    );
+    await view.updateComplete;
+    const stamp = root.querySelector(
+      '.state relative-time-label'
+    ) as HTMLElement & {
+      timestamp: string;
+    };
+    expect(stamp.timestamp).to.equal(updated);
+    expect(root.querySelector('.head fleet-map-launcher')).to.exist;
+  });
+
+  it('lets the sections keep Next steps only while no plan step shows', async () => {
+    const view = await mount();
+    const dashboard = view.shadowRoot!.querySelector(
+      'dashboard-view'
+    ) as HTMLElement & {
+      planShown: boolean;
+    };
+    expect(dashboard.hasAttribute('plan-shown')).to.equal(true);
+  });
+
+  it('hands Next steps back to the sections when there is no plan', async () => {
+    plan = { ...railPlan, kind: 'none', outcomes: [], rails: [] };
+    const view = await mount();
+    const dashboard = view.shadowRoot!.querySelector(
+      'dashboard-view'
+    ) as HTMLElement & {
+      planShown: boolean;
+    };
+    await waitUntil(() => !view.shadowRoot!.querySelector('.slot[aria-busy]'));
+    await view.updateComplete;
+    expect(dashboard.hasAttribute('plan-shown')).to.equal(false);
   });
 
   it('shows the team plan card for a team plan', async () => {

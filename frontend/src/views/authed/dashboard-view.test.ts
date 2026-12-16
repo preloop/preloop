@@ -5017,6 +5017,28 @@ describe('DashboardView', () => {
       }
     });
 
+    it('keeps Next steps on the new Home only while no plan step shows', async () => {
+      budgetPoliciesResponse = [];
+      const element = await mountSettled();
+      expect(hasNextSteps(element)).to.be.true;
+      const headers: unknown[] = [];
+      element.addEventListener('briefing-header', (e) =>
+        headers.push((e as CustomEvent).detail)
+      );
+      element.briefing = true;
+      element.planShown = false;
+      await element.updateComplete;
+      expect(hasNextSteps(element)).to.be.true;
+      element.planShown = true;
+      await element.updateComplete;
+      expect(hasNextSteps(element)).to.be.false;
+      element['lastUpdatedAt'] = '2026-01-01T00:00:00Z';
+      await element.updateComplete;
+      expect(headers.at(-1)).to.deep.include({
+        updatedAt: '2026-01-01T00:00:00Z',
+      });
+    });
+
     it('puts Next steps first on a phone when it holds a fix step', async () => {
       await setViewport({ width: 390, height: 844 });
       try {
