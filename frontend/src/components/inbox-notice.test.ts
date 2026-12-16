@@ -43,6 +43,25 @@ const text = (element: InboxNotice) =>
   element.shadowRoot!.textContent!.replace(/\s+/g, ' ');
 
 describe('inbox-notice', () => {
+  it('links an overdue hold to the exact settings, flow and run', async () => {
+    const notice = await mount(
+      row('limits', {
+        source: 'governor',
+        flow_id: 'flow',
+        execution_id: 'run',
+        held_since: '2026-01-01T00:00:00Z',
+      })
+    );
+    const links = Array.from(notice.shadowRoot!.querySelectorAll('a'), (a) =>
+      a.getAttribute('href')
+    );
+    expect(links).to.include.members([
+      '/console/flows/settings?flow_id=flow',
+      '/console/flows/flow',
+      '/console/runs/run',
+    ]);
+    expect(text(notice)).to.contain('Snooze 7 days');
+  });
   afterEach(() => {
     sinon.restore();
     localStorage.removeItem('accessToken');

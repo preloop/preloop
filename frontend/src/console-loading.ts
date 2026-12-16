@@ -14,7 +14,7 @@ import { legacyConsolePath } from './console-route-aliases';
 import { currentConsoleSession } from './console-session';
 import { Router, type LoadingRenderer, type LoadingSlot } from './router';
 import { sessionsShape, sessionsPath } from './views/authed/sessions-route';
-import { flowsRoute } from './views/authed/flows-route';
+import { decisionRoute, flowsRoute } from './views/authed/flows-route';
 
 export function trackerRoute(path: string): ConsoleRouteShape | undefined {
   const match =
@@ -170,7 +170,16 @@ function opted(slot: LoadingSlot): LoadingRenderer | null {
       () => Router.go(path)
     );
   }
-  if (legacyConsolePath(path) !== '/console/flows') return null;
+  if (
+    legacy === '/console/flows/proposals' ||
+    legacy === '/console/settings/flows'
+  ) {
+    return consoleLoadingRenderer(
+      () => decisionRoute(legacy.endsWith('/proposals'), session.permissions),
+      () => Router.go(path + location.search + location.hash)
+    );
+  }
+  if (legacy !== '/console/flows') return null;
   return consoleLoadingRenderer(
     () => flowsRoute({ permissions: session.permissions }),
     () => Router.go(path)

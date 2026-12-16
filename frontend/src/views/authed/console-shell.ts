@@ -1,3 +1,5 @@
+import { hasPermission } from '../../permissions';
+import { sessionsShape, sessionsPath } from './sessions-route';
 import type { FormHost } from '../../services/console-form';
 import {
   beginOverviewShell,
@@ -62,7 +64,7 @@ import {
 } from '../../console-session';
 import { enterConsolePage } from '../../console-transition';
 import '../../components/console-route-skeleton';
-import { flowListSession, flowsRoute } from './flows-route';
+import { decisionRoute, flowListSession, flowsRoute } from './flows-route';
 import { showToast } from '../../components/confirm-dialog';
 import '../../components/plan-choice-screen';
 import { consoleDialogStyles } from '../../styles/console-dialog';
@@ -1625,7 +1627,21 @@ export class ConsoleShell extends LitElement {
         .catch(() => undefined);
       return;
     }
-    if (legacyConsolePath(path) !== '/console/flows') return;
+    const legacy = legacyConsolePath(path);
+    if (
+      legacy === '/console/flows/proposals' ||
+      legacy === '/console/settings/flows'
+    ) {
+      if (hasPermission(session.permissions, 'view_flows')) {
+        void import('./flow-decisions')
+          .then(({ warmDecisions }) =>
+            warmDecisions(session.cache, legacy === '/console/settings/flows')
+          )
+          .catch(() => undefined);
+      }
+      return;
+    }
+    if (legacy !== '/console/flows') return;
     void import('./paged-flows').then(({ warmFlowsList }) =>
       warmFlowsList(session)()
     );
@@ -1671,6 +1687,16 @@ export class ConsoleShell extends LitElement {
    * where the route declares one; everything else keeps route-loading.
    */
   protected outletSkeletonHook(): TemplateResult {
+    const path = legacyConsolePath(this._currentPath);
+    if (
+      this._newFrame &&
+      (path === '/console/flows/proposals' ||
+        path === '/console/settings/flows')
+    ) {
+      return html`<console-route-skeleton
+        .shape=${decisionRoute(path.endsWith('/proposals'), this._permissions ?? null)}
+      ></console-route-skeleton>`;
+    }
     if (
       this._newFrame &&
       sessionsPath(this._currentPath) &&

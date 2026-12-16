@@ -1,3 +1,4 @@
+import { consoleHref } from '../../console-route-aliases';
 import type { ConsoleRouteShape } from '../../components/console-route-skeleton';
 import type { ConsoleReadCache } from '../../console-read-cache';
 import {
@@ -67,4 +68,27 @@ export async function resolvedFlowListSession(): Promise<
   FlowListSession | undefined
 > {
   return flowListSession(await consoleSessionReady());
+}
+
+export function decisionRoute(
+  proposals: boolean,
+  permissions: string[] | null
+): ConsoleRouteShape {
+  return proposals
+    ? {
+        heading: 'Proposals',
+        state: 'Review suggested changes before they affect a flow.',
+        tabs: flowsRoute({ permissions }).tabs?.map((tab) => ({
+          ...tab,
+          href: consoleHref(tab.href),
+        })),
+        filters: ['Find a proposal', 'Status', 'Time', 'Group by flow'],
+        columns: [{ label: 'Proposal' }, { label: 'Decision' }],
+      }
+    : {
+        heading: 'Flow settings',
+        state: 'Only flows using the governor follow these checks.',
+        reader: true,
+        filters: ['Participating flows'],
+      };
 }
