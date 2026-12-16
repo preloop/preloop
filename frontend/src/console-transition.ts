@@ -208,10 +208,20 @@ export function pressConsoleLink(event: PointerEvent): void {
   }, 250);
 }
 
-/** First entry into an empty outlet has no outgoing layer to capture. */
-export function enterConsolePage(page: HTMLElement): () => void {
+/** Continue the outlet's entrance if the route module replaced a placeholder. */
+export function enterConsolePage(
+  page: HTMLElement,
+  start?: number
+): () => void {
   const preference = window.matchMedia(motion);
   if (preference.matches || !page.animate) return () => {};
+  const now = document.timeline.currentTime;
+  if (
+    start !== undefined &&
+    typeof now === 'number' &&
+    now - start >= navigation.duration
+  )
+    return () => {};
   const animation = page.animate(
     [
       { opacity: 0, transform: 'translateY(8px)' },
@@ -219,6 +229,8 @@ export function enterConsolePage(page: HTMLElement): () => void {
     ],
     navigation
   );
+  // Restarting at opacity zero hides a heading the user could already see.
+  if (start !== undefined) animation.startTime = start;
   const finish = (): void => {
     preference.removeEventListener('change', finish);
     animation.cancel();

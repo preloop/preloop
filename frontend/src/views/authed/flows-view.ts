@@ -3072,6 +3072,9 @@ export class FlowsView extends LitElement {
   // --- Rendering ---
 
   render() {
+    // The routed leaf awaits the shell session. Lit can render in that gap,
+    // building a classic toolbar only to discard it on the next microtask.
+    if (!this.attached && flowListSession()?.enabled) return nothing;
     if (this.paged) return this.renderPaged(this.paged);
     // Every run in flight, queued ones included: a run waiting for a worker
     // is the one an operator most often wants to see and stop, and it used
